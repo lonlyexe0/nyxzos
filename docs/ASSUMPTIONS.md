@@ -9,7 +9,7 @@ Etiketler: **[ÖLÇÜLDÜ]** gerçek ölçüm · **[BEYAN]** proje sahibinin ver
 | MacBook Pro M5 (MPS) | birleşik bellek | — | — | geliştirme, birim test, ≤5M duman (smoke) eğitimleri. Toplu veri indirme YOK |
 | Colab A100 | 40 GB veya 80 GB (oturuma göre değişir, `nvidia-smi` ile kaydet) | 312 TFLOPS [SPEC] | 1,56 / 2,04 TB/s [SPEC] | ana prototip eğitimi |
 | H200 | 141 GB [SPEC] | ~989 TFLOPS [SPEC] | 4,8 TB/s [SPEC] | gelecek |
-| B200 | ~180 GB [SPEC, doğrula] | ~2,25 PFLOPS [SPEC, doğrula] | ~8 TB/s [SPEC] | kiralık, kısa ölçüm denemesi |
+| B200 | 180 GB [SPEC] | ~2,25 PFLOPS [SPEC] | ~8 TB/s [SPEC] | kiralık, kısa ölçüm denemesi (değerler NVIDIA HGX B200 sayfası; seyrek değil yoğun BF16) |
 
 - B200 kira: 2,5 saat = 1.000 TL → **~400 TL/saat** [BEYAN]. Colab ücret/kota: [BEYAN değil, belirsiz] → COST_ANALYSIS ayrı senaryo yazsın.
 - Colab: oturum kesilebilir, GPU tipi garanti değil, çoklu hesapla kota aşma plana dahil DEĞİL. Bağımsız Colab oturumları tek çoklu-GPU sunucu gibi çalışmaz (NCCL/ağ yok).
@@ -20,6 +20,9 @@ Etiketler: **[ÖLÇÜLDÜ]** gerçek ölçüm · **[BEYAN]** proje sahibinin ver
 - Planlama MFU aralığı: küçük modeller (<100M) için **%20–35**, 100M–1B için **%30–45** [TAHMİN]. Gerçek değer ilk A100 ölçümünde [ÖLÇÜLDÜ] ile değiştirilir.
 - Chinchilla referansı: ~**20 token/parametre** (Hoffmann vd. 2022, arXiv 2203.15556). Bu bir hesap-optimal referanstır, kalite garantisi değildir; küçük modellerde daha fazla token (aşırı eğitim) çıkarım maliyeti için mantıklı olabilir.
 - Örnek [TAHMİN]: 1B × 20B token = 1,2e20 FLOPs. B200 %35 MFU → ~42 saat → ~17.000 TL. A100 %35 MFU → ~305 saat.
+- Dikkat terimi: bağlam T ve d büyüdükçe token başına eğitim FLOPs'u ≈ **6N + 6·L·T·d** (Kaplan vd. 2020, arXiv 2001.08361). Belgeler arası karşılaştırma için ana tablo 6ND kullanır; bağlam 1.024'te dikkat düzeltmesi (Dil v0'da ~+%9) ayrı sütunda gösterilir.
+- **Kötümser senaryo**: Drive planındaki 25.000 token/s varsayımı Dil v0 için A100'de ≈%5 MFU'ya denktir. COST_ANALYSIS her tahmini iki senaryoyla verir: planlama MFU'su (yukarıdaki aralık) ve kötümser (%5–10). İlk A100 ölçümü hangisinin doğru olduğunu belirler.
+- **Tekil model ↔ uzman toplamı ayrımı**: "1B × 20B token" örneği tek bir 1B modeldir. Spec §6'daki uzmanların toplamı ~1B olsa da her uzman kendi N·D'siyle hesaplanır; toplam FLOPs Σ 6·Nᵢ·Dᵢ'dir. İki hesabı karıştırmayın (≈3,8× fark doğar).
 - Bayt→token: tokenizer ölçülene kadar İngilizce ~4 bayt/token, Türkçe ~3–3,5 bayt/token kabaca [TAHMİN]. Sıkıştırılmış arşiv, görsel, simülasyon verisi token sayısına çevrilmez.
 
 ## 3. Veri [BEYAN, doğrulanmadı]
@@ -36,11 +39,15 @@ Bu varsayım diğer ajanların paralel çalışabilmesi içindir. `ARCHITECTURE.
 - **Ana beyin v0 = kural tabanlı yönlendirici + doğrulayıcı** (Python kodu, parametresiz). Öğrenilmiş yönlendirici yalnız etiketli yönlendirme setinde kural tabanlıyı geçerse.
 - Başlangıç boyutları (Drive planından): duman testi 1–5M; **Dil v0 ≈ 103,8M** (12 blok, d=768, 12 baş, FFN 2.048, sözlük 24.576); **Matematik v0 ≈ 37,5M** (8 blok, d=512, 8 baş, FFN 1.344). Spec §6'daki 10M/30M/15M ile çelişki mimari ajanınca çözülür.
 - Büyüme v0: fonksiyon-koruyan (Net2Net tarzı) FFN genişletme ve sıfır-init residual ile derinlik ekleme; her zaman sabit boyutlu kontrol modeli ve eşit hesap bütçesi.
+- **Büyüme/ölçek deney merdiveni** (ARCHITECTURE §Öneri-2, V=24.576): M0 ≈4,0M (d128/L4/f384) · G-S ≈11,1M (d256/L6/f704) · G-M ≈23,6M (d384/L8/f1024) · G-L = Mat v0 37,5M. İsteğe bağlı Dil-P pilot ≈27,1M (d384/L10/f1024). Spec §6'nın 30M/15M boyutları pilot/büyüme boyutudur; "ana beyin 10M" v0'da 0 parametredir.
+- **Uzmanlar arası iletişim v0 = açık JSON mesajları** (MODULE_COMMUNICATION). SPEC §4'teki "SHARED REPRESENTATION" kutusu ilk prototipte YOK; paylaşılan gizli vektör yalnız ölçümle kanıtlanırsa sonraki fazda.
+- **Merak v0 = parametresiz Python puanlama + devre kesici** (spec §6'daki 25M ağ yerine; etiketli veri yok). Öğrenilmiş merak modeli ancak toplanmış log verisiyle.
 - Matematik doğrulayıcı: SymPy (araçlı/araçsız puan ayrı).
-- Bellek v0: SQLite (+FTS5) ve FAISS; ağırlıklara yazım yalnız ayrı eğitim+kabul süreciyle.
+- Bellek v0 (Phase 6a): SQLite + FTS5 (BM25) [+ TF-IDF]; hazır gömme modeli YOK (spec §3). Phase 6b: kendi dil uzmanından türetilen gömme + FAISS. Hazır gömme modeli yalnız sahibin açık onayıyla "araç" statüsünde. Ağırlıklara yazım yalnız ayrı eğitim+kabul süreciyle.
+- Fizik/dünya modeli: Unity (Phase 8b) öncesinde ucuz 2D Python / Box2D-MuJoCo öncülü (Phase 8a).
 
 ## 5. Kimlik ve önek kuralları
 - Risk ID'leri: `R-MIM-xx` (mimari), `R-VER-xx` (veri), `R-EGT-xx` (eğitim), `R-BIL-xx` (biliş), `R-GUV-xx` (güvenlik). Tümü `RISK_REGISTER.md`'de birleşir.
 - Deney ID'leri: `E-MIM-xx`, `E-VER-xx`, `E-EGT-xx`, `E-BIL-xx`, `E-GUV-xx`. Tümü `EXPERIMENTS.md`'de birleşir.
-- Kabul kriteri ID'leri: `AC-<phase>-xx` (ör. `AC-P2-03`). `ROADMAP.md` hepsini aşamalara bağlar.
+- Kabul kriteri ID'leri: `AC-P<faz>-<görev aralığı>`; çakışmasın diye numara aralıkları: mimari **1xx**, veri **2xx**, egitim **3xx**, bilis **4xx**, guvenlik **5xx** (ör. `AC-P2-305`). `ROADMAP.md` hepsini aşamalara bağlar.
 - Araştırma günlüğü kimliği: `NYX-000001` biçimi (spec §10).
