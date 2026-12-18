@@ -1,0 +1,131 @@
+"""Local-only HTTP and SSE server for the ASCII chat UI."""
+from __future__ import annotations
+
+import json
+import mimetypes
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from nyxzos.common.names import DISPLAY_NAMES
+from nyxzos.ui.store import Store
+
+
+def create_app(db_path, brain_factory, static_dir, *, port=8765):
+    store = Store(db_path)
+    static_root = Path(static_dir).resolve()
+    class Handler(BaseHTTPRequestHandler):
+        def _json(self, status, value):
+            body = json.dumps(value, ensure_ascii=False).encode()
+            self.send_response(status); self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        def _body(self):
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                if n > 1_000_000: raise ValueError("İstek gövdesi çok büyük")
+                data = json.loads(self.rfile.read(n) or b"{}")
+                if not isinstance(data, dict): raise ValueError("JSON nesnesi gerekli")
+                return data
+            except (ValueError, json.JSONDecodeError, UnicodeDecodeError) as e:
+                raise ValueError("Geçersiz JSON isteği") from e
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            if path == "/":
+                return self._static("index.html")
+            if path.startswith("/static/"):
+                return self._static(path[len("/static/"):])
+            if path == "/api/chats": return self._json(200, store.chats())
+            if path == "/api/settings": return self._json(200, store.settings())
+            if path == "/api/stats":
+                stats = store.stats()
+                try:
+                    stats.update(brain_factory.stats() if hasattr(brain_factory, "stats") else {})
+                except Exception: pass
+                stats.setdefault("mnemosyne_records", 0); stats.setdefault("model", "yerel")
+                stats.setdefault("tok_s_last", 0); stats.setdefault("experts", [{"key":k,"name":v,"status":"henuz_egitilmedi"} for k,v in DISPLAY_NAMES.items()])
+                return self._json(200, stats)
+            parts = path.strip("/").split("/")
+            if len(parts) == 3 and parts[0:1] == ["api"] and parts[2] == "messages":
+                if not store.get_chat(parts[1]): return self._json(404, {"error":"Sohbet bulunamadı"})
+                return self._json(200, store.messages(parts[1]))
+            return self._json(404, {"error":"Bulunamadı"})
+        def _static(self, relative):
+            target = (static_root / relative).resolve()
+            if not target.is_relative_to(static_root): return self._json(404, {"error":"Bulunamadı"})
+            if not target.is_file(): return self._json(404, {"error":"Dosya bulunamadı"})
+            body = target.read_bytes(); self.send_response(200)
+            self.send_header("Content-Type", mimetypes.guess_type(target.name)[0] or "application/octet-stream")
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        def do_POST(self):
+            path=urlsplit(self.path).path
+            try: data=self._body()
+            except ValueError as e: return self._json(400,{"error":str(e)})
+            if path=="/api/chats":
+                if "title" in data and not isinstance(data["title"],str): return self._json(400,{"error":"title metin olmalı"})
+                return self._json(201,store.create_chat(data.get("title","Yeni sohbet")))
+            parts=path.strip("/").split("/")
+            if len(parts)==4 and parts[0]=="api" and parts[2]=="messages":
+                cid=parts[1]
+                if not store.get_chat(cid): return self._json(404,{"error":"Sohbet bulunamadı"})
+                content=data.get("content")
+                if not isinstance(content,str) or not content.strip(): return self._json(400,{"error":"content metin olmalı"})
+                return self._stream(cid,content)
+            return self._json(404,{"error":"Bulunamadı"})
+        def do_PATCH(self):
+            path=urlsplit(self.path).path; parts=path.strip("/").split("/")
+            try: data=self._body()
+            except ValueError as e: return self._json(400,{"error":str(e)})
+            if len(parts)!=3 or parts[0]!="api" or parts[1]!="chats": return self._json(404,{"error":"Bulunamadı"})
+            if not isinstance(data.get("title"),str) or not data["title"].strip(): return self._json(400,{"error":"title metin olmalı"})
+            chat=store.rename_chat(parts[2],data["title"])
+            return self._json(200,chat) if chat else self._json(404,{"error":"Sohbet bulunamadı"})
+        def do_DELETE(self):
+            parts=urlsplit(self.path).path.strip("/").split("/")
+            if len(parts)!=3 or parts[:2]!=["api","chats"]: return self._json(404,{"error":"Bulunamadı"})
+            return self._json(200,{"ok":True}) if store.delete_chat(parts[2]) else self._json(404,{"error":"Sohbet bulunamadı"})
+        def do_PUT(self):
+            if urlsplit(self.path).path!="/api/settings": return self._json(404,{"error":"Bulunamadı"})
+            try: data=self._body()
+            except ValueError as e: return self._json(400,{"error":str(e)})
+            valid={"tool_mode":{"arac","aracsiz"},"temperature":None,"max_new":None,"memory":None,"curiosity":None}
+            for k,v in data.items():
+                if k not in valid: return self._json(400,{"error":f"Bilinmeyen ayar: {k}"})
+                if k=="tool_mode" and v not in valid[k]: return self._json(400,{"error":"tool_mode geçersiz"})
+                if k=="temperature" and (not isinstance(v,(int,float)) or not 0<=v<=2): return self._json(400,{"error":"temperature 0–2 olmalı"})
+                if k=="max_new" and (not isinstance(v,int) or isinstance(v,bool) or not 1<=v<=8192): return self._json(400,{"error":"max_new 1–8192 olmalı"})
+                if k in ("memory","curiosity") and not isinstance(v,bool): return self._json(400,{"error":f"{k} boolean olmalı"})
+            return self._json(200,store.update_settings(data))
+        def _stream(self,cid,content):
+            try:
+                self.send_response(200); self.send_header("Content-Type","text/event-stream; charset=utf-8"); self.send_header("Cache-Control","no-cache"); self.send_header("Connection","keep-alive"); self.end_headers()
+                start=time.monotonic()
+                def emit(name,data):
+                    self.wfile.write(f"event: {name}\ndata: {json.dumps(data,ensure_ascii=False)}\n\n".encode()); self.wfile.flush()
+                store.add_message(cid,"user",content)
+                chat=store.get_chat(cid)
+                brain=brain_factory()
+                if hasattr(brain, "tool_mode"):
+                    brain.tool_mode=store.settings()["tool_mode"]
+                result=brain.answer(content)
+                answer=str(result.get("answer",""))
+                route=result.get("route",[])
+                key=result.get("speaker_key") or (route[-1] if route else "brain")
+                speaker=result.get("speaker") or DISPLAY_NAMES.get(key,key)
+                emit("meta",{"speaker":speaker,"speaker_key":key,"route":route,"verified":result.get("verified"),"tool_mode":store.settings()["tool_mode"]})
+                for i in range(0,len(answer),24): emit("token",{"text":answer[i:i+24]})
+                mid=store.add_message(cid,"assistant",answer,speaker=speaker,speaker_key=key,verified=result.get("verified"),route=route)
+                elapsed=time.monotonic()-start
+                emit("done",{"message_id":mid,"tok_s":len(answer.split())/elapsed if elapsed else 0,"elapsed_s":elapsed})
+            except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):
+                return
+            except Exception as e:
+                try: emit("error",{"message":str(e)})
+                except Exception: pass
+        def log_message(self,*args): pass
+    class LocalServer(ThreadingHTTPServer):
+        daemon_threads=True
+        allow_reuse_address=True
+    server=LocalServer(("127.0.0.1",port),Handler)
+    server.store=store
+    return server
