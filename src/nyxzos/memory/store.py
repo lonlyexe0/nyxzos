@@ -11,6 +11,7 @@ Tasarım özellikleri:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sqlite3
@@ -27,6 +28,9 @@ _LAST_MS = 0
 _LAST_SEQ = 0
 
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_BM25_K1 = 1.2
+_BM25_B = 0.75
+_BM25_IDF_EPS = 0.01
 
 
 def uuid7() -> str:
@@ -57,7 +61,18 @@ def uuid7() -> str:
 def _normalize_for_fts(text: str) -> str:
     """FTS5 `unicode61 remove_diacritics 0` için Türkçe küçük harf (İ→i, I→ı) normalleştirme."""
     nfc = unicodedata.normalize("NFC", text)
-    return nfc.replace("İ", "i").replace("I", "ı").lower()
+    # Python'da "İstanbul".lower() 'i\u0307stanbul' üretir; birleşik noktayı temizle.
+    return nfc.replace("İ", "i").replace("I", "ı").lower().replace("i\u0307", "i")
+
+
+def _extract_query_terms(query: str) -> list[str]:
+    norm = _normalize_for_fts(query)
+    return _WORD_RE.findall(norm)
+
+
+def _fts_prefix_expr(term: str) -> str:
+    safe = term.replace('"', '""')
+    return f'"{safe}"*'
 
 
 def _build_fts_query(query: str) -> str:
@@ -66,12 +81,10 @@ def _build_fts_query(query: str) -> str:
     Tırnak, noktalama ve FTS5 operatörleri (AND/OR/NOT/NEAR) ham belirteç olarak
     tırnaklanır; enjeksiyon ve FTS5 sözdizimi hatası oluşmaz.
     """
-    norm = _normalize_for_fts(query)
-    terms = _WORD_RE.findall(norm)
+    terms = _extract_query_terms(query)
     if not terms:
         return ""
-    safe_terms = [t.replace('"', '""') for t in terms]
-    return " ".join(f'"{t}"*' for t in safe_terms)
+    return " ".join(_fts_prefix_expr(t) for t in terms)
 
 
 class MemoryStore:
@@ -192,23 +205,32 @@ class MemoryStore:
         return rid
 
     def search(self, query: str, k: int = 5, kind: str | None = None) -> list[dict[str, Any]]:
-        """FTS5 BM25 ile aktif kayıtları arar; tombstone/silme kuyruğu kayıtları ASLA dönmez."""
+        """FTS5 + yumuşatılmış pozitif BM25 ile aktif kayıtları arar; tombstone kayıtları ASLA dönmez.
+
+        SQLite FTS5 `bm25()` fonksiyonu küçük korpuslarda (`df >= N/2`) IDF'yi `1e-6`'ya
+        kırptığı için `-bm25()` değeri `0.00` görünür. Burada aktif korpus üzerinde
+        Lucene/Okapi yumuşatılmış pozitif IDF (`log(1 + (N - df + 0.5) / (df + 0.5)) + eps`)
+        ile anlamlı pozitif BM25 skoru hesaplanır ve en alakalı kayıt ilk sırada döner.
+        """
         if k <= 0:
             return []
-        fts_query = _build_fts_query(query)
-        if not fts_query:
+        terms = _extract_query_terms(query)
+        if not terms:
             return []
+        fts_query = " ".join(_fts_prefix_expr(t) for t in terms)
 
+        cand_limit = max(k * 2, 32)
         params: list[Any] = [fts_query]
         kind_clause = ""
         if kind is not None:
             kind_clause = "AND r.kind = ?"
             params.append(kind)
-        params.append(k)
+        params.append(cand_limit)
 
         rows = self._conn.execute(
             f"""
-            SELECT r.id, r.text, bm25(records_fts) AS bm25_rank, r.kind, r.source, r.created_at
+            SELECT r.id, r.text, f.content AS fts_content, bm25(records_fts) AS bm25_rank,
+                   r.kind, r.source, r.created_at
             FROM records_fts f
             JOIN records r ON r.id = f.record_id
             LEFT JOIN deletion_outbox o
@@ -223,17 +245,77 @@ class MemoryStore:
             params,
         ).fetchall()
 
-        return [
-            {
-                "id": row["id"],
-                "text": row["text"],
-                "score": float(-row["bm25_rank"]),
-                "kind": row["kind"],
-                "source": row["source"],
-                "created_at": int(row["created_at"]),
-            }
-            for row in rows
-        ]
+        if not rows:
+            return []
+
+        stat = self._conn.execute(
+            """
+            SELECT COUNT(*) AS n_docs,
+                   AVG(LENGTH(TRIM(text)) - LENGTH(REPLACE(TRIM(text), ' ', '')) + 1) AS avg_dl
+            FROM records
+            WHERE tombstoned_at IS NULL
+            """
+        ).fetchone()
+        n_docs = max(int(stat["n_docs"] or 0), len(rows))
+        avg_dl = max(float(stat["avg_dl"] or 1.0), 1.0)
+
+        unique_terms = list(dict.fromkeys(terms))
+        idf_map: dict[str, float] = {}
+        for term in unique_terms:
+            if len(unique_terms) == 1 and kind is None and len(rows) < cand_limit:
+                df_raw = len(rows)
+            else:
+                df_raw = int(
+                    self._conn.execute(
+                        """
+                        SELECT COUNT(*)
+                        FROM records_fts f
+                        JOIN records r ON r.id = f.record_id
+                        LEFT JOIN deletion_outbox o
+                               ON o.record_id = r.id AND o.status != 'done'
+                        WHERE records_fts MATCH ?
+                          AND r.tombstoned_at IS NULL
+                          AND o.outbox_id IS NULL
+                        """,
+                        (_fts_prefix_expr(term),),
+                    ).fetchone()[0]
+                )
+            df = max(1, min(df_raw, n_docs))
+            idf_map[term] = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5)) + _BM25_IDF_EPS
+
+        scored: list[tuple[float, float, int, dict[str, Any]]] = []
+        for row in rows:
+            doc_tokens = _WORD_RE.findall(row["fts_content"] or "")
+            dl = max(len(doc_tokens), 1)
+            denom_base = _BM25_K1 * (1.0 - _BM25_B + _BM25_B * (dl / avg_dl))
+            score = 0.0
+            for term in unique_terms:
+                tf = sum(1 for tok in doc_tokens if tok.startswith(term))
+                if tf > 0:
+                    score += idf_map[term] * (tf * (_BM25_K1 + 1.0)) / (tf + denom_base)
+            if score <= 0.0:
+                score = max(float(-row["bm25_rank"]), _BM25_IDF_EPS)
+
+            bm25_rank = float(row["bm25_rank"])
+            created_at = int(row["created_at"])
+            scored.append(
+                (
+                    score,
+                    bm25_rank,
+                    created_at,
+                    {
+                        "id": row["id"],
+                        "text": row["text"],
+                        "score": round(score, 6),
+                        "kind": row["kind"],
+                        "source": row["source"],
+                        "created_at": created_at,
+                    },
+                )
+            )
+
+        scored.sort(key=lambda item: (-item[0], item[1], -item[2]))
+        return [item[3] for item in scored[:k]]
 
     def delete(self, rid: str) -> bool:
         """Tek transaction'da tombstone işaretler ve kalıcı silme kuyruğuna ekler."""
