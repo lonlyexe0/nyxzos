@@ -1,7 +1,7 @@
 # LİDER hafızası
 
 ## Durum
-- Sürüm: v0.1 · Tur: 3 gönderildi (2026-12-18)
+- Sürüm: v0.1 · Tur: 3 — mimari+bilis bitti; veri+egitim KOTA BEKLİYOR (18:56)
 - Tur 1, 2: bitti ve main'e merge (check_docs 0 hata). Tur 2'de guvenlik CRITIQUE'e 14 belge-bazlı çelişki ekledi, 94 risk / 75 deney birleştirdi.
 - ASSUMPTIONS §6 eklendi (ortak eşikler) — tur 3'te mimari/veri/egitim/bilis bunlara uyuyor + CRITIQUE maddeleri.
 - guvenlik tur 3'te BEKLİYOR: diğerleri bitince tur 4'te son birleştirme (ID'ler, ROADMAP, CRITIQUE'te çözülenleri işaretle).
@@ -26,6 +26,7 @@
 - Tur 3: CRITIQUE bulgularını sahip görevlere dağıt.
 
 ## Kararlar
+- 2026-12-18 15:05: veri+egitim (Codex) tur 3 ortasında KOTA bitti (sıfırlanma 18:56). Sahibi "18:56'yı bekle" dedi → devretme YOK, yarım işi commit etme/merge etme. 18:56'dan sonra `ekip mesaj veri` ve `ekip mesaj egitim` ile "Kota açıldı, tur 3'e kaldığın yerden devam et" gönder. O zamana kadar guvenlik tur 4'ü başlatma.
 - 2026-12-18 tur 2: ASSUMPTIONS §6 — WSD (2405.18392), fp32 1e-5, unutma ≤1/1-5/>5, LLM-sentetik %0 + programatik serbest, rakam tek token, atomik checkpoint dizini, Mat cevap biçimi, merak 0 GPU, N≥300 kuralı, veri bekleme ≤%5.
 - 2026-12-18: Sahibi push sorusuna "Hayır, önce bakarım" dedi → v0.1 bitince de PUSH ETME; sahibi belgeleri yerelde inceleyecek.
 - 2026-12-18: Prototip hipotezi = ayrı dense uzmanlar + kural tabanlı ana beyin (ASSUMPTIONS §4). Gerekçe: en basit ölçülebilir yol, Drive planıyla uyumlu; MoE/öğrenilmiş router ölçüme bağlı.
@@ -36,5 +37,5 @@
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
 ## Sıradaki adım
-- `ekip bekle 9` → tur 2 topla (Codex worktree'leri lider commit eder) → incele → merge → çapraz kontrol (AC ID çakışması, maliyet formülü COST vs GPU_OPT, ROADMAP AC kapsaması).
+- 18:56 sonrası: veri+egitim e "kota açıldı, tur 3 e kaldığın yerden devam et" mesajı → bitince lider commit+merge → guvenlik tur 4 (son birleştirme).
 - Tur 3: guvenlik son birleştirme (diğerleri yeniden numaraladıktan sonra) + CRITIQUE bulgularını sahiplere dağıt.
