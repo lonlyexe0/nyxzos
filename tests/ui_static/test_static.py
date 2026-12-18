@@ -112,7 +112,7 @@ def test_app_js_api_routes_and_sse_events_match_ui_contract():
     js = APP_JS.read_text(encoding="utf-8")
 
     # Sözleşmedeki ana API yolları hem ui/__init__.py'de hem app.js'de mevcut olmalı
-    for route_re in (r"/api/chats", r"/api/stats", r"/api/settings", r"text/event-stream"):
+    for route_re in (r"/api/chats", r"/api/stats", r"/api/settings", r"/api/memory", r"/api/curiosity", r"text/event-stream"):
         assert re.search(route_re, contract), f"Sözleşmede eksik: {route_re}"
         assert re.search(route_re, js), f"app.js içinde eksik: {route_re}"
 
@@ -124,6 +124,29 @@ def test_app_js_api_routes_and_sse_events_match_ui_contract():
     for ev in ("meta", "token", "replace", "final", "done", "error"):
         assert re.search(rf"event:\s*{ev}\b", contract), f"Sözleşmede SSE olayı eksik: {ev}"
         assert re.search(rf'evName\s*===\s*["\']{ev}["\']', js), f"app.js SSE olayı eksik: {ev}"
+
+    assert re.search(r'jsonFetch\("/api/memory\?"\s*\+\s*params\.toString\(\)\)', js)
+    assert re.search(r'jsonFetch\("/api/memory/"\s*\+\s*encodeURIComponent\(id\),\s*\{\s*method:\s*"DELETE"\s*\}\)', js)
+    assert re.search(r'jsonFetch\("/api/curiosity"\)', js)
+
+
+def test_mnemosyne_and_pandora_panels_use_contract_endpoints_and_ascii_layout():
+    js = APP_JS.read_text(encoding="utf-8")
+    css = STYLE_CSS.read_text(encoding="utf-8")
+    header = js.split("function renderHeader()", 1)[1].split("function renderPanelRow", 1)[0]
+    memory = js.split('} else if (appState.activePanel === "memory")', 1)[1].split('} else if (appState.activePanel === "curiosity")', 1)[0]
+    curiosity = js.split('} else if (appState.activePanel === "curiosity")', 1)[1].split('} else if (appState.activePanel === "help")', 1)[0]
+
+    assert '"[ Mnemosyne ]"' in header and '"[ Pandora ]"' in header
+    assert '"panel:memory"' in header and '"panel:curiosity"' in header
+    assert "compactHeader" in header and "btnBlockLen" in header
+    for token in ("/api/memory", "memory-query", "memory:search", "memory:delete", "[x] unut", "api.deleteMemory(id)"):
+        assert token in memory or token in js, f"Mnemosyne panelinde eksik: {token}"
+    for token in ("/api/curiosity", "KONU", "PUAN", "DURUM", "PARK", "parked_unlearnable", "item.topic", "item.score"):
+        assert token in curiosity, f"Pandora ASCII tablosunda eksik: {token}"
+    assert "white-space: pre" in css
+    assert "button.b:hover" in css and "background: var(--text-primary)" in css
+    assert "border: none" in css
 
 
 def test_app_js_status_badges_multiline_footer_and_slash_hints():

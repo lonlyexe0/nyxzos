@@ -192,6 +192,10 @@
         { id: "0199-mock-01", text: "Ankara Türkiye'nin başkentidir." },
         { id: "0199-mock-02", text: "Defter rengi: yeşil." },
       ],
+      curiosity: [
+        { id: "NYX-000001", topic: "Urania doğrulanamayan çarpma sorusu", score: 0.78, status: "planned" },
+        { id: "NYX-000002", topic: "Park edilmiş konu örneği", score: 0.32, status: "parked_unlearnable" },
+      ],
       tok_s_last: 48.2,
       chats: [
         { id: "mock-1", title: "Matematik", created_at: nowIso(), updated_at: nowIso(), n_messages: 2 },
@@ -477,6 +481,22 @@
       async getSettings() {
         return Object.assign({}, state.settings);
       },
+      async getMemory(q, limit) {
+        const query = String(q || "").trim().toLocaleLowerCase("tr");
+        const records = state.mnemosyne.filter((row) => !query || row.text.toLocaleLowerCase("tr").includes(query))
+          .slice(0, limit).map((row) => Object.assign({ kind: "note", source: "mock" }, row));
+        return { query: q || "", limit: limit, records: records };
+      },
+      async deleteMemory(id) {
+        const index = state.mnemosyne.findIndex((row) => row.id === id);
+        if (index < 0) throw new Error("Bellek kaydı bulunamadı");
+        state.mnemosyne.splice(index, 1);
+        return { ok: true };
+      },
+      async getCuriosity() {
+        return { enabled: true, stats: { total_items: state.curiosity.length }, items: state.curiosity.slice(),
+          parked: state.curiosity.filter((item) => item.status === "parked_unlearnable"), logs: [] };
+      },
       async putSettings(next) {
         state.settings = Object.assign({}, state.settings, next);
         return Object.assign({}, state.settings);
@@ -610,6 +630,16 @@
           body: JSON.stringify(next),
         });
       },
+      getMemory(q, limit) {
+        const params = new URLSearchParams({ q: q || "", limit: String(limit || 20) });
+        return jsonFetch("/api/memory?" + params.toString());
+      },
+      deleteMemory(id) {
+        return jsonFetch("/api/memory/" + encodeURIComponent(id), { method: "DELETE" });
+      },
+      getCuriosity() {
+        return jsonFetch("/api/curiosity");
+      },
     };
   }
 
@@ -641,7 +671,10 @@
       memory: true,
       curiosity: true,
     },
-    activePanel: null, // null | 'stats' | 'settings' | 'help'
+    memoryRecords: [],
+    memoryQuery: "",
+    curiosity: { enabled: false, stats: null, items: [], parked: [], logs: [] },
+    activePanel: null, // null | 'stats' | 'settings' | 'memory' | 'curiosity' | 'help'
     renamingChatId: null,
     renameDraft: "",
     activeSpeaker: "Nyx",
@@ -698,32 +731,28 @@
       : "  nyx :: " + appState.bannerNote;
     const statusCls = appState.bannerErr ? "err" : "m";
 
-    const btnLabels = ["[ İstatistik ]", "[ Ayarlar ]", "[ ? ]"];
+    const btnLabels = ["[ İstatistik ]", "[ Ayarlar ]", "[ Mnemosyne ]", "[ Pandora ]", "[ ? ]"];
     const btnBlockLen = btnLabels.join("  ").length;
-    const maxStatusLen = Math.max(10, W - 2 - btnBlockLen - 4);
+    const compactHeader = W < btnBlockLen + 12;
+    const maxStatusLen = Math.max(0, W - 2 - btnBlockLen - 4);
     const clippedStatus = truncVis(statusText, maxStatusLen);
     const gap = Math.max(1, W - 2 - visLen(clippedStatus) - btnBlockLen - 2);
 
     const bSt = B(btnLabels[0], "panel:stats", ' aria-expanded="' + String(appState.activePanel === "stats") + '"');
     const bAy = B(btnLabels[1], "panel:settings", ' aria-expanded="' + String(appState.activePanel === "settings") + '"');
-    const bHp = B(btnLabels[2], "panel:help", ' aria-expanded="' + String(appState.activePanel === "help") + '"');
+    const bMe = B(btnLabels[2], "panel:memory", ' aria-expanded="' + String(appState.activePanel === "memory") + '"');
+    const bPa = B(btnLabels[3], "panel:curiosity", ' aria-expanded="' + String(appState.activePanel === "curiosity") + '"');
+    const bHp = B(btnLabels[4], "panel:help", ' aria-expanded="' + String(appState.activePanel === "help") + '"');
 
-    lines.push(
-      F("|") +
-        '<span class="' +
-        statusCls +
-        '">' +
-        esc(clippedStatus) +
-        "</span>" +
-        " ".repeat(gap) +
-        bSt +
-        "  " +
-        bAy +
-        "  " +
-        bHp +
-        "  " +
-        F("|")
-    );
+    const menuHtml = [bSt, bAy, bMe, bPa, bHp].join("  ");
+    if (compactHeader) {
+      const menuPlain = btnLabels.join("  ");
+      lines.push(F("|") + '<span class="' + statusCls + '">' + esc(truncVis(statusText, W - 4)) + "</span>" + F("|"));
+      lines.push(F("|") + menuHtml + " ".repeat(Math.max(0, W - menuPlain.length - 2)) + F("|"));
+    } else {
+      lines.push(F("|") + '<span class="' + statusCls + '">' + esc(clippedStatus) + "</span>" + " ".repeat(gap) +
+        menuHtml + "  " + F("|"));
+    }
     lines.push(F("+" + "=".repeat(L) + "+" + "=".repeat(R) + "+"));
 
     headEl.innerHTML = lines.join("\n");
@@ -945,6 +974,77 @@
         for (const wl of wrapText(appState.panelError, inner)) {
           rows.push(renderPanelRow('<span class="err">' + esc(wl) + "</span>", visLen(wl), W));
         }
+      }
+    } else if (appState.activePanel === "memory") {
+      const title = "MNEMOSYNE (/api/memory)";
+      const headBtns = B("[ Yenile ]", "memory:refresh") + "  " + B("[ Kapat ]", "panel:close");
+      const headBtnsLen = "[ Yenile ]  [ Kapat ]".length;
+      const headGap = Math.max(1, inner - visLen(title) - headBtnsLen);
+      rows.push(renderPanelRow('<span class="n">' + esc(title) + "</span>" + " ".repeat(headGap) + headBtns,
+        visLen(title) + headGap + headBtnsLen, W));
+      rows.push(F("+" + "-".repeat(W - 2) + "+"));
+
+      const searchLabel = "ara: ";
+      const searchWidth = Math.max(8, Math.min(32, inner - visLen(searchLabel) - 12));
+      const searchHtml = F(searchLabel) + '<label class="sr-only" for="memory-query">Bellekte ara</label>' +
+        '<input id="memory-query" class="ascii-input panel-search" type="search" value="' + esc(appState.memoryQuery) +
+        '" placeholder="metin" style="width:' + searchWidth + 'ch"> ' + B("[ Bul ]", "memory:search");
+      rows.push(renderPanelRow(searchHtml, visLen(searchLabel) + searchWidth + 1 + 7, W));
+
+      const records = Array.isArray(appState.memoryRecords) ? appState.memoryRecords : [];
+      if (!records.length) {
+        const empty = appState.memoryQuery ? "(eslesen kayit yok)" : "(bellek kaydi yok)";
+        rows.push(renderPanelRow('<span class="m">' + esc(empty) + "</span>", visLen(empty), W));
+      } else {
+        rows.push(renderPanelRow(F("KAYIT / ID"), 10, W));
+        for (const record of records) {
+          const id = String(record.id || "");
+          const shortId = id.length > 8 ? id.slice(-8) : id;
+          const forget = B("[x] unut", "memory:delete", ' data-id="' + esc(id) + '"');
+          const text = String(record.text || "");
+          const idLabel = "[" + shortId + "]";
+          const firstGap = Math.max(1, inner - visLen(idLabel) - 8);
+          rows.push(renderPanelRow('<span class="n">' + esc(idLabel) + "</span>" + " ".repeat(firstGap) + forget,
+            visLen(idLabel) + firstGap + 8, W));
+          for (const chunk of wrapText(text, Math.max(8, inner - 2))) {
+            rows.push(renderPanelRow("  " + esc(chunk), visLen(chunk) + 2, W));
+          }
+        }
+      }
+      if (appState.panelError) {
+        for (const wl of wrapText(appState.panelError, inner)) rows.push(renderPanelRow('<span class="err">' + esc(wl) + "</span>", visLen(wl), W));
+      }
+    } else if (appState.activePanel === "curiosity") {
+      const title = "PANDORA (/api/curiosity)";
+      const headBtns = B("[ Yenile ]", "curiosity:refresh") + "  " + B("[ Kapat ]", "panel:close");
+      const headBtnsLen = "[ Yenile ]  [ Kapat ]".length;
+      const headGap = Math.max(1, inner - visLen(title) - headBtnsLen);
+      rows.push(renderPanelRow('<span class="n">' + esc(title) + "</span>" + " ".repeat(headGap) + headBtns,
+        visLen(title) + headGap + headBtnsLen, W));
+      rows.push(F("+" + "-".repeat(W - 2) + "+"));
+      const topicWidth = Math.max(8, Math.min(28, inner - 38));
+      const header = padRight("KONU", topicWidth) + " | " + padRight("PUAN", 6) + " | " +
+        padRight("DURUM", 19) + " | PARK";
+      rows.push(renderPanelRow(F(header), visLen(header), W));
+      const items = Array.isArray(appState.curiosity.items) ? appState.curiosity.items : [];
+      if (!items.length) {
+        const empty = appState.curiosity.enabled === false ? "(Pandora kapali)" : "(kuyruk bos)";
+        rows.push(renderPanelRow('<span class="m">' + esc(empty) + "</span>", visLen(empty), W));
+      }
+      for (const item of items) {
+        const topic = String(item.topic || "");
+        const score = Number(item.score || 0).toFixed(2);
+        const status = String(item.status || "bilinmiyor");
+        const parked = status === "parked_unlearnable" ? "evet" : "hayir";
+        const topicLines = wrapText(topic, topicWidth);
+        topicLines.forEach((part, index) => {
+          const row = padRight(part, topicWidth) + " | " + padRight(index === 0 ? score : "", 6) + " | " +
+            padRight(index === 0 ? status : "", 19) + " | " + (index === 0 ? parked : "");
+          rows.push(renderPanelRow(esc(row), visLen(row), W));
+        });
+      }
+      if (appState.panelError) {
+        for (const wl of wrapText(appState.panelError, inner)) rows.push(renderPanelRow('<span class="err">' + esc(wl) + "</span>", visLen(wl), W));
       }
     } else if (appState.activePanel === "help") {
       const title = "YARDIM";
@@ -1245,6 +1345,30 @@
     }
   }
 
+  async function refreshMemory(query) {
+    if (query !== undefined) appState.memoryQuery = String(query);
+    try {
+      const result = await api.getMemory(appState.memoryQuery, 30);
+      appState.memoryRecords = Array.isArray(result && result.records) ? result.records : [];
+      appState.panelError = null;
+    } catch (err) {
+      appState.memoryRecords = [];
+      appState.panelError = "bellek yuklenemedi: " + err.message;
+    }
+    renderPanel();
+  }
+
+  async function refreshCuriosity() {
+    try {
+      appState.curiosity = await api.getCuriosity();
+      appState.panelError = null;
+    } catch (err) {
+      appState.curiosity = { enabled: false, stats: null, items: [], parked: [], logs: [] };
+      appState.panelError = "Pandora kuyrugu yuklenemedi: " + err.message;
+    }
+    renderPanel();
+  }
+
   async function loadMessages(chatId) {
     if (!chatId) {
       appState.messages = [];
@@ -1455,6 +1579,8 @@
       try {
         const [chats] = await Promise.all([api.listChats(), refreshStats()]);
         if (Array.isArray(chats) && chats.length) appState.chats = chats;
+        if (appState.activePanel === "memory") await refreshMemory();
+        if (appState.activePanel === "curiosity") await refreshCuriosity();
       } catch (_err) {
         // yoksay
       }
@@ -1479,6 +1605,16 @@
       appState.panelError = null;
       if (appState.activePanel === "settings") await refreshSettings();
       renderAll();
+    } else if (action === "panel:memory") {
+      appState.activePanel = appState.activePanel === "memory" ? null : "memory";
+      appState.panelError = null;
+      if (appState.activePanel === "memory") await refreshMemory(appState.memoryQuery);
+      renderAll();
+    } else if (action === "panel:curiosity") {
+      appState.activePanel = appState.activePanel === "curiosity" ? null : "curiosity";
+      appState.panelError = null;
+      if (appState.activePanel === "curiosity") await refreshCuriosity();
+      renderAll();
     } else if (action === "panel:help") {
       appState.activePanel = appState.activePanel === "help" ? null : "help";
       renderAll();
@@ -1490,6 +1626,22 @@
     } else if (action === "stats:refresh") {
       await refreshStats();
       renderAll();
+    } else if (action === "memory:refresh") {
+      await refreshMemory();
+    } else if (action === "memory:search") {
+      const search = document.getElementById("memory-query");
+      await refreshMemory(search ? search.value : appState.memoryQuery);
+    } else if (action === "memory:delete" && id) {
+      try {
+        await api.deleteMemory(id);
+        await Promise.all([refreshMemory(), refreshStats()]);
+        renderAll();
+      } catch (err) {
+        appState.panelError = "kayit silinemedi: " + err.message;
+        renderPanel();
+      }
+    } else if (action === "curiosity:refresh") {
+      await refreshCuriosity();
     } else if (action === "set:tool_mode") {
       appState.settings.tool_mode = appState.settings.tool_mode === "arac" ? "aracsiz" : "arac";
       appState.panelNotice = null;
@@ -1561,6 +1713,11 @@
 
   // Satır içi yeniden adlandırma klavye desteği
   nxEl.addEventListener("keydown", async (ev) => {
+    if (ev.target && ev.target.id === "memory-query" && ev.key === "Enter") {
+      ev.preventDefault();
+      await refreshMemory(ev.target.value);
+      return;
+    }
     if (ev.target && ev.target.id === "rename-inp") {
       if (ev.key === "Enter") {
         ev.preventDefault();
