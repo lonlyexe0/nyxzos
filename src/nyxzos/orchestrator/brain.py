@@ -272,6 +272,17 @@ class Brain:
         key = self._speaker_key(res)
         res.pop("_speaker", None)
         res["speaker_key"], res["speaker"] = key, display(key)
+        if res.get("intent") == "not_yet":
+            res["status"] = "henuz_egitilmedi"
+        elif res.get("intent", "").startswith("math"):
+            if res.get("answer_source") == "tool":
+                res["status"] = "aracla_hesaplandi"
+            elif res.get("verified") is True:
+                res["status"] = "dogrulandi"
+            else:
+                res["status"] = "dogrulanamadi"
+        else:
+            res["status"] = None
         self._mark_unverified(res)
         return res
 
@@ -298,8 +309,6 @@ class Brain:
         if "_speaker" in res:
             return res["_speaker"]
         if res.get("intent", "").startswith("math"):
-            if res.get("answer_source") == "tool":
-                return "brain"
             return "dil" if res.get("story_used") else "mat"
         return "brain"
 
@@ -384,8 +393,11 @@ class Brain:
         if expected is not None:
             res["tool"] = {"name": "arith", "expression": dec.expression, "value": expected}
         if (value is None or ok is False) and expected is not None:
-            # araçlı mod: uzman başarısız → aracın tam sonucu, açıkça işaretli
-            res["answer"] = f"Cevap: {expected} (araçla hesaplandı; uzman cevabı doğrulanamadı)"
+            # Araç sonucu uzman içeriğinin yerine geçer. Yanlışlık ile çözümlenemeyen cevabı ayır.
+            if value is not None and ok is False:
+                res["answer"] = f"Cevap: {expected} (araçla hesaplandı; Urania'nın cevabı {value} yanlıştı)"
+            else:
+                res["answer"] = f"Cevap: {expected} (araçla hesaplandı)"
             res["answer_source"], res["verified"] = "tool", True
             res["value"], res["unit"] = expected, None
             res["fallback"] = why or "uzman cevabı yok"
