@@ -180,6 +180,7 @@ Liste `docs/governance/ROADMAP.md` "Sahip kararları" tablosunda; v0.2'de her bi
 **Tanım:** Yerelde yapılabilen tüm çekirdek kod tamam ve testler temiz:
 - Dil + Mat uzmanları (model, eğitim, SFT, tarifler), ana beyin v0 (yönlendirici + doğrulayıcı + araçlı/araçsız), bellek v0, merak v0, büyüme (operatörler + teşhis + eşit-FLOP deney), eval paketi, A100 defterleri 03–06.
 - Codex tam kod denetimi bulgularının P1'leri kapalı, P2'leri kapalı veya gerekçeli.
+- **Uzman isimleri** (docs/ISIMLER.md, `common/names.py`): Nyx=ana beyin, Kalliope=dil, Urania=mat, Atlas=fizik, Hephaistos=kod, Mnemosyne=bellek, Pandora=merak, Gaia=dünya modeli. Yalnız görünen ad (paket adları aynı). Sohbette isimle seslenme (`Urania, ...`, `@Urania`, `Urania: ...`, `Urania'ya sor`) o uzmana gider; olmayan uzman → "henüz eğitilmedi"; çıktıda `[Urania]`. Router testleri.
 - `pytest` temiz; `./calistir.sh test` temiz.
 **v1.0'a ulaşınca (istisna):** lider kendisi M5'te kısa/küçük uçtan uca dener (`./calistir.sh`, sohbet, ana beyin, büyüme, eval) ve `docs/SURUM_1.md` sade Türkçe raporunu yazar (yapılanlar, nasıl çalışır, denenenler + sonuçlar [ÖLÇÜLDÜ, M5], eksik/zayıf yanlar, sahip nasıl dener), sonra `ekip bildir`. v1.0'a kadar "deneme koşma" kuralı sürer.
 
