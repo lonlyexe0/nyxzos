@@ -47,8 +47,7 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
-## Sıradaki adım (19:55)
-- Ana kod denetimi düzeltildi (mimari: 7 P1, 15 P2, 4 P3) → main, 370 test.
-- Codex PANE'LERİ (veri/egitim) iş yapmıyor (torch sandbox'ta çöküyor + 5 sn'de bırakıyor) → Codex yalnız `ekip danis` denetçisi. Çevre denetimi danis'leri arka planda: scratchpad/danis_data.txt (→ guvenlik), danis_cli.txt (→ bilis).
-- UZMAN İSİMLERİ (sahip): common/names.py + docs/ISIMLER.md (lider yaptı). mimari: router seslenme + speaker; bilis: CLI [Urania] gösterimi (v1_smoke sonrası); guvenlik: README uzmanlar tablosu.
-- Sonra: hepsi merge → pytest → v1.0 kriterleri → lider M5 kısa uçtan uca deneme (eval.v1_smoke) → docs/SURUM_1.md → ekip bildir.
+## Sıradaki adım (20:15)
+- ASCII ARAYÜZ (sahip): sözleşme src/nyxzos/ui/__init__.py; static/index.html = sahibin taslağı. Sunucu → Codex egitim (git yapamaz, lider commit+merge eder; torch yok → mock testler; GERÇEK entegrasyonu lider çalıştırır). Ön yüz → bilis. calistir.sh: varsayılan arayüz (python -m nyxzos.ui --open), --plain eski sohbet (lider yapar).
+- guvenlik: data+tokenizer Codex denetim düzeltmeleri. mimari: isimler denetim düzeltmesi (kısa). Claude kullanımını EN AZA indir; kota son uçtan uca deneme + docs/SURUM_1.md için.
+- Sonra: merge → pytest → gerçek UI entegrasyon testi (lider, kısa) → v1.0 → eval.v1_smoke (kısa) → docs/SURUM_1.md → ekip bildir.
