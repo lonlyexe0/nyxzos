@@ -126,3 +126,44 @@ def test_routing_fixture_still_at_least_90_percent():
     rows = [json.loads(x) for x in (Path(__file__).parent / "fixtures/routing.jsonl").read_text().splitlines() if x]
     acc = sum(route(r["text"]).experts == r["experts"] for r in rows) / len(rows)
     assert acc >= 0.90 and all(route(r["text"]).addressed is None for r in rows)
+
+
+# ------------------------------------------------------------------ Codex denetimi (isimler)
+def test_urania_bare_subtraction_is_verified():  # [P1]
+    r = Brain({"dil": Spy("x"), "mat": Spy("Cevap: 99")}, verifier=verify).answer("Urania, 3-2")
+    assert r["intent"] == "math_expr" and r["value"] == "1" and r["answer_source"] == "tool"
+
+
+def test_mnemosyne_search_error_reported_by_nyx():  # [P2]
+    class Broken:
+        def search(self, *a, **k):
+            raise RuntimeError("bağlantı kapalı")
+    r = Brain({"dil": Spy("x"), "mat": Spy("x")}, memory=Broken()).answer("Mnemosyne, elma")
+    assert "başarısız" in r["answer"] and r["speaker"] == "Nyx" and "memory_error" in r
+
+
+@pytest.mark.parametrize("text", ["Atlas’a kim ceza verdi?", "Urania'ya neden gökyüzü denir?",
+                                  "Kalliope'den önce hangi musa gelir?"])
+def test_suffix_alone_is_not_address(text):  # [P2]
+    assert parse_address(text)[0] is None
+
+
+@pytest.mark.parametrize("text,key", [("@Atlas", "fizik"), ("@Urania", "mat"), ("Urania:", "mat")])
+def test_bare_mention_recognized(text, key):  # [P2]
+    assert parse_address(text) == (key, "")
+
+
+@pytest.mark.parametrize("text", ["Urania,", "@Kalliope", "Nyx:", "Mnemosyne,"])
+def test_empty_address_asks_question_without_calls(text):  # [P2]
+    mat, dil = Spy("Cevap: 7"), Spy("x")
+    r = Brain({"dil": dil, "mat": mat}).answer(text)
+    assert not mat.calls and not dil.calls and r["speaker"] == "Nyx" and "?" in r["answer"]
+
+
+def test_empty_address_keeps_not_yet_and_pandora():  # [P2]
+    assert Brain({"dil": Spy("x"), "mat": Spy("x")}).answer("@Atlas")["intent"] == "not_yet"
+    assert Brain({"dil": Spy("x"), "mat": Spy("x")}).answer("@Pandora")["intent"] == "curiosity_summary"
+
+
+def test_decomposed_dotted_capital_i():  # [P3]
+    assert parse_address("KALLİOPE, 2+2") == ("dil", "2+2")
