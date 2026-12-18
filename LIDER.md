@@ -47,9 +47,7 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
-## Sıradaki adım (LİDER CLAUDE KOTASI BİTTİ ~21:50)
-- Sahip denemesi bulguları (1 /hatirla arayüzde, 2 [Nyx]+dogrulandi çelişkisi → meta.status, 3 durum çubuğu model kesilmesi) dağıtıldı ama BİTMEDİ:
-  - egitim (codex, %20 kota): slash komutları yarım; '/hatirla sonrası /bellek aynı süreçte bulamadı' hatasında durdu.
-  - veri (codex, %21 kota): brain.py status alanı yarım, testler eklenmedi.
-  - bilis (antigravity): 'Output retries exhausted' hatası verdi, ön yüz işi başlamadı — yeniden gönder.
-- Sözleşme hazır: src/nyxzos/ui/__init__.py (meta.status, slash komutları, kısa model). Kalan: Codex worktree'lerini commit+merge, pytest, bilis'e yeniden gönder.
+## Sıradaki adım (19.12 ~01:45)
+- Sahip UI bulguları 1 ve 3 sahibin merge'üyle main'de (egitim sunucu + bilis ön yüz). 522 test.
+- Dağıtıldı: veri(codex)=brain.py status/speaker (bulgu 2, istisna); egitim(codex)=src/nyxzos/collect/ Türkçe sohbet toplama aracı; guvenlik=Colab tokenizers 0.23 uyumu + defter testleri; bilis=bellek 6b iskeleti (embed.py, vector.py, hybrid RRF); mimari(claude)=gerçek token akışı (generate_stream, Brain.answer_stream).
+- Sonra: Codex worktree commit → merge → pytest → egitim'e sunucuyu answer_stream'e bağla işi → bildir.
