@@ -148,7 +148,7 @@ def test_expr_wrong_twice_aracsiz_returns_expert_unverified():
     mat = Spy("Cevap: 18", "Cevap: 20")
     res = Brain({"dil": Spy("x"), "mat": mat}, verifier=fake_verify, tool_mode="aracsiz").answer("12 + 7 kaç eder?")
     # araçsız: araç/doğrulayıcı yok → ilk cevap ayrıştırılabildiği için düzeltme de yok
-    assert res["tool_mode"] == "aracsiz" and res["answer"] == "Cevap: 18" and res["verified"] is None
+    assert res["tool_mode"] == "aracsiz" and res["answer"] == "Cevap: 18 [doğrulanamadı]" and res["verified"] is None
     assert len(mat.calls) == 1 and "tool" not in res and res["answer_source"] == "expert"
 
 
@@ -189,12 +189,12 @@ def test_word_problem_mat_then_dil_with_anlat_check():
     q = "Ali 3 elma aldı, sonra 5 elma daha aldı. Toplam kaç elması var?"
     res = Brain({"dil": dil_ok, "mat": mat}, verifier=fake_verify).answer(q)
     assert res["route"] == ["mat", "dil"] and res["verified"] is None  # bağımsız beklenen değer yok
-    assert res["answer"].endswith("Cevap: 8 elma") and "anlat_mismatch" not in res
+    assert res["answer"].endswith("Cevap: 8 elma [doğrulanamadı]") and "anlat_mismatch" not in res
     assert "8" in dil_ok.calls[0]  # Dil'e Mat sonucu iletildi
     # Dil girdi sayısını tekrar ederse (3) şablon kullanılır
     res2 = Brain({"dil": Spy("Ali'nin 3 elması var.\nCevap: 3 elma"), "mat": Spy("Cevap: 8 elma")},
                  verifier=fake_verify).answer(q)
-    assert res2["answer"] == "Cevap: 8 elma" and res2["anlat_mismatch"] is True
+    assert res2["answer"] == "Cevap: 8 elma [doğrulanamadı]" and res2["anlat_mismatch"] is True
     _all_valid(res2)
 
 

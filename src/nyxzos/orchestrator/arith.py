@@ -19,7 +19,13 @@ class ArithError(ValueError):
 
 
 def normalize_expr(text: str) -> str:
-    s = text.replace("×", "*").replace("·", "*").replace("÷", "/").replace("−", "-").replace("–", "-")
+    # Unicode işlem işaretleri: × · ⋅ ∙ ✕ ✖ ∗ (çarpma), ÷ ∕ (bölme), − – (eksi)
+    s = text
+    for ch in "×·⋅∙✕✖∗":
+        s = s.replace(ch, "*")
+    for ch in "÷∕":
+        s = s.replace(ch, "/")
+    s = s.replace("−", "-").replace("–", "-")
     s = re.sub(r"(?<=\d)\s*[xX]\s*(?=\d)", "*", s)
     s = re.sub(r"(?<=\d)\s*:\s*(?=\d)", "/", s)
     return s

@@ -63,7 +63,7 @@ def test_verifier_uncertain_falls_back_to_exact_compare():
 def test_dil_unit_change_rejected():
     q = "Ali 3 elma aldı, sonra 5 elma daha aldı. Toplam kaç elması var?"
     res = Brain({"dil": Spy("Cevap: 8 kilogram"), "mat": Spy("Cevap: 8 elma")}).answer(q)
-    assert res["answer"] == "Cevap: 8 elma" and res["anlat_mismatch"] is True
+    assert res["answer"] == "Cevap: 8 elma [doğrulanamadı]" and res["anlat_mismatch"] is True
 
 
 # [P3] tam rasyonel biçimlendirme
