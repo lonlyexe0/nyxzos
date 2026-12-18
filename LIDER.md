@@ -26,6 +26,7 @@
 - Tur 3: CRITIQUE bulgularını sahip görevlere dağıt.
 
 ## Kararlar
+- 2026-12-18 19:45: SAHİP — UZMAN İSİMLERİ (Yunan mitolojisi): Nyx=ana beyin, Kalliope=dil, Urania=matematik, Atlas=fizik, Hephaistos=kodlama, Mnemosyne=bellek, Pandora=merak, Gaia=dünya modeli. Paket/dosya adları DEĞİŞMEZ; görünen ad + isimle seslenme (router: 'Urania, 12×7 kaç?', '@Urania', 'Urania:' ve Türkçe ekler 'Urania'ya' → doğrudan o uzman; sohbet çıktısında hangi uzmanın cevap verdiği adıyla görünsün). Ana kod Claude (mimari). docs/ISIMLER.md + README tablosu. v1.0 kapsamına dahil.
 - 2026-12-18 19:05: SAHİP — v1.0 KİLOMETRE TAŞI: PLAN.md'ye v1.0 tanımı ekle (yerelde yapılabilen tüm çekirdek kod tamam: dil+mat uzmanları, ana beyin, bellek, merak, büyüme, eval, A100 defterleri; testler temiz). v1.0'a ulaşınca İSTİSNA olarak kendin uçtan uca DENE (./calistir.sh, sohbet, ana beyin, büyüme, eval — M5'te kısa/küçük koşular). Sonra sahibine sade Türkçe rapor yaz: docs/SURUM_1.md (ne yapıldı, nasıl çalışıyor, ne denendi ve sonuçları [ÖLÇÜLDÜ, M5], neler eksik/zayıf, sahibi nasıl dener) + ekip bildir. v1.0'a kadar 'deneme koşma' kuralı sürer.
 - 2026-12-18 16:45: SAHİP — DENEME/EĞİTİM KOŞMA YOK: lider ve ajanlar eğitim, deney, uzun eval koşusu çalıştırmaz (Mat tarifi koşusu vb. dahil). Sadece kod yazılır; doğrulama = pytest + lint + çok kısa duman testi (birkaç adım, <1 dk) ile bug kontrolü. Eğitimleri sahibi sonra kendisi deneyecek; her sürüm sonunda 'nasıl denenir' komutlarını listele. OTONOM MOD bu sınırla sürer.
 - 2026-12-18 16:30: Sahibinin isteğiyle main GitHub'a push edildi (README'ye 'deneme aşamasında' uyarısı eklendi). Sonraki push'lar yine sahibinin açık isteğiyle.
@@ -44,6 +45,8 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
-## Sıradaki adım (19:35)
-- Herkes v1.0 denetim/düzeltmede: mimari (claude) = Codex danis ana kod bulguları 7×P1 16×P2 4×P3 (scratchpad/core_findings.txt); bilis = memory+eval denetim; guvenlik = tokenizer + notebooks + tests/notebooks; Codex veri = data/ denetim; Codex egitim = cli+curiosity denetim (Codex git yapamaz → lider commit eder; merge'ü lider yapar).
-- Hepsi bitince: merge, pytest, v1.0 kriterleri → v1.0 ise lider M5'te kısa uçtan uca dener + docs/SURUM_1.md + ekip bildir.
+## Sıradaki adım (19:55)
+- Ana kod denetimi düzeltildi (mimari: 7 P1, 15 P2, 4 P3) → main, 370 test.
+- Codex PANE'LERİ (veri/egitim) iş yapmıyor (torch sandbox'ta çöküyor + 5 sn'de bırakıyor) → Codex yalnız `ekip danis` denetçisi. Çevre denetimi danis'leri arka planda: scratchpad/danis_data.txt (→ guvenlik), danis_cli.txt (→ bilis).
+- UZMAN İSİMLERİ (sahip): common/names.py + docs/ISIMLER.md (lider yaptı). mimari: router seslenme + speaker; bilis: CLI [Urania] gösterimi (v1_smoke sonrası); guvenlik: README uzmanlar tablosu.
+- Sonra: hepsi merge → pytest → v1.0 kriterleri → lider M5 kısa uçtan uca deneme (eval.v1_smoke) → docs/SURUM_1.md → ekip bildir.
