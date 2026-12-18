@@ -3,7 +3,7 @@
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
 | model+train | antigravity | bilis | başladı | src/nyxzos/{model,train} |
-| data+tokenizer | antigravity | guvenlik | başladı | src/nyxzos/{data,tokenizer} + notebooks/ |
+| data+tokenizer | antigravity | guvenlik | bitti | src/nyxzos/{data,tokenizer} + tests/{data,tokenizer} + notebooks/ (27 test geçti) |
 | cli+eval | codex | egitim | 18:56 sonrası | src/nyxzos/{cli,eval} |
 
 v0.1 (belgeler): 5 görev bitti — docs/{architecture,data,training,cognition,governance}.
