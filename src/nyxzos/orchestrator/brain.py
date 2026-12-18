@@ -146,12 +146,13 @@ class Brain:
             return learned_route(self.learned_router, text)
         return route(text)
 
-    def answer_stream(self, text: str):
+    def answer_stream(self, text: str, *, temperature: float | None = None, max_new: int | None = None,
+                      top_k: int | None = None):
         """Olay iterator'ı (meta → token… → [replace] → final meta → done); done içindeki sözlük
-        answer(text) ile aynıdır. Ayrıntı: orchestrator/streaming.py."""
+        answer(text, …) ile aynıdır. Ayrıntı: orchestrator/streaming.py."""
         from nyxzos.orchestrator.streaming import answer_stream
 
-        return answer_stream(self, text)
+        return answer_stream(self, text, temperature=temperature, max_new=max_new, top_k=top_k)
 
     @classmethod
     def from_config(cls, path) -> "Brain":
@@ -175,7 +176,12 @@ class Brain:
         t0 = time.perf_counter()
         fn = self.experts[expert]
         try:
-            out = fn(prompt, max_new_tokens=allowed) if _accepts_max_new(fn) else fn(prompt)
+            from nyxzos.orchestrator.streaming import filter_kwargs
+
+            gen = dict(getattr(budget, "gen", None) or {})
+            if gen.get("max_new") is not None:
+                gen["max_new"] = max(0, min(int(gen["max_new"]), allowed))  # bütçeyle uyumlu
+            out = fn(prompt, **filter_kwargs(fn, {"max_new_tokens": allowed, **gen}))
         except Exception as e:  # noqa: BLE001 - uzman hatası iz'e yazılır, yedek yol devreye girer
             trace.append(Message.response(task_id, expert, "error", error={"code": type(e).__name__, "message": str(e)},
                                           elapsed_ms=int((time.perf_counter() - t0) * 1000)))
@@ -259,10 +265,15 @@ class Brain:
         return r.get("ok"), r.get("reason", "")
 
     # -------------------------------------------------------------- ana akış
-    def answer(self, text: str) -> dict:
+    def answer(self, text: str, *, temperature: float | None = None, max_new: int | None = None,
+               top_k: int | None = None) -> dict:
+        """temperature / max_new / top_k: istek kapsamlı üretim parametreleri. None → uzmanın kendi
+        varsayılanı (eski davranış). Yalnız kabul eden uzmanlara iletilir; max_new ayrıca kalan token
+        bütçesiyle sınırlanır."""
         task_id = new_task_id()
         trace: list[Message] = []
         budget = self.budget_factory()
+        budget.gen = {"temperature": temperature, "max_new": max_new, "top_k": top_k}  # istek kapsamlı
         dec = self._route(text)
         if dec.query is not None:  # doğrudan seslenme: uzmana isim çıkarılmış metin gider
             text = dec.query

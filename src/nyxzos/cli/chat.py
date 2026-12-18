@@ -197,19 +197,27 @@ def make_dil_expert_callable(
 ) -> Callable[[str], str]:
     """`Brain` dil uzmanı için rol kimliklerini (`SYSTEM`/`USER`/`END_TURN`/`ASSISTANT`) kullanan sarmalayıcı."""
     eff_top_k = top_k if (top_k is not None and top_k > 0) else None
+    default_max_new, default_temperature = max_new_tokens, temperature
     gen = make_generator(seed, loaded.device)
 
-    def _call(prompt: str) -> str:
+    def _call(prompt: str, max_new_tokens: int | None = None, max_new: int | None = None,
+              temperature: float | None = None, top_k: int | None = None) -> str:
+        """İstek kapsamlı parametreler; None → yapıcı varsayılanı (make_expert_callable ile aynı kural)."""
         import nyxzos.model as nyx_model
 
+        n = default_max_new if max_new is None else int(max_new)
+        if max_new_tokens is not None:
+            n = max(0, min(n, int(max_new_tokens)))
+        temp = default_temperature if temperature is None else float(temperature)
+        k = eff_top_k if top_k is None else (int(top_k) if int(top_k) > 0 else None)
         prompt_ids = encode_dil_expert_prompt(loaded.tokenizer, prompt, loaded.model_config.max_seq_len)
         idx = torch.tensor([prompt_ids], dtype=torch.long, device=loaded.device)
         out = nyx_model.generate(
             loaded.model,
             idx,
-            max_new_tokens=max_new_tokens,
-            temperature=temperature,
-            top_k=eff_top_k,
+            max_new_tokens=n,
+            temperature=temp,
+            top_k=k,
             eos_id=END_TURN_ID,
             generator=gen,
         )
@@ -229,11 +237,20 @@ def make_expert_callable(
 ) -> Callable[[str], str]:
     """Yüklenmiş bir run'ı `Brain` uzman arayüzüne (`Callable[[str], str]`) sarar."""
     eff_top_k = top_k if (top_k is not None and top_k > 0) else None
+    default_max_new, default_temperature = max_new_tokens, temperature
     gen = make_generator(seed, loaded.device)
 
-    def _call(prompt: str) -> str:
+    def _call(prompt: str, max_new_tokens: int | None = None, max_new: int | None = None,
+              temperature: float | None = None, top_k: int | None = None) -> str:
+        """İstek kapsamlı parametreler (Brain.answer/answer_stream'den): max_new_tokens = Brain'in kalan
+        bütçesi (üst sınır), max_new/temperature/top_k = istek değerleri; None → yapıcı varsayılanı."""
         import nyxzos.model as nyx_model
 
+        n = default_max_new if max_new is None else int(max_new)
+        if max_new_tokens is not None:
+            n = max(0, min(n, int(max_new_tokens)))
+        temp = default_temperature if temperature is None else float(temperature)
+        k = eff_top_k if top_k is None else (int(top_k) if int(top_k) > 0 else None)
         prompt_ids = [BOS_ID] + loaded.tokenizer.encode(prompt)
         if len(prompt_ids) > loaded.model_config.max_seq_len:
             prompt_ids = prompt_ids[-loaded.model_config.max_seq_len :]
@@ -241,9 +258,9 @@ def make_expert_callable(
         out = nyx_model.generate(
             loaded.model,
             idx,
-            max_new_tokens=max_new_tokens,
-            temperature=temperature,
-            top_k=eff_top_k,
+            max_new_tokens=n,
+            temperature=temp,
+            top_k=k,
             eos_id=END_TURN_ID,
             generator=gen,
         )
