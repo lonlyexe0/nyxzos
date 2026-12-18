@@ -4,10 +4,11 @@ from __future__ import annotations
 import json
 import inspect
 import mimetypes
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from nyxzos.common.names import AVAILABLE, DISPLAY_NAMES, NOT_YET
 from nyxzos.ui.store import Store
@@ -17,6 +18,47 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
     initial_settings = {"router": "rules"} | (getattr(brain_factory, "ui_settings", None) or {})
     store = Store(db_path, initial_settings=initial_settings)
     memory_path=getattr(brain_factory,"memory_db_path",None)
+    resource_lock = threading.RLock()
+    shared_memory = getattr(brain_factory, "memory_store", None)
+    shared_curiosity = getattr(brain_factory, "curiosity_queue", None)
+
+    def memory_resource(brain=None):
+        nonlocal shared_memory
+        with resource_lock:
+            candidate = getattr(brain, "memory", None) if brain is not None else None
+            if shared_memory is None and candidate is not None:
+                shared_memory = candidate
+            if shared_memory is None and memory_path is not None:
+                from nyxzos.memory import MemoryStore
+                shared_memory = MemoryStore(memory_path)
+            return shared_memory
+
+    def curiosity_resource(brain=None):
+        nonlocal shared_curiosity
+        with resource_lock:
+            candidate = getattr(brain, "curiosity", None) if brain is not None else None
+            if shared_curiosity is None and candidate is not None:
+                shared_curiosity = candidate
+            return shared_curiosity
+
+    def configured_brain():
+        nonlocal shared_memory, shared_curiosity
+        brain = brain_factory()
+        with resource_lock:
+            candidate_memory = getattr(brain, "memory", None)
+            if shared_memory is None and candidate_memory is not None:
+                shared_memory = candidate_memory
+            elif candidate_memory is not None and candidate_memory is not shared_memory:
+                close = getattr(candidate_memory, "close", None)
+                if callable(close): close()
+            if shared_memory is not None and hasattr(brain, "memory"):
+                brain.memory = shared_memory
+            candidate_curiosity = getattr(brain, "curiosity", None)
+            if shared_curiosity is None and candidate_curiosity is not None:
+                shared_curiosity = candidate_curiosity
+            if shared_curiosity is not None and hasattr(brain, "curiosity"):
+                brain.curiosity = shared_curiosity
+        return brain
     static_root = Path(static_dir).resolve()
     class Handler(BaseHTTPRequestHandler):
         def _json(self, status, value):
@@ -38,6 +80,61 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                 return self._static("index.html")
             if path.startswith("/static/"):
                 return self._static(path[len("/static/"):])
+            if path == "/api/memory":
+                query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                q = query.get("q", [""])[0]
+                try:
+                    limit = int(query.get("limit", ["20"])[0] or "20")
+                except ValueError:
+                    return self._json(400, {"error": "limit tam sayı olmalı"})
+                if not 1 <= limit <= 100:
+                    return self._json(400, {"error": "limit 1–100 aralığında olmalı"})
+                try:
+                    memory = memory_resource()
+                    if memory is None:
+                        return self._json(200, {"query": q, "limit": limit, "records": []})
+                    if q.strip():
+                        records = memory.search(q, k=limit)
+                    else:
+                        with memory._lock:
+                            rows = memory._conn.execute(
+                                """SELECT r.id, r.text, r.kind, r.source, r.created_at
+                                   FROM records r LEFT JOIN deletion_outbox o ON o.record_id=r.id AND o.status!='done'
+                                   WHERE r.tombstoned_at IS NULL AND o.outbox_id IS NULL
+                                   ORDER BY r.created_at DESC LIMIT ?""", (limit,)
+                            ).fetchall()
+                        records = [dict(row) for row in rows]
+                    return self._json(200, {"query": q, "limit": limit, "records": records})
+                except Exception as exc:
+                    return self._json(500, {"error": f"Bellek okunamadı: {exc}"})
+            if path == "/api/curiosity":
+                try:
+                    brain = configured_brain()
+                    queue = curiosity_resource(brain)
+                    if queue is None:
+                        return self._json(200, {"enabled": False, "stats": None, "items": [],
+                                                "parked": [], "logs": []})
+                    raw_items = getattr(queue, "_items", None)
+                    items = list(raw_items.values()) if isinstance(raw_items, dict) else list(getattr(queue, "items", []) or [])
+                    items.sort(key=lambda item: str(getattr(item, "updated_at", "")), reverse=True)
+                    public = [item.to_public_dict() if callable(getattr(item, "to_public_dict", None))
+                              else dict(item) for item in items]
+                    parked = [item for item in public if item.get("status") == "parked_unlearnable"]
+                    logs = []
+                    log_entry = getattr(queue, "log_entry", None)
+                    if callable(log_entry):
+                        for item in items[:20]:
+                            item_id = getattr(item, "item_id", None) or getattr(item, "id", None)
+                            if item_id is not None:
+                                try: logs.append(log_entry(item_id))
+                                except (KeyError, ValueError): pass
+                    else:
+                        logs = list(getattr(queue, "logs", []) or [])[-20:]
+                    stats = queue.stats() if callable(getattr(queue, "stats", None)) else {}
+                    return self._json(200, {"enabled": True, "stats": stats, "items": public,
+                                            "parked": parked, "logs": logs})
+                except Exception as exc:
+                    return self._json(500, {"error": f"Merak kuyruğu okunamadı: {exc}"})
             if path == "/api/chats": return self._json(200, store.chats())
             if path == "/api/settings":
                 settings = store.settings(); settings.setdefault("router", "rules")
@@ -90,6 +187,14 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
             return self._json(200,chat) if chat else self._json(404,{"error":"Sohbet bulunamadı"})
         def do_DELETE(self):
             parts=urlsplit(self.path).path.strip("/").split("/")
+            if len(parts)==3 and parts[:2]==["api","memory"]:
+                try:
+                    memory=memory_resource()
+                    if memory is None: return self._json(404,{"error":"Bellek kaydı bulunamadı"})
+                    rid=unquote(parts[2])
+                    return self._json(200,{"ok":True}) if memory.delete(rid) else self._json(404,{"error":"Bellek kaydı bulunamadı"})
+                except Exception as exc:
+                    return self._json(500,{"error":f"Bellek kaydı silinemedi: {exc}"})
             if len(parts)!=3 or parts[:2]!=["api","chats"]: return self._json(404,{"error":"Bulunamadı"})
             return self._json(200,{"ok":True}) if store.delete_chat(parts[2]) else self._json(404,{"error":"Sohbet bulunamadı"})
         def do_PUT(self):
@@ -128,7 +233,7 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                     mid=store.add_message(cid,"assistant",answer,speaker=speaker,speaker_key=key,status=None,tok_s=tok_s)
                     emit("done",{"message_id":mid,"tok_s":tok_s,"elapsed_s":elapsed})
                     return
-                brain=brain_factory()
+                brain=configured_brain()
                 settings=store.settings(); settings.setdefault("router", "rules")
                 self._apply_settings(brain, settings)
                 if callable(getattr(brain, "answer_stream", None)):
@@ -165,25 +270,28 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
             return function(content, **kwargs)
 
         def _apply_settings(self, brain, settings):
+            nonlocal shared_curiosity
             """Brain'in mevcut yapılandırılabilir yüzeyine istek kapsamındaki seçimleri uygula."""
             for key in ("tool_mode","router"):
                 if hasattr(brain,key): setattr(brain,key,settings[key])
             if settings["router"]=="learned" and getattr(brain,"learned_router",None) is None:
                 raise ValueError("learned router yapılandırılmamış; rules seçin veya learned_router yükleyin")
             if hasattr(brain,"memory"):
-                if settings["memory"] and brain.memory is None and memory_path is not None:
-                    from nyxzos.memory import MemoryStore
-                    brain.memory=MemoryStore(memory_path)
-                elif not settings["memory"]:
-                    old_memory=brain.memory
+                if settings["memory"]:
+                    brain.memory=memory_resource(brain)
+                else:
+                    # Kaynak, uygulama ömrü boyunca açık kalır; API uçları aynı örneği kullanır.
                     brain.memory=None
-                    close=getattr(old_memory,"close",None)
-                    if callable(close): close()
             if hasattr(brain,"curiosity"):
-                if settings["curiosity"] and brain.curiosity is None:
-                    from nyxzos.curiosity import CuriosityQueue
-                    brain.curiosity=CuriosityQueue(budget_steps=100)
-                elif not settings["curiosity"]:
+                if settings["curiosity"]:
+                    shared=curiosity_resource(brain)
+                    if shared is None:
+                        from nyxzos.curiosity import CuriosityQueue
+                        shared=CuriosityQueue(budget_steps=100)
+                        with resource_lock:
+                            shared_curiosity=shared
+                    brain.curiosity=shared
+                else:
                     brain.curiosity=None
             # Brain'in toplam üretim bütçesini UI'daki max_new ile sınırla.
             if hasattr(brain,"budget_factory"):
@@ -269,28 +377,27 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                 return "Bellek kapalı; brain config memory_db içermiyor.", "bellek"
             parts=text.strip().split(maxsplit=1)
             cmd=parts[0].lower(); arg=parts[1].strip() if len(parts)>1 else ""
-            from nyxzos.memory import MemoryStore
-            with MemoryStore(memory_path) as memory:
-                if cmd in ("/hatirla","/hatırla"):
-                    if not arg: return "Kullanım: /hatirla <metin>", "bellek"
-                    rid=memory.add(arg,kind="note",source="ui_chat")
-                    return f"Kaydedildi: {rid}","bellek"
-                if cmd=="/unut":
-                    if not arg: return "Kullanım: /unut <id>","bellek"
-                    return (f"Silindi: {arg}" if memory.delete(arg) else f"Kayıt bulunamadı: {arg}"),"bellek"
-                if cmd=="/bellek":
-                    if not arg:
-                        stats=memory.stats()
-                        return f"Bellek durumu: {stats.get('active',0)} kayıt","bellek"
-                    hits=memory.search(arg,k=5)
-                    if not hits: return "Eşleşen kayıt yok.","bellek"
-                    return "\n".join(f"[{h['id']}] {h['text']}" for h in hits),"bellek"
+            memory=memory_resource()
+            if memory is None:
+                return "Bellek kapalı.", "bellek"
+            if cmd in ("/hatirla","/hatırla"):
+                if not arg: return "Kullanım: /hatirla <metin>", "bellek"
+                rid=memory.add(arg,kind="note",source="ui_chat")
+                return f"Kaydedildi: {rid}","bellek"
+            if cmd=="/unut":
+                if not arg: return "Kullanım: /unut <id>","bellek"
+                return (f"Silindi: {arg}" if memory.delete(arg) else f"Kayıt bulunamadı: {arg}"),"bellek"
+            if cmd=="/bellek":
+                if not arg:
+                    stats=memory.stats()
+                    return f"Bellek durumu: {stats.get('active',0)} kayıt","bellek"
+                hits=memory.search(arg,k=5)
+                if not hits: return "Eşleşen kayıt yok.","bellek"
+                return "\n".join(f"[{h['id']}] {h['text']}" for h in hits),"bellek"
             return "Komutlar: /hatirla <metin>, /unut <id>, /bellek <sorgu>","bellek"
         def _memory_stats(self):
-            if memory_path is None: return 0
-            from nyxzos.memory import MemoryStore
-            with MemoryStore(memory_path) as memory:
-                return memory.stats().get("active",0)
+            memory=memory_resource()
+            return memory.stats().get("active",0) if memory is not None else 0
         def log_message(self,*args): pass
     class LocalServer(ThreadingHTTPServer):
         daemon_threads=True
