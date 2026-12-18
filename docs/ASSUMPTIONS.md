@@ -51,3 +51,16 @@ Bu varsayım diğer ajanların paralel çalışabilmesi içindir. `ARCHITECTURE.
 - Deney ID'leri: `E-MIM-xx`, `E-VER-xx`, `E-EGT-xx`, `E-BIL-xx`, `E-GUV-xx`. Tümü `EXPERIMENTS.md`'de birleşir.
 - Kabul kriteri ID'leri: `AC-P<faz>-<görev aralığı>`; çakışmasın diye numara aralıkları: mimari **1xx**, veri **2xx**, egitim **3xx**, bilis **4xx**, guvenlik **5xx** (ör. `AC-P2-305`). `ROADMAP.md` hepsini aşamalara bağlar.
 - Araştırma günlüğü kimliği: `NYX-000001` biçimi (spec §10).
+
+## 6. Ortak eşikler ve kurallar (tur 2 CRITIQUE sonrası, lider kararı)
+Belgeler bu değerleri kullanır; farklı değer gerekiyorsa gerekçesiyle `TASKS.md` "İstekler"e yaz.
+- **LR çizelgesi: WSD** (ısınma–sabit–azalma; Hägele vd. 2024, arXiv 2405.18392) tüm uzman eğitimlerinde varsayılan. Sürdürülen eğitim (T1→T2, büyüme) azalma evresinden önceki sabit-LR checkpoint'inden devam eder; bitmiş (azaltılmış) LR'den devam edilmez. Kosinüs yalnız ablasyon kolu.
+- **Fonksiyon koruma**: fp32'de maks. |Δlogit| ≤ **1e-5** (tutulan dev girdilerinde); bf16 farkı yalnız raporlanır, kapı değildir.
+- **Unutma**: eski sınavda düşüş ≤ **1 puan** → kabul; 1–5 puan → kabul YOK, inceleme; > **5 puan** → otomatik geri alma. "Puan" = yüzde puanı, aynı sınav ve istemle.
+- **Sentetik veri**: temel eğitimde başka bir YZ modelinin ürettiği metin **%0**. Kendi kodumuzla kural tabanlı üretilen veri (aritmetik üretici, SymPy) "programatik" etiketiyle serbest ve oranı ayrı raporlanır. Öğretmen/LLM çıktısı yalnız ayrı etiketli ablasyon kolunda, ≤%10, sahibin onayıyla ve yardımsız takip sınavıyla.
+- **Sayı tokenizasyonu**: rakamlar **tek tek** tokenlenir (0–9 ayrı token, birleştirme yok). Gerekçe: aritmetik doğruluğu sıkıştırmadan önemli; Phase 3'te tokenizer değiştirmek tüm shard ve modelleri yeniden eğitmeyi gerektirir. E-EGT-71 yalnız gösterim (ters sonuç, boşluk, elde satırı) karşılaştırır, tokenizer'ı değiştirmez.
+- **Checkpoint biçimi**: pickle'sız **atomik nesil dizini** (`model.safetensors`, `optimizer.safetensors` + tam optimizer durumu: parametre başına step, param grupları, `state.json` içinde büyüme geçmişi ve parametre eşlemesi, `manifest.sha256`, en son `COMPLETE`). Tek `.pt` dosyası kullanılmaz.
+- **Cevap biçimi**: Mat uzmanı son satırı `Cevap: <değer> [birim]`. Final sınav puanlayıcısı bu öneki ve birimi ayrıştırır; istem metni farkı biçim hatası sayılmaz, ama araçlı/araçsız puan ayrı kalır.
+- **Arka plan merak bütçesi v0**: **0 GPU-saat** (yalnız CPU + yerel çıkarım). GPU payı ancak sahibin ayrı onayıyla.
+- **Küçük örneklem eşikleri**: "0 hata / N" türü kapılar yalnız N ≥ 300 ise (%1 hata oranı için ≈ %95 güven) kullanılır; küçük duman testlerinde eşik "≤1 hata / 20" gibi yazılır veya oran güven aralığıyla (Wilson %95) raporlanır.
+- **Veri bekleme**: eğitim adımında veri yükleyici bekleme payı ≤ **%5** hedef, > %10 alarm.
