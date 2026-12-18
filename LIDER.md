@@ -47,7 +47,6 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
-## Sıradaki adım (19.12 ~01:45)
-- Sahip UI bulguları 1 ve 3 sahibin merge'üyle main'de (egitim sunucu + bilis ön yüz). 522 test.
-- Dağıtıldı: veri(codex)=brain.py status/speaker (bulgu 2, istisna); egitim(codex)=src/nyxzos/collect/ Türkçe sohbet toplama aracı; guvenlik=Colab tokenizers 0.23 uyumu + defter testleri; bilis=bellek 6b iskeleti (embed.py, vector.py, hybrid RRF); mimari(claude)=gerçek token akışı (generate_stream, Brain.answer_stream).
-- Sonra: Codex worktree commit → merge → pytest → egitim'e sunucuyu answer_stream'e bağla işi → bildir.
+## Sıradaki adım (19.12 ~02:40)
+- Merge: mimari (answer_stream), veri (brain status), egitim (collect), bilis (bellek 6b), guvenlik (Colab, yarım commit edildi; devam mesajı gönderildi). 557/560 test.
+- Açık: mimari → streaming status sözcüklerini sözleşmeye hizala (2 test); egitim → collect iç içe dizin testi; veri → sunucuyu answer_stream'e bağla (meta final→SSE final, eski sözcük eşlemesi); bilis → ön yüz replace/final; guvenlik → Colab uyumu devam.
