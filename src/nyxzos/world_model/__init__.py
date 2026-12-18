@@ -1,0 +1,25 @@
+"""Görev: mimari (claude) — Gaia dünya modeli v0 (docs/cognition/WORLD_MODEL.md). Eğitilmiş model YOK;
+names.AVAILABLE'a eklenmez (lider karar verir). Arayüz:
+    from nyxzos.world_model import (load_transitions, train_world_model, load_world_model, rollout,
+                                    episode, propose_surprises, WorldModel)
+    tr = load_transitions("runs/world.jsonl", split="train")        # nyxzos.world.gen çıktısı
+    wm = train_world_model(tr, val, arch="mlp"|"transformer", epochs=200, out_dir="runs/gaia")
+        # durum+eylem → Δ(x, y, vx, vy); normalize; atomik checkpoint (train.checkpoint) yeniden kullanılır
+    wm = load_world_model("runs/gaia")
+    rollout(wm, episode(transitions, "ep-00000-..."), steps=None)  # açık çevrim, adım başına konum/hız RMSE
+    wm.surprise(transitions) -> np.ndarray                          # hata z-skoru (eğitim sonu hata dağılımına göre)
+    propose_surprises(wm, transitions, CuriosityQueue(...), threshold=3.0)   # Pandora'ya konu önerisi (0 GPU)
+    python -m nyxzos.world_model train   --data runs/world.jsonl --out runs/gaia [--arch mlp] [--epochs 200]
+    python -m nyxzos.world_model rollout --model runs/gaia --data runs/world.jsonl [--episode ID] [--steps N]
+    python -m nyxzos.world_model surprise --model runs/gaia --data runs/world.jsonl [--threshold 3]
+"""
+from nyxzos.world_model.core import (  # noqa: F401
+    WorldConfig,
+    WorldModel,
+    episode,
+    load_transitions,
+    load_world_model,
+    propose_surprises,
+    rollout,
+    train_world_model,
+)

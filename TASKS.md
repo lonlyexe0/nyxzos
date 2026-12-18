@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| ana kod (model, train, growth, orchestrator) | claude | mimari | bitti | denetim P1'leri kapalı |
+| ana kod (model, train, growth, orchestrator, world_model) | claude | mimari | bitti | Gaia dünya modeli v0 kodu (eğitilmiş model yok; AVAILABLE değişmedi) |
 | memory, eval, cli, ui/static | antigravity | bilis | bitti | |
 | data, tokenizer, notebooks, README, calistir.sh | antigravity | guvenlik | bitti | |
 | ui sunucusu | codex | egitim | bitti | |
