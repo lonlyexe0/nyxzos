@@ -49,7 +49,7 @@ _DATE = re.compile(r"\b\d{1,4}[-./]\d{1,2}[-./]\d{1,4}\b")
 _TIME = re.compile(r"\b\d{1,2}:\d{2}(?!\d)(?!\s*[-+*/^])")
 # İşlem kalıbı: sayı (boşluklu ya da boşluksuz + * / ^ ×; '-' ve ':' için en az bir boşluk) sayı
 _OP_PATTERN = re.compile(
-    r"\d[\d.,]*\s*\)*\s*(?:[+*/^×÷]|\s-\s?|-\s|\s:\s)\s*\(*\s*-?\d"
+    r"\d[\d.,]*\s*\)*\s*(?:[+*/^×÷⋅∙✕✖∗·∕]|\s-\s?|-\s|\s:\s)\s*\(*\s*-?\d"
 )
 _TIGHT_MINUS = re.compile(r"\d\s*\)*-\(*\d")  # 3-2: yalnız parantez/başka işlem/ipucu varsa işlem sayılır
 _UNITS_TR = {"bir": 1, "iki": 2, "üç": 3, "dört": 4, "beş": 5, "altı": 6, "yedi": 7, "sekiz": 8, "dokuz": 9}

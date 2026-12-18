@@ -71,6 +71,7 @@ def memory_keywords(text: str) -> list[str]:
             out.append(w)
     return out
 UNSURE = "Emin değilim: matematik sonucu doğrulanamadı."
+UNVERIFIED_NOTE = "[doğrulanamadı]"
 OUT_OF_SCOPE = "Bu konuda (ör. kod) henüz bir uzmanım yok; emin değilim."
 
 
@@ -271,7 +272,23 @@ class Brain:
         key = self._speaker_key(res)
         res.pop("_speaker", None)
         res["speaker_key"], res["speaker"] = key, display(key)
+        self._mark_unverified(res)
         return res
+
+    @staticmethod
+    def _mark_unverified(res: dict) -> None:
+        """Matematik niyetinde doğrulanmamış uzman cevabı ASLA sessizce verilmez: araçlı modda saf ifade
+        zaten araç sonucuna düşer; geriye kalan (araçsız mod veya bağımsız beklenen değeri olmayan sözel
+        problem) cevaplarına açık '[doğrulanamadı]' notu eklenir."""
+        if not res.get("intent", "").startswith("math"):
+            return
+        if res.get("verified") is True or res.get("answer_source") == "tool" or res.get("answer") == UNSURE:
+            return
+        if res.get("value") is None:
+            return
+        res["unverified"] = True
+        if UNVERIFIED_NOTE not in res["answer"]:
+            res["answer"] = f"{res['answer'].rstrip()} {UNVERIFIED_NOTE}"
 
     @staticmethod
     def _speaker_key(res: dict) -> str:
