@@ -4,7 +4,7 @@
 |---|---|---|---|---|
 | model+train | claude | mimari | başladı | src/nyxzos/{model,train} — ANA KOD Claude'da |
 | data+tokenizer | antigravity | guvenlik | başladı | src/nyxzos/{data,tokenizer} + notebooks/ |
-| cli+eval | antigravity | bilis | başladı | src/nyxzos/{cli,eval} |
+| cli+eval | antigravity | bilis | bitti | src/nyxzos/{cli,eval} + tests/{cli,eval} (pytest: 32/32 geçti) |
 | (yedek) | codex | egitim, veri | 18:56 sonrası | çevre işler |
 
 v0.1 (belgeler): 5 görev bitti — docs/{architecture,data,training,cognition,governance}.
