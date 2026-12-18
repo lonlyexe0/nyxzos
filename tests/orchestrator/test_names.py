@@ -61,7 +61,7 @@ def test_urania_forced_and_still_verified():
     assert mat.calls[0] == "Soru: 12 x 7 kaç?\nCevap:"  # isim çıkarıldı
     assert r["speaker"] == "Urania" and r["speaker_key"] == "mat"
     wrong = Brain({"dil": Spy("x"), "mat": Spy("Cevap: 80")}, verifier=verify).answer("Urania: 12 x 7")
-    assert wrong["answer_source"] == "tool" and wrong["value"] == "84" and wrong["speaker"] == "Nyx"
+    assert wrong["answer_source"] == "tool" and wrong["value"] == "84" and wrong["speaker"] == "Urania" and wrong["status"] == "aracla_hesaplandi"  # sahip kararı: mat cevabı Urania adıyla
 
 
 def test_urania_word_problem_goes_only_to_mat():
