@@ -1,13 +1,12 @@
-# TASKS — v0.2 (kodlama)
+# TASKS — v0.3 (yerel büyüme + ana beyin v0)
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| model+train | claude | mimari | bitti | src/nyxzos/{model,train} — ANA KOD Claude'da |
-| data+tokenizer | antigravity | guvenlik | bitti | src/nyxzos/{data,tokenizer} + notebooks/ |
-| cli+eval | antigravity | bilis | bitti | src/nyxzos/{cli,eval} + tests/{cli,eval} (pytest: 32/32 geçti) |
-| (yedek) | codex | egitim, veri | 18:56 sonrası | çevre işler |
+| growth+orchestrator | claude | mimari | başladı | src/nyxzos/{growth,orchestrator} |
+| memory+verify+cli | antigravity | bilis | başladı | src/nyxzos/{memory,eval,cli} |
+| a100 defteri | antigravity | guvenlik | başladı | notebooks/03_a100_olcum.ipynb |
 
-v0.1 (belgeler): 5 görev bitti — docs/{architecture,data,training,cognition,governance}.
+v0.2 bitti (model/train, data/tokenizer, cli/eval). v0.1 bitti (belgeler).
 
 ## İstekler (ortak sözleşme değişikliği)
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->

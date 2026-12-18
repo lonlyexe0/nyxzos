@@ -1,7 +1,7 @@
 # NYXZOS — Ekip planı
 
 ## Hedef
-> **Güncel sürüm: v0.2 (kodlama) — BİTTİ 2026-12-18** — aşağıdaki "v0.2" bölümüne bak. v0.1 belgeleri tamamlandı.
+> **Güncel sürüm: v0.3 (yerel: büyüme + ana beyin v0 + doğrulayıcı + bellek v0; A100 defteri)** — v0.2 BİTTİ 2026-12-18. OTONOM MOD: kriterler geçince lider sormadan sonraki sürüme geçer. — aşağıdaki "v0.2" bölümüne bak. v0.1 belgeleri tamamlandı.
 
 **v0.1 = Phase 0 (araştırma + mimari + dokümantasyon).** `docs/SPEC.md`'deki ana spesifikasyonu teknik olarak incele, eksik/hatalı fikirleri kanıtla belirle ve 20 planlama belgesini + NovaV2 analizini + bağımsız eleştiriyi üret.
 Bu sürümde **kod yazılmaz, model eğitilmez, veri indirilmez, ücretli hiçbir şey başlatılmaz.** Kodlama (Phase 1–2) proje sahibinin onayından sonra v0.2'de başlar.
@@ -94,3 +94,23 @@ Toplam: spec'in istediği 20 belge + NOVAV2_ANALYSIS + MATH_REASONING + CRITIQUE
 
 ### [KARAR GEREKLİ] varsayılanları (sahip: "önerilen varsayılanı kullan")
 Liste `docs/governance/ROADMAP.md` "Sahip kararları" tablosunda; v0.2'de her birinde belgedeki öneri uygulanır, uygulananlar `LIDER.md` Kararlar'a işlenir.
+
+---
+## v0.3 — Büyüme + ana beyin v0 + SymPy doğrulayıcı + bellek v0 (yerel) · A100 ölçüm defteri
+
+### Bitti kriterleri
+1. `pytest` temiz.
+2. Büyüme: `widen_ffn` ve `add_layers` sonrası fp32 maks |Δlogit| ≤ 1e-5 (smoke + m0 boyutlarında, tutulan batch'lerde); büyümüş model eğitimine devam edilebiliyor, checkpoint/resume growth_history ile çalışıyor; optimizer durumu eski dilimlerde korunuyor.
+3. Ana beyin v0: etiketli ≥60 örnekli yönlendirme fixture'ında doğruluk ≥%90; saf sohbette gereksiz Mat çağrısı ≤1/20; JSON mesajları şemaya uygun; Mat cevabı doğrulayıcıdan geçmezse düzeltme/yedek yol.
+4. Doğrulayıcı: girdi tekrarı tuzağı dahil ≥30 durumda doğru karar; zaman aşımı → belirsiz.
+5. Bellek v0: ekle/ara/sil; silinen kayıt aramada 0 kez döner; çökme benzetiminde (purge öncesi kesinti) tutarlılık.
+6. `notebooks/03_a100_olcum.ipynb`: Colab A100'de T0 ölçümü (tok/s, MFU, bellek, nvidia-smi kaydı) — sahibi çalıştırır.
+7. `./calistir.sh` sohbeti ana beyin üzerinden çalışır (dil + mat uzmanı = duman modelleri).
+
+### Görev dağılımı
+| Görev (branch) | Ajan | Klasörler | İş |
+|---|---|---|---|
+| `mimari` | **claude** | `src/nyxzos/{growth,orchestrator,model,train}/`, `tests/{growth,orchestrator,model,train}/` | büyüme operatörleri + optimizer aktarımı + eşit-FLOP protokolü; ana beyin v0 |
+| `bilis` | antigravity | `src/nyxzos/{memory,eval,cli}/`, `tests/{memory,eval,cli}/` | bellek v0, SymPy doğrulayıcı (`eval/math_verify.py`), CLI'yi ana beyne bağlama |
+| `guvenlik` | antigravity | `src/nyxzos/{data,tokenizer}/`, `tests/{data,tokenizer}/`, `notebooks/` | A100 ölçüm defteri, veri hattı iyileştirmeleri |
+| `egitim`, `veri` | codex (18:56 sonrası) | — | `ekip incele` ve çevre işi yedek |

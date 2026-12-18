@@ -1,0 +1,12 @@
+"""Görev: mimari (claude) — kontrollü büyüme (DYNAMIC_GROWTH.md, ASSUMPTIONS §6). Arayüz:
+    from nyxzos.growth import widen_ffn, add_layers, grow_optimizer_state, check_function_preserved
+    new_model = widen_ffn(model, new_d_ff: int, noise_std: float = 0.0) -> Transformer
+        # Net2Net tarzı fonksiyon-koruyan FFN genişletme (SwiGLU: yeni w2 sütunları sıfır)
+    new_model = add_layers(model, n_new: int, position: str = "top") -> Transformer
+        # sıfır-init residual (attn.o ve ffn.w2 sıfır) → fonksiyon korunur
+    new_optim = grow_optimizer_state(old_model, new_model, old_optim, mapping) -> torch.optim.AdamW
+        # eski dilimlerin exp_avg/exp_avg_sq/step'i korunur, yeni dilimler sıfır moment
+    check_function_preserved(old, new, batches, atol=1e-5) -> dict   # fp32 maks |Δlogit|
+    Her işlem checkpoint state.json growth_history'ye {op, from_cfg, to_cfg, step, max_abs_dlogit} ekler.
+    protocol.py: eşit-FLOP kol bütçesi c = 6N + 6·L·T·d (ASSUMPTIONS §2), equal_flop_tokens(cfgs, C, T) -> dict
+"""
