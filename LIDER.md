@@ -1,8 +1,9 @@
 # LİDER hafızası
 
 ## Durum
-- Sürüm: v0.1 (Phase 0 — yalnız dokümantasyon) · Tur: 0 (ekip başlatıldı 2026-12-18)
-- Görevler: mimari(claude) veri(codex) egitim(codex) bilis(antigravity) guvenlik(antigravity) — hepsi "başladı"
+- Sürüm: v0.1 (Phase 0 — yalnız dokümantasyon) · Tur: 2 gönderildi (2026-12-18)
+- Tur 1: 5 görev bitti, Codex incele yapıldı (P1/P2 belge bulguları), hepsi main'e merge, check_docs 0 hata. ASSUMPTIONS tur-1 istekleriyle güncellendi.
+- Tur 2 mesajları: her göreve Codex bulguları + AC yeniden numaralama (AC-Px-<hane>NN) + çapraz okuma. guvenlik: CRITIQUE ≥10 belge-bazlı + RISK/EXP birleştirme + ROADMAP. Mesaj metinleri: scratchpad/msg/*.txt (geçici).
 
 ## PROJE SAHİBİNİN KURALLARI (skill varsayılanlarını EZER)
 - **PUSH YOK**: Spec §26 "GitHub'a otomatik olarak yayınlama". Repo PUBLIC. Push yalnız proje sahibi sohbette açıkça onaylayınca. Döngüde push adımlarını ATLA, sadece main'e commit et.
@@ -31,4 +32,5 @@
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
 ## Sıradaki adım
-- `ekip bekle 9`
+- `ekip bekle 9` → tur 2 topla (Codex worktree'leri lider commit eder) → incele → merge → çapraz kontrol (AC ID çakışması, maliyet formülü COST vs GPU_OPT, ROADMAP AC kapsaması).
+- Tur 3: guvenlik son birleştirme (diğerleri yeniden numaraladıktan sonra) + CRITIQUE bulgularını sahiplere dağıt.
