@@ -47,6 +47,6 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
-## Sıradaki adım (19.12 ~02:40)
-- Merge: mimari (answer_stream), veri (brain status), egitim (collect), bilis (bellek 6b), guvenlik (Colab, yarım commit edildi; devam mesajı gönderildi). 557/560 test.
-- Açık: mimari → streaming status sözcüklerini sözleşmeye hizala (2 test); egitim → collect iç içe dizin testi; veri → sunucuyu answer_stream'e bağla (meta final→SSE final, eski sözcük eşlemesi); bilis → ön yüz replace/final; guvenlik → Colab uyumu devam.
+## Sıradaki adım (19.12 ~03:00)
+- main: 564 test. Gerçek akış canlıda çalışıyor (meta/token/replace/final/done), Mnemosyne slash komutları, by_expert istatistikleri.
+- Açık: mimari → answer_stream bellek araması başka thread'de (SQLite hatası) + akış final speaker/route = done ile aynı; bilis → MemoryStore thread güvenliği + ön yüz replace/final (çalışıyor); guvenlik boşta (iş ver); veri/egitim boşta.
