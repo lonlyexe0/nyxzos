@@ -11,8 +11,10 @@
     forgetting_decision(old, new) -> dict                            # ASSUMPTIONS §6: ≤1 accept, 1–5 review, >5 rollback
     evaluate_router(route_fn, jsonl_path) -> dict                    # doğruluk, karışıklık matrisi, gereksiz mat + Wilson
     evaluate_memory_retrieval(items_or_path, k=3) -> dict            # bellekli vs belleksiz Brain retrieval hit@3 + Wilson
+    evaluate_world_model(predictor, episodes, ...) -> dict           # 1/5/20 açık-çevrim RMSE, oran, enerji ihlali, şaşırma
     python -m nyxzos.eval.run --brain --dil-run R --mat-run R --math val.jsonl --tool-mode ikisi --out rapor.json
     python -m nyxzos.eval.run --memory-eval tests/eval/fixtures/facts.jsonl --out bellek_rapor.json
+    python -m nyxzos.eval.world --data runs/world_val.jsonl --model baseline
 """
 from nyxzos.eval.answer import parse_answer  # noqa: F401
 from nyxzos.eval.forgetting import forgetting_decision  # noqa: F401
@@ -21,3 +23,15 @@ from nyxzos.eval.memory_eval import evaluate_memory_retrieval  # noqa: F401
 from nyxzos.eval.metrics import lm_loss  # noqa: F401
 from nyxzos.eval.routing_eval import evaluate_router  # noqa: F401
 from nyxzos.eval.suite import run_math_eval, wilson_ci  # noqa: F401
+from nyxzos.eval.world_eval import (  # noqa: F401
+    ConstantVelocityPredictor,
+    NoChangePredictor,
+    OracleSimPredictor,
+    WorldPredictor,
+    evaluate_energy_violations,
+    evaluate_open_loop_rollout,
+    evaluate_surprise_detection,
+    evaluate_world_model,
+    load_predictor,
+    load_world_episodes,
+)
