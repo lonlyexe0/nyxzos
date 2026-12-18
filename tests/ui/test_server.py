@@ -127,3 +127,53 @@ def test_brain_factory_reads_ui_settings_without_constructing_brain(tmp_path, mo
     cfg.write_text("tool_mode: arac\nmemory_db: runs/memory.db\ncuriosity: true\ndil_run: runs/d\nmat_run: runs/m\n")
     factory=make_brain_factory(cfg)
     assert factory.ui_settings=={"tool_mode":"arac","memory":True,"curiosity":True}
+
+
+def test_slash_commands_share_brain_memory_and_stats(tmp_path):
+    from nyxzos.memory import MemoryStore
+    memory_path=tmp_path/"brain-memory.db"
+    seen=[]
+    class MemoryBrain:
+        def answer(self,text):
+            with MemoryStore(memory_path) as mem:
+                    hits=mem.search("Ankara",k=5)
+            seen.extend(hits)
+            return {"answer":hits[0]["text"] if hits else "bulunamadı","speaker":"Nyx","speaker_key":"brain",
+                    "route":["bellek"],"verified":None}
+    def factory(): return MemoryBrain()
+    factory.memory_db_path=memory_path
+    app,thread,base=start(tmp_path,factory)
+    cid=json.loads(request(base+"/api/chats","POST",{})[2])["id"]
+    _,_,raw=request(base+f"/api/chats/{cid}/messages","POST",{"content":"/hatirla Ankara Türkiye'nin başkentidir."})
+    assert '"speaker": "Mnemosyne"' in raw.decode()
+    _,_,raw=request(base+f"/api/chats/{cid}/messages","POST",{"content":"/bellek Ankara"})
+    assert "Ankara Türkiye'nin başkentidir." in raw.decode()
+    _,_,raw=request(base+f"/api/chats/{cid}/messages","POST",{"content":"@Mnemosyne Ankara"})
+    assert seen and "Ankara Türkiye'nin başkentidir." in raw.decode()
+    stats=json.loads(request(base+"/api/stats")[2])
+    assert stats["mnemosyne_records"]==1
+    history=json.loads(request(base+f"/api/chats/{cid}/messages")[2])
+    assert len(history)==6 and history[1]["speaker"]=="Mnemosyne"
+    app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_status_is_forwarded_or_derived(tmp_path):
+    class StatusBrain:
+        def answer(self,text):
+            return {"answer":"cevap","speaker":"Urania","speaker_key":"mat","route":["mat"],
+                    "verified":False,"status":"dogrulanamadi"}
+    app,thread,base=start(tmp_path,StatusBrain)
+    cid=json.loads(request(base+"/api/chats","POST",{})[2])["id"]
+    _,_,raw=request(base+f"/api/chats/{cid}/messages","POST",{"content":"soru"})
+    assert '"status": "dogrulanamadi"' in raw.decode()
+    app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_model_summary_uses_short_public_names_for_both_runs(tmp_path):
+    from nyxzos.ui.__main__ import _model_summary
+    run=tmp_path/"demo"; gen=run/"gen-00000001"
+    gen.mkdir(parents=True); (run/"LATEST").write_text(gen.name)
+    (gen/"state.json").write_text(json.dumps({"model_config":{"vocab_size":100,"d_model":16,"n_layers":1,"d_ff":32}}))
+    cfg=tmp_path/"brain.yaml"
+    cfg.write_text("dil_run: demo\nmat_run: demo\n")
+    assert _model_summary(cfg)=="Kalliope 0,0M · Urania 0,0M"
