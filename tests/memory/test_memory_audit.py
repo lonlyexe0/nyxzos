@@ -214,3 +214,80 @@ def test_uuid7_monotonicity_clock_rollback_and_multithreaded(monkeypatch: pytest
     assert len(set(all_ids)) == 1000
     for b in buckets:
         assert b == sorted(b)
+
+
+def test_shared_memory_store_thread_safety_8_threads_wal_and_in_memory(tmp_path: Path):
+    """8 iş parçacığı aynı MemoryStore örneğine eşzamanlı add/search/delete/stats yapar."""
+    for label, db_target in (("wal_file", tmp_path / "shared_mt.db"), ("in_memory", ":memory:")):
+        with MemoryStore(db_target) as mem:
+            if label == "wal_file":
+                mode = str(mem._conn.execute("PRAGMA journal_mode;").fetchone()[0]).lower()
+                assert mode == "wal"
+
+            n_threads = 8
+            per_thread_add = 12
+            per_thread_del = 4
+            errors: list[Exception] = []
+            deleted_all: list[str] = []
+            kept_all: list[str] = []
+            collect_lock = threading.Lock()
+            barrier = threading.Barrier(n_threads)
+
+            def _worker(tid: int) -> None:
+                try:
+                    barrier.wait(timeout=5.0)
+                    my_ids: list[str] = []
+                    for j in range(per_thread_add):
+                        rid = mem.add(
+                            f"mt_{label}_t{tid}_r{j} ortakkonu eşzamanlı kayıt",
+                            kind="semantic" if j % 2 == 0 else "note",
+                            source=f"worker-{tid}",
+                        )
+                        my_ids.append(rid)
+                        hits = mem.search(f"mt_{label}_t{tid}_r{j}", k=3)
+                        assert len(hits) == 1 and hits[0]["id"] == rid
+
+                    to_del = my_ids[:per_thread_del]
+                    to_keep = my_ids[per_thread_del:]
+                    for rid in to_del:
+                        assert mem.delete(rid) is True
+                        assert mem.delete(rid) is False
+
+                    # Ortak arama ve stats çağrıları
+                    broad = mem.search("ortakkonu", k=20)
+                    assert isinstance(broad, list)
+                    _ = mem.stats()
+
+                    with collect_lock:
+                        deleted_all.extend(to_del)
+                        kept_all.extend(to_keep)
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=_worker, args=(i,)) for i in range(n_threads)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=15.0)
+                assert not t.is_alive()
+
+            assert errors == [], f"{label} thread hataları: {errors!r}"
+            expected_active = n_threads * (per_thread_add - per_thread_del)
+            expected_deleted = n_threads * per_thread_del
+            st = mem.stats()
+            assert st["active"] == expected_active
+            assert st["tombstoned"] == expected_deleted
+            assert st["pending_purge"] == expected_deleted
+
+            # Silinen hiçbir kayıt aramada dönmemeli
+            all_hits = mem.search("ortakkonu", k=200)
+            hit_ids = {h["id"] for h in all_hits}
+            assert len(hit_ids) == expected_active
+            assert hit_ids == set(kept_all)
+            assert hit_ids.isdisjoint(deleted_all)
+
+            assert mem.purge() == expected_deleted
+            st_post = mem.stats()
+            assert st_post["active"] == expected_active
+            assert st_post["tombstoned"] == 0
+            assert st_post["fts_rows"] == expected_active
