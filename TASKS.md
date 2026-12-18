@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| mimari | claude | mimari | başladı | docs/architecture/ — 6 belge |
+| mimari | claude | mimari | bitti | docs/architecture/ — 6 belge (check_docs temiz; 2. turda PROJECT_OVERVIEW güncellenecek) |
 | veri | codex | veri | başladı | docs/data/ — 3 belge |
 | egitim | codex | egitim | başladı | docs/training/ — 5 belge |
 | bilis | antigravity | bilis | başladı | docs/cognition/ — 4 belge |
