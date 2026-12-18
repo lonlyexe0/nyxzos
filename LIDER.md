@@ -1,7 +1,7 @@
 # LİDER hafızası
 
 ## Durum
-- **Sürüm: v0.5 tur 1 gönderildi (~16:30)**. v0.4 BİTTİ (218 test; sonuçlar PLAN.md 'v0.4 sonuçları'). v0.3 A100 defteri bildirildi.
+- **Sürüm: v0.5** (~16:40): bilis+guvenlik main'de (230 test). mimari arka planda Mat tarifi koşusunu bekliyor, 6 dosya commit'siz. CLAUDE 5s KOTASI %97 → lider minimum çalışır; kota biterse mimari'nin dosyalarını commit et (worktree), v0.5 kalan Claude işi (diagnose/brain-memory/mat) kota açılınca.
 - **ANA KOD CLAUDE'DA (sahip):** mimari (claude) → model+train (ileride growth, ana beyin). guvenlik (antigravity) → data+tokenizer+notebooks. bilis (antigravity) → cli+eval (model+train'den durduruldu; değişiklik yapmamıştı). egitim/veri (codex) → 18:56 sonrası yalnız çevre işi yedek.
 - Ortak sözleşme main'de: pyproject, src/nyxzos/common/{config,interfaces}.py, configs/, tests/common (5 test geçiyor), tests/fixtures/tiny_corpus.txt. Ortak venv: /Users/lonly/Developer/nyxzos/.venv (torch 2.16, MPS).
 - 2026-12-18 ~16:30: mimari (model+train) ve bilis (cli+eval) main'de. pytest 60/60. scripts/smoke_e2e.sh [ÖLÇÜLDÜ, M5 CPU]: val loss 5,63→0,20 (300 adım, fixture çok tekrarlı → ezber; anlamlı kalite ölçümü değil), SIGKILL@100 → devam 300'e, generate+chat çalışıyor. calistir.sh hazır. Bekleyen: guvenlik (data+tokenizer). Codex incele 18:56 sonrası (mimari, bilis, guvenlik).
