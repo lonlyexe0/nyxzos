@@ -142,7 +142,7 @@ class Transformer(nn.Module):
 def generate(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None):
     """idx [1, T] → [1, T+k]. Bağlam max_seq_len'i aşarsa model girdisi soldan kırpılır (çıktı
     tam diziyi korur). temperature=0 → argmax. eos_id üretilince diziye eklenir ve durur.
-    `generator` verilirse örnekleme deterministiktir (örnekleme CPU'da yapılır)."""
+    `generator` verilirse örnekleme deterministiktir (örnekleme generator'ün cihazında yapılır)."""
     was_training = model.training
     model.eval()
     max_len = model.cfg.max_seq_len
@@ -157,7 +157,9 @@ def generate(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=Non
             if top_k is not None and 0 < top_k < logits.size(-1):
                 kth = torch.topk(logits, top_k, dim=-1).values[:, -1:]
                 logits = logits.masked_fill(logits < kth, float("-inf"))
-            probs = torch.softmax(logits, dim=-1).cpu()
+            probs = torch.softmax(logits, dim=-1)
+            if generator is not None:  # örneklemeyi generator'ün cihazında yap
+                probs = probs.to(generator.device)
             nxt = torch.multinomial(probs, 1, generator=generator).to(out.device)
         out = torch.cat((out, nxt), dim=1)
         if eos_id is not None and int(nxt.item()) == eos_id:

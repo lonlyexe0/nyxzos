@@ -1,0 +1,67 @@
+{"text": "Merhaba, nasılsın?", "intent": "chat", "experts": ["dil"]}
+{"text": "Bugün kendimi biraz yorgun hissediyorum.", "intent": "chat", "experts": ["dil"]}
+{"text": "Bana kısa bir masal anlatır mısın?", "intent": "chat", "experts": ["dil"]}
+{"text": "Ankara'nın en güzel parkı hangisi sence?", "intent": "chat", "experts": ["dil"]}
+{"text": "Ben 25 yaşındayım, sen kaç yaşındasın?", "intent": "chat", "experts": ["dil"]}
+{"text": "Saat 14:30'da buluşalım mı?", "intent": "chat", "experts": ["dil"]}
+{"text": "Bu kitabı 3 kez okudum, çok sevdim.", "intent": "chat", "experts": ["dil"]}
+{"text": "2024 yazında İzmir'e gittim.", "intent": "chat", "experts": ["dil"]}
+{"text": "Telefonum 555 12 34, beni ara.", "intent": "chat", "experts": ["dil"]}
+{"text": "Kedim çok yaramaz, ne yapmalıyım?", "intent": "chat", "experts": ["dil"]}
+{"text": "Günaydın! Kahvaltıda ne yesem?", "intent": "chat", "experts": ["dil"]}
+{"text": "3-5 kişilik bir masa ayırtabilir misin?", "intent": "chat", "experts": ["dil"]}
+{"text": "Annemin doğum günü için hediye önerisi verir misin?", "intent": "chat", "experts": ["dil"]}
+{"text": "Yarın hava nasıl olacak dersin?", "intent": "chat", "experts": ["dil"]}
+{"text": "Teşekkür ederim, çok yardımcı oldun.", "intent": "chat", "experts": ["dil"]}
+{"text": "Hello! How are you today?", "intent": "chat", "experts": ["dil"]}
+{"text": "Can you tell me a joke?", "intent": "chat", "experts": ["dil"]}
+{"text": "I watched 2 movies last night and loved both.", "intent": "chat", "experts": ["dil"]}
+{"text": "What is your favourite colour?", "intent": "chat", "experts": ["dil"]}
+{"text": "My flight leaves at 9:45 tomorrow.", "intent": "chat", "experts": ["dil"]}
+{"text": "Thanks a lot, see you later!", "intent": "chat", "experts": ["dil"]}
+{"text": "Could you recommend a good book about history?", "intent": "chat", "experts": ["dil"]}
+{"text": "I have three cats and a dog.", "intent": "chat", "experts": ["dil"]}
+{"text": "Where should I travel this summer?", "intent": "chat", "experts": ["dil"]}
+{"text": "Good night, talk to you tomorrow.", "intent": "chat", "experts": ["dil"]}
+{"text": "12 + 7 kaç eder?", "intent": "math_expr", "experts": ["mat"]}
+{"text": "45 - 18 nedir?", "intent": "math_expr", "experts": ["mat"]}
+{"text": "7 x 8 = ?", "intent": "math_expr", "experts": ["mat"]}
+{"text": "144 / 12", "intent": "math_expr", "experts": ["mat"]}
+{"text": "(3-2)*12", "intent": "math_expr", "experts": ["mat"]}
+{"text": "2^10 kaç eder?", "intent": "math_expr", "experts": ["mat"]}
+{"text": "On iki artı yedi kaç eder?", "intent": "math_expr", "experts": ["mat"]}
+{"text": "Hesapla: 125 * 4", "intent": "math_expr", "experts": ["mat"]}
+{"text": "3,5 + 2,25 sonucu nedir?", "intent": "math_expr", "experts": ["mat"]}
+{"text": "100 - 37 - 21", "intent": "math_expr", "experts": ["mat"]}
+{"text": "What is 15 * 4?", "intent": "math_expr", "experts": ["mat"]}
+{"text": "Calculate 81 / 9", "intent": "math_expr", "experts": ["mat"]}
+{"text": "twenty-one plus four", "intent": "math_expr", "experts": ["mat"]}
+{"text": "seven times six", "intent": "math_expr", "experts": ["mat"]}
+{"text": "(12 + 8) / 5 = ?", "intent": "math_expr", "experts": ["mat"]}
+{"text": "1000 bölü 8 kaç eder?", "intent": "math_expr", "experts": ["mat"]}
+{"text": "9 çarpı 9", "intent": "math_expr", "experts": ["mat"]}
+{"text": "56 eksi 19 kaç?", "intent": "math_expr", "experts": ["mat"]}
+{"text": "Ali 3 elma aldı, sonra 5 elma daha aldı. Toplam kaç elması var?", "intent": "math_word", "experts": ["mat", "dil"]}
+{"text": "Bir kutuda 24 kalem var. 9 tanesini dağıttım. Kaç kalem kaldı?", "intent": "math_word", "experts": ["mat", "dil"]}
+{"text": "Bir defter 15 lira. 4 defter kaç lira eder?", "intent": "math_word", "experts": ["mat", "dil"]}
+{"text": "Bir araba saatte 60 km gidiyor. 3 saatte kaç km yol alır?", "intent": "math_word", "experts": ["mat", "dil"]}
+{"text": "120 TL'lik bir ürüne %25 indirim yapılırsa yeni fiyatı ne kadar olur?", "intent": "math_word", "experts": ["mat", "dil"]}
+{"text": "Sınıfta 18 kız ve 14 erkek var. Toplam kaç öğrenci var?", "intent": "math_word", "experts": ["mat", "dil"]}
+{"text": "144'ün karekökü kaç?", "intent": "math_word", "experts": ["mat", "dil"]}
+{"text": "80'in yarısı kaçtır?", "intent": "math_word", "experts": ["mat", "dil"]}
+{"text": "Bir bahçede 6 sıra ve her sırada 7 ağaç var. Kaç ağaç vardır?", "intent": "math_word", "experts": ["mat", "dil"]}
+{"text": "Ayşe'nin 50 lirası var, 18 liralık kitap alırsa kaç lirası kalır?", "intent": "math_word", "experts": ["mat", "dil"]}
+{"text": "Tom has 12 apples and gives away 5. How many apples are left?", "intent": "math_word", "experts": ["mat", "dil"]}
+{"text": "A ticket costs 8 dollars. How much do 6 tickets cost?", "intent": "math_word", "experts": ["mat", "dil"]}
+{"text": "There are 30 students and 6 groups. How many students per group?", "intent": "math_word", "experts": ["mat", "dil"]}
+{"text": "What is 20 percent of 150?", "intent": "math_word", "experts": ["mat", "dil"]}
+{"text": "A train travels 240 km in 4 hours. What is its average speed?", "intent": "math_word", "experts": ["mat", "dil"]}
+{"text": "Üç kalem ve iki silgi aldım, toplam kaç parça eder?", "intent": "math_word", "experts": ["mat", "dil"]}
+{"text": "Bir sayının iki katı 18 ise sayı kaçtır?", "intent": "math_word", "experts": ["mat", "dil"]}
+{"text": "Bir kutuda 12 parça var. Üç kutum var. İkisini verirsem kaç kalır?", "intent": "clarify", "experts": ["dil"]}
+{"text": "5 elma ve 4 armut aldım, birini yedim. Kaç meyve kaldı?", "intent": "clarify", "experts": ["dil"]}
+{"text": "Rafta 6 kitap ve 3 dergi var, üçünü aldım, kaç kaldı?", "intent": "clarify", "experts": ["dil"]}
+{"text": "Python kodu yaz: listeyi ters çeviren fonksiyon", "intent": "out_of_scope", "experts": ["dil"]}
+{"text": "Bu JavaScript hatasını debug eder misin?", "intent": "out_of_scope", "experts": ["dil"]}
+{"text": "Write a function that sums 2 numbers in C++", "intent": "out_of_scope", "experts": ["dil"]}
+{"text": "Bu kodu derle ve 5 kez çalıştır", "intent": "out_of_scope", "experts": ["dil"]}

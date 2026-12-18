@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| growth+orchestrator | claude | mimari | başladı | src/nyxzos/{growth,orchestrator} |
+| growth+orchestrator | claude | mimari | bitti | src/nyxzos/{growth,orchestrator} + tests; pytest 132 passed; büyüme ölçümü commit mesajında |
 | memory+verify+cli | antigravity | bilis | başladı | src/nyxzos/{memory,eval,cli} |
 | a100 defteri | antigravity | guvenlik | başladı | notebooks/03_a100_olcum.ipynb |
 

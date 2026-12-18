@@ -11,6 +11,7 @@ import math
 import random
 import time
 from contextlib import nullcontext
+from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +19,15 @@ import numpy as np
 import torch
 
 from nyxzos.common.config import ModelConfig, TrainConfig, to_dict
+from nyxzos.common.interfaces import CKPT_STATE
 from nyxzos.model import Transformer
 from nyxzos.train.checkpoint import capture_rng, latest_checkpoint, load_checkpoint, restore_rng, save_checkpoint
 from nyxzos.train.schedule import lr_at
+
+
+def model_config_from_dict(raw: dict[str, Any]) -> ModelConfig:
+    names = {f.name for f in fields(ModelConfig)}
+    return ModelConfig(**{k: v for k, v in raw.items() if k in names})
 
 
 def pick_device(name: str = "auto") -> str:
@@ -78,6 +85,17 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     autocast = torch.autocast("cuda", dtype=torch.bfloat16) if use_bf16 else nullcontext()
 
     _seed_all(train_cfg.seed)
+    ckpt = latest_checkpoint(out) if resume else None
+    growth_history: list[dict[str, Any]] = []
+    if ckpt is not None:
+        # Büyümüş bir nesilden devam: mimari state.json'daki model_config'ten kurulur.
+        peek = json.loads((ckpt / CKPT_STATE).read_text(encoding="utf-8"))
+        growth_history = list(peek.get("growth_history") or [])
+        saved_cfg = peek.get("model_config")
+        if saved_cfg and saved_cfg != to_dict(model_cfg):
+            if not growth_history:
+                raise ValueError("checkpoint model_config'i verilen yapılandırmayla uyuşmuyor (büyüme kaydı yok)")
+            model_cfg = model_config_from_dict(saved_cfg)
     model = Transformer(model_cfg).to(device)
     optimizer = make_optimizer(model, train_cfg)
 
@@ -86,11 +104,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     last_loss: float | None = None
     last_val: float | None = None
     val_state0 = val_stream.state_dict() if val_stream is not None else None
-    ckpt = latest_checkpoint(out) if resume else None
     if ckpt is not None:
         st = load_checkpoint(ckpt, model, optimizer, map_location=device)
-        if st.get("model_config") and st["model_config"] != to_dict(model_cfg):
-            raise ValueError("checkpoint model_config'i verilen yapılandırmayla uyuşmuyor")
         if tokenizer_hash and st.get("tokenizer_hash") and st["tokenizer_hash"] != tokenizer_hash:
             raise ValueError("checkpoint tokenizer_hash uyuşmuyor")
         step = int(st["step"])
@@ -118,7 +133,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             "data_state": {"train": stream.state_dict(), "val0": val_state0},
             "rng": capture_rng(),
             "tokenizer_hash": tokenizer_hash,
-            "growth_history": [],
+            "growth_history": growth_history,
             "val_loss_first": val_loss_first,
             "val_loss_last": last_val,
             "train_loss": last_loss,
@@ -181,4 +196,4 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     finally:
         log_fh.close()
 
-    return {"step": step, "train_loss": last_loss, "val_loss_first": val_loss_first, "val_loss_last": last_val}
+    return {"step": step, "n_params": model.num_params(), "growth_events": len(growth_history), "train_loss": last_loss, "val_loss_first": val_loss_first, "val_loss_last": last_val}

@@ -1,0 +1,159 @@
+"""Ana beyin v0: yönlendir → uzman → doğrula → (gerekirse 1 düzeltme) → anlat / yedek.
+
+Doğrulama (MODULE_COMMUNICATION §2 "Çöz"/"Anlat"):
+- Saf ifade (math_expr): beklenen değer orkestratörün güvenli aritmetik değerlendiricisiyle
+  hesaplanır (araç), Mat cevabı `verifier(mat_metni, beklenen)` ile kontrol edilir.
+  Doğrulayıcı yoksa (nyxzos.eval.math_verify henüz yok → ImportError) verified=None.
+- Sözel problem (math_word): bağımsız beklenen değer yok → verified=None; Dil'in anlatımındaki son
+  cevap Mat sonucuyla eşleşmezse deterministik şablon kullanılır (girdi tekrarı kabul edilmez).
+- Doğrulama başarısız veya cevap ayrıştırılamazsa tek düzeltme çağrısı; yine olmazsa
+  "Emin değilim" yedeği + tam iz (trace).
+"""
+from __future__ import annotations
+
+import time
+from fractions import Fraction
+from typing import Callable
+
+from nyxzos.eval import parse_answer
+from nyxzos.orchestrator.arith import ArithError, evaluate, fmt
+from nyxzos.orchestrator.budget import Budget, BudgetExceeded
+from nyxzos.orchestrator.protocol import Message, new_task_id
+from nyxzos.orchestrator.router import route
+
+_DEFAULT = object()
+MAT_INSTRUCTION = "Son satıra yalnızca 'Cevap: <değer> [birim]' yaz."
+UNSURE = "Emin değilim: matematik sonucu doğrulanamadı."
+OUT_OF_SCOPE = "Bu konuda (ör. kod) henüz bir uzmanım yok; emin değilim."
+
+
+def _default_verifier():
+    try:
+        from nyxzos.eval.math_verify import verify  # bilis görevi (v0.3)
+    except ImportError:
+        return None
+    return verify
+
+
+def _num_eq(a: str | None, b: str | None) -> bool:
+    if a is None or b is None:
+        return False
+    try:
+        return Fraction(a.replace(",", ".")) == Fraction(b.replace(",", "."))
+    except (ValueError, ZeroDivisionError):
+        return a.strip() == b.strip()
+
+
+def _lang(text: str) -> str:
+    tr = sum(ch in "çğıöşüÇĞİÖŞÜ" for ch in text)
+    return "tr" if tr or any(w in text.lower() for w in (" kaç", " ne ", " ve ", "merhaba")) else "en"
+
+
+class Brain:
+    def __init__(self, experts: dict[str, Callable[[str], str]], verifier=_DEFAULT,
+                 budget_factory: Callable[[], Budget] = Budget):
+        self.experts = experts
+        self.verifier = _default_verifier() if verifier is _DEFAULT else verifier
+        self.budget_factory = budget_factory
+
+    # -------------------------------------------------------------- uzman çağrısı
+    def _call(self, task_id, expert, prompt, trace, budget, *, kind="main", index=1, reason=None,
+              expected_type="text"):
+        budget.charge_call(expert)
+        req = Message.request(task_id, expert, prompt, call_kind=kind, call_index=index, reason=reason,
+                              expected_type=expected_type, lang=_lang(prompt),
+                              calls_left=max(0, budget.max_calls_per_expert - budget.per_expert.get(expert, 0)),
+                              max_new_tokens=min(256, budget.tokens_left))
+        trace.append(req)
+        t0 = time.perf_counter()
+        try:
+            out = self.experts[expert](prompt)
+        except Exception as e:  # noqa: BLE001 - uzman hatası iz'e yazılır, yedek yol devreye girer
+            trace.append(Message.response(task_id, expert, "error", error={"code": type(e).__name__, "message": str(e)},
+                                          elapsed_ms=int((time.perf_counter() - t0) * 1000)))
+            return None
+        out = out if isinstance(out, str) else str(out)
+        n_tok = len(out.split())
+        budget.charge_tokens(n_tok)
+        value, unit = parse_answer(out) if expected_type == "number" else (None, None)
+        status = "ok" if (expected_type != "number" or value is not None) else "partial"
+        trace.append(Message.response(task_id, expert, status, value=value, unit=unit, text=out,
+                                      elapsed_ms=int((time.perf_counter() - t0) * 1000),
+                                      tokens_in=len(prompt.split()), tokens_out=n_tok))
+        return out
+
+    def _verify(self, out: str, expected: str | None):
+        if expected is None or self.verifier is None:
+            return None, "doğrulayıcı yok" if self.verifier is None else "bağımsız beklenen değer yok"
+        try:
+            r = self.verifier(out, expected, None)
+        except Exception as e:  # noqa: BLE001
+            return None, f"doğrulayıcı hatası: {e}"
+        return r.get("ok"), r.get("reason", "")
+
+    # -------------------------------------------------------------- ana akış
+    def answer(self, text: str) -> dict:
+        task_id = new_task_id()
+        trace: list[Message] = []
+        budget = self.budget_factory()
+        dec = route(text)
+        res = {"answer": "", "route": list(dec.experts), "intent": dec.intent, "reason": dec.reason,
+               "verified": None, "trace": trace, "task_id": task_id}
+        try:
+            if dec.intent == "clarify":
+                res["answer"] = dec.clarify_question
+            elif dec.intent == "out_of_scope":
+                res["answer"] = OUT_OF_SCOPE
+            elif dec.intent == "chat":
+                out = self._call(task_id, "dil", text, trace, budget)
+                res["answer"] = out if out is not None else "Şu an yanıt üretemedim."
+            else:
+                self._math(text, dec, task_id, trace, budget, res)
+        except BudgetExceeded as e:
+            res["answer"] = UNSURE if dec.intent.startswith("math") else "Bütçe aşıldı; yanıt üretemedim."
+            res["fallback"] = f"budget: {e}"
+        res["budget"] = budget.summary()
+        return res
+
+    def _math(self, text, dec, task_id, trace, budget, res) -> None:
+        expected = None
+        if dec.intent == "math_expr" and dec.expression:
+            try:
+                expected = fmt(evaluate(dec.expression))
+            except ArithError:
+                expected = None
+        prompt = f"{text}\n{MAT_INSTRUCTION}"
+        out = self._call(task_id, "mat", prompt, trace, budget, expected_type="number")
+        value, unit = parse_answer(out) if out else (None, None)
+        ok, why = self._verify(out, expected) if out else (False, "uzman yanıt vermedi")
+        if value is None or ok is False:
+            reason = ("cevap ayrıştırılamadı ('Cevap:' satırı yok)" if value is None
+                      else f"doğrulama başarısız: {why}")
+            if not budget.can_call("mat"):
+                raise BudgetExceeded("düzeltme için bütçe yok")
+            out = self._call(task_id, "mat", f"{prompt}\nÖnceki yanıt kabul edilmedi: {reason}. Yeniden çöz.",
+                             trace, budget, kind="correction", index=2, reason=reason, expected_type="number")
+            value, unit = parse_answer(out) if out else (None, None)
+            ok, why = self._verify(out, expected) if out else (False, "uzman yanıt vermedi")
+        res["verified"] = ok if value is not None else False
+        res["value"], res["unit"] = value, unit
+        if value is None or ok is False:
+            res["answer"] = UNSURE
+            res["fallback"] = why or "cevap yok"
+            return
+        final = f"Cevap: {value}" + (f" {unit}" if unit else "")
+        if "dil" not in dec.experts or not budget.can_call("dil"):
+            res["answer"] = final
+            return
+        dil_prompt = (f"{text}\n[Matematik uzmanının sonucu: {value}{' ' + unit if unit else ''}] "
+                      f"Bu sonucu kısaca açıkla; son satıra 'Cevap: <değer> [birim]' yaz.")
+        story = self._call(task_id, "dil", dil_prompt, trace, budget)
+        if story is None:
+            res["answer"] = final
+            return
+        v2, _ = parse_answer(story)
+        if _num_eq(v2, value):  # Anlat denetimi: son cevap Mat sonucuyla bağımsız eşleşmeli
+            res["answer"] = story
+        else:
+            res["answer"] = final
+            res["anlat_mismatch"] = True
