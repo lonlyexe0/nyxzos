@@ -46,7 +46,11 @@ Güvenilir biçimleyici BOS, rol, içerik ve END_TURN dizilerini kurar, tamamlan
 
 ### Örnekleme ve seçim
 
-Tüm deney sayıları [TAHMİN]. Train aileleri kaynak ve alan bazında sabit tohumla sıralanır. Tekrarsız 100 MB pilot hedefi, açılmış temiz UTF-8 bayt cinsinden. %80 doğal dil içinde %85 TR / %15 EN, ayrıca %15 matematik ve %5 izinli kod. Böylece 100 × 0,80 × 0,85 = 68 MB TR, 12 MB EN, 15 MB Mat ve 5 MB kod. Mat içinde yarı yarıya TR/EN hedefle, LaTeX işaretini alt dilim olarak kaydet. Tek belge tek ana kovaya girer. İzinli kod veya insan sohbeti eksikse açığı ve gerçekleşen oranı bildir, yinelenen örnekle doldurma. Bu oranlar uzman eğitimine otomatik aktarılmaz.
+Tüm deney sayıları [TAHMİN]. Train aileleri kaynak ve alan bazında sabit tohumla sıralanır. Tekrarsız 100 MB pilot hedefi, açılmış temiz UTF-8 bayt cinsinden. %80 doğal dil içinde %85 TR / %15 EN, ayrıca %15 matematik ve %5 izinli kod. Böylece 100 × 0,80 × 0,85 = 68 MB TR, 12 MB EN, 15 MB Mat ve 5 MB kod. Mat içinde yarı yarıya TR/EN hedefle. Tek belge tek ana kovaya girer. İzinli kod veya insan sohbeti eksikse açığı ve gerçekleşen oranı bildir, yinelenen örnekle doldurma.
+
+**[CRITIQUE önerisi](../governance/CRITIQUE.md) kabul.** [TAHMİN] %5–10 aralığını kod ile LaTeX/birim metinlerinin toplam payı olarak uygula. Başlangıçta kod 5 MB, matematiğin içinden LaTeX 3 MB ve birimli problemler 2 MB ayır. Toplam (5 + 3 + 2) / 100 = %10. İki etiketi taşıyan belgeyi yalnız bir kotaya say. Böylece matematikte diğer örneklere 10 MB kalır. Python, C#, JS girintileri, operatörler, formül komutları ve birimler sözlük donmadan temsil edilir. Bayt kapsaması tek başına kısa kodlama sağlamaz. Sonradan sözlük değiştirmenin checkpoint maliyeti bu erken denemeyi gerekçelendirir.
+
+Bu kota yalnız sözlük öğrenimi içindir. Ayrılmış örnekler uzman ağırlıklarının eğitim listesine otomatik eklenmez. Fizik yörüngeleri dışarıda kalır. [Uzman iletişimi](../architecture/MODULE_COMMUNICATION.md) açık JSON kullanır. Ortak sözlük gizli vektör paylaşımı gerektirmez.
 
 1. Aynı manifest, tohum, ön bölümleme ve tek rakam kuralıyla V=24.576 için üç adayı karşılaştır. Aynı adayı yeniden oluşturup token-ID haritasını doğrula. Süre, RAM, model dosyası boyutu ve CPU MB/s kaydet.
 2. Kayıpsız en iyi adayda V ∈ {16.384, 24.576, 32.768} ve iki sayı kuralını çaprazla. Aynı orta koşuyu tekrar kullan. Seçilen konfigürasyonda morfoloji ve doğal dil oranını ayrı ayrı değiştir. Matematik ve kod payı sabitken dil kontrolü %50 TR / %50 EN. Sözlük gerçek boyutu hedefe ulaşmazsa eksik koşu olarak bildir.
@@ -74,17 +78,30 @@ Her satırda bayt/token = toplam UTF-8 baytı / içerik tokenı, token/kelime = 
 |24.576|18.874.368|12.582.912|31.457.280|60|
 |32.768|25.165.824|16.777.216|41.943.040|80|
 
-[TAHMİN] Orta değerde paylar 18,874 / 103,8 ≈ %18,2 ve 12,583 / 37,5 ≈ %33,6. Duman örneğinde d=128 ve V=32.768 tek başına 4.194.304 parametre tutar. [Mimari](../architecture/ARCHITECTURE.md) toplam bütçeyi yeniden kontrol etmeli. Sabit gövdede yeni N = N₀ + (V−V₀)·d. Eğitim yükü ≈ 6ND, süre ≈ 6ND/(tepe·MFU). Aynı metinde D de değişir. Ölçüm öncesi yalnız temiz düzyazıda D≈TR baytı/(3–3,5) + EN baytı/4 [TAHMİN]. Formül ve kod için gerçek kodlamayı bekle.
+[Mimari duyarlılık hesabı](../architecture/ARCHITECTURE.md) için sabit gövdede N(V) = N₀ + (V−24.576)·d, gömme payı = 100 × V·d/N(V). [TAHMİN] N₀ Dil için 103.828.224, Mat için 37.495.296. Dikkat ek yükü ana 6ND hesabına göre 100 × L·T·d/N(V), T=1.024.
+
+|V [TAHMİN]|Dil toplam|Mat toplam|Mat gömme payı|Dil dikkat ek yükü|Mat dikkat ek yükü|
+|---:|---:|---:|---:|---:|---:|
+|16.384|97,54M|33,30M|%25,2|%9,7|%12,6|
+|24.576|103,83M|37,50M|%33,6|%9,1|%11,2|
+|32.768|110,12M|41,69M|%40,2|%8,6|%10,1|
+
+**Seçim kuralının maliyet kontrolü.** [TAHMİN] Dil ve Mat eşiklerini ve diğer alan sınırlarını geçen en küçük V'yi öner. Mat v0'da gömme payı yaklaşık %25'ten %40'a çıktığından büyük V'ye geçiş için küçük adayın kaçırdığı eşiği ve aynı Mat metnindeki D değişimini göster. Sabit gövdede büyük V toplam N'yi artırır. Sabit N istenirse gövdeyi küçültmek ayrı bir [mimari karardır](../architecture/ARCHITECTURE.md). 24.576'dan 32.768'e geçişte 6ND eşitliği için D'nin en az 1 − 37.495.296 / 41.689.600 ≈ %10,1 azalması gerekir. Bu tasarruf sağlanmaz ve yalnız büyük aday eşikleri geçerse ek maliyeti **[KARAR GEREKLİ]** olarak sun.
+
+[TAHMİN] [Model merdiveni](../ASSUMPTIONS.md) orta V ile M0 → G-S → G-M → G-L (Mat v0) ve isteğe bağlı Dil-P kullanır. M0'da V=32.768 için 3.998.848 + (32.768−24.576) × 128 = 5.047.424 parametre, M5 duman sınırını aşar. [Eğitim planında](../training/TRAINING_PLAN.md) duman yapılandırmasını ayrıca seç, farklı sözlükteki kaydı gerçek uzmana aktarma.
+
+[TAHMİN] Ana yük Σᵢ 6NᵢDᵢ, dikkat dahil Σᵢ (6Nᵢ + 6LᵢTᵢdᵢ)Dᵢ. Tekil 1B model hesabını uzman toplamına uygulama. Ardışık süre için uzman başına FLOPs/(tepe × MFU) topla. [Ortak varsayımlar §2](../ASSUMPTIONS.md) uyarınca N<100M için %20–35, 100M–1B için %30–45, kötümser senaryoda %5–10 MFU kullan. Dil 16K koşulu alt aralığa iner. [Maliyet hesabını](../training/COST_ANALYSIS.md) gerçek D ile yenile. Öncesinde yalnız temiz düzyazıda D≈TR baytı/(3–3,5) + EN baytı/4. Formül ve kod için gerçek kodlamayı bekle.
 
 Dondurma paketine sıralı sözlük, birleşimler veya Unigram puanları, normalizer, ön bölümleme, özel ID'ler, sohbet şablonu, kütüphane sürümü, train manifest hash'i ve örnekleme tohumu girer. Kanonik paket SHA-256 değeri her shard, checkpoint ve uzman arabiriminde saklanır. Aynı V ile ID değişmesi bile yüklemeyi durdurur. Varsayılan geçiş yeni sürüm, yeniden tokenizasyon ve yeni eğitimdir. Eski snapshot geri dönüş için korunur. Gömme satırı ve optimizer taşıma ayrı onaylı deney gerektirir.
 
 ## Kabul kriterleri
 Önerilen kapılar [TAHMİN], seçim raporunda ham pay ve paydalarla gösterilir.
 
-- AC-P1-18: Tüm val ve uç örneklerde UTF-8 round-trip %100, unk çıktısı 0.
-- AC-P1-19: Beş dilimin tamamında üç V için bayt/token ve token/kelime raporu eksiksiz, tokenizer train ile val/test ortak ailesi 0.
-- AC-P1-20: Sahte rol girdilerinde içerikten çıkan kontrol kimliği 0, eğitim ve üretim öneki eşitliği %100.
-- AC-P1-21: Değiştirilmiş sözlük, rol sırası ve şablon testlerinin %100'ünde shard/checkpoint yüklemesi ilk batch öncesi reddedilir.
+- AC-P1-218: Tüm val ve uç örneklerde UTF-8 round-trip %100, unk çıktısı 0.
+- AC-P1-219: Beş dilimin tamamında üç V için bayt/token ve token/kelime raporu eksiksiz, tokenizer train ile val/test ortak ailesi 0.
+- AC-P1-220: Sahte rol girdilerinde içerikten çıkan kontrol kimliği 0, eğitim ve üretim öneki eşitliği %100.
+- AC-P1-221: Değiştirilmiş sözlük, rol sırası ve şablon testlerinin %100'ünde shard/checkpoint yüklemesi ilk batch öncesi reddedilir.
+- AC-P1-224: Her V adayının raporunda Mat gömme payı, aynı metnin token sayısı ve 6ND hesabı dolu. Sözlük kapsamı kotasında mükerrer sayılan bayt ve uzman eğitimine otomatik eklenen kayıt sayısı 0.
 
 ## Riskler
 - R-VER-08: Ek zincirleri bağlamı tüketir — yüksek/orta — TR tabakası — görülmemiş ek testi — p95 ve taşma oranı.
@@ -96,6 +113,7 @@ Dondurma paketine sıralı sözlük, birleşimler veya Unigram puanları, normal
 - E-VER-07: Gruplama sayı maliyetini düşürür · kontrol tek rakam · değişken sağdan gruplama · metrik token/rakam ve taşma · [TAHMİN] CPU, 0 GPU-saat · ilk basamak kaybında dur.
 - E-VER-08: Ek sınırları uzun kuyruğu kısaltır · kontrol seçilen tokenizer · değişken morfolojik sınır · metrik TR p95 ve EN kaybı · [TAHMİN] CPU, 0 GPU-saat · EN kaybı %10'u aşarsa ele.
 - E-VER-09: TR ağırlığı sıkıştırmayı iyileştirir · kontrol dengeli dil · değişken TR payı · metrik TR/EN token/kelime · [TAHMİN] CPU, 0 GPU-saat · benzersiz örnek yetmezse dur.
+- E-VER-10: Erken kapsam kotası parçalanmayı azaltır · kontrol özel kota yok · değişken [TAHMİN] %5 ve %10 toplam kota, sabit V ve toplam bayt, kod ve LaTeX/birim eşit paylı · metrik token/satır, token/komut, token/birim ve TR/Mat kaybı · CPU, 0 GPU-saat · TR veya Mat sınırını aşan kolu ele.
 
 ## Açık sorular
 - **[KARAR GEREKLİ]** Nihai V ve uzman boyutları birlikte onaylanmalı. Öneri, eşikleri geçen en küçük sözlük.

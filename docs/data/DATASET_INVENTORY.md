@@ -116,9 +116,9 @@ Sohbet için ilk tercih açık katkı izniyle özgün insan diyalogları. [TAHM�
 ## Kabul kriterleri
 Önerilen eşikler [TAHMİN], kontrol özel snapshot üzerinde yapılır.
 
-- AC-P1-11: İzinli köklerin bağımsız nesne listesi ile manifest farkı 0, raporlanmamış okuma hatası 0.
-- AC-P1-12: Eğitim adayı dosyaların %100'ünde boyut, SHA-256, kaynak sürümü ve izin kanıtı dolu, şema doğrulamasıyla say.
-- AC-P1-13: Eğitim listesinde NC, pickle, belirsiz izin ve sınav nesnesi sayısı 0, ret örnekleriyle filtreyi sına.
+- AC-P1-211: İzinli köklerin bağımsız nesne listesi ile manifest farkı 0, raporlanmamış okuma hatası 0.
+- AC-P1-212: Eğitim adayı dosyaların %100'ünde boyut, SHA-256, kaynak sürümü ve izin kanıtı dolu, şema doğrulamasıyla say.
+- AC-P1-213: Eğitim listesinde NC, pickle, belirsiz izin ve sınav nesnesi sayısı 0, ret örnekleriyle filtreyi sına.
 
 ## Riskler
 - R-VER-01: Kökler arası çift sayım — yüksek/yüksek — özetle grupla — yeniden adlandırılmış kopya ekle — mükerrer bayt.
