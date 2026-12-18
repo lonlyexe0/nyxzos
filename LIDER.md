@@ -26,6 +26,7 @@
 - Tur 3: CRITIQUE bulgularını sahip görevlere dağıt.
 
 ## Kararlar
+- 2026-12-18 19:05: SAHİP — v1.0 KİLOMETRE TAŞI: PLAN.md'ye v1.0 tanımı ekle (yerelde yapılabilen tüm çekirdek kod tamam: dil+mat uzmanları, ana beyin, bellek, merak, büyüme, eval, A100 defterleri; testler temiz). v1.0'a ulaşınca İSTİSNA olarak kendin uçtan uca DENE (./calistir.sh, sohbet, ana beyin, büyüme, eval — M5'te kısa/küçük koşular). Sonra sahibine sade Türkçe rapor yaz: docs/SURUM_1.md (ne yapıldı, nasıl çalışıyor, ne denendi ve sonuçları [ÖLÇÜLDÜ, M5], neler eksik/zayıf, sahibi nasıl dener) + ekip bildir. v1.0'a kadar 'deneme koşma' kuralı sürer.
 - 2026-12-18 16:45: SAHİP — DENEME/EĞİTİM KOŞMA YOK: lider ve ajanlar eğitim, deney, uzun eval koşusu çalıştırmaz (Mat tarifi koşusu vb. dahil). Sadece kod yazılır; doğrulama = pytest + lint + çok kısa duman testi (birkaç adım, <1 dk) ile bug kontrolü. Eğitimleri sahibi sonra kendisi deneyecek; her sürüm sonunda 'nasıl denenir' komutlarını listele. OTONOM MOD bu sınırla sürer.
 - 2026-12-18 16:30: Sahibinin isteğiyle main GitHub'a push edildi (README'ye 'deneme aşamasında' uyarısı eklendi). Sonraki push'lar yine sahibinin açık isteğiyle.
 - 2026-12-18 16:00: SAHİP — OTONOM MOD: her adımı kendin test et; testler/kabul kriterleri geçerse sahibine sormadan sonraki adıma/sürüme geç (yol haritası sırasıyla). Sahip onayı GEREKMEZ, sadece bildir (ekip bildir). İSTİSNALAR (yine yasak): push, ücretli GPU/servis, Colab'ı kendin çalıştırma, MacBook'a toplu veri indirme. A100/Colab gerektiren adım gelirse defterini hazırla, sahibine bildir, BEKLEME — yerelde yapılabilecek sonraki işe (ör. büyüme kodu, ana beyin v0, SymPy doğrulayıcı, bellek) geç. Ana kod Claude'da kalır.
@@ -44,6 +45,6 @@
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
 ## Sıradaki adım
-- 18:57: Codex `ekip incele mimari|bilis|guvenlik` (v0.2–v0.6 hiç incelenmedi) — bulguları topla.
-- 19:07: bilis ve guvenlik'e "kota açıldı, v0.6 işine kaldığın yerden devam" mesajı (+ Codex P1 bulguları kendi klasörlerindeyse).
-- v0.6 bitince PLAN.md'ye 'Nasıl denenir' (v0.2–v0.6 tüm sahip komutları) yaz, bildir.
+- 19:10 dağıtıldı: bilis (memory/eval), guvenlik (notebooks/tokenizer), Codex veri (data/ denetim), Codex egitim (cli/curiosity denetim). Codex worktree'lerine main'i lider merge etti; commit'lerini lider yapar.
+- `ekip danis` ile ana kod denetimi arka planda → scratchpad/danis_core.txt → bulgular mimari'ye (claude).
+- v1.0 tanımı PLAN.md'de. v1.0'a ulaşınca: lider M5'te kısa uçtan uca dener + docs/SURUM_1.md + ekip bildir. O zamana kadar deneme koşma yok.

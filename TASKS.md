@@ -1,11 +1,12 @@
-# TASKS — v0.6
+# TASKS — v0.6 → v1.0
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| brain-curiosity+dil-sft | claude | mimari | bitti | Brain(curiosity=); recipes dil_sft_smoke; pytest temiz; ölçüm commit mesajında |
-| memory-score+eval | antigravity | bilis | başladı | memory/, eval/, cli/ |
-| nb06+tok-raporu | antigravity | guvenlik | başladı | notebooks/06, tokenizer/ |
-| inceleme | codex | egitim/veri | 18:56 sonrası | ekip incele |
+| brain-curiosity+dil-sft | claude | mimari | bitti | v0.6; sırada: Codex denetim bulguları (ana kod) |
+| memory-score+facts-eval | antigravity | bilis | devam | memory/, eval/ |
+| nb06+tok-vocab-tarama | antigravity | guvenlik | devam | notebooks/, tokenizer/ |
+| data denetimi+düzeltme | codex | veri | başladı | data/ |
+| cli+curiosity denetimi | codex | egitim | başladı | cli/, curiosity/ |
 
 v0.1–v0.5 bitti.
 
