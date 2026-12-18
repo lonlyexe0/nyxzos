@@ -171,3 +171,91 @@ def test_stats_reports_available_experts_and_configured_model_summary(ui):
     assert states["dil"]=="hazir"
     assert states["mat"]=="hazir"
     assert states["fizik"]=="henuz_egitilmedi"
+
+
+def _start_with_brain(tmp_path, factory):
+    static = tmp_path / "static_stream"
+    static.mkdir()
+    (static / "index.html").write_text("ok", encoding="utf-8")
+    app = create_app(tmp_path / "stream.db", factory, static, port=0)
+    thread = threading.Thread(target=app.serve_forever, daemon=True)
+    thread.start()
+    return app, thread, f"http://127.0.0.1:{app.server_port}"
+
+
+def _new_chat(base):
+    status, _, raw = _request(base, "/api/chats", "POST", {})
+    assert status == 201
+    return json.loads(raw)["id"]
+
+
+class EventBrain:
+    def answer_stream(self, prompt):
+        yield {"type": "meta", "final": False, "route": ["mat"], "speaker": "Urania", "speaker_key": "mat", "status": "running"}
+        yield {"type": "token", "text": "ara taslak"}
+        yield {"type": "replace", "text": "Cevap: 84"}
+        yield {"type": "meta", "final": True, "route": ["mat"], "speaker": "Urania", "speaker_key": "mat", "verified": True, "status": "verified"}
+        yield {"type": "done", "answer": {"answer": "Cevap: 84", "route": ["mat"], "speaker": "Urania", "speaker_key": "mat", "verified": True, "status": "verified", "budget": {"tokens": 5}}}
+
+
+def test_stream_sse_order_final_persistence_and_legacy_status(tmp_path):
+    app, thread, base = _start_with_brain(tmp_path, EventBrain)
+    try:
+        cid = _new_chat(base)
+        status, _, raw = _request(base, f"/api/chats/{cid}/messages", "POST", {"content": "12 × 7"})
+        assert status == 200
+        events = _events(raw)
+        names = [name for name, _ in events]
+        assert names == ["meta", "token", "replace", "final", "done"]
+        assert events[3][1]["status"] == "dogrulandi"
+        messages = json.loads(_request(base, f"/api/chats/{cid}/messages")[2])
+        assert messages[-1]["content"] == "Cevap: 84"
+        assert messages[-1]["status"] == "dogrulandi"
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_disconnect_closes_brain_generator_and_server_remains_usable(tmp_path):
+    closed = threading.Event()
+    started = threading.Event()
+
+    class SlowStreamBrain:
+        def answer_stream(self, prompt):
+            try:
+                yield {"type": "meta", "final": False, "route": ["dil"], "speaker": "Kalliope", "speaker_key": "dil"}
+                started.set()
+                for _ in range(100000):
+                    yield {"type": "token", "text": "x" * 8192}
+                    time.sleep(0.001)
+            finally:
+                closed.set()
+
+    app, thread, base = _start_with_brain(tmp_path, SlowStreamBrain)
+    try:
+        cid = _new_chat(base)
+        req = urllib.request.Request(base + f"/api/chats/{cid}/messages", data=b'{"content":"disconnect"}', method="POST", headers={"Content-Type": "application/json"})
+        response = urllib.request.urlopen(req, timeout=5)
+        assert started.wait(2)
+        response.close()
+        assert closed.wait(5)
+        assert _request(base, "/api/chats")[0] == 200
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_three_concurrent_streams_finish_and_persist(tmp_path):
+    app, thread, base = _start_with_brain(tmp_path, EventBrain)
+    try:
+        ids = [_new_chat(base) for _ in range(3)]
+        def send(cid):
+            return _request(base, f"/api/chats/{cid}/messages", "POST", {"content": "math"})
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            responses = list(pool.map(send, ids))
+        assert all(status == 200 for status, _, _ in responses)
+        for (_, _, raw), cid in zip(responses, ids):
+            assert [name for name, _ in _events(raw)] == ["meta", "token", "replace", "final", "done"]
+            messages = json.loads(_request(base, f"/api/chats/{cid}/messages")[2])
+            assert messages[-1]["content"] == "Cevap: 84"
+            assert messages[-1]["status"] == "dogrulandi"
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
