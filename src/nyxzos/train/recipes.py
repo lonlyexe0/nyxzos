@@ -32,6 +32,30 @@ from nyxzos.common.config import ModelConfig, TrainConfig, param_count
 from nyxzos.common.interfaces import BOS_ID, EOS_ID, PAD_ID, ByteTokenizer
 from nyxzos.train.loop import pick_device, train
 
+# ------------------------------------------------------------------ çıktı dizini güvenliği
+OUTPUT_MARK = ".nyxzos_cikti"
+
+
+def prepare_output_dir(out, owner: str, overwrite: bool = False) -> Path:
+    """Dolu bir dizini ASLA koşulsuz silmez. Dizin yoksa veya boşsa oluşturur. Doluysa:
+    overwrite=False → FileExistsError; overwrite=True → yalnız aynı tarifin işaretiyle (OUTPUT_MARK)
+    yaratılmış önceki çıktı silinir, başka içerik (ör. --out runs) asla silinmez."""
+    out = Path(out)
+    if out.exists() and not out.is_dir():
+        raise FileExistsError(f"çıktı yolu bir dosya: {out}")
+    if out.exists() and any(out.iterdir()):
+        if not overwrite:
+            raise FileExistsError(f"çıktı dizini dolu: {out} (yeni bir dizin verin veya aynı tarifin önceki "
+                                  f"çıktısı için --overwrite kullanın)")
+        mark = out / OUTPUT_MARK
+        if not mark.is_file() or mark.read_text(encoding="utf-8").strip() != owner:
+            raise FileExistsError(f"{out} bu tarifin ({owner}) çıktısı değil; --overwrite ile bile silinmez")
+        shutil.rmtree(out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / OUTPUT_MARK).write_text(owner + "\n", encoding="utf-8")
+    return out
+
+
 V04_REF = {"accuracy_pct": 8.8, "correct": 143, "total": 1625, "wilson_95_pct": [7.5, 10.3],
            "kurulum": "2,7M bayt, 1500 adım, max_digits=2 toplama, Brain araçsız (talimatlı istem)"}
 
@@ -143,11 +167,9 @@ def majority_baseline(val: list[dict], train_stages: list[list[dict]]) -> dict:
 # ------------------------------------------------------------------ tarif
 def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 64, seq_len: int = 64,
               n_per_stage: int = 20000, device: str = "auto", lr: float = 2e-3, seed: int = 1234,
-              stage_fracs=(0.2, 0.4, 0.4), bpe_vocab: int = 512, val_limit: int | None = None) -> dict:
-    out = Path(out)
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
+              stage_fracs=(0.2, 0.4, 0.4), bpe_vocab: int = 512, val_limit: int | None = None,
+              overwrite: bool = False) -> dict:
+    out = prepare_output_dir(out, "mat_smoke", overwrite)
     t0 = time.perf_counter()
     val = v04_val()
     if val_limit:
@@ -274,7 +296,8 @@ def role_imitation_rate(model, tok, convs: list[list[dict]], device: str, max_ne
 
 
 def dil_sft_smoke(out: Path, tok_kinds: list[str], pre_steps: int = 600, sft_steps: int = 300,
-                  device: str = "auto", seed: int = 7, n_eval: int = 16, bpe_vocab: int = 512) -> dict:
+                  device: str = "auto", seed: int = 7, n_eval: int = 16, bpe_vocab: int = 512,
+                  overwrite: bool = False) -> dict:
     """chat_tiny: son n_eval konuşma değerlendirme (eğitime girmez), kalanlar ön eğitim (düz metin)
     + SFT (şablon, kayıp yalnız asistan). Rol taklidi SFT öncesi/sonrası aynı istemlerle ölçülür."""
     from nyxzos.common.interfaces import ListTokenStream
@@ -282,10 +305,7 @@ def dil_sft_smoke(out: Path, tok_kinds: list[str], pre_steps: int = 600, sft_ste
     from nyxzos.model import Transformer
     from nyxzos.train.checkpoint import latest_checkpoint, load_checkpoint
 
-    out = Path(out)
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
+    out = prepare_output_dir(out, "dil_sft_smoke", overwrite)
     t0 = time.perf_counter()
     convs = [json.loads(line)["messages"] for line in CHAT_TINY.read_text(encoding="utf-8").splitlines() if line.strip()]
     train_c, eval_c = convs[:-n_eval], convs[-n_eval:]
@@ -313,6 +333,7 @@ def dil_sft_smoke(out: Path, tok_kinds: list[str], pre_steps: int = 600, sft_ste
         pre = train(mcfg, pre_cfg, ListTokenStream(ids, 16, 128, seed=seed), rd / "pre", tokenizer_hash=tok.hash)
         sft_dir = rd / "sft_data"
         write_sft_shards(train_c, tok, sft_dir, split="train")
+        tok.save(rd / "sft" / "tokenizer")  # SFT run'ı cli.common.load_run ile doğrudan yüklenebilsin
         sft_cfg = TrainConfig(seq_len=128, micro_batch=16, total_steps=sft_steps, peak_lr=1e-3, warmup_frac=0.05,
                               decay_frac=0.2, eval_every=0, ckpt_every=sft_steps, keep_last=1, device=dev,
                               log_every=max(1, sft_steps // 10), seed=seed + 1)
@@ -344,16 +365,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--val-limit", type=int, default=None, help="test için val alt kümesi")
     ap.add_argument("--pre-steps", type=int, default=600)
     ap.add_argument("--sft-steps", type=int, default=300)
+    ap.add_argument("--overwrite", action="store_true", help="yalnız aynı tarifin önceki çıktısını sil")
     a = ap.parse_args(argv)
     kinds = ["byte", "bpe"] if a.tok == "both" else [a.tok]
     if a.recipe == "dil_sft_smoke":
         out = a.out if a.out != Path("runs/mat_recipe") else Path("runs/dil_sft")
-        r = dil_sft_smoke(out, kinds, a.pre_steps, a.sft_steps, a.device)
+        r = dil_sft_smoke(out, kinds, a.pre_steps, a.sft_steps, a.device, overwrite=a.overwrite)
         print(json.dumps({k: {"oncesi_pct": v["rol_taklidi_oncesi"]["oran_pct"],
                               "sonrasi_pct": v["rol_taklidi_sonrasi"]["oran_pct"], "n": v["rol_taklidi_sonrasi"]["n"]}
                           for k, v in r["runs"].items()} | {"saniye": round(r["toplam_saniye"])}, ensure_ascii=False))
         return 0
-    res = mat_smoke(a.out, kinds, a.steps, a.batch, a.seq_len, a.n_per_stage, a.device, val_limit=a.val_limit)
+    res = mat_smoke(a.out, kinds, a.steps, a.batch, a.seq_len, a.n_per_stage, a.device, val_limit=a.val_limit,
+                    overwrite=a.overwrite)
     print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"]} for k, v in res["runs"].items()}
                      | {"baseline_majority": res["baseline_majority"]["accuracy_pct"], "v04": 8.8,
                         "saniye": round(res["toplam_saniye"])}, ensure_ascii=False))

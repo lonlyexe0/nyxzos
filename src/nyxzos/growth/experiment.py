@@ -16,7 +16,6 @@ from __future__ import annotations
 import argparse
 import json
 import platform
-import shutil
 import statistics
 import time
 from dataclasses import replace
@@ -85,11 +84,10 @@ def _val_curve(run_dirs: list[Path]) -> list[tuple[int, float]]:
 
 def run_experiment(out: Path, seeds: list[int], big_steps: int, batch: int = 16, seq_len: int = 128,
                    lr: float = 2e-3, device: str = "auto", data: list[Path] | None = None,
-                   eval_points: int = 10) -> dict[str, Any]:
-    out = Path(out)
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
+                   eval_points: int = 10, overwrite: bool = False) -> dict[str, Any]:
+    from nyxzos.train.recipes import prepare_output_dir
+
+    out = prepare_output_dir(out, "growth_experiment", overwrite)
     paths = data or default_texts()
     ids = load_tokens(paths)
     cut = int(len(ids) * 0.9)
@@ -227,9 +225,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--device", default="auto")
     ap.add_argument("--data", type=Path, nargs="*", default=None, help="metin dosyaları (varsayılan docs/**/*.md)")
     ap.add_argument("--eval-points", type=int, default=10)
+    ap.add_argument("--overwrite", action="store_true", help="yalnız bu deneyin önceki çıktısını sil")
     a = ap.parse_args(argv)
     res = run_experiment(a.out, list(range(a.seeds)), a.big_steps, a.batch, a.seq_len, a.lr, a.device, a.data,
-                         a.eval_points)
+                         a.eval_points, overwrite=a.overwrite)
     print(json.dumps({"summary": res["summary"], "wall_seconds": res["wall_seconds"],
                       "report": str(a.out / "rapor.md")}, ensure_ascii=False))
     return 0

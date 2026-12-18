@@ -107,9 +107,14 @@ def test_d7_needs_probe_then_recommends():
     assert r["recommendation"]["op"] == "widen_ffn" and r["recommendation"]["size"] == 384
     assert r["recommendation"]["otomatik"] is False
     r2 = diagnose(flat_decayed(), cfg, probes={"proxy_delta": 0.08, "sigma_seed": 0.01})
-    assert r2["branch"] == "D7" and r2["recommendation"]["status"] == "oneri"
-    # değerlendirilemeyen dallar kanıtta görünür
+    # D3/D5/D6 ölçülmeden ve 3 tohum olmadan kesin öneri yok (denetim P2)
+    assert r2["branch"] == "D7" and r2["recommendation"]["status"] == "sonda_gerekli"
     assert "degerlendirilemedi" in r2["evidence"]["D3"] and "degerlendirilemedi" in r2["evidence"]["D6"]
+    full = DiagnoseConfig(model_config=MC, unique_train_tokens=10**9, tokens_per_step=2048,
+                          source_dup_rates={"wiki": 0.01}, routing_error_share=0.05)
+    r3 = diagnose(flat_decayed(), full, probes={"proxy_delta": 0.08, "sigma_seed": 0.01, "n_seeds": 3})
+    assert r3["branch"] == "D7" and r3["recommendation"]["status"] == "oneri"
+    assert r3["recommendation"]["eksik_kanit"] == []
 
 
 def test_d7_proxy_without_gain_is_uncertain():

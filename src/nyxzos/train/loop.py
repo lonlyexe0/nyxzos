@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import random
 import time
 from contextlib import nullcontext
@@ -19,7 +20,7 @@ import numpy as np
 import torch
 
 from nyxzos.common.config import ModelConfig, TrainConfig, to_dict
-from nyxzos.common.interfaces import CKPT_STATE
+from nyxzos.common.interfaces import CKPT_STATE, PAD_ID
 from nyxzos.model import Transformer
 from nyxzos.train.checkpoint import (
     capture_rng,
@@ -30,6 +31,30 @@ from nyxzos.train.checkpoint import (
     verify_generation,
 )
 from nyxzos.train.schedule import lr_at
+
+
+def _archive_stale_log(log_path: Path, step: int) -> None:
+    """Resume: checkpoint adımından SONRAKİ log kayıtları (kesilen koşunun yinelenecek kısmı)
+    `log.<zaman>.discarded.jsonl`'a taşınır; log.jsonl atomik olarak yeniden yazılır."""
+    if not log_path.is_file():
+        return
+    keep, stale = [], []
+    for line in log_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            stale.append(line)
+            continue
+        (stale if int(rec.get("step", 0)) > step else keep).append(line)
+    if not stale:
+        return
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    (log_path.parent / f"log.{stamp}.discarded.jsonl").write_text("\n".join(stale) + "\n", encoding="utf-8")
+    tmp = log_path.with_suffix(".jsonl.tmp")
+    tmp.write_text("".join(x + "\n" for x in keep), encoding="utf-8")
+    os.replace(tmp, log_path)
 
 
 def resolve_generation(path) -> Path:
@@ -84,14 +109,37 @@ def _evaluate(model, val_stream, val_state0, n_batches: int, device: str, autoca
         return None
     val_stream.load_state_dict(val_state0)
     model.eval()
-    total = 0.0
+    total, count = 0.0, 0
     for _ in range(max(1, n_batches)):
         x, y = val_stream.next_batch()
-        with autocast:
+        n = int((y != PAD_ID).sum())
+        if n == 0:
+            continue
+        with autocast or nullcontext():
             _, loss = model(x.to(device), y.to(device))
-        total += float(loss)
+        total += float(loss) * n  # ortalama × geçerli hedef = toplam CE
+        count += n
     model.train()
-    return total / max(1, n_batches)
+    return total / count if count else None  # geçerli hedef başına gerçek ortalama
+
+
+def accumulate_step(model, batches, device: str, autocast) -> tuple[float | None, int]:
+    """Gradyan birikimi: kayıp toplamları birikir, gradyan TOPLAM geçerli hedef sayısına bölünür
+    (tek büyük batch ile eşdeğer; maskeli SFT'de doğru ağırlık). Geçerli hedef yoksa backward yok
+    → (None, 0)."""
+    counts = [int((y != PAD_ID).sum()) for _, y in batches]
+    total_n = sum(counts)
+    if total_n == 0:
+        return None, 0
+    loss_total = 0.0
+    for (x, y), n in zip(batches, counts):
+        if n == 0:
+            continue
+        with autocast or nullcontext():
+            _, loss = model(x.to(device), y.to(device))
+        (loss * (n / total_n)).backward()
+        loss_total += float(loss.detach()) * n
+    return loss_total / total_n, total_n
 
 
 def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_stream=None,
@@ -121,6 +169,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         if pst.get("model_config"):
             model_cfg = model_config_from_dict(pst["model_config"])  # mimari ebeveynden
         growth_history = list(pst.get("growth_history") or [])
+        if not tokenizer_hash:
+            tokenizer_hash = pst.get("tokenizer_hash", "") or ""  # ebeveynin kimliği korunur
         parent = {"path": str(parent_ckpt.resolve()), "step": int(pst.get("step", 0)),
                   "tokenizer_hash": pst.get("tokenizer_hash", ""), "parent": pst.get("parent")}
     if ckpt is not None:
@@ -146,6 +196,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         st = load_checkpoint(ckpt, model, optimizer, map_location=device)
         if tokenizer_hash and st.get("tokenizer_hash") and st["tokenizer_hash"] != tokenizer_hash:
             raise ValueError("checkpoint tokenizer_hash uyuşmuyor")
+        if not tokenizer_hash:
+            tokenizer_hash = st.get("tokenizer_hash", "") or ""  # verilmediyse kayıtlı kimlik korunur
         step = int(st["step"])
         data_state = st.get("data_state") or {}
         if "train" in data_state:
@@ -157,8 +209,14 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         last_val, last_loss = st.get("val_loss_last"), st.get("train_loss")
         restore_rng(st.get("rng") or {})
 
+    if stop_after is not None and stop_after < 0:
+        raise ValueError("stop_after negatif olamaz")
     log_path = out / "log.jsonl"
+    if ckpt is not None:
+        _archive_stale_log(log_path, step)
     log_fh = open(log_path, "a", encoding="utf-8")
+    if ckpt is not None:
+        log_fh.write(json.dumps({"step": step, "event": "resume"}) + "\n")
 
     def log(rec: dict[str, Any]) -> None:
         log_fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -191,27 +249,31 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     done_here = 0
     tok_count, t_mark = 0, time.perf_counter()
     last_saved = -1
+    skipped, skipped_run = 0, 0
     try:
-        while step < train_cfg.total_steps:
+        while step < train_cfg.total_steps and stop_after != 0:
             lr = lr_at(step, train_cfg)
             for g in optimizer.param_groups:
                 g["lr"] = lr
-            loss_sum = 0.0
-            for _ in range(train_cfg.grad_accum):
-                x, y = stream.next_batch()
-                x, y = x.to(device), y.to(device)
-                with autocast:
-                    _, loss = model(x, y)
-                (loss / train_cfg.grad_accum).backward()
-                loss_sum += float(loss.detach())
-                tok_count += x.numel()
+            batches = [stream.next_batch() for _ in range(train_cfg.grad_accum)]
+            tok_count += sum(x.numel() for x, _ in batches)
+            loss_val, n_valid = accumulate_step(model, batches, device, autocast)
+            if n_valid == 0:
+                # tamamen maskeli adım: optimizer (momentum/weight decay) ve adım sayacı ilerlemez
+                optimizer.zero_grad(set_to_none=True)
+                skipped += 1
+                skipped_run += 1
+                if skipped_run > 1000:
+                    raise RuntimeError("art arda 1000 tamamen maskeli batch: veri akışını denetleyin")
+                continue
+            skipped_run = 0
             if train_cfg.grad_clip and train_cfg.grad_clip > 0:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), train_cfg.grad_clip)
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
             step += 1
             done_here += 1
-            last_loss = loss_sum / train_cfg.grad_accum
+            last_loss = loss_val
             if not math.isfinite(last_loss):
                 raise FloatingPointError(f"adım {step}: kayıp sonlu değil ({last_loss})")
 
@@ -236,4 +298,5 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     finally:
         log_fh.close()
 
-    return {"step": step, "n_params": model.num_params(), "growth_events": len(growth_history), "train_loss": last_loss, "val_loss_first": val_loss_first, "val_loss_last": last_val}
+    return {"step": step, "n_params": model.num_params(), "growth_events": len(growth_history), "train_loss": last_loss, "val_loss_first": val_loss_first, "val_loss_last": last_val,
+            "skipped_steps": skipped}

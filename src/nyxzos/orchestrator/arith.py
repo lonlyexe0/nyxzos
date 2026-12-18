@@ -123,6 +123,19 @@ def fmt(v: Fraction) -> str:
     for p in (2, 5):
         while d % p == 0:
             d //= p
-    if d == 1:
-        return format(float(v), ".12g")
+    if d == 1:  # sonlu ondalık: float'a çevirmeden tam basamaklar
+        e2 = e5 = 0
+        den = v.denominator
+        while den % 2 == 0:
+            den //= 2
+            e2 += 1
+        while den % 5 == 0:
+            den //= 5
+            e5 += 1
+        k = max(e2, e5)
+        scaled = abs(v.numerator) * 10**k // v.denominator  # payda 10^k'yı böler → tam
+        digits = str(scaled).rjust(k + 1, "0")
+        frac = digits[-k:].rstrip("0")
+        sign = "-" if v < 0 else ""
+        return f"{sign}{digits[:-k]}" + (f".{frac}" if frac else "")
     return f"{v.numerator}/{v.denominator}"

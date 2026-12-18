@@ -98,6 +98,10 @@ _CODE = re.compile(
     r"\bpython\b|\bjavascript\b|\bc\+\+|\bc#|\bkod(?:u|unu|lar)?\b|\bfonksiyon yaz|\bprogram yaz|"
     r"\bfunction\b|\bcode\b|\bscript\b|\bdebug\b|\bcompile\b|derle"
 )
+_COMPARE = re.compile(
+    r"[<>≤≥≠]|=\s*[^\s?]|doğru mu|yanlış mı|eşit mi|hangisi|büyük mü|küçük mü|\bmı\b\s*\??\s*$|\bmi\b\s*\??\s*$|"
+    r"\bis it\b|\btrue\b|\bfalse\b|greater|less than|bigger|smaller|\bequal to\b|\bis\s+\d"
+)
 _AMBIG_PRONOUN = re.compile(r"\b(birini|ikisini|üçünü|dördünü|beşini|bazılarını|yarısını)\b")
 _CLARIFY_Q = ("Netleştirebilir misin: '{p}' derken hangi nesneyi kastediyorsun? "
               "(Örneğin kutuları mı, parçaları mı?)")
@@ -156,6 +160,12 @@ def route(text: str) -> RouteDecision:
 
     expr = extract_expression(ops_norm) if has_op else None
     if expr is not None:
+        rest = ops_norm.replace(expr, " ", 1)
+        # Kısmi ifade bütün sorunun cevabı değildir: tüketilmeyen rakam veya karşılaştırma/iddia varsa
+        # (ör. "2+3=6 mı?", "4*5 = 21?", "12+7 ve 40 hangisi büyük?") saf ifade sayılmaz → araç yok.
+        if re.search(r"\d", rest) or _COMPARE.search(rest):
+            return RouteDecision(["mat", "dil"], "ifade + karşılaştırma/iddia: saf ifade değil", "math_word",
+                                 numbers=nums)
         leftover = _EXPR_FILLER.sub(" ", ops_norm).replace(expr, " ")
         words = [w for w in re.findall(r"[^\W\d_]+", leftover) if len(w) > 1]
         if len(words) <= 3:

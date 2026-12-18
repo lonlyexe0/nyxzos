@@ -4,6 +4,7 @@ Token başına eğitim FLOP'u  c = 6·N + 6·L·T·d  (Kaplan vd. 2020, dikkat t
 """
 from __future__ import annotations
 
+import math
 from typing import Iterable
 
 import torch
@@ -46,8 +47,12 @@ def check_function_preserved(old, new, batches: Iterable, atol: float = FP32_ATO
         dev_n = next(new.parameters()).device
         lo, _ = old(x.to(dev_o))
         ln, _ = new(x.to(dev_n))
-        worst = max(worst, float((lo.float().cpu() - ln.float().cpu()).abs().max()))
+        d = float((lo.float().cpu() - ln.float().cpu()).abs().max())
+        worst = d if not math.isfinite(d) else max(worst, d)  # NaN/inf yutulmaz
+        if not math.isfinite(worst):
+            break
         n += 1
     old.train(was_old)
     new.train(was_new)
-    return {"max_abs_dlogit": worst, "ok": worst <= atol, "atol": atol, "n_batches": n}
+    ok = n > 0 and math.isfinite(worst) and worst <= atol  # boş girdi veya sonlu olmayan fark → başarısız
+    return {"max_abs_dlogit": worst, "ok": ok, "atol": atol, "n_batches": n}

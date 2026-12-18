@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| ana kod denetim düzeltmeleri | claude | mimari | başladı | v0.6; sırada: Codex denetim bulguları (ana kod) |
+| ana kod denetim düzeltmeleri | claude | mimari | denetim düzeltmeleri bitti | Codex v1.0 bulguları: 7 P1 + 15 P2 + 4 P3 düzeltildi, regresyon testleriyle; pytest 308 passed |
 | memory-score+facts-eval | antigravity | bilis | bitti | memory/, eval/ |
 | nb06+tok-vocab-tarama | antigravity | guvenlik | bitti | notebooks/06_buyume_deneyi.ipynb (E-MIM-10, 4 sa) + tokenizer.measure --vocabs tarama + testler |
 | data denetimi+düzeltme | codex | veri | başladı | data/ |

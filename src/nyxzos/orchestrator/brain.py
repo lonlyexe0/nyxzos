@@ -90,6 +90,21 @@ def _num_eq(a: str | None, b: str | None) -> bool:
         return a.strip() == b.strip()
 
 
+def _unit_eq(a: str | None, b: str | None) -> bool:
+    norm = (lambda u: " ".join(u.lower().split()) if u else None)
+    return norm(a) == norm(b)
+
+
+def _accepts_max_new(fn) -> bool:
+    import inspect
+
+    try:
+        ps = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "max_new_tokens" in ps or any(p.kind is p.VAR_KEYWORD for p in ps.values())
+
+
 def _lang(text: str) -> str:
     tr = sum(ch in "çğıöşüÇĞİÖŞÜ" for ch in text)
     return "tr" if tr or any(w in text.lower() for w in (" kaç", " ne ", " ve ", "merhaba")) else "en"
@@ -98,7 +113,7 @@ def _lang(text: str) -> str:
 class Brain:
     def __init__(self, experts: dict[str, Callable[[str], str]], verifier=_DEFAULT,
                  budget_factory: Callable[[], Budget] = Budget, tool_mode: str = "arac", memory=None,
-                 curiosity=None):
+                 curiosity=None, token_counter=None):
         if tool_mode not in TOOL_MODES:
             raise ValueError(f"tool_mode {TOOL_MODES} olmalı")
         self.tool_mode = tool_mode
@@ -107,6 +122,9 @@ class Brain:
         self.budget_factory = budget_factory
         self.memory = memory  # nyxzos.memory.MemoryStore | None
         self.curiosity = curiosity  # nyxzos.curiosity.CuriosityQueue | None (0 GPU, yalnız öneri)
+        # Üretilen token sayacı: callable(text) veya {uzman: callable}; yoksa UTF-8 bayt (bayt tokenizer
+        # için tam, BPE için üst sınır). from_config gerçek tokenizer'ları verir.
+        self.token_counter = token_counter
 
     @classmethod
     def from_config(cls, path) -> "Brain":
@@ -119,31 +137,48 @@ class Brain:
     def _call(self, task_id, expert, prompt, trace, budget, *, kind="main", index=1, reason=None,
               expected_type="text", memory_ids=None):
         budget.charge_call(expert)
+        allowed = budget.tokens_left
         req = Message.request(task_id, expert, prompt, call_kind=kind, call_index=index, reason=reason,
                               expected_type=expected_type, lang=_lang(prompt),
                               calls_left=max(0, budget.max_calls_per_expert - budget.per_expert.get(expert, 0)),
-                              max_new_tokens=min(256, budget.tokens_left))
+                              max_new_tokens=allowed)
         if memory_ids:
             req["input"]["memory_ids"] = list(memory_ids)
         trace.append(req)
         t0 = time.perf_counter()
+        fn = self.experts[expert]
         try:
-            out = self.experts[expert](prompt)
+            out = fn(prompt, max_new_tokens=allowed) if _accepts_max_new(fn) else fn(prompt)
         except Exception as e:  # noqa: BLE001 - uzman hatası iz'e yazılır, yedek yol devreye girer
             trace.append(Message.response(task_id, expert, "error", error={"code": type(e).__name__, "message": str(e)},
                                           elapsed_ms=int((time.perf_counter() - t0) * 1000)))
             return None
         out = out if isinstance(out, str) else str(out)
+        n_tok = self._count(expert, out)  # normalizasyondan ÖNCE, üretilen metnin tamamı
+        if n_tok > allowed:
+            budget.charge_tokens(allowed)
+            trace.append(Message.response(task_id, expert, "error",
+                                          error={"code": "TOKEN_BUDGET", "message": f"{n_tok} > {allowed} token"},
+                                          elapsed_ms=int((time.perf_counter() - t0) * 1000), tokens_out=n_tok))
+            return None
+        budget.charge_tokens(n_tok)
         if expert == "mat":
             out = normalize_mat_output(out)
-        n_tok = len(out.split())
-        budget.charge_tokens(n_tok)
         value, unit = parse_answer(out) if expected_type == "number" else (None, None)
         status = "ok" if (expected_type != "number" or value is not None) else "partial"
-        trace.append(Message.response(task_id, expert, status, value=value, unit=unit, text=out,
-                                      elapsed_ms=int((time.perf_counter() - t0) * 1000),
-                                      tokens_in=len(prompt.split()), tokens_out=n_tok))
+        resp = Message.response(task_id, expert, status, value=value, unit=unit, text=out,
+                                elapsed_ms=int((time.perf_counter() - t0) * 1000),
+                                tokens_in=self._count(expert, prompt), tokens_out=n_tok)
+        if memory_ids:
+            resp["help_used"]["memory"] = True
+        trace.append(resp)
         return out
+
+    def _count(self, expert: str, text: str) -> int:
+        c = self.token_counter
+        if isinstance(c, dict):
+            c = c.get(expert)
+        return int(c(text)) if c is not None else len(text.encode("utf-8"))
 
     def _with_memory(self, text: str, res: dict) -> tuple[str, list[str]]:
         """Bilgi/sohbet niyeti: bellekten k ≤ 3 kayıt → '<system>Bilgi: ...' öneki. Bellek yoksa
@@ -188,7 +223,11 @@ class Brain:
         try:
             r = self.verifier(out, expected, None)
         except Exception as e:  # noqa: BLE001
-            return None, f"doğrulayıcı hatası: {e}"
+            r = {"ok": None, "reason": f"doğrulayıcı hatası: {e}"}
+        if r.get("ok") is None:  # belirsiz (ör. zaman aşımı): bilinen araç sonucuyla tam karşılaştırma
+            v, _ = parse_answer(out)
+            if v is not None:
+                return _num_eq(v, expected), f"doğrulayıcı belirsiz ({r.get('reason', '')}); tam karşılaştırma"
         return r.get("ok"), r.get("reason", "")
 
     # -------------------------------------------------------------- ana akış
@@ -223,18 +262,21 @@ class Brain:
         şey yapılmaz (v0.5 davranışı birebir)."""
         if self.curiosity is None:
             return
-        unsure = res.get("answer") in (UNSURE, OUT_OF_SCOPE) or "fallback" in res
+        tool_fixed = res.get("answer_source") == "tool"  # uzman yanlış, araç doğru → belirsizlik değil
+        unsure = res.get("answer") in (UNSURE, OUT_OF_SCOPE) or ("fallback" in res and not tool_fixed)
         unverified = res.get("intent", "").startswith("math") and res.get("verified") is not True
-        if not (unsure or unverified):
+        if not (unsure or unverified or tool_fixed):
             return
         topic = " ".join(text.split())[:120]
         try:
-            item_id = self.curiosity.propose(topic=topic, novelty=0.5, uncertainty=0.9 if unsure else 0.7,
+            item_id = self.curiosity.propose(topic=topic, novelty=0.5,
+                                             uncertainty=0.9 if unsure else (0.5 if tool_fixed else 0.7),
                                              value=0.5, cost=0.1, source="brain")
         except Exception as e:  # noqa: BLE001 - merak hatası cevabı etkilemez
             res["curiosity_error"] = f"{type(e).__name__}: {e}"
             return
-        res["curiosity"] = {"id": item_id, "reason": "emin_degilim" if unsure else "dogrulanamadi"}
+        reason = "emin_degilim" if unsure else ("uzman_hatasi" if tool_fixed else "dogrulanamadi")
+        res["curiosity"] = {"id": item_id, "reason": reason}
         if res["trace"]:
             res["trace"][-1]["curiosity_id"] = item_id
 
@@ -288,8 +330,10 @@ class Brain:
         if story is None:
             res["answer"] = final
             return
-        v2, _ = parse_answer(story)
-        if _num_eq(v2, value):  # Anlat denetimi: son cevap Mat sonucuyla bağımsız eşleşmeli
+        v2, u2 = parse_answer(story)
+        # Anlat denetimi: son cevap Mat sonucuyla değer VE birim olarak bağımsız eşleşmeli
+        # (birim dönüşümü yapılmaz; farklı birim = uyuşmazlık → Mat şablonu).
+        if _num_eq(v2, value) and _unit_eq(u2, unit):
             res["answer"] = story
         else:
             res["answer"] = final

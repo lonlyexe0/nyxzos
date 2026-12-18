@@ -203,8 +203,8 @@ def _d5(history, cfg) -> tuple[bool, dict]:
             top = max(excess, key=excess.get)
             share = excess[top] / tot
             ev.update({"en_kotu_kaynak": top, "asiri_kayip_payi": share})
-    else:
-        ev["degerlendirilemedi"] = "kaynak başına val kaybı yok"
+    elif not cfg.source_dup_rates:
+        ev["degerlendirilemedi"] = "kaynak başına val kaybı ve tekrar oranı yok"
     return bool(dup) or (share is not None and share > cfg.source_excess_share), ev
 
 
@@ -256,7 +256,8 @@ def diagnose(history: list[dict], cfg: DiagnoseConfig | dict | None = None, prob
     flat = False
     if len(tw) >= 4:
         s, e, _ = _fit(tw)
-        flat = (s - e) < cfg.flat_train_rel * statistics.fmean(tw)
+        flat = abs(s - e) < cfg.flat_train_rel * statistics.fmean(tw)  # yükselen train düz sayılmaz
+        ev7["train_degisim"] = e - s
     gaps = _gaps(train, val)
     gap_ok = bool(gaps) and abs(gaps[-1][3] - gaps[0][3]) <= cfg.gap_tolerance
     ev7.update({"train_duz": flat, "fark_G0_civarinda": gap_ok})
@@ -267,9 +268,22 @@ def diagnose(history: list[dict], cfg: DiagnoseConfig | dict | None = None, prob
     if not (flat and gap_ok):
         return out("belirsiz")
     rec = _recommend(cfg)
+    # Kesin öneri için ölçülmüş kanıt şart: D1–D6 değerlendirilmiş olmalı (eksik = bilinmiyor, negatif
+    # sayılmaz) ve ×1,5 vekil sondası ≥3 tohumla, ölçülmüş σ_seed ile verilmiş olmalı (DYNAMIC_GROWTH §2).
+    missing = [d for d in ("D1", "D2", "D3", "D4", "D5", "D6") if "degerlendirilemedi" in evidence.get(d, {})]
     if pd is None:
+        missing.append("proxy_delta (×1,5 vekil sondası)")
+    if (probes or {}).get("sigma_seed") is None:
+        missing.append("sigma_seed (ölçülmüş tohum std)")
+    if int((probes or {}).get("n_seeds", 0) or 0) < 3:
+        missing.append("n_seeds ≥ 3")
+    rec["eksik_kanit"] = missing
+    if missing:
         rec["status"] = "sonda_gerekli"
         rec["gerekli_sonda"] = "×1,5 vekil, aynı token, 3 tohum, Δ ≥ max(0,03, 2σ_seed) (DYNAMIC_GROWTH §2 D7c)"
+        if pd is not None and pd < max(cfg.proxy_min_delta, 2 * ss):
+            ev7["neden"] = "×1,5 vekil anlamlı kazanç vermedi"
+            return out("belirsiz")
         return out("D7", rec)
     if pd >= max(cfg.proxy_min_delta, 2 * ss):
         rec["status"] = "oneri"

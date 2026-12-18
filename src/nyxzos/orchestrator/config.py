@@ -92,9 +92,10 @@ def build_brain(path: str | Path, brain_cls):
 
     dev = cfg.get("device") or "auto"
     gen = {"max_new_tokens": 64, "temperature": 0.0, "top_k": None, "seed": 0} | cfg["generation"]
-    experts = {}
+    experts, counters = {}, {}
     for i, name in enumerate(("dil", "mat")):
         loaded = load_run(cfg[f"{name}_run"], ckpt=cfg.get(f"{name}_ckpt"), device=dev)
+        counters[name] = (lambda text, _t=loaded.tokenizer: len(_t.encode(text)))  # gerçek token sayısı
         seed = None if gen["seed"] is None else gen["seed"] + i
         experts[name] = make_expert_callable(loaded, max_new_tokens=gen["max_new_tokens"],
                                              temperature=gen["temperature"], top_k=gen["top_k"], seed=seed)
@@ -110,6 +111,6 @@ def build_brain(path: str | Path, brain_cls):
         curiosity = CuriosityQueue(budget_steps=CURIOSITY_STEPS)
     budget_kw = dict(cfg["budget"])
     brain = brain_cls(experts, tool_mode=cfg["tool_mode"], memory=memory, curiosity=curiosity,
-                      budget_factory=lambda: Budget(**budget_kw))
+                      budget_factory=lambda: Budget(**budget_kw), token_counter=counters)
     brain.config = {k: (str(v) if isinstance(v, Path) else v) for k, v in cfg.items()}
     return brain
