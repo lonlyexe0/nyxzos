@@ -26,7 +26,7 @@ def test_add_search_delete_purge_in_memory():
         assert h["id"] == rid1
         assert h["kind"] == "semantic"
         assert h["source"] == "fizik"
-        assert h["score"] >= 0.0
+        assert h["score"] > 0.01
 
         # kind filtresi
         assert mem.search("kuvvet", k=5, kind="procedural") == []
@@ -165,3 +165,51 @@ def test_crash_simulation_before_purge_wal_persistence(tmp_path: Path):
         assert st_post["fts_rows"] == 1
         assert mem2.search("kişisel adres", k=5) == []
         assert len(mem2.search("serbest düşüş", k=5)) == 1
+
+
+def test_bm25_positive_score_not_zero_and_relevant_ranks_higher():
+    # 1 kayıtlık küçük depoda bile skor 0.00 / 0.000 olmamalı (SQLite FTS5 IDF=1e-6 tuzağı)
+    with MemoryStore(":memory:") as mem_one:
+        rid = mem_one.add("Ankara Türkiye'nin başkentidir.")
+        hits = mem_one.search("başkent", k=5)
+        assert len(hits) == 1
+        assert hits[0]["id"] == rid
+        assert hits[0]["score"] > 0.01
+        assert f"{hits[0]['score']:.3f}" != "0.000"
+
+    # 2 kayıtlık depoda (df == N) bile daha alakalı kayıt daha yüksek skor alıp ilk sırada dönmeli
+    with MemoryStore(":memory:") as mem_two:
+        id_weak = mem_two.add(
+            "Geçen hafta şehirlerarası yolculukta mola verdik, uzun sohbetler ettik ve başkent hakkında tek bir cümle geçti."
+        )
+        id_strong = mem_two.add("Ankara başkent; Türkiye'nin resmi başkentidir.")
+        hits_two = mem_two.search("başkent", k=5)
+        assert [h["id"] for h in hits_two] == [id_strong, id_weak]
+        assert hits_two[0]["score"] > hits_two[1]["score"] > 0.01
+        assert f"{hits_two[0]['score']:.3f}" != "0.000"
+        assert f"{hits_two[1]['score']:.3f}" != "0.000"
+
+    # Alakasız kayıtlar arasında alakalı > kısmen alakalı sıralaması ve azalan skorlar
+    with MemoryStore(":memory:") as mem_many:
+        for i in range(10):
+            mem_many.add(f"Tamamen alakasız futbol ve yemek tarifi kaydı numara {i}.")
+        id_partial = mem_many.add(
+            "Bu uzun ders notunda biyoloji, tarih ve sanat konuları anlatılırken kuvvet terimi sadece bir yerde anılmıştır."
+        )
+        id_best = mem_many.add("Newton kuvvet yasası: net kuvvet kütle çarpı ivmedir, kuvvet birimi newtondur.")
+
+        hits = mem_many.search("kuvvet", k=5)
+        assert len(hits) == 2
+        assert [h["id"] for h in hits] == [id_best, id_partial]
+        assert hits[0]["score"] > hits[1]["score"] > 0.0
+        # Skorlar kesin azalan sırada (en iyi ilk sırada)
+        assert all(hits[i]["score"] >= hits[i + 1]["score"] for i in range(len(hits) - 1))
+
+
+def test_combining_dot_after_python_lower_matches_turkish_i():
+    with MemoryStore(":memory:") as mem:
+        rid = mem.add("İstanbul boğazı Avrupa ile Asya kıtalarını ayırır.")
+        # Python'da "İstanbul".lower() → 'i\u0307stanbul' üretir; bellek bunu da bulmalı.
+        hits = mem.search("İstanbul".lower(), k=3)
+        assert [h["id"] for h in hits] == [rid]
+        assert hits[0]["score"] > 0.01

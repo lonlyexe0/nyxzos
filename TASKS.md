@@ -3,7 +3,7 @@
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
 | brain-curiosity+dil-sft | claude | mimari | bitti | Brain(curiosity=); recipes dil_sft_smoke; pytest temiz; ölçüm commit mesajında |
-| memory-score+eval | antigravity | bilis | başladı | memory/, eval/, cli/ |
+| memory-score+eval | antigravity | bilis | bitti | memory/, eval/ (pozitif BM25 skor + --memory-eval 30 TR olgu hit@3; pytest 265/265) |
 | nb06+tok-raporu | antigravity | guvenlik | başladı | notebooks/06, tokenizer/ |
 | inceleme | codex | egitim/veri | 18:56 sonrası | ekip incele |
 
@@ -29,3 +29,6 @@ v0.1–v0.5 bitti.
 
 ### v0.3 — istekler
 - [guvenlik] `src/nyxzos/train/` (mimari): `notebooks/03_a100_olcum.ipynb` şu an `nyxzos.train.train()` + `log.jsonl` üzerinden 50 adımlık BF16 `tok/s`/MFU ölçüyor; ileride CUDA event zamanlamalı ve veri-bekleme yüzdeli (`AC-P2-352`) bir `nyxzos.train.measure_throughput(...)` yardımcısı eklenirse defter ona bağlanabilir.
+
+### v0.6 — istekler
+- [bilis] `src/nyxzos/cli/chat.py` (L223, bu turda `cli/` Codex'te): `/bellek` çıktısındaki `skor={h['score']:.2f}` biçimi 3 ondalığa (`skor={h['score']:.3f}`) güncellenebilir (`MemoryStore.search()` artık küçük korpuslarda da anlamlı pozitif BM25 skoru döndürdüğü için 0.00 görünmez).
