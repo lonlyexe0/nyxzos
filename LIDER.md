@@ -47,6 +47,6 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
-## Sıradaki adım (19.12 ~03:00)
-- main: 564 test. Gerçek akış canlıda çalışıyor (meta/token/replace/final/done), Mnemosyne slash komutları, by_expert istatistikleri.
-- Açık: mimari → answer_stream bellek araması başka thread'de (SQLite hatası) + akış final speaker/route = done ile aynı; bilis → MemoryStore thread güvenliği + ön yüz replace/final (çalışıyor); guvenlik boşta (iş ver); veri/egitim boşta.
+## Sıradaki adım (19.12 ~03:25)
+- main: 585 test. Akış bellek hatası düzeldi (canlı doğrulandı). collect editör onay aracı, akış e2e testleri, MemoryStore thread güvenliği main'de.
+- Çalışıyor: mimari=öğrenilmiş yönlendirici E-MIM-21 kodu; bilis=UI İstatistik/Ayarlar; veri=README (bu tur); egitim=notebooks/07_kalliope_sft; guvenlik=src/nyxzos/world 2D fizik (Gaia, 8a).
