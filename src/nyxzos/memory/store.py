@@ -23,6 +23,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
+import numpy as np
+
+from nyxzos.memory.vector import VectorIndex, l2_normalize
+
 _UUID7_LOCK = threading.Lock()
 _LAST_MS = 0
 _LAST_SEQ = 0
@@ -92,13 +96,35 @@ def _build_fts_query(query: str) -> str:
 
 
 class MemoryStore:
-    """SQLite (WAL) + FTS5 (BM25) tabanlı kalıcı bellek deposu."""
+    """SQLite (WAL) + FTS5 (BM25) + isteğe bağlı hibrit (RRF) vektör bellek deposu."""
 
-    def __init__(self, path: str | Path = ":memory:") -> None:
+    def __init__(
+        self,
+        path: str | Path = ":memory:",
+        *,
+        hybrid: bool = False,
+        embedder: Any = None,
+        rrf_k: int = 60,
+    ) -> None:
+        if hybrid and embedder is None:
+            raise ValueError("hybrid=True için embedder gereklidir")
+        if isinstance(rrf_k, bool) or not isinstance(rrf_k, int) or rrf_k <= 0:
+            raise ValueError(f"rrf_k pozitif tam sayı olmalı, verilen: {rrf_k!r}")
+
         self._is_memory = str(path) == ":memory:"
         self.path = ":memory:" if self._is_memory else str(Path(path))
         if not self._is_memory:
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+
+        self._hybrid = bool(hybrid)
+        self._embedder = embedder if self._hybrid else None
+        self._embed_model = (
+            str(getattr(embedder, "model_id", type(embedder).__name__)) if self._hybrid else ""
+        )
+        self._rrf_k = rrf_k
+        self._vector_index: VectorIndex | None = (
+            VectorIndex(int(embedder.dim)) if self._hybrid else None
+        )
 
         # isolation_level=None (autocommit) + açık BEGIN IMMEDIATE/COMMIT sayesinde
         # commit SONRASI VACUUM hiçbir örtük Python transaction'ına takılmaz.
@@ -111,6 +137,8 @@ class MemoryStore:
         self.last_purge_info: dict[str, Any] | None = None
         self._wal_cleanup_pending: bool = False
         self._init_db()
+        if self._hybrid:
+            self._sync_vector_index()
 
     def _init_db(self) -> None:
         self._conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS};")
@@ -167,6 +195,113 @@ class MemoryStore:
                 ON deletion_outbox(status, created_at)
                 """
             )
+            # Kalıcı int64 vektör kimliği ↔ UUIDv7 kayıt kimliği eşleme tablosu (MEMORY_SYSTEM.md Phase 6b)
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS vector_id_map (
+                    vec_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                    record_id     TEXT NOT NULL UNIQUE,
+                    dim           INTEGER NOT NULL,
+                    vec_blob      BLOB NOT NULL,
+                    embed_model   TEXT NOT NULL DEFAULT '',
+                    tombstoned_at INTEGER,
+                    created_at    INTEGER NOT NULL
+                )
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_vector_map_active
+                ON vector_id_map(tombstoned_at)
+                WHERE tombstoned_at IS NULL
+                """
+            )
+
+    def _encode_vector(self, text: str) -> np.ndarray:
+        assert self._embedder is not None and self._vector_index is not None
+        raw = np.asarray(self._embedder.encode(text), dtype=np.float32).reshape(-1)
+        if raw.shape[0] != self._vector_index.dim:
+            raise ValueError(
+                f"embedder vektör boyutu {raw.shape[0]} != beklenen {self._vector_index.dim}"
+            )
+        return l2_normalize(raw)
+
+    def _sync_vector_index(self) -> None:
+        """Açılışta aktif vektörleri SQLite `vector_id_map`'ten yükler; eksik olanları kodlar."""
+        assert self._vector_index is not None
+        self._vector_index.clear()
+        expected_dim = self._vector_index.dim
+        rows = self._conn.execute(
+            """
+            SELECT r.id AS record_id, r.text, r.created_at,
+                   m.vec_id, m.dim, m.vec_blob, m.embed_model, m.tombstoned_at AS map_tomb
+            FROM records r
+            LEFT JOIN deletion_outbox o
+                   ON o.record_id = r.id AND o.status != 'done'
+            LEFT JOIN vector_id_map m
+                   ON m.record_id = r.id
+            WHERE r.tombstoned_at IS NULL
+              AND o.outbox_id IS NULL
+            ORDER BY r.created_at ASC
+            """
+        ).fetchall()
+
+        ready_ids: list[int] = []
+        ready_vecs: list[np.ndarray] = []
+        to_upsert: list[tuple[str, str, int]] = []
+
+        for row in rows:
+            blob = row["vec_blob"]
+            if (
+                row["vec_id"] is not None
+                and row["map_tomb"] is None
+                and int(row["dim"]) == expected_dim
+                and str(row["embed_model"]) == self._embed_model
+                and blob is not None
+                and len(blob) == expected_dim * 4
+            ):
+                vec = np.frombuffer(blob, dtype=np.float32).copy()
+                ready_ids.append(int(row["vec_id"]))
+                ready_vecs.append(vec)
+            else:
+                to_upsert.append((row["record_id"], row["text"], int(row["created_at"])))
+
+        if to_upsert:
+            encoded: list[tuple[str, np.ndarray, int]] = [
+                (rid, self._encode_vector(txt), ts) for rid, txt, ts in to_upsert
+            ]
+            with self._tx():
+                for rid, vec, ts in encoded:
+                    self._conn.execute(
+                        """
+                        INSERT INTO vector_id_map(record_id, dim, vec_blob, embed_model, tombstoned_at, created_at)
+                        VALUES (?, ?, ?, ?, NULL, ?)
+                        ON CONFLICT(record_id) DO UPDATE SET
+                            dim = excluded.dim,
+                            vec_blob = excluded.vec_blob,
+                            embed_model = excluded.embed_model,
+                            tombstoned_at = NULL
+                        """,
+                        (rid, expected_dim, vec.astype(np.float32).tobytes(), self._embed_model, ts),
+                    )
+                    vid = int(
+                        self._conn.execute(
+                            "SELECT vec_id FROM vector_id_map WHERE record_id = ?", (rid,)
+                        ).fetchone()[0]
+                    )
+                    ready_ids.append(vid)
+                    ready_vecs.append(vec)
+
+        if ready_ids:
+            self._vector_index.add(ready_ids, np.vstack(ready_vecs))
+
+    def vector_id_for(self, rid: str) -> int | None:
+        """Kayıt UUIDv7 kimliğinin kalıcı `int64` vektör eşleme kimliğini döner (yoksa `None`)."""
+        row = self._conn.execute(
+            "SELECT vec_id FROM vector_id_map WHERE record_id = ? AND tombstoned_at IS NULL",
+            (rid,),
+        ).fetchone()
+        return int(row["vec_id"]) if row is not None else None
 
     @contextmanager
     def _tx(self) -> Iterator[None]:
@@ -200,6 +335,8 @@ class MemoryStore:
         now_ms = int(time.time() * 1000)
         meta_json = json.dumps(meta if meta is not None else {}, ensure_ascii=False)
         fts_content = _normalize_for_fts(text)
+        vec: np.ndarray | None = self._encode_vector(text) if self._hybrid else None
+        vec_id: int | None = None
 
         with self._tx():
             self._conn.execute(
@@ -213,16 +350,33 @@ class MemoryStore:
                 "INSERT INTO records_fts(record_id, kind, content) VALUES (?, ?, ?)",
                 (rid, kind, fts_content),
             )
+            if vec is not None and self._vector_index is not None:
+                cur = self._conn.execute(
+                    """
+                    INSERT INTO vector_id_map(record_id, dim, vec_blob, embed_model, tombstoned_at, created_at)
+                    VALUES (?, ?, ?, ?, NULL, ?)
+                    """,
+                    (rid, self._vector_index.dim, vec.astype(np.float32).tobytes(), self._embed_model, now_ms),
+                )
+                vec_id = int(cur.lastrowid)
+
+        if vec is not None and vec_id is not None and self._vector_index is not None:
+            self._vector_index.add([vec_id], vec)
         return rid
 
     def search(self, query: str, k: int = 5, kind: str | None = None) -> list[dict[str, Any]]:
-        """FTS5 + yumuşatılmış pozitif BM25 ile aktif kayıtları arar; tombstone kayıtları ASLA dönmez.
+        """Aktif kayıtları arar (v0: BM25; `hybrid=True`: BM25 + vektör kosinüs RRF).
 
-        SQLite FTS5 `bm25()` fonksiyonu küçük korpuslarda (`df >= N/2`) IDF'yi `1e-6`'ya
-        kırptığı için `-bm25()` değeri `0.00` görünür. Burada aktif korpus üzerinde
-        Lucene/Okapi yumuşatılmış pozitif IDF (`log(1 + (N - df + 0.5) / (df + 0.5)) + eps`)
-        ile anlamlı pozitif BM25 skoru hesaplanır ve en alakalı kayıt ilk sırada döner.
+        Tombstone ve silme kuyruğundaki kayıtlar her iki kipte de ASLA dönmez.
         """
+        if k <= 0:
+            return []
+        if self._hybrid:
+            return self._search_hybrid(query, k=k, kind=kind)
+        return self._search_bm25(query, k=k, kind=kind)
+
+    def _search_bm25(self, query: str, k: int = 5, kind: str | None = None) -> list[dict[str, Any]]:
+        """FTS5 + yumuşatılmış pozitif BM25 ile aktif kayıtları arar; tombstone kayıtları ASLA dönmez."""
         if k <= 0:
             return []
         terms = _extract_query_terms(query)
@@ -330,9 +484,102 @@ class MemoryStore:
         scored.sort(key=lambda item: (-item[0], item[1], -item[2]))
         return [item[3] for item in scored[:k]]
 
+    def _search_hybrid(self, query: str, k: int = 5, kind: str | None = None) -> list[dict[str, Any]]:
+        """BM25 ve vektör kosinüs sıralamalarını Reciprocal Rank Fusion (RRF) ile birleştirir."""
+        assert self._vector_index is not None
+        if not query or not query.strip():
+            return []
+
+        cand_k = max(k * 5, 50)
+        bm25_hits = self._search_bm25(query, k=cand_k, kind=kind)
+
+        vec_hits: list[tuple[dict[str, Any], float]] = []
+        if len(self._vector_index) > 0:
+            q_vec = self._encode_vector(query)
+            raw_vec = self._vector_index.search(q_vec, k=len(self._vector_index))
+            if raw_vec:
+                vid_list = [vid for vid, _ in raw_vec]
+                sim_by_vid = {vid: sim for vid, sim in raw_vec}
+                placeholders = ",".join("?" for _ in vid_list)
+                params: list[Any] = list(vid_list)
+                kind_clause = ""
+                if kind is not None:
+                    kind_clause = "AND r.kind = ?"
+                    params.append(kind)
+                rows = self._conn.execute(
+                    f"""
+                    SELECT m.vec_id, r.id, r.text, r.kind, r.source, r.created_at
+                    FROM vector_id_map m
+                    JOIN records r ON r.id = m.record_id
+                    LEFT JOIN deletion_outbox o
+                           ON o.record_id = r.id AND o.status != 'done'
+                    WHERE m.vec_id IN ({placeholders})
+                      AND m.tombstoned_at IS NULL
+                      AND r.tombstoned_at IS NULL
+                      AND o.outbox_id IS NULL
+                      {kind_clause}
+                    """,
+                    params,
+                ).fetchall()
+                row_by_vid = {int(row["vec_id"]): row for row in rows}
+                for vid in vid_list:
+                    row = row_by_vid.get(vid)
+                    if row is None:
+                        continue
+                    rec = {
+                        "id": row["id"],
+                        "text": row["text"],
+                        "score": 0.0,
+                        "kind": row["kind"],
+                        "source": row["source"],
+                        "created_at": int(row["created_at"]),
+                    }
+                    vec_hits.append((rec, float(sim_by_vid[vid])))
+                    if len(vec_hits) >= cand_k:
+                        break
+
+        if not bm25_hits and not vec_hits:
+            return []
+
+        rrf_scores: dict[str, float] = {}
+        bm25_tie: dict[str, float] = {}
+        vec_tie: dict[str, float] = {}
+        records_by_id: dict[str, dict[str, Any]] = {}
+
+        for rank, hit in enumerate(bm25_hits, start=1):
+            rid = hit["id"]
+            records_by_id[rid] = dict(hit)
+            rrf_scores[rid] = rrf_scores.get(rid, 0.0) + 1.0 / (self._rrf_k + rank)
+            bm25_tie[rid] = float(hit["score"])
+
+        for rank, (rec, sim) in enumerate(vec_hits, start=1):
+            rid = rec["id"]
+            if rid not in records_by_id:
+                records_by_id[rid] = rec
+            rrf_scores[rid] = rrf_scores.get(rid, 0.0) + 1.0 / (self._rrf_k + rank)
+            vec_tie[rid] = sim
+
+        ranked_ids = sorted(
+            rrf_scores.keys(),
+            key=lambda rid: (
+                -rrf_scores[rid],
+                -bm25_tie.get(rid, 0.0),
+                -vec_tie.get(rid, -2.0),
+                -int(records_by_id[rid]["created_at"]),
+            ),
+        )[:k]
+
+        out: list[dict[str, Any]] = []
+        for rid in ranked_ids:
+            item = dict(records_by_id[rid])
+            item["score"] = round(rrf_scores[rid], 6)
+            out.append(item)
+        return out
+
     def delete(self, rid: str) -> bool:
         """Tek transaction'da tombstone işaretler ve kalıcı silme kuyruğuna ekler."""
         now_ms = int(time.time() * 1000)
+        removed_vid: int | None = None
         with self._tx():
             cur = self._conn.execute(
                 """
@@ -344,6 +591,16 @@ class MemoryStore:
             )
             if cur.rowcount == 0:
                 return False
+            vrow = self._conn.execute(
+                "SELECT vec_id FROM vector_id_map WHERE record_id = ?",
+                (rid,),
+            ).fetchone()
+            if vrow is not None:
+                removed_vid = int(vrow["vec_id"])
+                self._conn.execute(
+                    "UPDATE vector_id_map SET tombstoned_at = ? WHERE record_id = ?",
+                    (now_ms, rid),
+                )
             self._conn.execute(
                 """
                 INSERT INTO deletion_outbox(record_id, status, created_at, completed_at)
@@ -355,22 +612,33 @@ class MemoryStore:
                 """,
                 (rid, now_ms),
             )
+        if removed_vid is not None and self._vector_index is not None:
+            self._vector_index.remove([removed_vid])
         return True
 
     def purge(self) -> int:
-        """Silme kuyruğunu işler (FTS5 + ana tablodan kaldırır) ve commit SONRASI VACUUM yapar."""
+        """Silme kuyruğunu işler (FTS5 + vektör eşleme + ana tablo) ve commit SONRASI VACUUM yapar."""
         now_ms = int(time.time() * 1000)
+        removed_vids: list[int] = []
         with self._tx():
             pending_rows = self._conn.execute(
                 """
                 SELECT record_id FROM deletion_outbox WHERE status != 'done'
                 UNION
                 SELECT id AS record_id FROM records WHERE tombstoned_at IS NOT NULL
+                UNION
+                SELECT record_id FROM vector_id_map WHERE tombstoned_at IS NOT NULL
                 """
             ).fetchall()
             ids = [row["record_id"] for row in pending_rows]
             for rid in ids:
+                vrow = self._conn.execute(
+                    "SELECT vec_id FROM vector_id_map WHERE record_id = ?", (rid,)
+                ).fetchone()
+                if vrow is not None:
+                    removed_vids.append(int(vrow["vec_id"]))
                 self._conn.execute("DELETE FROM records_fts WHERE record_id = ?", (rid,))
+                self._conn.execute("DELETE FROM vector_id_map WHERE record_id = ?", (rid,))
                 self._conn.execute("DELETE FROM records WHERE id = ?", (rid,))
                 self._conn.execute(
                     """
@@ -380,7 +648,34 @@ class MemoryStore:
                     """,
                     (now_ms, rid),
                 )
-            # Olası çökme/harici tutarsızlık kaynaklı yetim FTS5 satırlarını da temizle.
+            # Olası çökme/harici tutarsızlık kaynaklı yetim FTS5 ve vector_id_map satırlarını temizle.
+            orphan_vrows = self._conn.execute(
+                """
+                SELECT vec_id FROM vector_id_map
+                WHERE record_id NOT IN (
+                    SELECT r.id
+                    FROM records r
+                    LEFT JOIN deletion_outbox o
+                           ON o.record_id = r.id AND o.status != 'done'
+                    WHERE r.tombstoned_at IS NULL
+                      AND o.outbox_id IS NULL
+                )
+                """
+            ).fetchall()
+            removed_vids.extend(int(r["vec_id"]) for r in orphan_vrows)
+            self._conn.execute(
+                """
+                DELETE FROM vector_id_map
+                WHERE record_id NOT IN (
+                    SELECT r.id
+                    FROM records r
+                    LEFT JOIN deletion_outbox o
+                           ON o.record_id = r.id AND o.status != 'done'
+                    WHERE r.tombstoned_at IS NULL
+                      AND o.outbox_id IS NULL
+                )
+                """
+            )
             self._conn.execute(
                 """
                 DELETE FROM records_fts
@@ -398,6 +693,9 @@ class MemoryStore:
             # FTS5 dizinini yeniden kur: silinen normalleştirilmiş sözcüklerin records_fts_data
             # bloklarında kalmasını fiziksel olarak engeller.
             self._conn.execute("INSERT INTO records_fts(records_fts) VALUES('rebuild');")
+
+        if removed_vids and self._vector_index is not None:
+            self._vector_index.remove(removed_vids)
 
         # Commit SONRASI, transaction dışında fiziksel temizlik:
         # Önce VACUUM veritabanını yeniden yazar, ardından wal_checkpoint(TRUNCATE)
@@ -448,6 +746,15 @@ class MemoryStore:
             self._conn.execute("SELECT COUNT(*) FROM deletion_outbox WHERE status != 'done'").fetchone()[0]
         )
         fts_rows = int(self._conn.execute("SELECT COUNT(*) FROM records_fts").fetchone()[0])
+        vector_rows = (
+            len(self._vector_index)
+            if self._vector_index is not None
+            else int(
+                self._conn.execute(
+                    "SELECT COUNT(*) FROM vector_id_map WHERE tombstoned_at IS NULL"
+                ).fetchone()[0]
+            )
+        )
         kind_rows = self._conn.execute(
             """
             SELECT r.kind, COUNT(*) AS cnt
@@ -465,6 +772,8 @@ class MemoryStore:
             "tombstoned": tombstoned,
             "pending_purge": pending_purge,
             "fts_rows": fts_rows,
+            "vector_rows": vector_rows,
+            "hybrid": self._hybrid,
             "wal_cleanup_pending": self._wal_cleanup_pending,
             "by_kind": by_kind,
         }
