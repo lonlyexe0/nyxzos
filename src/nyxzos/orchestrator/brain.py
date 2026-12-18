@@ -128,6 +128,13 @@ class Brain:
         # için tam, BPE için üst sınır). from_config gerçek tokenizer'ları verir.
         self.token_counter = token_counter
 
+    def answer_stream(self, text: str):
+        """Olay iterator'ı (meta → token… → [replace] → final meta → done); done içindeki sözlük
+        answer(text) ile aynıdır. Ayrıntı: orchestrator/streaming.py."""
+        from nyxzos.orchestrator.streaming import answer_stream
+
+        return answer_stream(self, text)
+
     @classmethod
     def from_config(cls, path) -> "Brain":
         """brain.yaml'dan kur (bkz. orchestrator/config.py); eksik/bozuk run'da BrainConfigError."""

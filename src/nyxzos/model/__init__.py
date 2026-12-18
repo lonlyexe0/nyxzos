@@ -7,5 +7,7 @@
     out = generate(m, idx: LongTensor[1,T], max_new_tokens: int, temperature: float = 1.0,
                    top_k: int | None = None, eos_id: int | None = None, generator: torch.Generator | None = None)
         # out: LongTensor[1, T+k]; bağlam max_seq_len'i aşarsa soldan kırpar; temperature=0 → argmax
+    for tok_id in generate_stream(m, idx, max_new_tokens, temperature, top_k, eos_id, generator): ...
+        # aynı örnekleme/determinizm, token token (int); eos_id üretilirse verilir ve biter
 """
-from nyxzos.model.transformer import Transformer, generate  # noqa: F401
+from nyxzos.model.transformer import Transformer, generate, generate_stream  # noqa: F401
