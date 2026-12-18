@@ -139,6 +139,13 @@ def extract_expression(text: str) -> str | None:
 _ADDR_SUFFIX = re.compile(r"^['’](?:y?[ae]|[dt][ae]n)(?![^\W\d_])(?:\s+sor(?:ar\s+m[iı]s[iı]n)?(?![^\W\d_]))?\s*[:,]?")
 
 
+_REQUEST_VERBS = frozenset(
+    "yaz yazdır anlat söyle sor hesapla iste açıkla göster bul çöz say ver öner özetle çevir hatırla "
+    "write tell explain calculate compute solve show find give".split()).union(
+    # eşleştirme ı→i katlanmış metinde yapılır
+    {w.replace("ı", "i") for w in "yazdır açıkla".split()})
+
+
 def parse_address(text: str) -> tuple[str | None, str]:
     """Cümle BAŞINDAKİ hitap kalıbı → (iç anahtar, isim çıkarılmış metin); yoksa (None, metin).
     Kalıplar: 'Urania, …' · 'Urania: …' · '@Urania …' · 'Urania'ya (sor) …' · 'Kalliope'den …' ·
@@ -146,7 +153,9 @@ def parse_address(text: str) -> tuple[str | None, str]:
     geçen veya hitap ekisiz isim ('Urania kimdir?', 'Urania'nın …') seslenme SAYILMAZ."""
     from nyxzos.common.names import NAME_TO_KEY
 
-    stripped = text.lstrip()
+    import unicodedata
+
+    stripped = unicodedata.normalize("NFC", text).lstrip()  # ayrıştırılmış İ (I + U+0307) → İ
     # Türkçe küçültme (İ→i, I→ı) sonrası ı→i katlanır: 'URANIA' ve 'KALLİOPE' ikisi de eşleşir (uzunluk korunur)
     low = lower_tr(stripped).replace("ı", "i")
     names = "|".join(sorted((re.escape(n) for n in NAME_TO_KEY), key=len, reverse=True))
@@ -158,13 +167,19 @@ def parse_address(text: str) -> tuple[str | None, str]:
     tail = low[tail_i:]
     if tail[:1] in (":", ","):
         rest_i = tail_i + 1
+    elif m.group(1) and (not tail.strip() or tail[:1].isspace()):  # '@Atlas' tek başına da hitap
+        rest_i = tail_i
     else:
         sm = _ADDR_SUFFIX.match(tail)
-        if sm:
-            rest_i = tail_i + sm.end()
-        elif m.group(1) and tail[:1].isspace():
-            rest_i = tail_i
-        else:
+        if not sm:
+            return None, text
+        rest_i = tail_i + sm.end()
+        # Ek tek başına yetmez ('Atlas'a kim ceza verdi?' bir mitoloji sorusu): 'sor', ek sonrası ':'/',',
+        # hemen işlem/sayı veya cümle sonunda istek fiili gerekir.
+        rest_low = low[rest_i:].strip()
+        explicit = re.search(r"\bsor", sm.group(0)) or sm.group(0).rstrip()[-1:] in (":", ",")
+        last = re.findall(r"[^\W\d_]+", rest_low)
+        if not (explicit or re.match(r"[\d(]", rest_low) or (last and last[-1] in _REQUEST_VERBS)):
             return None, text
     return key, stripped[rest_i:].strip()
 
@@ -177,6 +192,9 @@ def route(text: str) -> RouteDecision:
     from nyxzos.common.names import NOT_YET, display
 
     who = display(key)
+    if not rest.strip() and key in ("brain", "dil", "mat", "bellek"):
+        # boş hitap ('Urania,'): model çağrılmadan Nyx soru ister
+        return RouteDecision([], f"{who}'ya boş hitap", "ask_query", addressed=key, query="")
     if key in NOT_YET:
         return RouteDecision([], f"{who} henüz eğitilmedi", "not_yet", addressed=key, query=rest)
     if key == "bellek":
@@ -185,6 +203,15 @@ def route(text: str) -> RouteDecision:
         return RouteDecision([], f"{who}'ya seslenme: merak kuyruğu özeti", "curiosity_summary",
                              addressed=key, query=rest)
     plain = _route_plain(rest)
+    if key == "mat" and plain.intent != "math_expr":
+        # kalan metnin tamamı geçerli aritmetik ifadeyse ('Urania, 3-2') saf ifade → araç + doğrulayıcı
+        norm_rest = normalize_expr(words_to_digits(_word_ops(lower_tr(rest))))
+        expr = extract_expression(rest)
+        if expr is not None:
+            left = norm_rest.replace(expr, " ", 1)
+            if not re.search(r"\d", left) and not _COMPARE.search(left) and \
+                    len([w for w in re.findall(r"[^\W\d_]+", _EXPR_FILLER.sub(" ", left)) if len(w) > 1]) <= 3:
+                plain = RouteDecision(["mat"], "", "math_expr", expression=expr, numbers=plain.numbers)
     if key == "mat":
         if plain.intent == "math_expr":  # saf ifade: araç/doğrulayıcı yine çalışır
             plain.reason = f"{who}'ya doğrudan seslenme (saf ifade)"

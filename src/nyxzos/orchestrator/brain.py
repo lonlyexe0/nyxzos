@@ -246,6 +246,8 @@ class Brain:
         try:
             if dec.intent == "not_yet":
                 res["answer"] = not_yet_message(dec.addressed)
+            elif dec.intent == "ask_query":
+                res["answer"] = f"{display(dec.addressed)} dinliyor; sorunu yazar mısın?"
             elif dec.intent == "memory_search":
                 self._memory_answer(text, res)
             elif dec.intent == "curiosity_summary":
@@ -290,6 +292,9 @@ class Brain:
             return
         self._with_memory(query, res)
         hits = res.get("memory") or []
+        if "memory_error" in res:  # arama hatası "kayıt yok" diye gösterilmez; Nyx bildirir
+            res["answer"] = f"Bellek araması başarısız oldu ({res['memory_error']})."
+            return
         if not hits:
             res["answer"] = f"Bellekte '{query}' ile ilgili kayıt bulamadım."
         else:
