@@ -14,8 +14,8 @@
         {"type": "replace", "text": str, "reason"}     # ekrandaki metni bununla DEĞİŞTİR ("" = temizle):
                                                        #  yeni uzman çağrısı başladı veya son cevap akandan farklı
                                                        #  (doğrulama → araç sonucu, şablon, '[doğrulanamadı]' notu)
-        {"type": "meta", "final": True, "status": "verified"|"tool"|"unverified"|"unsure"|"ok",
-         "verified", "speaker", "speaker_key", "answer_source", "unverified"}
+        {"type": "meta", "final": True, "status": "dogrulandi"|"aracla_hesaplandi"|"dogrulanamadi"|"henuz_egitilmedi"|None,
+         "verified", "speaker", "speaker_key", "answer_source", "unverified"}   # Brain.answer ile aynı (tek kaynak)
         {"type": "done", "answer": dict}               # Brain.answer(text) ile aynı sözlük
     Akışlı uzman: callable + `.stream(prompt, max_new_tokens=None)` → str parçaları. Hazır yapıcı:
         from nyxzos.orchestrator.streaming import model_expert, safe_text_deltas, StreamingExpert

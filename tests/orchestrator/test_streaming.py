@@ -64,7 +64,7 @@ def test_chat_tokens_stream_and_done_matches_answer():
     assert len(toks) > 3 and not [e for e in evs if e["type"] == "replace"]
     ref = b.answer("Merhaba")
     assert evs[-1]["answer"]["answer"] == ref["answer"] == shown(evs)
-    assert evs[-2]["speaker"] == "Kalliope" and evs[-2]["status"] == "ok"
+    assert evs[-2]["speaker"] == "Kalliope" and evs[-2]["status"] is None
 
 
 def test_mat_wrong_replaced_by_tool_result():
@@ -72,7 +72,7 @@ def test_mat_wrong_replaced_by_tool_result():
     evs = events(b, "Urania, 12 × 7 kaç?")
     tok_text = "".join(e["text"] for e in evs if e["type"] == "token" and e["expert"] == "mat")
     assert "Soru" not in tok_text  # Mat'ın uydurduğu soru gösterilmez
-    assert evs[-2]["status"] == "tool" and evs[-2]["speaker"] == "Nyx"
+    assert evs[-2]["status"] == "aracla_hesaplandi" and evs[-2]["speaker"] == "Urania"
     assert shown(evs).startswith("Cevap: 84") and [e for e in evs if e["type"] == "replace"]
     assert any(e.get("call") == "correction" for e in evs if e["type"] == "meta")
 
@@ -80,10 +80,10 @@ def test_mat_wrong_replaced_by_tool_result():
 def test_verified_mat_status_and_aracsiz_note():
     b = Brain({"dil": chunks("x"), "mat": chunks(" 84")})
     evs = events(b, "12 × 7 kaç?")
-    assert evs[-2]["status"] == "verified" and shown(evs) == "Cevap: 84"
+    assert evs[-2]["status"] == "dogrulandi" and shown(evs) == "Cevap: 84"
     b2 = Brain({"dil": chunks("x"), "mat": chunks(" 110")}, tool_mode="aracsiz")
     evs2 = events(b2, "12 × 7 kaç?")
-    assert evs2[-2]["status"] == "unverified" and shown(evs2).endswith("[doğrulanamadı]")
+    assert evs2[-2]["status"] == "dogrulanamadi" and shown(evs2).endswith("[doğrulanamadı]")
 
 
 def test_non_streaming_expert_single_token_event():
@@ -104,4 +104,18 @@ def test_word_problem_clears_between_experts():
 def test_no_expert_paths_stream_done():
     b = Brain({"dil": chunks("x"), "mat": chunks("x")})
     evs = events(b, "@Atlas")
-    assert evs[-2]["speaker"] == "Nyx" and shown(evs) == evs[-1]["answer"]["answer"]
+    assert evs[-2]["speaker"] == "Nyx" and evs[-2]["status"] == "henuz_egitilmedi"
+    assert shown(evs) == evs[-1]["answer"]["answer"]
+
+
+def test_final_meta_equals_answer_dict_single_source():
+    cases = [("Merhaba", {}), ("12 × 7 kaç?", {}), ("Urania, 12 × 7 kaç?", {}), ("12 × 7 kaç?", {"tool_mode": "aracsiz"}),
+             ("@Atlas", {}), ("Ali 3 elma aldı, sonra 5 elma daha aldı. Toplam kaç elması var?", {})]
+    for q, kw in cases:
+        mk = lambda: Brain({"dil": chunks("Cevap: 8 elma"), "mat": chunks(" 110 elma")}, **kw)  # noqa: E731
+        evs = events(mk(), q)
+        ref = mk().answer(q)
+        fin, done = evs[-2], evs[-1]["answer"]
+        for k in ("status", "speaker", "speaker_key", "verified", "answer"):
+            assert done[k] == ref[k], (q, k)
+        assert (fin["status"], fin["speaker"]) == (ref["status"], ref["speaker"]) and shown(evs) == ref["answer"]

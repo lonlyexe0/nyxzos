@@ -11,6 +11,7 @@ Olay sırası (answer_stream):
   {"type": "replace", "text", "reason"}          # gösterilen metin geçersiz: yeni uzman çağrısı ("" ile temizle)
                                                  # veya son cevap akan metinden farklı (doğrulama/araç/şablon)
   {"type": "meta", "final": True, "status", "verified", "speaker", "speaker_key", "answer_source", "unverified"}
+      # status/speaker/answer Brain.answer sözlüğünden aynen alınır (ui/__init__.py sözleşmesi)
   {"type": "done", "answer": <Brain.answer ile aynı sözlük>}
 """
 from __future__ import annotations
@@ -96,21 +97,10 @@ def _accepts_max_new(fn) -> bool:
     return "max_new_tokens" in ps or any(p.kind is p.VAR_KEYWORD for p in ps.values())
 
 
-def status_of(res: dict) -> str:
-    """Son durum: res['status'] varsa o; yoksa verified/tool/unverified/unsure/ok."""
-    if res.get("status"):
-        return str(res["status"])
-    from nyxzos.orchestrator.brain import UNSURE
-
-    if res.get("answer") == UNSURE:
-        return "unsure"
-    if res.get("answer_source") == "tool":
-        return "tool"
-    if res.get("verified") is True:
-        return "verified"
-    if res.get("unverified"):
-        return "unverified"
-    return "ok"
+def status_of(res: dict) -> str | None:
+    """Tek kaynak: Brain.answer'ın ürettiği status (ui sözleşmesi: dogrulandi | aracla_hesaplandi |
+    dogrulanamadi | henuz_egitilmedi | None). Akış kendi durumunu türetmez."""
+    return res.get("status")
 
 
 def answer_stream(brain, text: str) -> Iterator[dict[str, Any]]:
