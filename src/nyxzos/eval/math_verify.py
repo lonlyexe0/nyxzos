@@ -23,7 +23,11 @@ from nyxzos.eval.answer import parse_answer
 MAX_EXPR_LEN = 256
 MAX_AST_NODES = 100
 MAX_ABS_EXPONENT = 12
+MAX_NESTING_DEPTH = 32
+MAX_RESULT_BITS = 256
 DEFAULT_TIMEOUT_SEC = 2.0
+
+_TR_THOUSANDS_RE = re.compile(r"-?[1-9]\d{0,2}\.\d{3}")
 
 _MINUS_RE = re.compile(r"[\u2212\u2013\u2014]")
 _CEVAP_PREFIX_RE = re.compile(r"(?i)\bcevap\s*:\s*")
@@ -138,7 +142,7 @@ def _parse_fraction(raw: str) -> Fraction | None:
             s = s.replace(",", "")
     elif "," in s:
         s = s.replace(",", "") if s.count(",") > 1 else s.replace(",", ".")
-    elif s.count(".") > 1:
+    elif s.count(".") > 1 or _TR_THOUSANDS_RE.fullmatch(s):
         s = s.replace(".", "")
 
     if not re.fullmatch(r"-?(?:\d+(?:\.\d+)?|\.\d+)", s):
@@ -147,7 +151,11 @@ def _parse_fraction(raw: str) -> Fraction | None:
 
 
 def _strip_percentage(raw: str) -> tuple[str, bool]:
-    s = raw.strip()
+    s = _MINUS_RE.sub("-", raw).strip()
+    if s.startswith("-%") and len(s) > 2:
+        return f"-{s[2:].strip()}", True
+    if s.startswith("+%") and len(s) > 2:
+        return s[2:].strip(), True
     if s.startswith("%") and len(s) > 1:
         return s[1:].strip(), True
     if s.endswith("%") and len(s) > 1:
@@ -205,12 +213,38 @@ def _tokenize_expr(expr: str) -> list[tuple[str, str]]:
 class _SafeParser:
     """Sınırlı gramer → SymPy Expr özyinelemeli ayrıştırıcısı (eval/sympify/parse_expr YOK)."""
 
-    def __init__(self, tokens: list[tuple[str, str]], max_nodes: int, max_abs_exp: int):
+    def __init__(
+        self,
+        tokens: list[tuple[str, str]],
+        max_nodes: int,
+        max_abs_exp: int,
+        max_depth: int = MAX_NESTING_DEPTH,
+        max_result_bits: int = MAX_RESULT_BITS,
+    ):
         self.tokens = tokens
         self.i = 0
         self.nodes = 0
+        self.depth = 0
         self.max_nodes = max_nodes
         self.max_abs_exp = max_abs_exp
+        self.max_depth = max_depth
+        self.max_result_bits = max_result_bits
+
+    def _enter_depth(self) -> None:
+        self.depth += 1
+        if self.depth > self.max_depth:
+            raise SafeParseError("derinlik sınırı aşıldı")
+
+    def _exit_depth(self) -> None:
+        self.depth -= 1
+
+    def _check_numeric_size(self, expr: sp.Expr) -> None:
+        if expr.is_Integer:
+            if int(expr).bit_length() > self.max_result_bits:
+                raise SafeParseError("üs sınırı aşıldı")
+        elif expr.is_Rational:
+            if max(int(expr.p).bit_length(), int(expr.q).bit_length()) > self.max_result_bits:
+                raise SafeParseError("üs sınırı aşıldı")
 
     def _bump(self) -> None:
         self.nodes += 1
@@ -272,11 +306,20 @@ class _SafeParser:
         tok = self._peek()
         if tok is not None and tok[0] == "+":
             self._eat("+")
-            return self._unary()
+            self._bump()
+            self._enter_depth()
+            try:
+                return self._unary()
+            finally:
+                self._exit_depth()
         if tok is not None and tok[0] == "-":
             self._eat("-")
             self._bump()
-            return sp.Mul(sp.Integer(-1), self._unary())
+            self._enter_depth()
+            try:
+                return sp.Mul(sp.Integer(-1), self._unary())
+            finally:
+                self._exit_depth()
         return self._power()
 
     def _power(self) -> sp.Expr:
@@ -284,17 +327,38 @@ class _SafeParser:
         tok = self._peek()
         if tok is not None and tok[0] == "POW":
             self._eat("POW")
-            exp = self._unary()
+            self._enter_depth()
+            try:
+                exp = self._unary()
+            finally:
+                self._exit_depth()
+            exp_abs: float | None = None
             if exp.is_number:
                 try:
-                    if abs(complex(exp.evalf())) > self.max_abs_exp:
+                    cval = complex(exp.evalf())
+                    exp_abs = abs(cval)
+                    if exp_abs > self.max_abs_exp:
                         raise SafeParseError("üs sınırı aşıldı")
+                    if base == sp.Integer(0) and cval.imag == 0 and cval.real < 0:
+                        raise SafeParseError("sıfıra bölme")
                 except SafeParseError:
                     raise
                 except Exception as exc:
                     raise SafeParseError("geçersiz üs") from exc
+
+            # İç içe sayısal üs kulesi (ör. ((((2^12)^12)^12)^12)) için bit-uzunluğu koruması
+            if exp_abs is not None and base.is_Rational:
+                base_bits = max(int(base.p).bit_length(), int(base.q).bit_length(), 1)
+                if base_bits * exp_abs > self.max_result_bits:
+                    raise SafeParseError("üs sınırı aşıldı")
+            # İç içe sembolik üs (ör. ((x+1)^12)^12) için polinom patlamasını önle
+            if base.free_symbols and base.has(sp.Pow) and (exp_abs is None or exp_abs > 2):
+                raise SafeParseError("üs sınırı aşıldı")
+
             self._bump()
-            return sp.Pow(base, exp)
+            res = sp.Pow(base, exp)
+            self._check_numeric_size(res)
+            return res
         return base
 
     def _primary(self) -> sp.Expr:
@@ -316,13 +380,21 @@ class _SafeParser:
         if kind == "FUNC":
             self._eat("FUNC")
             self._eat("(")
-            arg = self._expr()
+            self._enter_depth()
+            try:
+                arg = self._expr()
+            finally:
+                self._exit_depth()
             self._eat(")")
             self._bump()
             return sp.sqrt(arg)
         if kind == "(":
             self._eat("(")
-            inner = self._expr()
+            self._enter_depth()
+            try:
+                inner = self._expr()
+            finally:
+                self._exit_depth()
             self._eat(")")
             return inner
         raise SafeParseError(f"beklenmeyen belirteç: {val!r}")
@@ -333,10 +405,19 @@ def parse_safe_sympy(
     *,
     max_nodes: int = MAX_AST_NODES,
     max_abs_exp: int = MAX_ABS_EXPONENT,
+    max_depth: int = MAX_NESTING_DEPTH,
 ) -> sp.Expr:
     """Sınırlı matematik ifadesini güvenli biçimde `sympy.Expr` nesnesine çevirir."""
     tokens = _tokenize_expr(expr)
-    return _SafeParser(tokens, max_nodes=max_nodes, max_abs_exp=max_abs_exp).parse()
+    try:
+        return _SafeParser(
+            tokens,
+            max_nodes=max_nodes,
+            max_abs_exp=max_abs_exp,
+            max_depth=max_depth,
+        ).parse()
+    except RecursionError as exc:
+        raise SafeParseError("derinlik sınırı aşıldı") from exc
 
 
 def _sympy_equiv_core(pred_expr: sp.Expr, exp_expr: sp.Expr) -> bool:
@@ -462,8 +543,11 @@ def _extract_pred(answer_text: str, expected_unit: str | None) -> tuple[str | No
             parse_safe_sympy(cand_clean)
             return cand_clean, None, True
         except SafeParseError as exc:
-            # Güvenlik sınırı (üs / düğüm / uzunluk) aşıldıysa düz sayı yakalamaya düşme.
-            if any(k in str(exc) for k in ("üs sınırı", "düğüm sınırı", "çok uzun", "sıfıra bölme")):
+            # Güvenlik sınırı (üs / düğüm / derinlik / uzunluk) aşıldıysa düz sayı yakalamaya düşme.
+            if any(
+                k in str(exc)
+                for k in ("üs sınırı", "düğüm sınırı", "derinlik sınırı", "çok uzun", "sıfıra bölme")
+            ):
                 return cand_clean, None, True
 
     return val, p_unit, False

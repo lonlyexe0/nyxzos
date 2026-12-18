@@ -31,6 +31,8 @@ _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _BM25_K1 = 1.2
 _BM25_B = 0.75
 _BM25_IDF_EPS = 0.01
+_MAX_QUERY_TERMS = 64
+_BUSY_TIMEOUT_MS = 10_000
 
 
 def uuid7() -> str:
@@ -60,14 +62,16 @@ def uuid7() -> str:
 
 def _normalize_for_fts(text: str) -> str:
     """FTS5 `unicode61 remove_diacritics 0` için Türkçe küçük harf (İ→i, I→ı) normalleştirme."""
-    nfc = unicodedata.normalize("NFC", text)
+    clean = text.replace("\x00", " ")
+    nfc = unicodedata.normalize("NFC", clean)
     # Python'da "İstanbul".lower() 'i\u0307stanbul' üretir; birleşik noktayı temizle.
     return nfc.replace("İ", "i").replace("I", "ı").lower().replace("i\u0307", "i")
 
 
 def _extract_query_terms(query: str) -> list[str]:
     norm = _normalize_for_fts(query)
-    return _WORD_RE.findall(norm)
+    terms = _WORD_RE.findall(norm)
+    return list(dict.fromkeys(terms))[:_MAX_QUERY_TERMS]
 
 
 def _fts_prefix_expr(term: str) -> str:
@@ -98,11 +102,16 @@ class MemoryStore:
 
         # isolation_level=None (autocommit) + açık BEGIN IMMEDIATE/COMMIT sayesinde
         # commit SONRASI VACUUM hiçbir örtük Python transaction'ına takılmaz.
-        self._conn = sqlite3.connect(self.path, isolation_level=None)
+        self._conn = sqlite3.connect(
+            self.path,
+            timeout=_BUSY_TIMEOUT_MS / 1000.0,
+            isolation_level=None,
+        )
         self._conn.row_factory = sqlite3.Row
         self._init_db()
 
     def _init_db(self) -> None:
+        self._conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS};")
         self._conn.execute("PRAGMA foreign_keys = ON;")
         if not self._is_memory:
             self._conn.execute("PRAGMA journal_mode = WAL;")
@@ -251,9 +260,12 @@ class MemoryStore:
         stat = self._conn.execute(
             """
             SELECT COUNT(*) AS n_docs,
-                   AVG(LENGTH(TRIM(text)) - LENGTH(REPLACE(TRIM(text), ' ', '')) + 1) AS avg_dl
-            FROM records
-            WHERE tombstoned_at IS NULL
+                   AVG(LENGTH(TRIM(r.text)) - LENGTH(REPLACE(TRIM(r.text), ' ', '')) + 1) AS avg_dl
+            FROM records r
+            LEFT JOIN deletion_outbox o
+                   ON o.record_id = r.id AND o.status != 'done'
+            WHERE r.tombstoned_at IS NULL
+              AND o.outbox_id IS NULL
             """
         ).fetchone()
         n_docs = max(int(stat["n_docs"] or 0), len(rows))
@@ -367,17 +379,42 @@ class MemoryStore:
                     """,
                     (now_ms, rid),
                 )
+            # Olası çökme/harici tutarsızlık kaynaklı yetim FTS5 satırlarını da temizle.
+            self._conn.execute(
+                """
+                DELETE FROM records_fts
+                WHERE record_id NOT IN (
+                    SELECT r.id
+                    FROM records r
+                    LEFT JOIN deletion_outbox o
+                           ON o.record_id = r.id AND o.status != 'done'
+                    WHERE r.tombstoned_at IS NULL
+                      AND o.outbox_id IS NULL
+                )
+                """
+            )
 
-        # Commit SONRASI, transaction dışında fiziksel temizlik.
+        # Commit SONRASI, transaction dışında fiziksel temizlik:
+        # Önce VACUUM veritabanını yeniden yazar, ardından wal_checkpoint(TRUNCATE)
+        # temizlenen sayfaları ana .db dosyasına işleyip -wal dosyasını 0 bayta kısaltır.
+        self._conn.execute("VACUUM;")
         if not self._is_memory:
             self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-        self._conn.execute("VACUUM;")
         return len(ids)
 
     def stats(self) -> dict[str, Any]:
         """Depo durumu istatistiklerini döner."""
         active = int(
-            self._conn.execute("SELECT COUNT(*) FROM records WHERE tombstoned_at IS NULL").fetchone()[0]
+            self._conn.execute(
+                """
+                SELECT COUNT(*)
+                FROM records r
+                LEFT JOIN deletion_outbox o
+                       ON o.record_id = r.id AND o.status != 'done'
+                WHERE r.tombstoned_at IS NULL
+                  AND o.outbox_id IS NULL
+                """
+            ).fetchone()[0]
         )
         tombstoned = int(
             self._conn.execute("SELECT COUNT(*) FROM records WHERE tombstoned_at IS NOT NULL").fetchone()[0]
@@ -387,7 +424,15 @@ class MemoryStore:
         )
         fts_rows = int(self._conn.execute("SELECT COUNT(*) FROM records_fts").fetchone()[0])
         kind_rows = self._conn.execute(
-            "SELECT kind, COUNT(*) AS cnt FROM records WHERE tombstoned_at IS NULL GROUP BY kind"
+            """
+            SELECT r.kind, COUNT(*) AS cnt
+            FROM records r
+            LEFT JOIN deletion_outbox o
+                   ON o.record_id = r.id AND o.status != 'done'
+            WHERE r.tombstoned_at IS NULL
+              AND o.outbox_id IS NULL
+            GROUP BY r.kind
+            """
         ).fetchall()
         by_kind = {row["kind"]: int(row["cnt"]) for row in kind_rows}
         return {

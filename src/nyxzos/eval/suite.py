@@ -16,6 +16,8 @@ def wilson_ci(k: int, n: int, z: float = _Z_95) -> tuple[float, float]:
     """Binom oranı `k / n` için Wilson %95 güven aralığını `[0.0, 1.0]` aralığında döner."""
     if n < 0 or k < 0 or k > n:
         raise ValueError(f"geçersiz Wilson girdisi: k={k}, n={n}")
+    if not math.isfinite(z) or z < 0:
+        raise ValueError(f"geçersiz Wilson z değeri: z={z}")
     if n == 0:
         return (0.0, 1.0)
     p = k / n

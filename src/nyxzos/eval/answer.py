@@ -7,9 +7,12 @@ import re
 _MINUS_RE = re.compile(r"[\u2212\u2013\u2014]")
 _CEVAP_PREFIX_RE = re.compile(r"(?i)\bcevap\s*:\s*")
 
-# Kesir (3/4, -3/4) veya ondalık/binlik ayraçlı sayı (12,5 / 1.25 / 1.250,50 / 1,250.50 / 42)
-# İsteğe bağlı Türkçe başa gelen '%' işaretini de (ör. %25) yakalar.
+# Kesir (3/4, -3/4) veya ondalık/binlik ayraçlı sayı (12,5 / 1.25 / 1.234 / 1.250,50 / 1,250.50 / 42)
+# İsteğe bağlı Türkçe başa gelen '%' işaretini (ör. %25, -%25, %-25) yakalar; birim üssünü (^2) atlar.
+_TR_THOUSANDS_RE = re.compile(r"[1-9]\d{0,2}\.\d{3}")
 _NUMBER_TOKEN_RE = re.compile(
+    r"(?<![a-zA-Z_^\d])"
+    r"(?:(?P<sign_pre>[+-])(?=%\s*\d))?"
     r"(?P<prefix_pct>%\s*)?"
     r"(?P<sign>[+-])?"
     r"(?P<num>"
@@ -41,7 +44,8 @@ def _normalize_number(sign: str | None, raw: str) -> str:
         else:
             val = s.replace(",", ".")
     elif "." in s:
-        if s.count(".") > 1:
+        if s.count(".") > 1 or _TR_THOUSANDS_RE.fullmatch(s):
+            # Türkçe binlik ayraç: 1.234 -> 1234, 1.234.567 -> 1234567 (0.125/1.25/1234.567 ondalık kalır)
             val = s.replace(".", "")
         else:
             val = s
@@ -78,7 +82,8 @@ def _extract_from_segment(segment: str, *, take_first: bool) -> tuple[str | None
         return None, None
 
     m = matches[0] if take_first else matches[-1]
-    value = _normalize_number(m.group("sign"), m.group("num"))
+    sign = m.group("sign") or m.group("sign_pre")
+    value = _normalize_number(sign, m.group("num"))
     prefix_pct = bool(m.group("prefix_pct"))
     tail = norm[m.end() :]
     unit = _clean_unit(tail, prefix_pct)
