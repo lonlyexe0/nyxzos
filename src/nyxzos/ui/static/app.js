@@ -27,6 +27,13 @@
     gaia: "dunya",
   };
 
+  const STATUS_BADGES = {
+    dogrulandi: { text: "dogrulandi", cls: "ok" },
+    aracla_hesaplandi: { text: "aracla hesaplandi", cls: "tool" },
+    dogrulanamadi: { text: "dogrulanamadi", cls: "warn" },
+    henuz_egitilmedi: { text: "henuz egitilmedi", cls: "m" },
+  };
+
   const DEFAULT_EXPERTS = [
     { key: "brain", name: "Nyx", status: "hazir" },
     { key: "dil", name: "Kalliope", status: "hazir" },
@@ -201,6 +208,7 @@
             speaker: "Urania",
             speaker_key: "mat",
             verified: true,
+            status: "dogrulandi",
             route: ["mat"],
             created_at: nowIso(),
           },
@@ -214,6 +222,7 @@
             speaker: "Kalliope",
             speaker_key: "dil",
             verified: null,
+            status: null,
             route: ["dil"],
             created_at: nowIso(),
           },
@@ -225,6 +234,7 @@
             speaker: "Mnemosyne",
             speaker_key: "bellek",
             verified: null,
+            status: null,
             route: ["bellek"],
             created_at: nowIso(),
           },
@@ -234,7 +244,44 @@
     };
 
     function pickReply(content) {
-      const low = content.trim().toLowerCase();
+      const trimmed = content.trim();
+      const low = trimmed.toLowerCase();
+      if (trimmed.startsWith("/")) {
+        if (/^\/hatirla(?:\s+|$)/i.test(trimmed)) {
+          const note = trimmed.replace(/^\/hatirla\s*/i, "").trim();
+          if (!note) {
+            return { speaker: "Mnemosyne", speaker_key: "bellek", route: ["bellek"], verified: null, status: null, text: "Kullanim: /hatirla <metin>" };
+          }
+          const rid = "0199-mock-" + ++seq;
+          state.mnemosyne.push({ id: rid, text: note });
+          return { speaker: "Mnemosyne", speaker_key: "bellek", route: ["bellek"], verified: null, status: null, text: "Kaydedildi: " + rid };
+        }
+        if (/^\/unut(?:\s+|$)/i.test(trimmed)) {
+          const rid = trimmed.replace(/^\/unut\s*/i, "").trim();
+          const idx = state.mnemosyne.findIndex((r) => r.id === rid);
+          if (idx !== -1) {
+            state.mnemosyne.splice(idx, 1);
+            return { speaker: "Mnemosyne", speaker_key: "bellek", route: ["bellek"], verified: null, status: null, text: "Silindi: " + rid };
+          }
+          return { speaker: "Mnemosyne", speaker_key: "bellek", route: ["bellek"], verified: null, status: null, text: "Kayit bulunamadi: " + (rid || "(bos)") };
+        }
+        if (/^\/bellek(?:\s+|$)/i.test(trimmed)) {
+          const q = trimmed.replace(/^\/bellek\s*/i, "").trim().toLowerCase();
+          const hits = q ? state.mnemosyne.filter((r) => r.text.toLowerCase().includes(q)) : state.mnemosyne;
+          const body = hits.length
+            ? hits.map((r) => "[" + r.id + "] " + r.text).join("\n")
+            : "Eslesen kayit yok.";
+          return { speaker: "Mnemosyne", speaker_key: "bellek", route: ["bellek"], verified: null, status: null, text: body };
+        }
+        return {
+          speaker: "Mnemosyne",
+          speaker_key: "bellek",
+          route: ["bellek"],
+          verified: null,
+          status: null,
+          text: "Komutlar: /hatirla <metin> · /unut <id> · /bellek <sorgu>",
+        };
+      }
       if (/^(atlas|hephaistos|gaia)\b/i.test(low)) {
         const key = low.startsWith("atlas") ? "fizik" : low.startsWith("hephaistos") ? "kod" : "dunya";
         const name = DEFAULT_EXPERTS.find((e) => e.key === key).name;
@@ -243,27 +290,18 @@
           speaker_key: "brain",
           route: ["brain"],
           verified: null,
+          status: "henuz_egitilmedi",
           text: name + " henüz eğitilmedi; şimdilik bu konuda yardımcı olamıyor.",
         };
       }
-      if (/^\/hatirla\s+/i.test(content)) {
-        const note = content.replace(/^\/hatirla\s+/i, "").trim();
-        state.mnemosyne.push({ id: "0199-mock-" + ++seq, text: note });
-        return {
-          speaker: "Mnemosyne",
-          speaker_key: "bellek",
-          route: ["bellek"],
-          verified: true,
-          text: "Kaydedildi: " + note + " (toplam " + state.mnemosyne.length + " kayit).",
-        };
-      }
-      if (/^(\/bellek|mnemosyne\b)/i.test(low)) {
+      if (/^mnemosyne\b/i.test(low)) {
         const summary = state.mnemosyne.map((r) => "- " + r.text).join("\n");
         return {
           speaker: "Mnemosyne",
           speaker_key: "bellek",
           route: ["bellek"],
           verified: null,
+          status: null,
           text: "Bellek kayitlari (" + state.mnemosyne.length + "):\n" + summary,
         };
       }
@@ -273,6 +311,7 @@
           speaker_key: "merak",
           route: ["merak"],
           verified: null,
+          status: null,
           text: "Merak kuyrugu aktif (0 GPU). Onerilen yeni konu bekleniyor.",
         };
       }
@@ -294,7 +333,8 @@
           speaker_key: "mat",
           route: ["mat"],
           verified: isTool ? true : null,
-          text: "Cevap: " + ans + (isTool ? " (mock: aracli dogrulama)" : " (mock: aracsiz)"),
+          status: isTool ? "aracla_hesaplandi" : "dogrulanamadi",
+          text: "Cevap: " + ans + (isTool ? " (mock: aracla hesaplandi)" : " (mock: aracsiz)"),
         };
       }
       return {
@@ -302,6 +342,7 @@
         speaker_key: "dil",
         route: ["dil"],
         verified: null,
+        status: null,
         text: "(mock=1) Mesajini aldim: " + content + ". Gercek model icin sunucuyu baslatip ?mock=1 olmadan acin.",
       };
     }
@@ -356,6 +397,7 @@
           speaker_key: rep.speaker_key,
           route: rep.route,
           verified: rep.verified,
+          status: rep.status,
           tool_mode: state.settings.tool_mode,
         });
         const chunks = rep.text.split(/(\s+)/);
@@ -377,6 +419,7 @@
           speaker: rep.speaker,
           speaker_key: rep.speaker_key,
           verified: rep.verified,
+          status: rep.status,
           route: rep.route,
           created_at: nowIso(),
         });
@@ -392,7 +435,7 @@
           chats: state.chats.length,
           messages: totalMsgs,
           mnemosyne_records: state.mnemosyne.length,
-          model: "mock-demo (0 GPU)",
+          model: "Kalliope 2,7M · Urania 2,7M",
           tok_s_last: state.tok_s_last,
           experts: DEFAULT_EXPERTS.map((e) => Object.assign({}, e)),
         };
@@ -680,7 +723,9 @@
         (st.messages ?? 0) +
         "  |  model: " +
         (st.model || "—");
-      rows.push(renderPanelRow(esc(truncVis(s1, inner)), Math.min(visLen(s1), inner), W));
+      for (const wl of wrapText(s1, inner)) {
+        rows.push(renderPanelRow(esc(wl), visLen(wl), W));
+      }
 
       const s2 =
         "Mnemosyne: " +
@@ -784,6 +829,7 @@
       rows.push(F("+" + "-".repeat(W - 2) + "+"));
       const helpLines = [
         "Uzmanlara dogrudan seslen: 'Urania, 12*7 kac?', 'Kalliope, ...', 'Mnemosyne, ...'",
+        "Bellek komutlari (Mnemosyne): /hatirla <metin> · /unut <id> · /bellek <sorgu>",
         "Sohbet: soldan sec, cift tik veya [r] ile yeniden adlandir, [x] ile sil.",
         "Kisayollar: Enter gonderir · Esc acik paneli/yeniden adlandirmayi kapatir.",
         "Gelistirme sahte veri modu: URL sonuna ?mock=1 ekleyin.",
@@ -891,16 +937,13 @@
         const spk = m.speaker || "Nyx";
         const role = roleForSpeaker(m.speaker_key, spk);
         let badgeTxt = "";
-        let badgeCls = "ok";
+        let badgeCls = "";
         if (m._streaming) {
           badgeTxt = "yaziyor...";
           badgeCls = "m";
-        } else if (m.verified === true) {
-          badgeTxt = "dogrulandi";
-          badgeCls = "ok";
-        } else if (m.verified === false) {
-          badgeTxt = "dogrulanamadi";
-          badgeCls = "err";
+        } else if (m.status && STATUS_BADGES[m.status]) {
+          badgeTxt = STATUS_BADGES[m.status].text;
+          badgeCls = STATUS_BADGES[m.status].cls;
         }
         const leftPlain = "[" + spk + "] ~ " + role;
         const rightPlain = badgeTxt ? " " + badgeTxt : "";
@@ -979,7 +1022,7 @@
     const inner = W - 2;
     const spk = appState.activeSpeaker || "Nyx";
     const memCount = Number(st.mnemosyne_records || 0);
-    const modelName = truncVis(st.model || "demo", 18);
+    const modelName = String(st.model || "demo").trim() || "demo";
     const tokS = Number(st.tok_s_last || 0);
     const speedPct = Math.min(100, Math.round((tokS / 100) * 100));
     const speedBar = asciiBar(speedPct, 10);
@@ -991,22 +1034,46 @@
       { html: " " + esc(tokS.toFixed(1)) + " tok/s " + esc(speedBar) + " ", plain: " " + tokS.toFixed(1) + " tok/s " + speedBar + " " },
     ];
 
-    let usedHtml = "";
-    let usedPlain = 0;
-    for (let i = 0; i < segs.length; i++) {
-      const sepLen = i === 0 ? 0 : 1;
-      if (usedPlain + sepLen + visLen(segs[i].plain) <= inner) {
-        if (i > 0) {
-          usedHtml += F("|");
-          usedPlain += 1;
-        }
-        usedHtml += segs[i].html;
-        usedPlain += visLen(segs[i].plain);
+    // Alanları '~' ile kesmeden satırlara sığdır; tek satıra sığmazsa yeni satıra sar.
+    const rowLines = [];
+    let curHtml = "";
+    let curLen = 0;
+
+    function flushRow() {
+      if (curLen > 0) {
+        const pad = Math.max(0, inner - curLen);
+        rowLines.push(F("|") + curHtml + " ".repeat(pad) + F("|"));
+        curHtml = "";
+        curLen = 0;
       }
     }
-    const pad = Math.max(0, inner - usedPlain);
+
+    for (const seg of segs) {
+      const segLen = visLen(seg.plain);
+      if (segLen > inner) {
+        flushRow();
+        for (const wl of wrapText(seg.plain.trim(), Math.max(8, inner - 2))) {
+          const lineTxt = " " + wl + " ";
+          const pad = Math.max(0, inner - visLen(lineTxt));
+          rowLines.push(F("|") + esc(lineTxt) + " ".repeat(pad) + F("|"));
+        }
+        continue;
+      }
+      const sepLen = curLen > 0 ? 1 : 0;
+      if (curLen > 0 && curLen + sepLen + segLen > inner) {
+        flushRow();
+      }
+      if (curLen > 0) {
+        curHtml += F("|");
+        curLen += 1;
+      }
+      curHtml += seg.html;
+      curLen += segLen;
+    }
+    flushRow();
+
     const border = F("+" + "=".repeat(W - 2) + "+");
-    footEl.innerHTML = border + "\n" + F("|") + usedHtml + " ".repeat(pad) + F("|") + "\n" + border;
+    footEl.innerHTML = border + "\n" + rowLines.join("\n") + "\n" + border;
   }
 
   function renderAll() {
@@ -1170,6 +1237,7 @@
       speaker: "Nyx",
       speaker_key: "brain",
       verified: null,
+      status: null,
       route: [],
       created_at: new Date().toISOString(),
       _streaming: true,
@@ -1190,6 +1258,7 @@
             if (meta.speaker_key) assistMsg.speaker_key = meta.speaker_key;
             if (Array.isArray(meta.route)) assistMsg.route = meta.route;
             if ("verified" in meta) assistMsg.verified = meta.verified;
+            if ("status" in meta) assistMsg.status = meta.status;
             appState.activeSpeaker = assistMsg.speaker || "Nyx";
             renderBody();
             renderFooter();

@@ -6,6 +6,7 @@
   --text-muted: #6f6f6f;
   --text-accent: #7fb2ff;
   --text-success: #7ad37a;
+  --text-tool: #6ed6d6;
   --text-warn: #f5c26b;
   --text-error: #f28b82;
   --surface-1: #111111;
@@ -85,6 +86,10 @@ body {
 
 .ok {
   color: var(--text-success);
+}
+
+.tool {
+  color: var(--text-tool);
 }
 
 .warn {

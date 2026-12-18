@@ -126,6 +126,39 @@ def test_app_js_api_routes_and_sse_events_match_ui_contract():
         assert re.search(rf'evName\s*===\s*["\']{ev}["\']', js), f"app.js SSE olayı eksik: {ev}"
 
 
+def test_app_js_status_badges_multiline_footer_and_slash_hints():
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    css = STYLE_CSS.read_text(encoding="utf-8")
+    js = APP_JS.read_text(encoding="utf-8")
+
+    # (1) meta.status etiketleri ve renkleri (verified=true'dan doğrudan 'dogrulandi' türetme YOK)
+    assert "STATUS_BADGES" in js
+    assert 'if ("status" in meta) assistMsg.status = meta.status;' in js
+    assert "m.verified === true" not in js
+    assert "m.verified === false" not in js
+    for st_key, label_txt, cls_name in (
+        ("dogrulandi", "dogrulandi", "ok"),
+        ("aracla_hesaplandi", "aracla hesaplandi", "tool"),
+        ("dogrulanamadi", "dogrulanamadi", "warn"),
+        ("henuz_egitilmedi", "henuz egitilmedi", "m"),
+    ):
+        assert re.search(
+            rf"{st_key}\s*:\s*\{{\s*text:\s*\"{label_txt}\"\s*,\s*cls:\s*\"{cls_name}\"\s*\}}",
+            js,
+        ), f"Eksik veya hatalı STATUS_BADGES girdisi: {st_key}"
+    assert ".tool {" in css
+
+    # (2) Durum çubuğu model adını '~' ile kesmez, satıra sarar
+    footer_fn = js.split("function renderFooter()", 1)[1].split("function renderAll()", 1)[0]
+    assert "truncVis(" not in footer_fn, "renderFooter() içinde '~' ile kesme olmamalı"
+    assert "rowLines.join(" in footer_fn
+
+    # (3) '/' komut ipuçları giriş satırında görünür ve gönderim sonrası /api/stats yenilenir
+    assert "/hatirla /unut /bellek" in html
+    send_fn = js.split("async function handleSend()", 1)[1].split("// ------------------------------------------------------------------ olay", 1)[0]
+    assert "refreshStats()" in send_fn
+
+
 def test_js_syntax_valid_with_node_if_available():
     node = shutil.which("node")
     if node is None:
