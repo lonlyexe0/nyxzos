@@ -3,7 +3,7 @@
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
 | train-sft+growth-exp+brain-tool | claude | mimari | başladı | src/nyxzos/{train,growth,orchestrator} |
-| sft-data+synth-math | antigravity | guvenlik | başladı | src/nyxzos/data/{sft,synth_math}.py |
+| sft-data+synth-math | antigravity | guvenlik | bitti | src/nyxzos/data/{sft,prepare_sft,synth_math}.py + tests/data/fixtures/chat_tiny.jsonl + testler |
 | eval-suite+memory-fix | antigravity | bilis | başladı | src/nyxzos/{eval,memory} |
 
 v0.3, v0.2, v0.1 bitti.

@@ -1,0 +1,517 @@
+"""Sohbet SFT shard yazıcı (`write_sft_shards`) ve maskeli/resume'lu `SftStream` (`interfaces.TokenStream`)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+from typing import Any, Iterable, Sequence
+
+import numpy as np
+import torch
+
+from nyxzos.common.interfaces import (
+    ASSISTANT_ID,
+    BOS_ID,
+    END_TURN_ID,
+    EOS_ID,
+    PAD_ID,
+    SYSTEM_ID,
+    USER_ID,
+    Tokenizer,
+)
+
+VALID_ROLES = frozenset({"system", "user", "assistant"})
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def _atomic_write_json(path: Path, obj: dict[str, Any]) -> None:
+    payload = (json.dumps(obj, indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+    _atomic_write_bytes(path, payload)
+
+
+def encode_conversation(
+    messages: Sequence[dict[str, Any]],
+    tokenizer: Tokenizer,
+) -> tuple[list[int], list[int]]:
+    """Tek konuşmayı şablona göre kodlar ve token başına kayıp maskesi (0/1) üretir.
+
+    Şablon (`src/nyxzos/data/__init__.py` & `cli/chat.py`):
+        <bos> (<system> c <end_turn>)? (<user> c <end_turn> <assistant> c <end_turn>)* <eos>
+
+    Maske kuralı:
+        1 = asistan içeriği + onun <end_turn> tokenı
+        0 = <bos>, <system>, sistem içeriği, <user>, kullanıcı içeriği, <assistant>, <eos>
+    """
+    if not messages:
+        raise ValueError("Boş konuşma kodlanamaz")
+
+    ids: list[int] = [BOS_ID]
+    mask: list[int] = [0]
+    seen_assistant = False
+    vocab_size = int(tokenizer.vocab_size)
+
+    for idx, msg in enumerate(messages):
+        role = msg.get("role")
+        content = msg.get("content")
+        if role not in VALID_ROLES:
+            raise ValueError(f"Geçersiz rol: {role!r} (izinli: {sorted(VALID_ROLES)})")
+        if not isinstance(content, str):
+            raise ValueError(f"İçerik str olmalı (tur {idx}, rol={role!r})")
+        if role == "system" and idx != 0:
+            raise ValueError("system mesajı yalnız konuşmanın ilk turunda olabilir")
+
+        content_ids = tokenizer.encode(content)
+        for tid in content_ids:
+            if tid < 0 or tid >= vocab_size:
+                raise ValueError(f"Geçersiz token ID: {tid} (vocab_size={vocab_size})")
+
+        if role == "system":
+            ids.append(SYSTEM_ID)
+            mask.append(0)
+            ids.extend(content_ids)
+            mask.extend([0] * len(content_ids))
+            ids.append(END_TURN_ID)
+            mask.append(0)
+        elif role == "user":
+            ids.append(USER_ID)
+            mask.append(0)
+            ids.extend(content_ids)
+            mask.extend([0] * len(content_ids))
+            ids.append(END_TURN_ID)
+            mask.append(0)
+        else:  # assistant
+            seen_assistant = True
+            ids.append(ASSISTANT_ID)
+            mask.append(0)
+            ids.extend(content_ids)
+            mask.extend([1] * len(content_ids))
+            ids.append(END_TURN_ID)
+            mask.append(1)
+
+    if not seen_assistant:
+        raise ValueError("Konuşmada en az bir assistant turu olmalı")
+
+    ids.append(EOS_ID)
+    mask.append(0)
+    return ids, mask
+
+
+def _flush_sft_shard(
+    tokens: list[int],
+    masks: list[int],
+    out_dir: Path,
+    split: str,
+    shard_idx: int,
+    np_dtype: np.dtype,
+) -> dict[str, Any]:
+    tok_file = f"{split}-{shard_idx:05d}.bin"
+    mask_file = f"{split}-{shard_idx:05d}.mask.bin"
+
+    tok_arr = np.asarray(tokens, dtype=np_dtype)
+    mask_arr = np.asarray(masks, dtype=np.uint8)
+    tok_bytes = tok_arr.tobytes()
+    mask_bytes = mask_arr.tobytes()
+
+    _atomic_write_bytes(out_dir / tok_file, tok_bytes)
+    _atomic_write_bytes(out_dir / mask_file, mask_bytes)
+
+    return {
+        "file": tok_file,
+        "mask_file": mask_file,
+        "split": split,
+        "tokens": int(tok_arr.size),
+        "bytes": int(len(tok_bytes)),
+        "mask_bytes": int(len(mask_bytes)),
+        "supervised_tokens": int(mask_arr.sum()),
+        "sha256": hashlib.sha256(tok_bytes).hexdigest(),
+        "mask_sha256": hashlib.sha256(mask_bytes).hexdigest(),
+    }
+
+
+def write_sft_shards(
+    conversations: Iterable[list[dict[str, Any]]],
+    tokenizer: Tokenizer,
+    out_dir: str | Path,
+    split: str = "train",
+    shard_tokens: int = 1_000_000,
+) -> dict[str, Any]:
+    """Konuşmaları SFT şablonuyla kodlayıp `{split}-NNNNN.bin`, `{split}-NNNNN.mask.bin` ve `index.json` yazar."""
+    if shard_tokens < 1:
+        raise ValueError("shard_tokens >= 1 olmalı")
+    if not split or "/" in split or "\\" in split or ".." in split:
+        raise ValueError(f"Geçersiz split adı: {split!r}")
+
+    vocab_size = int(tokenizer.vocab_size)
+    dtype_name = "uint16" if vocab_size < 65536 else "uint32"
+    np_dtype = np.dtype("<u2") if dtype_name == "uint16" else np.dtype("<u4")
+    tok_hash = str(tokenizer.hash)
+
+    out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    index_path = out_path / "index.json"
+
+    existing_splits: dict[str, Any] = {}
+    if index_path.is_file():
+        prev = json.loads(index_path.read_text(encoding="utf-8"))
+        if prev.get("kind") != "sft":
+            raise ValueError(f"Mevcut index.json türü 'sft' değil: {prev.get('kind')!r}")
+        if prev.get("tokenizer_hash") != tok_hash:
+            raise ValueError(
+                f"Mevcut index.json tokenizer_hash ({prev.get('tokenizer_hash')!r}) "
+                f"yeni tokenizer ile uyuşmuyor ({tok_hash!r})"
+            )
+        if prev.get("dtype") != dtype_name:
+            raise ValueError(
+                f"Mevcut index.json dtype ({prev.get('dtype')!r}) yeni dtype ile uyuşmuyor ({dtype_name!r})"
+            )
+        existing_splits = dict(prev.get("splits", {}))
+
+    shard_entries: list[dict[str, Any]] = []
+    tok_buf: list[int] = []
+    mask_buf: list[int] = []
+    num_conversations = 0
+    total_split_tokens = 0
+    total_supervised = 0
+    shard_idx = 0
+
+    for conv in conversations:
+        c_ids, c_mask = encode_conversation(conv, tokenizer)
+        num_conversations += 1
+        total_split_tokens += len(c_ids)
+        total_supervised += sum(c_mask)
+
+        offset = 0
+        while offset < len(c_ids):
+            room = shard_tokens - len(tok_buf)
+            take = min(room, len(c_ids) - offset)
+            tok_buf.extend(c_ids[offset : offset + take])
+            mask_buf.extend(c_mask[offset : offset + take])
+            offset += take
+            if len(tok_buf) == shard_tokens:
+                shard_entries.append(_flush_sft_shard(tok_buf, mask_buf, out_path, split, shard_idx, np_dtype))
+                shard_idx += 1
+                tok_buf = []
+                mask_buf = []
+
+    if tok_buf:
+        shard_entries.append(_flush_sft_shard(tok_buf, mask_buf, out_path, split, shard_idx, np_dtype))
+
+    existing_splits[split] = {
+        "total_tokens": total_split_tokens,
+        "supervised_tokens": total_supervised,
+        "num_conversations": num_conversations,
+        "shards": shard_entries,
+    }
+
+    all_shards: list[dict[str, Any]] = []
+    grand_total = 0
+    grand_supervised = 0
+    for sp_name in sorted(existing_splits):
+        sp_data = existing_splits[sp_name]
+        all_shards.extend(sp_data["shards"])
+        grand_total += int(sp_data["total_tokens"])
+        grand_supervised += int(sp_data["supervised_tokens"])
+
+    index_obj: dict[str, Any] = {
+        "version": 1,
+        "kind": "sft",
+        "dtype": dtype_name,
+        "vocab_size": vocab_size,
+        "tokenizer_hash": tok_hash,
+        "pad_id": PAD_ID,
+        "bos_id": BOS_ID,
+        "eos_id": EOS_ID,
+        "total_tokens": grand_total,
+        "supervised_tokens": grand_supervised,
+        "splits": existing_splits,
+        "shards": all_shards,
+    }
+    _atomic_write_json(index_path, index_obj)
+    return index_obj
+
+
+def _split_conversations(tokens: np.ndarray, masks: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Birleşik SFT token/mask dizisini `<eos>` sınırlarından konuşmalara böler."""
+    eos_positions = np.nonzero(tokens == EOS_ID)[0]
+    convs: list[tuple[np.ndarray, np.ndarray]] = []
+    start = 0
+    for eos_pos in eos_positions:
+        end = int(eos_pos) + 1
+        if end > start:
+            convs.append((tokens[start:end], masks[start:end]))
+        start = end
+    if start < len(tokens):
+        convs.append((tokens[start:], masks[start:]))
+    return convs
+
+
+def _pack_sft_windows(
+    conversations: Sequence[tuple[np.ndarray, np.ndarray]],
+    seq_len: int,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Konuşmaları `seq_len + 1` uzunluklu pencerelere paketler.
+
+    Kurallar:
+    - Kısa konuşmalar aynı pencerede `<eos>` (mask=0) ile ayrılır; sığmayan konuşma yeni pencereye geçer
+      ve önceki pencerenin sonu `PAD_ID` (mask=0) ile doldurulur.
+    - `seq_len + 1`'den uzun konuşmalar parçalara bölünür; bir asistan turu sınırda kesilirse
+      sonraki parçadaki bağlamsız kalan asistan tokenları (`<end_turn>` dahil) `mask=0` olarak maskelenir.
+    - Hedefinde (`mask[1:]`) hiç 1 kalmayan (tümü `PAD_ID` olacak) devam parçaları atlanır.
+    """
+    win_len = seq_len + 1
+    windows: list[tuple[np.ndarray, np.ndarray]] = []
+
+    cur_toks: list[np.ndarray] = []
+    cur_masks: list[np.ndarray] = []
+    cur_len = 0
+
+    def _finalize_current() -> None:
+        nonlocal cur_toks, cur_masks, cur_len
+        if cur_len == 0:
+            return
+        t_arr = np.full(win_len, PAD_ID, dtype=np.int64)
+        m_arr = np.zeros(win_len, dtype=np.uint8)
+        cat_t = np.concatenate(cur_toks, axis=0)
+        cat_m = np.concatenate(cur_masks, axis=0)
+        t_arr[: len(cat_t)] = cat_t
+        m_arr[: len(cat_m)] = cat_m
+        if np.any(m_arr[1:] == 1):
+            windows.append((t_arr, m_arr))
+        cur_toks = []
+        cur_masks = []
+        cur_len = 0
+
+    for c_toks, c_masks in conversations:
+        clen = int(c_toks.shape[0])
+        if clen <= 1:
+            continue
+
+        if clen <= win_len:
+            if cur_len > 0 and cur_len + clen > win_len:
+                _finalize_current()
+            cur_toks.append(c_toks.astype(np.int64, copy=False))
+            cur_masks.append(c_masks.astype(np.uint8, copy=False))
+            cur_len += clen
+            if cur_len == win_len:
+                _finalize_current()
+            continue
+
+        # Konuşma tek başına win_len'den uzun: önce açık pencereyi kapat.
+        _finalize_current()
+
+        offset = 0
+        while offset < clen:
+            end = min(offset + win_len, clen)
+            sub_t = c_toks[offset:end].astype(np.int64, copy=True)
+            sub_m = c_masks[offset:end].astype(np.uint8, copy=True)
+
+            # Önceki parçada kesilmiş bir asistan turunun kalan kısmı bu parçanın başında kalıyorsa maskele.
+            if offset > 0 and c_masks[offset - 1] == 1 and c_toks[offset - 1] != END_TURN_ID:
+                i = 0
+                while i < len(sub_m) and sub_m[i] == 1:
+                    sub_m[i] = 0
+                    if sub_t[i] == END_TURN_ID:
+                        i += 1
+                        break
+                    i += 1
+
+            # Bu parça kendi sonunda bir asistan turunu tam ortadan kestiyse:
+            # Eğer parçada zaten daha önce tamamlanmış bir asistan hedefi varsa kesik kuyruğu maskele;
+            # aksi hâlde (ilk asistan turunun kendisi seq_len'i aşıyorsa) parçadaki geçerli öneki koru
+            # ki pencere tümüyle PAD_ID (NaN) olmasın; sonraki parçadaki kalan zaten yukarıda maskelenir.
+            if end < clen and sub_m[-1] == 1 and sub_t[-1] != END_TURN_ID:
+                cut_start = len(sub_m) - 1
+                while cut_start > 0 and sub_m[cut_start - 1] == 1:
+                    cut_start -= 1
+                if cut_start > 1 and np.any(sub_m[1:cut_start] == 1):
+                    sub_m[cut_start:] = 0
+
+            t_arr = np.full(win_len, PAD_ID, dtype=np.int64)
+            m_arr = np.zeros(win_len, dtype=np.uint8)
+            t_arr[: len(sub_t)] = sub_t
+            m_arr[: len(sub_m)] = sub_m
+            if np.any(m_arr[1:] == 1):
+                windows.append((t_arr, m_arr))
+
+            offset = end
+
+    _finalize_current()
+    return windows
+
+
+class SftStream:
+    """`interfaces.TokenStream` uygulayan, kayıp maskeli ve deterministik resume'lu SFT akışı.
+
+    `next_batch()` → `(x, y)` LongTensor `[B, seq_len]`:
+    - `y` içinde `mask == 0` konumları `PAD_ID` ile değiştirilir (`ignore_index=PAD_ID`).
+    - Konuşma sınırında dolgu `PAD_ID`; paketlenen konuşmalar `<eos>` ile ayrılır.
+    """
+
+    def __init__(
+        self,
+        shard_dir: str | Path,
+        batch_size: int,
+        seq_len: int,
+        split: str = "train",
+        seed: int = 0,
+        *,
+        tokenizer_hash: str | None = None,
+        verify_hashes: bool = True,
+    ) -> None:
+        if batch_size < 1 or seq_len < 1:
+            raise ValueError("batch_size ve seq_len >= 1 olmalı")
+
+        self.shard_dir = Path(shard_dir)
+        self.B = int(batch_size)
+        self.T = int(seq_len)
+        self.split = str(split)
+        self.seed = int(seed)
+
+        index_path = self.shard_dir / "index.json"
+        if not index_path.is_file():
+            raise FileNotFoundError(f"index.json bulunamadı: {index_path}")
+
+        raw_index = index_path.read_bytes()
+        self.index_sha256 = hashlib.sha256(raw_index).hexdigest()
+        index = json.loads(raw_index.decode("utf-8"))
+
+        if index.get("kind") != "sft":
+            raise ValueError(f"SftStream yalnız kind='sft' dizinleri açar (bulunan: {index.get('kind')!r})")
+
+        self.tokenizer_hash: str = str(index["tokenizer_hash"])
+        if tokenizer_hash is not None and self.tokenizer_hash != str(tokenizer_hash):
+            raise ValueError(
+                f"tokenizer_hash uyuşmazlığı: beklenen {tokenizer_hash!r}, shard index {self.tokenizer_hash!r}"
+            )
+
+        dtype_name = index.get("dtype")
+        if dtype_name == "uint16":
+            self.np_dtype = np.dtype("<u2")
+        elif dtype_name == "uint32":
+            self.np_dtype = np.dtype("<u4")
+        else:
+            raise ValueError(f"Desteklenmeyen SFT shard dtype: {dtype_name!r}")
+
+        splits = index.get("splits", {})
+        if self.split not in splits:
+            raise ValueError(f"index.json içinde '{self.split}' bölümü bulunamadı (mevcut: {sorted(splits)})")
+
+        shard_entries = splits[self.split].get("shards", [])
+        if not shard_entries:
+            raise ValueError(f"'{self.split}' bölümü için SFT shard dosyası yok")
+
+        root_resolved = self.shard_dir.resolve()
+        tok_parts: list[np.ndarray] = []
+        mask_parts: list[np.ndarray] = []
+
+        for entry in shard_entries:
+            tok_rel = entry["file"]
+            mask_rel = entry["mask_file"]
+            tok_path = (self.shard_dir / tok_rel).resolve()
+            mask_path = (self.shard_dir / mask_rel).resolve()
+            if not tok_path.is_relative_to(root_resolved) or not mask_path.is_relative_to(root_resolved):
+                raise ValueError(f"Güvensiz shard yolu: {tok_rel!r}, {mask_rel!r}")
+            if not tok_path.is_file() or not mask_path.is_file():
+                raise FileNotFoundError(f"SFT shard veya maske dosyası bulunamadı: {tok_rel}, {mask_rel}")
+
+            expected_tokens = int(entry["tokens"])
+            if tok_path.stat().st_size != expected_tokens * self.np_dtype.itemsize:
+                raise ValueError(f"SFT token shard boyutu uyuşmuyor: {tok_rel}")
+            if mask_path.stat().st_size != expected_tokens:
+                raise ValueError(f"SFT maske shard boyutu uyuşmuyor: {mask_rel}")
+
+            if verify_hashes:
+                if _sha256_file(tok_path) != entry["sha256"]:
+                    raise ValueError(f"SFT token shard SHA-256 uyuşmazlığı: {tok_rel}")
+                if _sha256_file(mask_path) != entry["mask_sha256"]:
+                    raise ValueError(f"SFT maske shard SHA-256 uyuşmazlığı: {mask_rel}")
+
+            tok_parts.append(np.memmap(tok_path, dtype=self.np_dtype, mode="r", shape=(expected_tokens,)))
+            mask_parts.append(np.memmap(mask_path, dtype=np.uint8, mode="r", shape=(expected_tokens,)))
+
+        flat_tokens = np.concatenate(tok_parts, axis=0) if len(tok_parts) > 1 else tok_parts[0]
+        flat_masks = np.concatenate(mask_parts, axis=0) if len(mask_parts) > 1 else mask_parts[0]
+
+        conversations = _split_conversations(flat_tokens, flat_masks)
+        self._windows = _pack_sft_windows(conversations, self.T)
+        if not self._windows:
+            raise ValueError(f"'{self.split}' bölümünde geçerli denetlenen SFT penceresi üretilemedi")
+
+        self.n_windows = len(self._windows)
+        self.epoch = 0
+        self.pos = 0
+        self._order = self._perm()
+
+    def _perm(self) -> torch.Tensor:
+        g = torch.Generator().manual_seed(self.seed + self.epoch)
+        return torch.randperm(self.n_windows, generator=g)
+
+    def next_batch(self) -> tuple[torch.Tensor, torch.Tensor]:
+        xs: list[torch.Tensor] = []
+        ys: list[torch.Tensor] = []
+        for _ in range(self.B):
+            if self.pos >= self.n_windows:
+                self.epoch += 1
+                self.pos = 0
+                self._order = self._perm()
+            win_idx = int(self._order[self.pos])
+            self.pos += 1
+            tok_arr, mask_arr = self._windows[win_idx]
+            x = torch.from_numpy(tok_arr[:-1].copy())
+            y_raw = tok_arr[1:].copy()
+            y_mask = mask_arr[1:]
+            y_raw[y_mask == 0] = PAD_ID
+            y = torch.from_numpy(y_raw)
+            xs.append(x)
+            ys.append(y)
+        return torch.stack(xs), torch.stack(ys)
+
+    def state_dict(self) -> dict[str, Any]:
+        return {
+            "kind": "sft",
+            "split": self.split,
+            "epoch": self.epoch,
+            "pos": self.pos,
+            "seed": self.seed,
+            "batch_size": self.B,
+            "seq_len": self.T,
+            "n_windows": self.n_windows,
+            "tokenizer_hash": self.tokenizer_hash,
+            "index_sha256": self.index_sha256,
+        }
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        if state.get("kind") not in (None, "sft"):
+            raise ValueError(f"Uyumsuz akış türü: {state.get('kind')!r}")
+        if state.get("tokenizer_hash") != self.tokenizer_hash:
+            raise ValueError(
+                f"Resume tokenizer_hash uyuşmazlığı: durum {state.get('tokenizer_hash')!r} != akış {self.tokenizer_hash!r}"
+            )
+        if state.get("split") != self.split:
+            raise ValueError(f"Resume split uyuşmazlığı: durum {state.get('split')!r} != akış {self.split!r}")
+        if state.get("seq_len") is not None and int(state["seq_len"]) != self.T:
+            raise ValueError(f"Resume seq_len uyuşmazlığı: durum {state['seq_len']} != akış {self.T}")
+        if state.get("index_sha256") is not None and state["index_sha256"] != self.index_sha256:
+            raise ValueError("Resume index.json hash uyuşmazlığı: SFT shard kümesi değişmiş")
+
+        self.epoch = int(state["epoch"])
+        self.pos = int(state["pos"])
+        self.seed = int(state["seed"])
+        self._order = self._perm()
