@@ -3,7 +3,8 @@
 1. Önce `PLAN.md` (güncel sürüm bölümü), `docs/ASSUMPTIONS.md` (§4, §6) ve `src/nyxzos/common/` (ORTAK SÖZLEŞME) dosyalarını oku. Kendi paketinin `__init__.py` docstring'i arayüzündür: imzaları değiştirme.
 2. **Sadece kendi klasörlerine yaz** (PLAN.md güncel sürümün "Görev dağılımı"). `src/nyxzos/common/`, `configs/`, `pyproject.toml`, `scripts/`, `calistir.sh`, `docs/*.md` ve başka görevin klasörü lidere aittir. Değişiklik gerekiyorsa `TASKS.md` → "İstekler"e bir satır yaz.
 3. Python: `/Users/lonly/Developer/nyxzos/.venv/bin/python` (torch, numpy, safetensors, tokenizers, pytest, pyyaml, sympy kurulu). Yeni paket KURMA; gerekirse İstekler'e yaz. Testler: `<python> -m pytest tests/<klasörün>` ve sonunda `<python> -m pytest` temiz olmalı. Testler M5/CPU'da hızlı (< 60 sn/görev) ve yalnız `tests/fixtures/` veya kendi küçük fixture'ların ile çalışır.
-4. YASAK: veri indirme (MacBook'a toplu veri yok), ücretli GPU, Colab'ı başlatma (yalnız `notebooks/` defteri hazırla, sahibi çalıştırır), büyük eğitim (M5'te ≤5M parametre, birkaç dakika), push, hazır önceden eğitilmiş model/ağırlık (spec §3).
+4. EĞİTİM/DENEY/UZUN DEĞERLENDİRME KOŞMA (sahip kuralı): yalnız kod yaz; kontrol = pytest + birkaç adımlık duman testi (< 1 dk). Ölçüm gerektiren işte koşmadan bırak, commit mesajına "NASIL DENENİR" komutlarını yaz; sahibi kendisi koşar.
+   YASAK ayrıca: veri indirme (MacBook'a toplu veri yok), ücretli GPU, Colab'ı başlatma (yalnız `notebooks/` defteri hazırla, sahibi çalıştırır), büyük eğitim (M5'te ≤5M parametre, birkaç dakika), push, hazır önceden eğitilmiş model/ağırlık (spec §3).
 5. Başka modül hazır değilse `nyxzos.common.interfaces` içindeki `ByteTokenizer` / `ListTokenStream` ile mock'la.
 6. Dürüstlük: ölçmediğin sonucu yazma; test atlama/sahte geçiş yok.
 7. Referanslar `/Users/lonly/Developer/nyxzos-ref/` SALT OKUNUR; repo PUBLIC: oradan kod kopyalama, kendi kodunu yaz.

@@ -25,6 +25,7 @@
 - Tur 3: CRITIQUE bulgularını sahip görevlere dağıt.
 
 ## Kararlar
+- 2026-12-18 16:45: SAHİP — DENEME/EĞİTİM KOŞMA YOK: lider ve ajanlar eğitim, deney, uzun eval koşusu çalıştırmaz (Mat tarifi koşusu vb. dahil). Sadece kod yazılır; doğrulama = pytest + lint + çok kısa duman testi (birkaç adım, <1 dk) ile bug kontrolü. Eğitimleri sahibi sonra kendisi deneyecek; her sürüm sonunda 'nasıl denenir' komutlarını listele. OTONOM MOD bu sınırla sürer.
 - 2026-12-18 16:30: Sahibinin isteğiyle main GitHub'a push edildi (README'ye 'deneme aşamasında' uyarısı eklendi). Sonraki push'lar yine sahibinin açık isteğiyle.
 - 2026-12-18 16:00: SAHİP — OTONOM MOD: her adımı kendin test et; testler/kabul kriterleri geçerse sahibine sormadan sonraki adıma/sürüme geç (yol haritası sırasıyla). Sahip onayı GEREKMEZ, sadece bildir (ekip bildir). İSTİSNALAR (yine yasak): push, ücretli GPU/servis, Colab'ı kendin çalıştırma, MacBook'a toplu veri indirme. A100/Colab gerektiren adım gelirse defterini hazırla, sahibine bildir, BEKLEME — yerelde yapılabilecek sonraki işe (ör. büyüme kodu, ana beyin v0, SymPy doğrulayıcı, bellek) geç. Ana kod Claude'da kalır.
 - 2026-12-18 15:30: SAHİP: "Ana kodu kesinlikle Claude yazsın." → çekirdek (src/nyxzos/model/, src/nyxzos/train/ + testleri: Transformer, eğitim döngüsü, checkpoint/resume, ileride growth/ve ana beyin) `mimari` (claude) görevine. Antigravity/Codex yalnız çevre işler (veri hattı, tokenizer, CLI, eval, defterler).

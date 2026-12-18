@@ -163,12 +163,14 @@ Liste `docs/governance/ROADMAP.md` "Sahip kararları" tablosunda; v0.2'de her bi
 - Teşhis ağacı D0–D7, bellekli ana beyin (/hatirla, /unut, /bellek), merak v0 (parametresiz) çalışıyor.
 
 ---
+> **SAHİP KURALI (18.12, kalıcı):** Ekip eğitim/deney/uzun değerlendirme KOŞMAZ. Kontrol = pytest + <1 dk duman testi. Her sürüm sonunda PLAN.md'ye "Nasıl denenir" komutları yazılır; ölçümleri sahibi koşar.
+
 ## v0.6 — Meraklı ana beyin, Dil SFT tarifi, A100 büyüme deneyi defteri, sağlamlaştırma
 
 ### Bitti kriterleri
 1. `pytest` temiz; 18:56 sonrası Codex `ekip incele` bulgularının P1'leri kapatılmış.
 2. Brain: doğrulanamayan/“emin değilim” cevaplarında CuriosityQueue'ya konu önerir (0 GPU), trace'te görünür; kapalıyken davranış aynı.
-3. Dil SFT tarifi (M5, ≤5M): chat_tiny ile ön eğitim → SFT; rol taklidi (asistanın <user> üretmesi) oranı SFT öncesi/sonrası [ÖLÇÜLDÜ].
+3. Dil SFT tarifi kodu (`python -m nyxzos.train.recipes dil_sft_smoke`): ön eğitim → SFT → rol taklidi oranı raporu. Koşu SAHİBİNDE; ekip yalnız duman testi yapar.
 4. `notebooks/06_buyume_deneyi.ipynb`: E-MIM-10 (G-M 23,6M → FFN genişletme, 3 kol × 3 tohum, eşit FLOP) A100 defteri, bütçe ≈4 saat tavanlı — sahibi çalıştırır.
 5. Bellek arama skoru anlamlı (BM25 değeri 0,00 görünmüyor), CLI çıktısı.
-6. Veri/tokenizer ölçüm raporu: docs/ derlemi üzerinde V ∈ {512,1024,2048} bayt/token, rakam kuralı, round-trip — `python -m nyxzos.tokenizer.measure` JSON.
+6. Tokenizer ölçüm komutları belgelenmiş (koşu sahibinde).
