@@ -1,13 +1,269 @@
-"""İSKELET — train görevi dolduracak."""
+"""Atomik checkpoint nesil dizini (ASSUMPTIONS §6). Pickle YOK.
+
+    <root>/gen-00000050/
+        model.safetensors       model ağırlıkları (bağlı ağırlık bir kez)
+        optimizer.safetensors   AdamW exp_avg / exp_avg_sq tensörleri ("<param_idx>.exp_avg")
+        state.json              step, model_config, train_config, data_state, rng, tokenizer_hash,
+                                growth_history, optimizer (param_groups + parametre başına step + adlar)
+        manifest.sha256         yukarıdaki üç dosyanın SHA-256'sı
+        COMPLETE                en son yazılır; yoksa nesil geçersizdir
+    <root>/LATEST               en son tam neslin adı (atomik os.replace)
+
+Yazım: gizli geçici dizine yaz → her dosyayı fsync → COMPLETE → dizini fsync → os.replace ile
+gen-XXXXXXXX → LATEST'i atomik güncelle → keep_last'tan eski nesilleri sil.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import random
+import shutil
+import uuid
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from safetensors.torch import load_file, load_model, save_file, save_model
+
+from nyxzos.common.interfaces import (
+    CKPT_COMPLETE,
+    CKPT_LATEST,
+    CKPT_MANIFEST,
+    CKPT_MODEL,
+    CKPT_OPTIM,
+    CKPT_PREFIX,
+    CKPT_STATE,
+)
+
+_HASHED = (CKPT_MODEL, CKPT_OPTIM, CKPT_STATE)
 
 
-def save_checkpoint(root, model, optimizer, state):
-    raise NotImplementedError("train görevi")
+# ------------------------------------------------------------------ yardımcılar
+def _fsync_file(path: Path) -> None:
+    with open(path, "rb") as fh:
+        os.fsync(fh.fileno())
 
 
-def load_checkpoint(path, model, optimizer=None, map_location="cpu"):
-    raise NotImplementedError("train görevi")
+def _fsync_dir(path: Path) -> None:
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
-def latest_checkpoint(root):
-    raise NotImplementedError("train görevi")
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _write_text(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8")
+    _fsync_file(path)
+
+
+def gen_name(step: int) -> str:
+    return f"{CKPT_PREFIX}{step:08d}"
+
+
+# ------------------------------------------------------------------ RNG (pickle'sız)
+def _b64(t: torch.Tensor) -> str:
+    return base64.b64encode(t.cpu().numpy().tobytes()).decode("ascii")
+
+
+def _unb64(s: str) -> torch.Tensor:
+    return torch.frombuffer(bytearray(base64.b64decode(s)), dtype=torch.uint8).clone()
+
+
+def capture_rng() -> dict[str, Any]:
+    np_state = np.random.get_state()
+    py_state = random.getstate()
+    out: dict[str, Any] = {
+        "torch": _b64(torch.get_rng_state()),
+        "numpy": [np_state[0], np_state[1].tolist(), int(np_state[2]), int(np_state[3]), float(np_state[4])],
+        "python": [py_state[0], list(py_state[1]), py_state[2]],
+    }
+    if torch.cuda.is_available():
+        out["cuda"] = [_b64(s) for s in torch.cuda.get_rng_state_all()]
+    if torch.backends.mps.is_available():
+        try:
+            out["mps"] = _b64(torch.mps.get_rng_state())
+        except Exception:  # noqa: BLE001 - eski sürümlerde yok
+            pass
+    return out
+
+
+def restore_rng(state: dict[str, Any]) -> None:
+    if not state:
+        return
+    torch.set_rng_state(_unb64(state["torch"]))
+    n = state["numpy"]
+    np.random.set_state((n[0], np.array(n[1], dtype=np.uint32), n[2], n[3], n[4]))
+    p = state["python"]
+    random.setstate((p[0], tuple(p[1]), p[2]))
+    if "cuda" in state and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all([_unb64(s) for s in state["cuda"]])
+    if "mps" in state and torch.backends.mps.is_available():
+        try:
+            torch.mps.set_rng_state(_unb64(state["mps"]))
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# ------------------------------------------------------------------ optimizer
+def _optimizer_payload(model, optimizer) -> tuple[dict[str, torch.Tensor], dict[str, Any]]:
+    sd = optimizer.state_dict()
+    tensors: dict[str, torch.Tensor] = {}
+    param_step: dict[str, float] = {}
+    for idx, st in sd["state"].items():
+        for key, val in st.items():
+            if key == "step":
+                param_step[str(idx)] = float(val)
+            elif torch.is_tensor(val):
+                tensors[f"{idx}.{key}"] = val.detach().cpu().contiguous()
+    groups = []
+    for g in sd["param_groups"]:
+        groups.append({k: (list(v) if isinstance(v, tuple) else v) for k, v in g.items()})
+    id2name = {id(p): n for n, p in model.named_parameters()}
+    names = [id2name.get(id(p), "") for g in optimizer.param_groups for p in g["params"]]
+    meta = {"kind": type(optimizer).__name__, "param_groups": groups, "param_step": param_step, "param_names": names}
+    return tensors, meta
+
+
+def _optimizer_state_dict(tensors: dict[str, torch.Tensor], meta: dict[str, Any]) -> dict[str, Any]:
+    state: dict[int, dict[str, Any]] = {}
+    for key, t in tensors.items():
+        idx, name = key.split(".", 1)
+        state.setdefault(int(idx), {})[name] = t
+    for idx, step in meta["param_step"].items():
+        state.setdefault(int(idx), {})["step"] = torch.tensor(step, dtype=torch.float32)
+    groups = []
+    for g in meta["param_groups"]:
+        g = dict(g)
+        if isinstance(g.get("betas"), list):
+            g["betas"] = tuple(g["betas"])
+        groups.append(g)
+    return {"state": state, "param_groups": groups}
+
+
+# ------------------------------------------------------------------ doğrulama
+def verify_generation(path: Path) -> bool:
+    path = Path(path)
+    if not (path / CKPT_COMPLETE).is_file() or not (path / CKPT_MANIFEST).is_file():
+        return False
+    try:
+        lines = (path / CKPT_MANIFEST).read_text(encoding="utf-8").splitlines()
+        entries = {}
+        for line in lines:
+            if line.strip():
+                digest, fname = line.split("  ", 1)
+                entries[fname] = digest
+    except (OSError, ValueError):
+        return False
+    for name in _HASHED:
+        f = path / name
+        if name not in entries or not f.is_file() or _sha256(f) != entries[name]:
+            return False
+    return True
+
+
+def _generations(root: Path) -> list[Path]:
+    return sorted(p for p in root.glob(f"{CKPT_PREFIX}*") if p.is_dir())
+
+
+# ------------------------------------------------------------------ genel arayüz
+def save_checkpoint(root, model, optimizer, state: dict) -> Path:
+    """Atomik nesil dizini yazar ve yolunu döndürür. `state` en az "step" içerir.
+    keep_last state["train_config"]["keep_last"]'tan okunur (yoksa 3)."""
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    step = int(state["step"])
+    name = gen_name(step)
+    tmp = root / f".tmp-{name}-{uuid.uuid4().hex[:8]}"
+    tmp.mkdir()
+    try:
+        save_model(model, str(tmp / CKPT_MODEL))
+        _fsync_file(tmp / CKPT_MODEL)
+        full_state = dict(state)
+        full_state.setdefault("growth_history", [])
+        if optimizer is not None:
+            tensors, meta = _optimizer_payload(model, optimizer)
+            full_state["optimizer"] = meta
+        else:
+            tensors = {}
+        save_file(tensors, str(tmp / CKPT_OPTIM))
+        _fsync_file(tmp / CKPT_OPTIM)
+        _write_text(tmp / CKPT_STATE, json.dumps(full_state, ensure_ascii=False, indent=1))
+        manifest = "".join(f"{_sha256(tmp / n)}  {n}\n" for n in _HASHED)
+        _write_text(tmp / CKPT_MANIFEST, manifest)
+        _write_text(tmp / CKPT_COMPLETE, f"{name}\n")
+        _fsync_dir(tmp)
+        final = root / name
+        if final.exists():  # aynı adım yeniden yazılıyorsa eskisini kenara al
+            old = root / f".old-{name}-{uuid.uuid4().hex[:8]}"
+            os.replace(final, old)
+            shutil.rmtree(old, ignore_errors=True)
+        os.replace(tmp, final)
+        _fsync_dir(root)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    latest_tmp = root / f".{CKPT_LATEST}.tmp"
+    _write_text(latest_tmp, name + "\n")
+    os.replace(latest_tmp, root / CKPT_LATEST)
+    _fsync_dir(root)
+
+    keep = int((state.get("train_config") or {}).get("keep_last", 3))
+    gens = [g for g in _generations(root) if g.name != name]
+    for old in gens[: max(0, len(gens) - (keep - 1))]:
+        shutil.rmtree(old, ignore_errors=True)
+    for stale in root.glob(".tmp-*"):
+        shutil.rmtree(stale, ignore_errors=True)
+    return final
+
+
+def latest_checkpoint(root) -> Path | None:
+    """LATEST'in gösterdiği nesil geçerliyse onu, değilse en yeni geçerli nesli döndürür."""
+    root = Path(root)
+    if not root.is_dir():
+        return None
+    candidates: list[Path] = []
+    latest_file = root / CKPT_LATEST
+    if latest_file.is_file():
+        p = root / latest_file.read_text(encoding="utf-8").strip()
+        if p.is_dir():
+            candidates.append(p)
+    candidates += [g for g in reversed(_generations(root)) if g not in candidates]
+    for c in candidates:
+        if verify_generation(c):
+            return c
+    return None
+
+
+def load_checkpoint(path, model, optimizer=None, map_location="cpu") -> dict:
+    """Doğrulanmış nesli modele (ve verilirse optimizer'a) yükler; state.json içeriğini döndürür."""
+    path = Path(path)
+    if not verify_generation(path):
+        raise ValueError(f"geçersiz veya bozuk checkpoint: {path}")
+    missing, unexpected = load_model(model, str(path / CKPT_MODEL), strict=True, device="cpu")
+    if missing or unexpected:
+        raise ValueError(f"checkpoint uyuşmazlığı: eksik={missing} fazla={unexpected}")
+    state = json.loads((path / CKPT_STATE).read_text(encoding="utf-8"))
+    if optimizer is not None:
+        meta = state.get("optimizer")
+        if meta is None:
+            raise ValueError("checkpoint'te optimizer durumu yok")
+        tensors = load_file(str(path / CKPT_OPTIM), device=str(map_location))
+        optimizer.load_state_dict(_optimizer_state_dict(tensors, meta))
+    return state
