@@ -147,4 +147,48 @@ Aşağıdaki değerler [PLAN.md](PLAN.md) içinde kayıtlı küçük ölçekli y
 - **Henüz uygulanmayan sonraki fazlar:** Phase 6b (kendi gömme + FAISS), Phase 7 (internetten yarı-otonom
   öğrenme), Phase 8a–8b (2D/MuJoCo ve Unity 3D fizik/dünya modeli) ve Phase 9 (250M–1B ölçekleme).
 
+## v1.0 arayüzü ve yeni kullanım yolları
+
+### Web sohbet arayüzü
+
+Yerel arayüz sohbetleri SQLite'ta saklar ve `Brain.answer_stream` desteklendiğinde gerçek token akışını
+kullanır. SSE üzerinden `meta`, `token`, `replace`, `final` ve `done` olayları iletilir. Doğrulama
+sonucu değiştirirse `replace` mevcut yanıtı son metinle günceller. Stream desteklemeyen Brain'ler için
+eski tek yanıt yolu korunur.
+
+```bash
+python -m nyxzos.ui --help
+python -m nyxzos.ui --config brain.yaml --db runs/ui.db --port 8765
+```
+
+Arayüzde **İstatistik** paneli sohbet ve uzman yanıt özetlerini gösterir. **Ayarlar** panelinden araç
+kullanımı, sıcaklık, yanıt uzunluğu, bellek ve merak seçenekleri düzenlenebilir. Bellek ve merak
+varsayılan olarak kapalıdır.
+
+### Gönüllü sohbet katkısı
+
+Türkçe sohbet açığını kapatmaya yardımcı olmak için gönüllülerin yalnızca kurgusal konuşmalar yazdığı,
+açık CC BY 4.0 katkı izni istediği bir toplama aracı bulunur. Katkılar doğrudan eğitime alınmaz.
+Önce inceleme, onay, kalite ve lisans kontrollerinden geçer. Rapor yalnız onaylanmış konuşmaları sayar.
+
+```bash
+python -m nyxzos.collect --help
+python -m nyxzos.collect yaz --help
+python -m nyxzos.collect incele --help
+python -m nyxzos.collect rapor --help
+```
+
+`yaz` katkıyı JSONL dosyasına ekler, `incele` editörün onay/ret/düzeltme akışını açar, `rapor`
+onaylanmış kayıtları ve kalan hedefleri özetler. Çıktı yolunu `--out` ile, rapor girdisini `--input`
+ile belirtin. Katılım gönüllüdür; kişisel veya gerçek özel konuşma içeriği göndermeyin.
+
+### Bellek ve dünya ortamı
+
+Mnemosyne belleği varsayılan olarak SQLite FTS5/BM25 aramasıyla çalışır. İsteğe bağlı hibrit arama,
+kelime aramasını vektör benzerliğiyle birleştirir; bunun için açıkça yapılandırılmış bir embedder gerekir.
+Varsayılan kapalıdır. Hazır model ağırlığı otomatik yüklenmez.
+
+Gaia için düşük maliyetli 2D fizik ortamı hazırlanıyor. `python -m nyxzos.world.gen` komutu henüz mevcut değil;
+ortam ve üretim aracı yakında.
+
 Web: https://nyxzos.com · İletişim: nyxzosco@nyxzos.com
