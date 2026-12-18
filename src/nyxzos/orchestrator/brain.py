@@ -8,6 +8,13 @@ Doğrulama (MODULE_COMMUNICATION §2 "Çöz"/"Anlat"):
   cevap Mat sonucuyla eşleşmezse deterministik şablon kullanılır (girdi tekrarı kabul edilmez).
 - Doğrulama başarısız veya cevap ayrıştırılamazsa tek düzeltme çağrısı; yine olmazsa
   "Emin değilim" yedeği + tam iz (trace).
+
+tool_mode (MODULE_COMMUNICATION; araçlı/araçsız puan ayrı raporlanır):
+- "arac" (varsayılan): saf ifadede orkestratör arith.py ile tam (Fraction) hesap yapar ve uzman
+  cevabını doğrular (math_verify varsa onunla, yoksa tam sayı/rasyonel karşılaştırmayla). Uzman
+  düzeltmeden sonra da yanlışsa cevap aracın sonucudur ve `answer_source="tool"` ile işaretlenir.
+- "aracsiz": araç ve doğrulayıcı kullanılmaz; yalnız uzmanın cevabı (verified=None). Biçim hatasında
+  (Cevap satırı yok) yine tek düzeltme denenir — bu araç değil, biçim isteğidir.
 """
 from __future__ import annotations
 
@@ -22,6 +29,7 @@ from nyxzos.orchestrator.protocol import Message, new_task_id
 from nyxzos.orchestrator.router import route
 
 _DEFAULT = object()
+TOOL_MODES = ("arac", "aracsiz")
 MAT_INSTRUCTION = "Son satıra yalnızca 'Cevap: <değer> [birim]' yaz."
 UNSURE = "Emin değilim: matematik sonucu doğrulanamadı."
 OUT_OF_SCOPE = "Bu konuda (ör. kod) henüz bir uzmanım yok; emin değilim."
@@ -51,7 +59,10 @@ def _lang(text: str) -> str:
 
 class Brain:
     def __init__(self, experts: dict[str, Callable[[str], str]], verifier=_DEFAULT,
-                 budget_factory: Callable[[], Budget] = Budget):
+                 budget_factory: Callable[[], Budget] = Budget, tool_mode: str = "arac"):
+        if tool_mode not in TOOL_MODES:
+            raise ValueError(f"tool_mode {TOOL_MODES} olmalı")
+        self.tool_mode = tool_mode
         self.experts = experts
         self.verifier = _default_verifier() if verifier is _DEFAULT else verifier
         self.budget_factory = budget_factory
@@ -83,8 +94,15 @@ class Brain:
         return out
 
     def _verify(self, out: str, expected: str | None):
-        if expected is None or self.verifier is None:
-            return None, "doğrulayıcı yok" if self.verifier is None else "bağımsız beklenen değer yok"
+        if self.tool_mode == "aracsiz":
+            return None, "araçsız mod: doğrulama yok"
+        if expected is None:
+            return None, "bağımsız beklenen değer yok"
+        if self.verifier is None:  # araçlı modda yedek: tam rasyonel karşılaştırma
+            v, _ = parse_answer(out)
+            if v is None:
+                return None, "ayrıştırılamadı"
+            return _num_eq(v, expected), "arith tam karşılaştırma"
         try:
             r = self.verifier(out, expected, None)
         except Exception as e:  # noqa: BLE001
@@ -98,7 +116,7 @@ class Brain:
         budget = self.budget_factory()
         dec = route(text)
         res = {"answer": "", "route": list(dec.experts), "intent": dec.intent, "reason": dec.reason,
-               "verified": None, "trace": trace, "task_id": task_id}
+               "verified": None, "trace": trace, "task_id": task_id, "tool_mode": self.tool_mode}
         try:
             if dec.intent == "clarify":
                 res["answer"] = dec.clarify_question
@@ -117,7 +135,7 @@ class Brain:
 
     def _math(self, text, dec, task_id, trace, budget, res) -> None:
         expected = None
-        if dec.intent == "math_expr" and dec.expression:
+        if self.tool_mode == "arac" and dec.intent == "math_expr" and dec.expression:
             try:
                 expected = fmt(evaluate(dec.expression))
             except ArithError:
@@ -130,13 +148,26 @@ class Brain:
             reason = ("cevap ayrıştırılamadı ('Cevap:' satırı yok)" if value is None
                       else f"doğrulama başarısız: {why}")
             if not budget.can_call("mat"):
-                raise BudgetExceeded("düzeltme için bütçe yok")
-            out = self._call(task_id, "mat", f"{prompt}\nÖnceki yanıt kabul edilmedi: {reason}. Yeniden çöz.",
-                             trace, budget, kind="correction", index=2, reason=reason, expected_type="number")
+                if expected is None:
+                    raise BudgetExceeded("düzeltme için bütçe yok")
+                out = None  # araçlı mod: düzeltme bütçesi yok → aracın sonucuna düşülür
+            else:
+                out = self._call(task_id, "mat", f"{prompt}\nÖnceki yanıt kabul edilmedi: {reason}. Yeniden çöz.",
+                                 trace, budget, kind="correction", index=2, reason=reason, expected_type="number")
             value, unit = parse_answer(out) if out else (None, None)
-            ok, why = self._verify(out, expected) if out else (False, "uzman yanıt vermedi")
+            ok, why = self._verify(out, expected) if out else (False, why or "uzman yanıt vermedi")
         res["verified"] = ok if value is not None else False
         res["value"], res["unit"] = value, unit
+        res["answer_source"] = "expert"
+        if expected is not None:
+            res["tool"] = {"name": "arith", "expression": dec.expression, "value": expected}
+        if (value is None or ok is False) and expected is not None:
+            # araçlı mod: uzman başarısız → aracın tam sonucu, açıkça işaretli
+            res["answer"] = f"Cevap: {expected} (araçla hesaplandı; uzman cevabı doğrulanamadı)"
+            res["answer_source"], res["verified"] = "tool", True
+            res["value"], res["unit"] = expected, None
+            res["fallback"] = why or "uzman cevabı yok"
+            return
         if value is None or ok is False:
             res["answer"] = UNSURE
             res["fallback"] = why or "cevap yok"

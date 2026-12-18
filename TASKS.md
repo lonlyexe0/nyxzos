@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| train-sft+growth-exp+brain-tool | claude | mimari | başladı | src/nyxzos/{train,growth,orchestrator} |
+| train-sft+growth-exp+brain-tool | claude | mimari | bitti | train --sft/--init-from/--data-kind; growth/experiment.py; Brain tool_mode; pytest temiz; mini deney özeti commit mesajında |
 | sft-data+synth-math | antigravity | guvenlik | başladı | src/nyxzos/data/{sft,synth_math}.py |
 | eval-suite+memory-fix | antigravity | bilis | başladı | src/nyxzos/{eval,memory} |
 

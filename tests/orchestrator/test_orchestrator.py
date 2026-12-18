@@ -135,25 +135,52 @@ def test_expr_wrong_then_corrected():
     _all_valid(res)
 
 
-def test_expr_wrong_twice_falls_back_unsure():
+def test_expr_wrong_twice_arac_uses_tool_result():
     mat = Spy("Cevap: 18", "Cevap: 20")
     res = Brain({"dil": Spy("x"), "mat": mat}, verifier=fake_verify).answer("12 + 7 kaç eder?")
-    assert res["verified"] is False and res["answer"] == UNSURE and len(mat.calls) == 2
-    assert "fallback" in res
+    assert res["tool_mode"] == "arac" and len(mat.calls) == 2
+    assert res["answer_source"] == "tool" and res["answer"].startswith("Cevap: 19") and "araçla" in res["answer"]
+    assert res["tool"] == {"name": "arith", "expression": "12 + 7", "value": "19"} and "fallback" in res
     _all_valid(res)
 
 
-def test_unparsable_triggers_one_correction():
+def test_expr_wrong_twice_aracsiz_returns_expert_unverified():
+    mat = Spy("Cevap: 18", "Cevap: 20")
+    res = Brain({"dil": Spy("x"), "mat": mat}, verifier=fake_verify, tool_mode="aracsiz").answer("12 + 7 kaç eder?")
+    # araçsız: araç/doğrulayıcı yok → ilk cevap ayrıştırılabildiği için düzeltme de yok
+    assert res["tool_mode"] == "aracsiz" and res["answer"] == "Cevap: 18" and res["verified"] is None
+    assert len(mat.calls) == 1 and "tool" not in res and res["answer_source"] == "expert"
+
+
+def test_aracsiz_unparsable_one_format_correction_then_unsure():
     mat = Spy("bilmiyorum", "hâlâ bilmiyorum")
-    res = Brain({"dil": Spy("x"), "mat": mat}, verifier=fake_verify).answer("45 - 18 nedir?")
+    res = Brain({"dil": Spy("x"), "mat": mat}, tool_mode="aracsiz").answer("45 - 18 nedir?")
     assert res["answer"] == UNSURE and len(mat.calls) == 2 and res["verified"] is False
 
 
+def test_unparsable_arac_falls_to_tool():
+    mat = Spy("bilmiyorum", "hâlâ bilmiyorum")
+    res = Brain({"dil": Spy("x"), "mat": mat}, verifier=fake_verify).answer("45 - 18 nedir?")
+    assert len(mat.calls) == 2 and res["answer_source"] == "tool" and res["value"] == "27"
+
+
 def test_input_repetition_trap_rejected():
-    # girdide 12 geçiyor; doğru sonuç 19. "Cevap: 12" kabul edilmemeli.
+    # girdide 12 geçiyor; doğru sonuç 19. "Cevap: 12" uzman cevabı olarak kabul edilmemeli.
     mat = Spy("Cevap: 12", "Cevap: 12")
     res = Brain({"dil": Spy("x"), "mat": mat}, verifier=fake_verify).answer("12 + 7 kaç eder?")
-    assert res["answer"] == UNSURE and res["verified"] is False
+    assert res["answer_source"] == "tool" and res["value"] == "19"
+
+
+def test_word_problem_has_no_tool_even_in_arac_mode():
+    mat = Spy("Cevap: 9 elma")  # yanlış ama bağımsız beklenen değer yok
+    res = Brain({"dil": Spy("Cevap: 9 elma"), "mat": mat}, verifier=fake_verify).answer(
+        "Ali 3 elma aldı, sonra 5 elma daha aldı. Toplam kaç elması var?")
+    assert res["verified"] is None and "tool" not in res and res["answer_source"] == "expert"
+
+
+def test_invalid_tool_mode():
+    with pytest.raises(ValueError):
+        Brain({}, tool_mode="sihir")
 
 
 def test_word_problem_mat_then_dil_with_anlat_check():
@@ -184,7 +211,7 @@ def test_clarify_and_out_of_scope_do_not_call_experts():
 def test_expert_exception_is_traced_and_falls_back():
     def boom(_):
         raise RuntimeError("OOM")
-    res = Brain({"dil": Spy("x"), "mat": boom}, verifier=fake_verify).answer("12 + 7 kaç eder?")
+    res = Brain({"dil": Spy("x"), "mat": boom}, verifier=fake_verify, tool_mode="aracsiz").answer("12 + 7 kaç eder?")
     assert res["answer"] == UNSURE
     errs = [m for m in res["trace"] if m["kind"] == "response" and m["status"] == "error"]
     assert len(errs) == 2 and errs[0]["error"]["code"] == "RuntimeError"
@@ -196,12 +223,24 @@ def test_budget_limits_calls():
     b = Brain({"dil": Spy("x"), "mat": mat}, verifier=fake_verify,
               budget_factory=lambda: Budget(max_calls_per_expert=1))
     res = b.answer("12 + 7 kaç eder?")
-    assert len(mat.calls) == 1 and res["answer"] == UNSURE and res["budget"]["calls"] == 1
+    assert len(mat.calls) == 1 and res["budget"]["calls"] == 1
+    assert res["answer_source"] == "tool"  # düzeltme bütçesi yok → araç sonucu
+    b2 = Brain({"dil": Spy("x"), "mat": Spy("bilmiyorum")}, tool_mode="aracsiz",
+               budget_factory=lambda: Budget(max_calls_per_expert=1))
+    assert b2.answer("12 + 7 kaç eder?")["answer"] == UNSURE
 
 
-def test_default_verifier_missing_gives_none(monkeypatch):
+def test_default_verifier_missing_arac_uses_exact_compare(monkeypatch):
     monkeypatch.setitem(sys.modules, "nyxzos.eval.math_verify", None)  # import → ImportError
     b = Brain({"dil": Spy("x"), "mat": Spy("Cevap: 19")})
     assert b.verifier is None
     res = b.answer("12 + 7 kaç eder?")
-    assert res["verified"] is None and res["answer"] == "Cevap: 19"
+    assert res["verified"] is True and res["answer"] == "Cevap: 19"
+    res2 = Brain({"dil": Spy("x"), "mat": Spy("Cevap: 19")}, tool_mode="aracsiz").answer("12 + 7 kaç eder?")
+    assert res2["verified"] is None
+
+
+def test_real_math_verify_if_available():
+    pytest.importorskip("nyxzos.eval.math_verify")
+    res = Brain({"dil": Spy("x"), "mat": Spy("Cevap: 19")}).answer("12 + 7 kaç eder?")
+    assert res["verified"] is True

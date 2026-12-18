@@ -132,9 +132,12 @@ class Transformer(nn.Module):
         logits = self.lm_head(self.norm(x))
         loss = None
         if targets is not None:
-            loss = F.cross_entropy(
-                logits.float().reshape(-1, logits.size(-1)), targets.reshape(-1), ignore_index=PAD_ID
-            )
+            # Toplam / geçerli hedef sayısı: hedeflerin hepsi PAD ise (SFT'de yalnız kullanıcı turu)
+            # 0/0 = NaN yerine 0 kayıp ve 0 gradyan döner; aksi halde ortalama ile birebir aynı.
+            flat_t = targets.reshape(-1)
+            total = F.cross_entropy(logits.float().reshape(-1, logits.size(-1)), flat_t,
+                                    ignore_index=PAD_ID, reduction="sum")
+            loss = total / (flat_t != PAD_ID).sum().clamp(min=1)
         return logits, loss
 
 
