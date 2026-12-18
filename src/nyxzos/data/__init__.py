@@ -11,10 +11,19 @@
 from __future__ import annotations
 
 from nyxzos.data.manifest import build_manifest
+from nyxzos.data.sft import SftStream, write_sft_shards
 from nyxzos.data.shards import write_shards
 from nyxzos.data.stream import ShardStream
+from nyxzos.data.synth_math import generate_problems
 
-__all__ = ["build_manifest", "write_shards", "ShardStream"]
+__all__ = [
+    "build_manifest",
+    "write_shards",
+    "ShardStream",
+    "write_sft_shards",
+    "SftStream",
+    "generate_problems",
+]
 
 # v0.4 (guvenlik) — sohbet SFT ve programatik matematik:
 #   sft.py: write_sft_shards(conversations: Iterable[list[dict]], tokenizer, out_dir, split="train") -> dict
