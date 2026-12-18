@@ -1,12 +1,15 @@
 """Phase 1 veri envanteri: manifest oluşturma, sihirli bayt tespiti, pickle karantinası ve arşiv güvenlik denetimi."""
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
 import re
+import struct
 import tarfile
 import zipfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
@@ -14,6 +17,12 @@ from typing import Any, Iterable
 PICKLE_EXTENSIONS = frozenset({".pk", ".pkl", ".pickle", ".pt", ".pth", ".ckpt", ".joblib"})
 TEXT_EXTENSIONS = frozenset({".txt", ".md", ".jsonl", ".json", ".csv", ".tsv", ".xml", ".py", ".js", ".cs"})
 ARCHIVE_EXTENSIONS = frozenset({".zip", ".tar", ".gz", ".tgz", ".7z"})
+NESTED_ARCHIVE_EXTENSIONS = frozenset(
+    {".zip", ".tar", ".gz", ".tgz", ".7z", ".bz2", ".xz", ".rar", ".zst", ".lz4", ".cab", ".iso"}
+)
+EXECUTABLE_EXTENSIONS = frozenset(
+    {".exe", ".dll", ".so", ".dylib", ".sh", ".bash", ".zsh", ".bat", ".cmd", ".com", ".msi", ".ps1", ".vbs", ".jar", ".app", ".elf", ".run"}
+)
 
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
@@ -119,66 +128,69 @@ def _is_unsafe_member_path(name: str) -> bool:
     return False
 
 
-def inspect_archive(
+def _is_nested_archive_member(norm_path: str) -> bool:
+    lower = norm_path.lower()
+    if lower.endswith(".tar.gz") or lower.endswith(".tar.bz2") or lower.endswith(".tar.xz"):
+        return True
+    return Path(lower).suffix in NESTED_ARCHIVE_EXTENSIONS
+
+
+def _is_executable_member(norm_path: str, *, unix_perm: int | None = None, is_dir: bool = False) -> bool:
+    if is_dir:
+        return False
+    if Path(norm_path.lower()).suffix in EXECUTABLE_EXTENSIONS:
+        return True
+    if unix_perm is not None and (unix_perm & 0o111) != 0:
+        return True
+    return False
+
+
+def _precheck_zip_central_dir(
     path: Path,
-    fmt: str,
+    *,
+    max_members: int,
+    max_central_dir_bytes: int,
+) -> tuple[bool, str | None, dict[str, Any]]:
+    """ZIP merkezi dizinini belleğe yüklemeden EOCD (ve ZIP64 EOCD) üzerinden üye/boyut sınırı uygular."""
+    file_size = path.stat().st_size
+    if file_size < 22:
+        return False, "archive_corrupt", {"error": "ZIP dosyası EOCD için çok küçük"}
+
+    tail_len = min(file_size, 65_557)
+    with path.open("rb") as fh:
+        fh.seek(file_size - tail_len)
+        tail = fh.read(tail_len)
+        eocd_pos = tail.rfind(b"PK\x05\x06")
+        if eocd_pos == -1 or (len(tail) - eocd_pos) < 22:
+            return False, "archive_corrupt", {"error": "ZIP EOCD başlığı bulunamadı"}
+
+        cd_entries = struct.unpack_from("<H", tail, eocd_pos + 10)[0]
+        cd_size = struct.unpack_from("<I", tail, eocd_pos + 12)[0]
+
+        # ZIP64 EOCD locator varsa gerçek 64-bit sayıları oku
+        if eocd_pos >= 20 and tail[eocd_pos - 20 : eocd_pos - 16] == b"PK\x06\x07":
+            z64_offset = struct.unpack_from("<Q", tail, eocd_pos - 12)[0]
+            if z64_offset + 56 <= file_size:
+                fh.seek(z64_offset)
+                z64 = fh.read(56)
+                if len(z64) == 56 and z64[:4] == b"PK\x06\x06":
+                    cd_entries = struct.unpack_from("<Q", z64, 32)[0]
+                    cd_size = struct.unpack_from("<Q", z64, 40)[0]
+
+    if cd_entries != 0xFFFF and cd_entries > max_members:
+        return False, "archive_bomb_members", {"members": cd_entries}
+    if cd_size != 0xFFFFFFFF and cd_size > max_central_dir_bytes:
+        return False, "archive_central_dir_too_large", {"central_dir_bytes": cd_size}
+    return True, None, {}
+
+
+def _check_archive_budget(
+    total_uncompressed: int,
     archive_size: int,
     *,
-    max_members: int = 100_000,
-    max_expansion_ratio: float = 100.0,
-    max_uncompressed_bytes: int = 10 * 1024**3,
+    max_uncompressed_bytes: int,
+    max_expansion_ratio: float,
 ) -> tuple[bool, str | None, dict[str, Any]]:
-    """ZIP veya TAR/TAR.GZ arşivini ÇIKARMADAN yalnız başlıklarından denetler.
-
-    Dönüş: `(is_safe, reject_reason, stats)`
-    """
-    seen_paths: set[str] = set()
-    member_count = 0
-    total_uncompressed = 0
-
-    try:
-        if fmt == "zip":
-            with zipfile.ZipFile(path, "r") as zf:
-                for info in zf.infolist():
-                    member_count += 1
-                    if member_count > max_members:
-                        return False, "archive_bomb_members", {"members": member_count}
-                    if _is_unsafe_member_path(info.filename):
-                        return False, "archive_path_traversal", {"bad_member": info.filename}
-                    # Unix symlink kontrolü (S_IFLNK = 0o120000)
-                    unix_mode = (info.external_attr >> 16) & 0o170000
-                    if unix_mode == 0o120000:
-                        return False, "archive_symlink", {"bad_member": info.filename}
-                    norm = PurePosixPath(info.filename.replace("\\", "/")).as_posix()
-                    if norm in seen_paths:
-                        return False, "archive_duplicate_member", {"bad_member": info.filename}
-                    seen_paths.add(norm)
-                    if Path(norm).suffix.lower() in PICKLE_EXTENSIONS:
-                        return False, "archive_pickle_member", {"bad_member": info.filename}
-                    total_uncompressed += max(0, info.file_size)
-        elif fmt in ("tar", "tar.gz"):
-            mode = "r:gz" if fmt == "tar.gz" else "r:"
-            with tarfile.open(path, mode) as tf:
-                for member in tf.getmembers():
-                    member_count += 1
-                    if member_count > max_members:
-                        return False, "archive_bomb_members", {"members": member_count}
-                    if _is_unsafe_member_path(member.name):
-                        return False, "archive_path_traversal", {"bad_member": member.name}
-                    if member.issym() or member.islnk() or member.isdev():
-                        return False, "archive_symlink_or_device", {"bad_member": member.name}
-                    norm = PurePosixPath(member.name.replace("\\", "/")).as_posix()
-                    if norm in seen_paths:
-                        return False, "archive_duplicate_member", {"bad_member": member.name}
-                    seen_paths.add(norm)
-                    if Path(norm).suffix.lower() in PICKLE_EXTENSIONS:
-                        return False, "archive_pickle_member", {"bad_member": member.name}
-                    total_uncompressed += max(0, member.size)
-        else:
-            return True, None, {"members": 0, "uncompressed_bytes": 0}
-    except (zipfile.BadZipFile, tarfile.TarError, OSError) as exc:
-        return False, "archive_corrupt", {"error": str(exc)}
-
     if total_uncompressed > max_uncompressed_bytes:
         return False, "archive_bomb_size", {"uncompressed_bytes": total_uncompressed}
     if (
@@ -194,6 +206,122 @@ def inspect_archive(
                 "expansion_ratio": round(total_uncompressed / archive_size, 2),
             },
         )
+    return True, None, {}
+
+
+def inspect_archive(
+    path: Path,
+    fmt: str,
+    archive_size: int,
+    *,
+    max_members: int = 100_000,
+    max_expansion_ratio: float = 100.0,
+    max_uncompressed_bytes: int = 10 * 1024**3,
+    max_central_dir_bytes: int = 64 * 1024 * 1024,
+) -> tuple[bool, str | None, dict[str, Any]]:
+    """ZIP veya TAR/TAR.GZ arşivini ÇIKARMADAN yalnız başlıklarından akışla denetler.
+
+    Dönüş: `(is_safe, reject_reason, stats)`
+    """
+    seen_paths: set[str] = set()
+    member_count = 0
+    total_uncompressed = 0
+
+    try:
+        if fmt == "zip":
+            pre_ok, pre_reason, pre_stats = _precheck_zip_central_dir(
+                path,
+                max_members=max_members,
+                max_central_dir_bytes=max_central_dir_bytes,
+            )
+            if not pre_ok:
+                return False, pre_reason, pre_stats
+
+            with zipfile.ZipFile(path, "r") as zf:
+                for info in zf.infolist():
+                    member_count += 1
+                    if member_count > max_members:
+                        return False, "archive_bomb_members", {"members": member_count}
+                    if _is_unsafe_member_path(info.filename):
+                        return False, "archive_path_traversal", {"bad_member": info.filename}
+                    if info.flag_bits & 0x1:
+                        return False, "archive_encrypted_member", {"bad_member": info.filename}
+                    # Unix symlink kontrolü (S_IFLNK = 0o120000)
+                    unix_mode = (info.external_attr >> 16) & 0o170000
+                    if unix_mode == 0o120000:
+                        return False, "archive_symlink", {"bad_member": info.filename}
+                    norm = PurePosixPath(info.filename.replace("\\", "/")).as_posix()
+                    if norm in seen_paths:
+                        return False, "archive_duplicate_member", {"bad_member": info.filename}
+                    seen_paths.add(norm)
+                    if Path(norm).suffix.lower() in PICKLE_EXTENSIONS:
+                        return False, "archive_pickle_member", {"bad_member": info.filename}
+                    if _is_nested_archive_member(norm):
+                        return False, "archive_nested_forbidden", {"bad_member": info.filename}
+                    unix_perm = ((info.external_attr >> 16) & 0o777) if info.external_attr else None
+                    if _is_executable_member(norm, unix_perm=unix_perm, is_dir=info.is_dir()):
+                        return False, "archive_executable_member", {"bad_member": info.filename}
+                    total_uncompressed += max(0, info.file_size)
+                    ok_b, r_b, st_b = _check_archive_budget(
+                        total_uncompressed,
+                        archive_size,
+                        max_uncompressed_bytes=max_uncompressed_bytes,
+                        max_expansion_ratio=max_expansion_ratio,
+                    )
+                    if not ok_b:
+                        return False, r_b, st_b
+        elif fmt in ("tar", "tar.gz"):
+            mode = "r:gz" if fmt == "tar.gz" else "r:"
+            with tarfile.open(path, mode) as tf:
+                while True:
+                    member = tf.next()
+                    if member is None:
+                        break
+                    # `tf.next()` üyeyi `tf.members` listesine ekler; bellek birikimini önle
+                    tf.members.clear()
+                    member_count += 1
+                    if member_count > max_members:
+                        return False, "archive_bomb_members", {"members": member_count}
+                    if _is_unsafe_member_path(member.name):
+                        return False, "archive_path_traversal", {"bad_member": member.name}
+                    if member.issym() or member.islnk() or member.isdev():
+                        return False, "archive_symlink_or_device", {"bad_member": member.name}
+                    norm = PurePosixPath(member.name.replace("\\", "/")).as_posix()
+                    if norm in seen_paths:
+                        return False, "archive_duplicate_member", {"bad_member": member.name}
+                    seen_paths.add(norm)
+                    if Path(norm).suffix.lower() in PICKLE_EXTENSIONS:
+                        return False, "archive_pickle_member", {"bad_member": member.name}
+                    if _is_nested_archive_member(norm):
+                        return False, "archive_nested_forbidden", {"bad_member": member.name}
+                    if _is_executable_member(
+                        norm,
+                        unix_perm=(member.mode & 0o777) if member.isfile() else None,
+                        is_dir=member.isdir(),
+                    ):
+                        return False, "archive_executable_member", {"bad_member": member.name}
+                    total_uncompressed += max(0, member.size)
+                    ok_b, r_b, st_b = _check_archive_budget(
+                        total_uncompressed,
+                        archive_size,
+                        max_uncompressed_bytes=max_uncompressed_bytes,
+                        max_expansion_ratio=max_expansion_ratio,
+                    )
+                    if not ok_b:
+                        return False, r_b, st_b
+        else:
+            return False, "archive_format_uninspectable", {"format": fmt}
+    except (zipfile.BadZipFile, tarfile.TarError, EOFError, zlib.error, gzip.BadGzipFile, struct.error, OSError) as exc:
+        return False, "archive_corrupt", {"error": str(exc)}
+
+    ok_b, r_b, st_b = _check_archive_budget(
+        total_uncompressed,
+        archive_size,
+        max_uncompressed_bytes=max_uncompressed_bytes,
+        max_expansion_ratio=max_expansion_ratio,
+    )
+    if not ok_b:
+        return False, r_b, st_b
 
     return True, None, {"members": member_count, "uncompressed_bytes": total_uncompressed}
 
@@ -249,8 +377,8 @@ def inspect_file(
         else:
             fmt = ext_fmt
 
-        # 3. Arşiv güvenlik denetimi (çıkarmadan yalnız üye başlıkları)
-        if security_status == "ok" and fmt in ("zip", "tar", "tar.gz"):
+        # 3. Arşiv güvenlik denetimi (çıkarmadan yalnız üye başlıkları; denetlenemeyen biçimler karantinaya)
+        if security_status == "ok" and fmt in ("zip", "tar", "tar.gz", "7z", "gzip"):
             ok, arch_reason, archive_stats = inspect_archive(
                 path,
                 fmt,

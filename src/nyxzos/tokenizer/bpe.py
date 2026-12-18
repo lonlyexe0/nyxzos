@@ -94,8 +94,16 @@ def _compile_plain_encoder(hf_tok: HFTokenizer) -> tokenizers.CompiledTokenizer:
     return plain.compile()
 
 
-def _validate_special_tokens(compiled: tokenizers.CompiledTokenizer) -> None:
-    """Özel kimliklerin 0–8 aralığında SPECIAL_TOKENS sırasıyla bulunduğunu doğrular."""
+def _validate_special_tokens(hf_tok: HFTokenizer, compiled: tokenizers.CompiledTokenizer) -> None:
+    """Özel kimliklerin 0–8 aralığında SPECIAL_TOKENS sırasıyla ve `special=True` bulunduğunu doğrular."""
+    cfg = json.loads(hf_tok.to_str(pretty=False))
+    added_raw = cfg.get("added_tokens")
+    added_by_id: dict[int, dict] = {}
+    if isinstance(added_raw, list):
+        for entry in added_raw:
+            if isinstance(entry, dict) and isinstance(entry.get("id"), int):
+                added_by_id[int(entry["id"])] = entry
+
     for expected_id, tok_str in enumerate(SPECIAL_TOKENS):
         actual_id = compiled.token_to_id(tok_str)
         actual_tok = compiled.id_to_token(expected_id)
@@ -103,6 +111,16 @@ def _validate_special_tokens(compiled: tokenizers.CompiledTokenizer) -> None:
             raise ValueError(
                 f"Özel token sırası/kimliği bozuk: beklenen {expected_id}={tok_str!r}, "
                 f"bulunan id={actual_id!r}, token={actual_tok!r}"
+            )
+        added_entry = added_by_id.get(expected_id)
+        if (
+            added_entry is None
+            or added_entry.get("content") != tok_str
+            or added_entry.get("special") is not True
+        ):
+            raise ValueError(
+                f"Özel token HF added_tokens kaydı eksik veya special=True değil: "
+                f"{expected_id}={tok_str!r} (bulunan: {added_entry!r})"
             )
 
 
@@ -120,7 +138,7 @@ class BPETokenizer:
     def __init__(self, hf_tok: HFTokenizer) -> None:
         self._hf_tok = hf_tok
         self._dec = hf_tok.compile()
-        _validate_special_tokens(self._dec)
+        _validate_special_tokens(hf_tok, self._dec)
         self._enc = _compile_plain_encoder(hf_tok)
         self.vocab_size: int = int(self._dec.get_vocab_size())
         self._hash: str = hashlib.sha256(_canonical_hf_json_bytes(hf_tok)).hexdigest()
@@ -135,7 +153,8 @@ class BPETokenizer:
         """Özel kimlikleri (0–8) ve sözlük dışı/negatif kimlikleri atlar; geçersiz UTF-8 baytları U+FFFD ile değiştirir."""
         if not ids:
             return ""
-        valid_ids = [int(i) for i in ids if 0 <= int(i) < self.vocab_size]
+        n_special = len(SPECIAL_TOKENS)
+        valid_ids = [int(i) for i in ids if n_special <= int(i) < self.vocab_size]
         if not valid_ids:
             return ""
         return self._dec.decode(valid_ids, skip_special_tokens=True)
@@ -148,6 +167,8 @@ class BPETokenizer:
 
     def decode_single_token(self, token_id: int) -> str:
         """Tek bir token kimliğinin ham metin karşılığını döndürür (ölçüm ve testler için)."""
+        if token_id < len(SPECIAL_TOKENS) or token_id >= self.vocab_size:
+            return ""
         return self._dec.decode([token_id], skip_special_tokens=True)
 
     def save(self, directory: str | Path) -> None:

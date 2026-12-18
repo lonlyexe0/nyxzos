@@ -4,7 +4,7 @@
 |---|---|---|---|---|
 | ana kod denetim düzeltmeleri + uzman isimleri | claude | mimari | bitti | denetim (26 bulgu) + doğrudan seslenme (Urania, Kalliope, Nyx, Mnemosyne, Pandora; Atlas/Hephaistos/Gaia henüz değil) + speaker; pytest 402 passed |
 | memory-score+facts-eval | antigravity | bilis | bitti (v1_smoke) | eval/v1_smoke.py (8 adımlı uçtan uca orkestratör, --quick <15 sn; pytest 330/330) |
-| nb06+tok-vocab-tarama | antigravity | guvenlik | bitti | notebooks/06_buyume_deneyi.ipynb (E-MIM-10, 4 sa) + tokenizer.measure --vocabs tarama + testler |
+| nb06+tok-vocab-tarama+codex-denetim | antigravity | guvenlik | bitti | notebooks/06 + tokenizer.measure --vocabs + v1.0 Codex data+tokenizer denetim düzeltmeleri (21/21 bulgu: 6 P1, 12 P2, 3 P3; pytest 426 passed) |
 | data denetimi+düzeltme | codex | veri | başladı | data/ |
 | cli+curiosity denetimi | codex | egitim | başladı | cli/, curiosity/ |
 

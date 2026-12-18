@@ -57,6 +57,11 @@ class ShardStream:
         self.index_sha256 = hashlib.sha256(raw_index).hexdigest()
         index = json.loads(raw_index.decode("utf-8"))
 
+        if index.get("kind") not in (None, "lm"):
+            raise ValueError(
+                f"ShardStream kind={index.get('kind')!r} dizinini açamaz; SFT verisi için SftStream kullanın"
+            )
+
         self.tokenizer_hash: str = str(index["tokenizer_hash"])
         if tokenizer_hash is not None and self.tokenizer_hash != str(tokenizer_hash):
             raise ValueError(
@@ -114,9 +119,9 @@ class ShardStream:
             self._cum_ends.append(running)
 
         self.total_tokens = running
-        if self.total_tokens < self.T + 2:
+        if self.total_tokens < self.T + 1:
             raise ValueError(
-                f"'{self.split}' token sayısı ({self.total_tokens}) seq_len+2 ({self.T + 2}) değerinden küçük"
+                f"'{self.split}' token sayısı ({self.total_tokens}) seq_len+1 ({self.T + 1}) değerinden küçük"
             )
 
         self.n_windows = (self.total_tokens - 1) // self.T

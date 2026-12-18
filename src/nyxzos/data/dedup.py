@@ -13,6 +13,12 @@ import numpy as np
 # 2^32 - 5 asal sayı: (a * h + b) < 2^64 olduğundan np.uint64 taşması asla oluşmaz.
 _PRIME = np.uint64(4_294_967_291)
 _WS_RE = re.compile(r"\s+")
+_NUM_OP_RE = re.compile(r"\d+(?:[.,]\d+)?|[+\-*/=×÷<>≤≥]")
+
+
+def _numeric_operator_signature(text: str) -> tuple[str, ...]:
+    """Metindeki sayı ve matematiksel işlem işaretlerinin sıralı imzası (DATA_PIPELINE.md:79)."""
+    return tuple(_NUM_OP_RE.findall(unicodedata.normalize("NFC", text)))
 
 
 def _norm_for_key(text: str) -> str:
@@ -202,13 +208,17 @@ def dedup_documents(
     exact_kept, exact_clusters = exact_dedup(docs)
     exact_dropped = n - len(exact_kept)
 
-    uf = _UnionFind(n)
+    # Aile bağlantısı (`uf_family`) ile yakın-tekrar silmesini (`uf_drop`) ayır:
+    # Sayı veya işlem işareti farklı olan belgeler AYNI ailede kalır (split sızıntısı 0),
+    # ancak matematiksel fark korunması için ikisi de temsilci olarak tutulur (DATA_PIPELINE.md:79).
+    uf_family = _UnionFind(n)
+    uf_drop = _UnionFind(n)
     for rep, members in exact_clusters.items():
         for m in members:
-            uf.union(rep, m)
+            uf_family.union(rep, m)
+            uf_drop.union(rep, m)
 
     verified_global: list[tuple[int, int, float]] = []
-    near_dropped = 0
     if run_near and len(exact_kept) > 1:
         effective_bands = bands if bands is not None else _choose_bands(num_perm, jaccard_threshold)
         lsh = MinHashLSH(
@@ -218,18 +228,25 @@ def dedup_documents(
             seed=seed,
         )
         shingle_sets = [make_shingles(docs[idx], k=shingle_size) for idx in exact_kept]
+        num_sigs = [_numeric_operator_signature(docs[idx]) for idx in exact_kept]
         local_pairs = lsh.find_near_pairs(shingle_sets, threshold=jaccard_threshold)
         for li, lj, sim in local_pairs:
             gi, gj = exact_kept[li], exact_kept[lj]
             verified_global.append((gi, gj, sim))
-            uf.union(gi, gj)
+            uf_family.union(gi, gj)
+            if num_sigs[li] == num_sigs[lj]:
+                uf_drop.union(gi, gj)
 
-    root_to_members: dict[int, list[int]] = defaultdict(list)
+    family_to_members: dict[int, list[int]] = defaultdict(list)
     for idx in range(n):
-        root_to_members[uf.find(idx)].append(idx)
+        family_to_members[uf_family.find(idx)].append(idx)
 
-    family_clusters = [sorted(members) for _, members in sorted(root_to_members.items())]
-    kept_indices = [cluster[0] for cluster in family_clusters]
+    drop_roots_kept: set[int] = set()
+    for idx in exact_kept:
+        drop_roots_kept.add(uf_drop.find(idx))
+
+    family_clusters = [sorted(members) for _, members in sorted(family_to_members.items())]
+    kept_indices = sorted(drop_roots_kept)
     near_dropped = len(exact_kept) - len(kept_indices)
 
     return DedupResult(

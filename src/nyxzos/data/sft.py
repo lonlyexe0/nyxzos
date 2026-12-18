@@ -46,6 +46,47 @@ def _atomic_write_json(path: Path, obj: dict[str, Any]) -> None:
     _atomic_write_bytes(path, payload)
 
 
+def validate_conversation(messages: Sequence[dict[str, Any]]) -> None:
+    """Konuşmanın `system? (user assistant)+` rol sırasına uyduğunu doğrular."""
+    if not messages:
+        raise ValueError("Boş konuşma geçersiz")
+
+    idx = 0
+    if not isinstance(messages[0], dict):
+        raise ValueError("Mesaj dict olmalı (tur 0)")
+    first_role = messages[0].get("role")
+    if first_role not in VALID_ROLES:
+        raise ValueError(f"Geçersiz rol: {first_role!r} (izinli: {sorted(VALID_ROLES)})")
+    if not isinstance(messages[0].get("content"), str):
+        raise ValueError("İçerik str olmalı (tur 0)")
+    if first_role == "system":
+        idx = 1
+
+    rest = messages[idx:]
+    if len(rest) < 2 or (len(rest) % 2) != 0:
+        raise ValueError(
+            "Konuşma sırası 'system? (user assistant)+' biçiminde olmalı (en az bir user+assistant çifti ve assistant ile bitiş)"
+        )
+
+    for offset, msg in enumerate(rest):
+        turn_idx = idx + offset
+        if not isinstance(msg, dict):
+            raise ValueError(f"Mesaj dict olmalı (tur {turn_idx})")
+        role = msg.get("role")
+        content = msg.get("content")
+        if role not in VALID_ROLES:
+            raise ValueError(f"Geçersiz rol: {role!r} (tur {turn_idx})")
+        if not isinstance(content, str):
+            raise ValueError(f"İçerik str olmalı (tur {turn_idx}, rol={role!r})")
+        if role == "system":
+            raise ValueError("system mesajı yalnız konuşmanın ilk turunda olabilir")
+        expected_role = "user" if (offset % 2 == 0) else "assistant"
+        if role != expected_role:
+            raise ValueError(
+                f"Geçersiz rol sırası (tur {turn_idx}): beklenen {expected_role!r}, bulunan {role!r}"
+            )
+
+
 def encode_conversation(
     messages: Sequence[dict[str, Any]],
     tokenizer: Tokenizer,
@@ -59,24 +100,15 @@ def encode_conversation(
         1 = asistan içeriği + onun <end_turn> tokenı
         0 = <bos>, <system>, sistem içeriği, <user>, kullanıcı içeriği, <assistant>, <eos>
     """
-    if not messages:
-        raise ValueError("Boş konuşma kodlanamaz")
+    validate_conversation(messages)
 
     ids: list[int] = [BOS_ID]
     mask: list[int] = [0]
-    seen_assistant = False
     vocab_size = int(tokenizer.vocab_size)
 
-    for idx, msg in enumerate(messages):
-        role = msg.get("role")
-        content = msg.get("content")
-        if role not in VALID_ROLES:
-            raise ValueError(f"Geçersiz rol: {role!r} (izinli: {sorted(VALID_ROLES)})")
-        if not isinstance(content, str):
-            raise ValueError(f"İçerik str olmalı (tur {idx}, rol={role!r})")
-        if role == "system" and idx != 0:
-            raise ValueError("system mesajı yalnız konuşmanın ilk turunda olabilir")
-
+    for msg in messages:
+        role = msg["role"]
+        content = msg["content"]
         content_ids = tokenizer.encode(content)
         for tid in content_ids:
             if tid < 0 or tid >= vocab_size:
@@ -97,16 +129,12 @@ def encode_conversation(
             ids.append(END_TURN_ID)
             mask.append(0)
         else:  # assistant
-            seen_assistant = True
             ids.append(ASSISTANT_ID)
             mask.append(0)
             ids.extend(content_ids)
             mask.extend([1] * len(content_ids))
             ids.append(END_TURN_ID)
             mask.append(1)
-
-    if not seen_assistant:
-        raise ValueError("Konuşmada en az bir assistant turu olmalı")
 
     ids.append(EOS_ID)
     mask.append(0)
@@ -322,8 +350,9 @@ def _pack_sft_windows(
             sub_t = c_toks[offset:end].astype(np.int64, copy=True)
             sub_m = c_masks[offset:end].astype(np.uint8, copy=True)
 
-            # Önceki parçada kesilmiş bir asistan turunun kalan kısmı bu parçanın başında kalıyorsa maskele.
-            if offset > 0 and c_masks[offset - 1] == 1 and c_toks[offset - 1] != END_TURN_ID:
+            # Önceki parçada kesilmiş veya tam `<assistant>` kimliği önceki parçada kalmış
+            # bağlamsız asistan cevabının kalan kısmı bu parçanın başında kalıyorsa maskele.
+            if offset > 0 and len(sub_m) > 0 and sub_m[0] == 1:
                 i = 0
                 while i < len(sub_m) and sub_m[i] == 1:
                     sub_m[i] = 0

@@ -73,64 +73,112 @@ class SplitLedger:
         return "fam-" + hashlib.sha256(payload).hexdigest()[:16]
 
     def assign_clusters(self, clusters: Sequence[Sequence[str]]) -> list[SplitAssignment]:
-        """Her aile kümesine split atar, defteri günceller (köprü çakışmaları hariç)."""
-        results: list[SplitAssignment] = []
+        """Her aile kümesine split atar; geçmiş aileler ve yeni kümelerin geçişli kapanışını alır.
 
+        Aynı bağlı bileşende farklı split'lere ait eski aileler varsa (köprü çakışması),
+        o bileşendeki TÜM kümeler karantinaya alınır ve mevcut defter değiştirilmez.
+        """
+        norm_clusters: list[list[str]] = []
         for raw_members in clusters:
             members = sorted(set(str(m) for m in raw_members if str(m)))
-            if not members:
-                continue
+            if members:
+                norm_clusters.append(members)
+        if not norm_clusters:
+            return []
 
-            prior_families: set[str] = set()
+        n = len(norm_clusters)
+        parent = list(range(n))
+
+        def _find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def _union(a: int, b: int) -> None:
+            ra, rb = _find(a), _find(b)
+            if ra != rb:
+                if ra < rb:
+                    parent[rb] = ra
+                else:
+                    parent[ra] = rb
+
+        # 1. Geçişli kapanış: ortak üye VEYA aynı eski kanonik aileye dokunan kümeleri birleştir.
+        member_owner: dict[str, int] = {}
+        family_owner: dict[str, int] = {}
+        cluster_prior_fams: list[set[str]] = []
+
+        for idx, members in enumerate(norm_clusters):
+            pfams: set[str] = set()
             for mid in members:
+                if mid in member_owner:
+                    _union(idx, member_owner[mid])
+                else:
+                    member_owner[mid] = idx
                 if mid in self.record_to_family:
-                    prior_families.add(self._canonical_family(self.record_to_family[mid]))
+                    cfam = self._canonical_family(self.record_to_family[mid])
+                    pfams.add(cfam)
+                    if cfam in family_owner:
+                        _union(idx, family_owner[cfam])
+                    else:
+                        family_owner[cfam] = idx
+            cluster_prior_fams.append(pfams)
 
-            if not prior_families:
-                fam_id = self._new_family_id(members)
+        comp_to_indices: dict[int, list[int]] = {}
+        for idx in range(n):
+            comp_to_indices.setdefault(_find(idx), []).append(idx)
+
+        results: list[SplitAssignment | None] = [None] * n
+
+        # 2. Bağlı bileşen başına karar (4 durum kuralı)
+        for comp_indices in comp_to_indices.values():
+            comp_prior_fams: set[str] = set()
+            comp_all_members: list[str] = []
+            for idx in comp_indices:
+                comp_prior_fams.update(cluster_prior_fams[idx])
+                comp_all_members.extend(norm_clusters[idx])
+            comp_all_members = sorted(set(comp_all_members))
+
+            if not comp_prior_fams:
+                fam_id = self._new_family_id(comp_all_members)
                 while fam_id in self.family_to_split or fam_id in self.family_aliases:
                     fam_id = "fam-" + hashlib.sha256(f"{fam_id}:next".encode("utf-8")).hexdigest()[:16]
                 split = self._assign_new_split(fam_id)
                 self.family_to_split[fam_id] = split
-                for mid in members:
+                for mid in comp_all_members:
                     self.record_to_family[mid] = fam_id
-                results.append(SplitAssignment(fam_id, split, members, "new_family"))
+                for idx in comp_indices:
+                    results[idx] = SplitAssignment(fam_id, split, norm_clusters[idx], "new_family")
                 continue
 
-            if len(prior_families) == 1:
-                fam_id = next(iter(prior_families))
-                split = self.family_to_split[fam_id]
-                for mid in members:
-                    self.record_to_family[mid] = fam_id
-                results.append(SplitAssignment(fam_id, split, members, "inherited"))
+            prior_splits = {self.family_to_split[fid] for fid in comp_prior_fams}
+            if len(prior_splits) > 1:
+                # Köprü çakışması: TÜM bağlı bileşen karantinaya gider; eski defter DEĞİŞMEZ!
+                quarantine_id = "quarantine-" + hashlib.sha256(
+                    "\n".join(sorted(comp_prior_fams)).encode("utf-8")
+                ).hexdigest()[:12]
+                reason = f"split_bridge_conflict:{sorted(prior_splits)}"
+                for idx in comp_indices:
+                    results[idx] = SplitAssignment(quarantine_id, "quarantine", norm_clusters[idx], reason)
                 continue
 
-            prior_splits = {self.family_to_split[fid] for fid in prior_families}
-            if len(prior_splits) == 1:
-                canonical = min(prior_families)
-                split = next(iter(prior_splits))
-                for other in sorted(prior_families):
+            split = next(iter(prior_splits))
+            if len(comp_prior_fams) == 1:
+                canonical = next(iter(comp_prior_fams))
+                reason = "inherited"
+            else:
+                canonical = min(comp_prior_fams)
+                for other in sorted(comp_prior_fams):
                     if other != canonical:
                         self.family_aliases[other] = canonical
-                for mid in members:
-                    self.record_to_family[mid] = canonical
-                results.append(SplitAssignment(canonical, split, members, "merged_same_split"))
-                continue
+                reason = "merged_same_split"
 
-            # Farklı split'leri köprüleyen küme → karantina; mevcut deftere dokunulmaz!
-            quarantine_id = "quarantine-" + hashlib.sha256(
-                "\n".join(sorted(prior_families)).encode("utf-8")
-            ).hexdigest()[:12]
-            results.append(
-                SplitAssignment(
-                    quarantine_id,
-                    "quarantine",
-                    members,
-                    f"split_bridge_conflict:{sorted(prior_splits)}",
-                )
-            )
+            for mid in comp_all_members:
+                self.record_to_family[mid] = canonical
+            for idx in comp_indices:
+                results[idx] = SplitAssignment(canonical, split, norm_clusters[idx], reason)
 
-        return results
+        return [r for r in results if r is not None]
 
     def to_dict(self) -> dict[str, Any]:
         return {

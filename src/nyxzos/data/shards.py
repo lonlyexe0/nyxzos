@@ -88,6 +88,10 @@ def write_shards(
     existing_splits: dict[str, Any] = {}
     if index_path.is_file():
         prev = json.loads(index_path.read_text(encoding="utf-8"))
+        if prev.get("kind") not in (None, "lm"):
+            raise ValueError(
+                f"Mevcut index.json türü normal shard ile uyumsuz: {prev.get('kind')!r} (SFT dizinine normal shard yazılamaz)"
+            )
         if prev.get("tokenizer_hash") != tok_hash:
             raise ValueError(
                 f"Mevcut index.json tokenizer_hash ({prev.get('tokenizer_hash')!r}) "
@@ -143,6 +147,7 @@ def write_shards(
 
     index_obj: dict[str, Any] = {
         "version": 1,
+        "kind": "lm",
         "dtype": dtype_name,
         "vocab_size": vocab_size,
         "tokenizer_hash": tok_hash,

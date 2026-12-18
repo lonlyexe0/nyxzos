@@ -110,19 +110,41 @@ def test_shard_stream_resume_epoch_boundary_and_integrity(tmp_path: Path):
 
 
 def test_prepare_pipeline_end_to_end_with_bpe_and_cli(tmp_path: Path):
+    raw_docs = [p.strip() for p in (FIXTURES / "sample_docs.txt").read_text(encoding="utf-8").split("\n\n") if p.strip()]
+    clean_docs = [d for d in raw_docs if "5ce678a9-ae2a-4d04-b94e-deb3572b457d" not in d]
+    canary_docs = [d for d in raw_docs if "5ce678a9-ae2a-4d04-b94e-deb3572b457d" in d]
+    assert len(raw_docs) == 16 and len(canary_docs) == 1
+
+    clean_batch = tmp_path / "clean_batch.txt"
+    clean_batch.write_text("\n\n".join(clean_docs) + "\n", encoding="utf-8")
+    canary_batch = tmp_path / "canary_batch.txt"
+    canary_batch.write_text("\n\n".join(canary_docs) + "\n", encoding="utf-8")
+
     tok_dir = tmp_path / "tok"
     train_bpe(
         [
-            (FIXTURES / "sample_docs.txt").read_text(encoding="utf-8"),
+            clean_batch.read_text(encoding="utf-8"),
             (ROOT / "tests/fixtures/tiny_corpus.txt").read_text(encoding="utf-8"),
         ],
         vocab_size=512,
         out_dir=tok_dir,
     )
 
+    # Tek dosya içinde canary varsa tüm kaynak partisi durdurulur (DATA_PIPELINE.md:90)
+    halted_rep = prepare_dataset(
+        input_paths=[FIXTURES / "sample_docs.txt"],
+        tok_spec=tok_dir,
+        out_dir=tmp_path / "halted",
+        benchmark_paths=[FIXTURES / "sample_benchmark.txt"],
+        val_ratio=0.2,
+        seed=42,
+    )
+    assert halted_rep["canary_blocked_sources"] == 1
+    assert halted_rep["split_token_counts"]["train"] == 0
+
     out_dir = tmp_path / "prepared"
     report = prepare_dataset(
-        input_paths=[FIXTURES / "sample_docs.txt"],
+        input_paths=[clean_batch, canary_batch],
         tok_spec=tok_dir,
         out_dir=out_dir,
         benchmark_paths=[FIXTURES / "sample_benchmark.txt"],
@@ -134,8 +156,9 @@ def test_prepare_pipeline_end_to_end_with_bpe_and_cli(tmp_path: Path):
     )
 
     assert report["input_docs"] == 16
+    assert report["canary_blocked_sources"] == 1
     assert report["exact_dropped"] >= 1
-    assert report["leakage_blocked_families"] == 2  # 13-gram sınav sorusu + canary GUID
+    assert report["leakage_blocked_families"] == 2  # 1 canary kaynağı + 1 benchmark 13-gram ailesi
     assert report["pii_counts"]["email"] >= 1
     assert report["pii_counts"]["phone"] >= 1
     assert report["pii_counts"]["iban"] >= 1
@@ -153,7 +176,8 @@ def test_prepare_pipeline_end_to_end_with_bpe_and_cli(tmp_path: Path):
             "-m",
             "nyxzos.data.prepare",
             "--input",
-            str(FIXTURES / "sample_docs.txt"),
+            str(clean_batch),
+            str(canary_batch),
             "--tok",
             "byte",
             "--out",
@@ -169,6 +193,7 @@ def test_prepare_pipeline_end_to_end_with_bpe_and_cli(tmp_path: Path):
         check=True,
     )
     cli_rep = json.loads(proc.stdout)
+    assert cli_rep["canary_blocked_sources"] == 1
     assert cli_rep["leakage_blocked_families"] == 2
     assert cli_rep["tokenizer_hash"] == "byte-v1"
 
