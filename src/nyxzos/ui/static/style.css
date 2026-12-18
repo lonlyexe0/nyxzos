@@ -108,6 +108,12 @@ body {
   background: var(--fill-ghost-selected);
 }
 
+/* replace olayı sonrası kısa renk-ters vurgulama (CSS kenarlık yok) */
+.flash {
+  background: var(--text-primary);
+  color: var(--surface-1);
+}
+
 /* Gerçek <button> elemanları — CSS kenarlık yok, hover/focus'ta renkler tersine */
 button.b {
   appearance: none;
