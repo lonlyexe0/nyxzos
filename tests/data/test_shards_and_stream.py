@@ -173,12 +173,95 @@ def test_prepare_pipeline_end_to_end_with_bpe_and_cli(tmp_path: Path):
     assert cli_rep["tokenizer_hash"] == "byte-v1"
 
 
+def test_shard_stream_multi_shard_boundary_multi_epoch_and_multi_resume(tmp_path: Path):
+    """En az 3 shard (burada 4 shard) üzerinde sınır aşan pencere, çoklu epoch ve çok noktalı resume."""
+    tok = ByteTokenizer()
+    docs = [f"Belge-{i:02d}: Çoklu shard ve epoch geçiş testi {i * 13}." for i in range(18)]
+    # shard_tokens=200 ile ~900 token → 4+ shard ve birçok pencere shard sınırlarını aşar
+    idx = write_shards(docs, tok, tmp_path / "multi", shard_tokens=200, split="train")
+    shard_list = idx["splits"]["train"]["shards"]
+    assert len(shard_list) >= 4
+
+    # Düz referans token dizisi
+    flat: list[int] = []
+    for d in docs:
+        flat.extend(tok.encode(d))
+        flat.append(EOS_ID)
+    flat_t = torch.tensor(flat, dtype=torch.long)
+
+    seq_len = 37  # shard_tokens=200 ile aralarında asal → shard sınırlarını sıkça aşar
+    batch_size = 3
+    stream = ShardStream(tmp_path / "multi", batch_size=batch_size, seq_len=seq_len, split="train", seed=13)
+
+    # 1. Her pencerenin (shard sınırı aşanlar dahil) düz referans diziyle birebir eşitliğini doğrula
+    n_win = stream.n_windows
+    assert n_win >= 10
+    for w in range(n_win):
+        start = w * seq_len
+        got = torch.from_numpy(stream._read_slice(start, seq_len + 1))
+        assert torch.equal(got, flat_t[start : start + seq_len + 1])
+
+    # 2. Epoch 0 → Epoch 1 → Epoch 2 boyunca 3 farklı noktadan kesinti/resume birebir eşitliği
+    checkpoints: list[tuple[int, dict]] = []
+    batches_ref: list[tuple[torch.Tensor, torch.Tensor]] = []
+    # En az 2 tam epoch geçecek kadar batch çek
+    total_steps = (2 * n_win // batch_size) + 4
+    resume_points = {1, n_win // batch_size, (2 * n_win // batch_size) - 1}
+
+    for step in range(total_steps):
+        if step in resume_points:
+            checkpoints.append((step, json.loads(json.dumps(stream.state_dict()))))
+        x, y = stream.next_batch()
+        assert x.shape == (batch_size, seq_len)
+        assert torch.equal(x[:, 1:], y[:, :-1])
+        batches_ref.append((x, y))
+
+    assert stream.epoch >= 2
+
+    # Her kesinti noktasından yeni ShardStream açıp kalan tüm batch'lerin birebir eşit olduğunu doğrula
+    for start_step, state in checkpoints:
+        resumed = ShardStream(tmp_path / "multi", batch_size=batch_size, seq_len=seq_len, split="train", seed=0)
+        resumed.load_state_dict(state)
+        for k in range(start_step, total_steps):
+            rx, ry = resumed.next_batch()
+            ref_x, ref_y = batches_ref[k]
+            assert torch.equal(rx, ref_x), f"resume step {start_step} → {k} x uyuşmadı"
+            assert torch.equal(ry, ref_y), f"resume step {start_step} → {k} y uyuşmadı"
+        assert resumed.epoch == stream.epoch and resumed.pos == stream.pos
+
+    # 3. Olmayan split ValueError fırlatmalı (`nyxzos.train.__main__._shard_streams` uyumu)
+    with pytest.raises(ValueError, match="val"):
+        ShardStream(tmp_path / "multi", batch_size=2, seq_len=16, split="val")
+
+
+def test_synthetic_shards_multi_shard_and_stream_compatible(tmp_path: Path):
+    from nyxzos.data.synthetic import make_synthetic_shards
+
+    out = tmp_path / "synth"
+    idx = make_synthetic_shards(out, vocab_size=24_576, total_tokens=10_000, shard_tokens=3_000, seed=99)
+    assert idx["dtype"] == "uint16"
+    assert len(idx["splits"]["train"]["shards"]) == 4  # 3000 + 3000 + 3000 + 1000
+    assert idx["total_tokens"] == 10_000
+
+    stream = ShardStream(out, batch_size=4, seq_len=128, split="train", seed=5, tokenizer_hash=idx["tokenizer_hash"])
+    x, y = stream.next_batch()
+    assert x.shape == (4, 128) and y.shape == (4, 128)
+    assert int(x.min()) >= 0 and int(x.max()) < 24_576
+    assert torch.equal(x[:, 1:], y[:, :-1])
+
+
 def test_colab_notebooks_are_valid_nbformat():
-    for nb_name in ("01_envanter.ipynb", "02_hazirla.ipynb"):
+    for nb_name in ("01_envanter.ipynb", "02_hazirla.ipynb", "03_a100_olcum.ipynb"):
         nb_path = ROOT / "notebooks" / nb_name
         assert nb_path.is_file(), f"Eksik defter: {nb_path}"
         nb = json.loads(nb_path.read_text(encoding="utf-8"))
         assert nb["nbformat"] == 4
-        assert len(nb["cells"]) >= 4
+        assert len(nb["cells"]) >= 5
         joined = "\n".join("".join(c.get("source", [])) for c in nb["cells"])
         assert "nyxzos" in joined
+        assert "DRIVE_REPO_SRC" in joined
+
+    nb03 = json.loads((ROOT / "notebooks" / "03_a100_olcum.ipynb").read_text(encoding="utf-8"))
+    txt03 = "\n".join("".join(c.get("source", [])) for c in nb03["cells"])
+    for needle in ("m0.yaml", "mat_v0.yaml", "dil_v0.yaml", "312e12", "nvidia-smi", "MAX_TOTAL_SEC", "bfloat16"):
+        assert needle in txt03, f"03_a100_olcum.ipynb içinde eksik: {needle}"

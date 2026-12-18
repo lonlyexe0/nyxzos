@@ -73,7 +73,7 @@ class ShardStream:
 
         splits = index.get("splits", {})
         if self.split not in splits:
-            raise KeyError(f"index.json içinde '{self.split}' bölümü bulunamadı (mevcut: {sorted(splits)})")
+            raise ValueError(f"index.json içinde '{self.split}' bölümü bulunamadı (mevcut: {sorted(splits)})")
 
         split_info = splits[self.split]
         shard_entries = split_info.get("shards", [])

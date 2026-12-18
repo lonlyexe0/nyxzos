@@ -4,7 +4,7 @@
 |---|---|---|---|---|
 | growth+orchestrator | claude | mimari | bitti | src/nyxzos/{growth,orchestrator} + tests; pytest 132 passed; büyüme ölçümü commit mesajında |
 | memory+verify+cli | antigravity | bilis | başladı | src/nyxzos/{memory,eval,cli} |
-| a100 defteri | antigravity | guvenlik | başladı | notebooks/03_a100_olcum.ipynb |
+| a100 defteri | antigravity | guvenlik | bitti | notebooks/03_a100_olcum.ipynb + 01/02 gözden geçirme + synthetic shards + ShardStream çoklu-shard/epoch/resume testleri |
 
 v0.2 bitti (model/train, data/tokenizer, cli/eval). v0.1 bitti (belgeler).
 
@@ -25,3 +25,6 @@ v0.2 bitti (model/train, data/tokenizer, cli/eval). v0.1 bitti (belgeler).
 
 ### Tur 4 — v0.1 kapanış notu (guvenlik, bilgi amaçlı)
 - [guvenlik] `docs/architecture/PROJECT_OVERVIEW.md` (L47–50, L84–85) ve `docs/architecture/DYNAMIC_GROWTH.md` (L190) hâlâ eski Tur 1 `ROADMAP` bütçelerini (`30–44` / `45–70 A100-saat`) ve `Dil'den dallanma mı` ifadesini içeriyor (`ARCHITECTURE.md` L97/L180 ile `COST_ANALYSIS.md` güncel); v0.1 sonrası küçük temizlikte `mimari` hizalayabilir (`CRITIQUE.md` §3 N1–N2).
+
+### v0.3 — istekler
+- [guvenlik] `src/nyxzos/train/` (mimari): `notebooks/03_a100_olcum.ipynb` şu an `nyxzos.train.train()` + `log.jsonl` üzerinden 50 adımlık BF16 `tok/s`/MFU ölçüyor; ileride CUDA event zamanlamalı ve veri-bekleme yüzdeli (`AC-P2-352`) bir `nyxzos.train.measure_throughput(...)` yardımcısı eklenirse defter ona bağlanabilir.
