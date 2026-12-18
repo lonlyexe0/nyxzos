@@ -60,6 +60,13 @@ def _find_tokenizer(data: Path, tok_dir: Path | None, parent_run: Path | None):
     raise SystemExit("tokenizer bulunamadı (--tok, <data>/tokenizer veya <ebeveyn run>/tokenizer)")
 
 
+def _has_split(path: Path, split: str) -> bool:
+    try:
+        return split in (json.loads((path / "index.json").read_text(encoding="utf-8")).get("splits") or {})
+    except (OSError, ValueError):
+        return False
+
+
 def _dir_streams(kind: str, path: Path, tok, batch: int, seq_len: int, seed: int):
     try:
         if kind == "sft":
@@ -68,15 +75,51 @@ def _dir_streams(kind: str, path: Path, tok, batch: int, seq_len: int, seed: int
             from nyxzos.data import ShardStream as Stream
     except ImportError as e:
         raise SystemExit(f"nyxzos.data.{'SftStream' if kind == 'sft' else 'ShardStream'} henüz yok (data görevi): {e}") from e
+    # Akışlar shard'ların tokenizer kimliğini seçilen tokenizer ile doğrular.
     try:
-        train_s = Stream(path, batch, seq_len, split="train", seed=seed)
+        train_s = Stream(path, batch, seq_len, split="train", seed=seed, tokenizer_hash=tok.hash)
     except NotImplementedError as e:
         raise SystemExit(f"{Stream.__name__} henüz uygulanmadı (data görevi): {e}") from e
-    try:
-        val_s = Stream(path, batch, seq_len, split="val", seed=seed + 1)
-    except (FileNotFoundError, ValueError, KeyError):
-        val_s = None
+    # Yalnız gerçekten olmayan val bölümü isteğe bağlıdır; bütünlük (SHA-256) hataları yükselir.
+    val_s = Stream(path, batch, seq_len, split="val", seed=seed + 1, tokenizer_hash=tok.hash) \
+        if _has_split(path, "val") else None
     return train_s, val_s
+
+
+def _save_tokenizer_safely(tok, out: Path, resume: bool) -> None:
+    """Önce mevcut checkpoint ve run tokenizer'ı ile uyumu denetle, sonra gerekiyorsa atomik kaydet.
+    Uyuşmazlıkta run dizinine dokunmadan çık."""
+    import os
+    import shutil
+    import uuid
+
+    from nyxzos.train.checkpoint import latest_checkpoint
+
+    ck = latest_checkpoint(out) if resume else None
+    if ck is not None:
+        saved = json.loads((ck / CKPT_STATE).read_text(encoding="utf-8")).get("tokenizer_hash") or ""
+        if saved and saved != tok.hash:
+            raise SystemExit(f"tokenizer uyuşmazlığı: run {saved!r}, verilen {tok.hash!r} — run'a dokunulmadı")
+    tdir = out / "tokenizer"
+    if (tdir / "tokenizer.json").is_file():
+        try:
+            cur = load_tokenizer(tdir).hash
+        except Exception:  # noqa: BLE001 - okunamayan paket uyumsuz sayılır
+            cur = None
+        if cur == tok.hash:
+            return
+        if ck is not None:
+            raise SystemExit(f"run tokenizer'ı ({cur!r}) verilenle ({tok.hash!r}) uyuşmuyor — run'a dokunulmadı")
+    out.mkdir(parents=True, exist_ok=True)
+    tmp = out / f".tokenizer.tmp-{uuid.uuid4().hex[:8]}"
+    tok.save(tmp)
+    backup = None
+    if tdir.exists():
+        backup = out / f".tokenizer.old-{uuid.uuid4().hex[:8]}"
+        os.replace(tdir, backup)
+    os.replace(tmp, tdir)
+    if backup is not None:
+        shutil.rmtree(backup, ignore_errors=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -128,8 +171,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"tokenizer vocab_size {tok.vocab_size} > model vocab_size {mcfg.vocab_size}")
     # model V ≥ tokenizer V: fazla gömme satırları hiç üretilmeyen kimliklerdir (hizalama için olağan)
 
-    args.out.mkdir(parents=True, exist_ok=True)
-    tok.save(args.out / "tokenizer")
+    _save_tokenizer_safely(tok, args.out, resume=not args.no_resume)
     summary = train(mcfg, tcfg, stream, args.out, val_stream=val, tokenizer_hash=tok.hash,
                     resume=not args.no_resume, init_from=parent_gen)
     summary["data_kind"] = kind

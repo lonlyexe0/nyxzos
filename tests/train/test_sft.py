@@ -27,7 +27,7 @@ MCFG = ModelConfig(vocab_size=265, d_model=64, n_layers=2, n_heads=4, d_ff=128, 
 class MockSftStream:
     """Basit sohbetlerden tokenlar + maske; y'de mask=0 konumları PAD_ID. Deterministik, resume'lu."""
 
-    def __init__(self, shard_dir=None, batch_size=4, seq_len=32, split="train", seed=0):
+    def __init__(self, shard_dir=None, batch_size=4, seq_len=32, split="train", seed=0, *, tokenizer_hash=None):
         tok = ByteTokenizer()
         pairs = [("merhaba", "Merhaba! Nasılsın?"), ("12 + 7 kaç eder?", "Cevap: 19"),
                  ("hello", "Hello, how can I help?"), ("teşekkürler", "Rica ederim.")]

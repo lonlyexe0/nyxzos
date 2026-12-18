@@ -163,9 +163,9 @@ def _tcfg(total):
 @pytest.fixture(scope="module")
 def grown_run(tmp_path_factory):
     root = tmp_path_factory.mktemp("grow")
-    t40 = _tcfg(40)
-    s, v = _streams(t40)
-    base = train(MCFG, t40, s, root / "base", val_stream=v)  # büyüme anı: adım 40
+    t60 = _tcfg(60)  # toplam çizelge baştan kurulur; büyüme sabit evrede (adım 40 < azalma başı 48)
+    s, v = _streams(t60)
+    base = train(MCFG, t60, s, root / "base", val_stream=v, stop_after=40)
     g = grow_run(root / "base", root / "grown", "widen_ffn", new_d_ff=192)
     return root, base, g
 

@@ -157,9 +157,47 @@ def _optimizer_state_dict(tensors: dict[str, torch.Tensor], meta: dict[str, Any]
     return {"state": state, "param_groups": groups}
 
 
+def _remap_by_name(sd: dict, meta: dict, model, optimizer) -> dict:
+    """Kayıttaki parametre adlarına göre yeniden eşler. Grup sayısı, grup başına ad kümesi veya şekil
+    uyuşmazsa ValueError (momentlar asla konuma göre sessizce yanlış eşlenmez)."""
+    saved_names = meta.get("param_names") or []
+    id2name = {id(p): n for n, p in model.named_parameters()}
+    cur_groups = [[id2name.get(id(p), "") for p in g["params"]] for g in optimizer.param_groups]
+    if not saved_names:  # eski kayıt: konumsal (geriye uyum)
+        return sd
+    saved_groups = [[saved_names[i] for i in g["params"]] for g in sd["param_groups"]]
+    if len(saved_groups) != len(cur_groups) or any(set(a) != set(b) for a, b in zip(saved_groups, cur_groups)):
+        raise ValueError("optimizer parametre grupları/adları checkpoint ile uyuşmuyor")
+    cur_index: dict[str, int] = {}
+    flat = [p for g in optimizer.param_groups for p in g["params"]]
+    for i, n in enumerate(n for g in cur_groups for n in g):
+        cur_index[n] = i
+    state = {}
+    for old_i, st in sd["state"].items():
+        name = saved_names[int(old_i)]
+        new_i = cur_index[name]
+        for k, v in st.items():
+            if k != "step" and torch.is_tensor(v) and v.shape != flat[new_i].shape:
+                raise ValueError(f"optimizer durumu şekil uyuşmazlığı: {name} {tuple(v.shape)} ≠ {tuple(flat[new_i].shape)}")
+        state[new_i] = st
+    groups = []
+    for g_saved, names in zip(sd["param_groups"], cur_groups):
+        g = dict(g_saved)
+        g["params"] = [cur_index[n] for n in names]
+        groups.append(g)
+    return {"state": state, "param_groups": groups}
+
+
 # ------------------------------------------------------------------ doğrulama
 def verify_generation(path: Path) -> bool:
-    path = Path(path)
+    """COMPLETE + manifest + tüm hash'ler. Okuma/çözme hataları dahil her sorun → False (istisna yok)."""
+    try:
+        return _verify_generation(Path(path))
+    except (OSError, ValueError, UnicodeError):
+        return False
+
+
+def _verify_generation(path: Path) -> bool:
     if not (path / CKPT_COMPLETE).is_file() or not (path / CKPT_MANIFEST).is_file():
         return False
     try:
@@ -210,12 +248,19 @@ def save_checkpoint(root, model, optimizer, state: dict) -> Path:
         _write_text(tmp / CKPT_COMPLETE, f"{name}\n")
         _fsync_dir(tmp)
         final = root / name
-        if final.exists():  # aynı adım yeniden yazılıyorsa eskisini kenara al
-            old = root / f".old-{name}-{uuid.uuid4().hex[:8]}"
-            os.replace(final, old)
-            shutil.rmtree(old, ignore_errors=True)
-        os.replace(tmp, final)
+        backup = None
+        if final.exists():  # aynı adım yeniden yazılıyor: eski nesil yeni kalıcılaşana kadar saklanır
+            backup = root / f".old-{name}-{uuid.uuid4().hex[:8]}"
+            os.replace(final, backup)
+        try:
+            os.replace(tmp, final)
+        except BaseException:
+            if backup is not None:
+                os.replace(backup, final)  # yeni yayımlanamadı → eski nesli geri koy
+            raise
         _fsync_dir(root)
+        if backup is not None:
+            shutil.rmtree(backup, ignore_errors=True)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
@@ -225,7 +270,8 @@ def save_checkpoint(root, model, optimizer, state: dict) -> Path:
     _fsync_dir(root)
 
     keep = int((state.get("train_config") or {}).get("keep_last", 3))
-    gens = [g for g in _generations(root) if g.name != name]
+    # Kota yalnız DOĞRULANMIŞ nesillere uygulanır; bozuk/yarım nesiller sayılmaz ve silinmez.
+    gens = [g for g in _generations(root) if g.name != name and verify_generation(g)]
     for old in gens[: max(0, len(gens) - (keep - 1))]:
         shutil.rmtree(old, ignore_errors=True)
     for stale in root.glob(".tmp-*"):
@@ -234,18 +280,12 @@ def save_checkpoint(root, model, optimizer, state: dict) -> Path:
 
 
 def latest_checkpoint(root) -> Path | None:
-    """LATEST'in gösterdiği nesil geçerliyse onu, değilse en yeni geçerli nesli döndürür."""
+    """En yeni DOĞRULANMIŞ nesil (adım sırasına göre). LATEST yalnız bilgi amaçlıdır: eski veya bozuk
+    bir LATEST daha yeni tamamlanmış nesli gizleyemez; okuma hataları aday bazında atlanır."""
     root = Path(root)
     if not root.is_dir():
         return None
-    candidates: list[Path] = []
-    latest_file = root / CKPT_LATEST
-    if latest_file.is_file():
-        p = root / latest_file.read_text(encoding="utf-8").strip()
-        if p.is_dir():
-            candidates.append(p)
-    candidates += [g for g in reversed(_generations(root)) if g not in candidates]
-    for c in candidates:
+    for c in reversed(_generations(root)):
         if verify_generation(c):
             return c
     return None
@@ -265,5 +305,6 @@ def load_checkpoint(path, model, optimizer=None, map_location="cpu") -> dict:
         if meta is None:
             raise ValueError("checkpoint'te optimizer durumu yok")
         tensors = load_file(str(path / CKPT_OPTIM), device=str(map_location))
-        optimizer.load_state_dict(_optimizer_state_dict(tensors, meta))
+        sd = _remap_by_name(_optimizer_state_dict(tensors, meta), meta, model, optimizer)
+        optimizer.load_state_dict(sd)
     return state

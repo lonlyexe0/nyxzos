@@ -20,6 +20,7 @@ from nyxzos.growth.protocol import FP32_ATOL, check_function_preserved
 from nyxzos.model import Transformer
 from nyxzos.train.checkpoint import latest_checkpoint, load_checkpoint, save_checkpoint
 from nyxzos.train.loop import make_optimizer, model_config_from_dict
+from nyxzos.train.schedule import phase_bounds
 
 _OPS = {"widen_ffn": widen_ffn, "add_layers": add_layers}
 
@@ -34,7 +35,7 @@ def _train_cfg(raw: dict[str, Any] | None) -> TrainConfig:
 
 
 def grow_run(src_run, dst_run, op: str, check_batches=None, atol: float = FP32_ATOL,
-             v_init: str = "zero", **op_kwargs) -> Path:
+             v_init: str = "zero", allow_any_phase: bool = False, **op_kwargs) -> Path:
     """op: "widen_ffn" (new_d_ff=..., noise_std, split) veya "add_layers" (n_new=..., position)."""
     if op not in _OPS:
         raise ValueError(f"bilinmeyen büyüme işlemi: {op}")
@@ -46,6 +47,12 @@ def grow_run(src_run, dst_run, op: str, check_batches=None, atol: float = FP32_A
     peek = json.loads((Path(src) / CKPT_STATE).read_text(encoding="utf-8"))
     cfg = model_config_from_dict(peek["model_config"])
     tcfg = _train_cfg(peek.get("train_config"))
+    step = int(peek.get("step", 0))
+    warm, decay_start = phase_bounds(tcfg)
+    if not allow_any_phase and not (warm <= step < decay_start):
+        raise ValueError(f"büyüme yalnız WSD sabit evresinde (adım {warm}..{decay_start - 1}); kaynak adım {step} "
+                         f"(ASSUMPTIONS §6: azaltılmış checkpoint büyütülmez; toplam çizelgeyi baştan kurup "
+                         f"stop_after ile kesin)")
     old = Transformer(cfg)
     old_opt = make_optimizer(old, tcfg)
     state = load_checkpoint(src, old, old_opt)
@@ -70,4 +77,24 @@ def grow_run(src_run, dst_run, op: str, check_batches=None, atol: float = FP32_A
     new_state.pop("optimizer", None)
     new_state["model_config"] = to_dict(new.cfg)
     new_state["growth_history"] = list(state.get("growth_history") or []) + [event]
+    _copy_tokenizer(Path(src_run), Path(dst_run), state.get("tokenizer_hash") or "")
     return save_checkpoint(dst_run, new, new_opt, new_state)
+
+
+def _copy_tokenizer(src_run: Path, dst_run: Path, expected_hash: str) -> None:
+    """Kaynak run'ın tokenizer paketini hash doğrulamasıyla hedefe kopyalar (cli.common.load_run
+    `run/tokenizer/` arar). Kaynakta paket yoksa sessizce atlanır."""
+    import shutil
+
+    from nyxzos.common.interfaces import load_tokenizer
+
+    src = src_run / "tokenizer"
+    if not (src / "tokenizer.json").is_file():
+        return
+    h = load_tokenizer(src).hash
+    if expected_hash and h != expected_hash:
+        raise ValueError(f"kaynak tokenizer hash'i ({h}) checkpoint ile ({expected_hash}) uyuşmuyor")
+    dst_run.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(src, dst_run / "tokenizer", dirs_exist_ok=True)
+    if load_tokenizer(dst_run / "tokenizer").hash != h:
+        raise ValueError("kopyalanan tokenizer hash'i uyuşmuyor")

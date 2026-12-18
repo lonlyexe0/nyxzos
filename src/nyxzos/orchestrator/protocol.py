@@ -73,6 +73,10 @@ def _req(d: dict, key: str, typ, errs: list[str], path: str = "") -> Any:
     return v
 
 
+def _is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)  # bool, int'in alt sınıfıdır
+
+
 def _opt_str(v) -> bool:
     return v is None or isinstance(v, str)
 
@@ -93,16 +97,19 @@ def validate_message(d: dict) -> list[str]:
             errs.append(f"expert.name: bilinmeyen uzman {name!r}")
     if kind == "request":
         _req(d, "conversation_id", str, errs)
-        if not isinstance(d.get("turn"), int) or isinstance(d.get("turn"), bool):
+        if not _is_int(d.get("turn")):
             errs.append("turn: int olmalı")
         call = _req(d, "call", dict, errs)
         if call is not None:
             if call.get("kind") not in ("main", "correction"):
                 errs.append("call.kind: main|correction")
-            if not isinstance(call.get("index"), int):
+            if not _is_int(call.get("index")):
                 errs.append("call.index: int olmalı")
-            if call.get("kind") == "correction" and not call.get("reason"):
-                errs.append("call.reason: düzeltme çağrısında gerekçe zorunlu")
+            r = call.get("reason")
+            if call.get("kind") == "correction" and not (isinstance(r, str) and r.strip()):
+                errs.append("call.reason: düzeltme çağrısında metin gerekçe zorunlu")
+            elif r is not None and not isinstance(r, str):
+                errs.append("call.reason: str|None")
         inp = _req(d, "input", dict, errs)
         if inp is not None:
             _req(inp, "text", str, errs, "input.")
@@ -116,7 +123,7 @@ def validate_message(d: dict) -> list[str]:
         if b is not None:
             for k in ("deadline_ms", "max_new_tokens", "calls_left"):
                 v = b.get(k)
-                if not isinstance(v, int) or v < 0:
+                if not _is_int(v) or v < 0:
                     errs.append(f"budget.{k}: negatif olmayan int")
             _req(b, "tools_allowed", list, errs, "budget.")
         _req(d, "provenance", dict, errs)
@@ -142,7 +149,7 @@ def validate_message(d: dict) -> list[str]:
             errs.append("error: status=error iken hata nesnesi zorunlu")
         for k in ("elapsed_ms", "tokens_in", "tokens_out"):
             v = d.get(k)
-            if not isinstance(v, int) or v < 0:
+            if not _is_int(v) or v < 0:
                 errs.append(f"{k}: negatif olmayan int")
         _req(d, "help_used", dict, errs)
         if not isinstance(d.get("needs_help"), bool):

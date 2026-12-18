@@ -158,8 +158,9 @@ def generate(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=Non
         else:
             logits = logits / temperature
             if top_k is not None and 0 < top_k < logits.size(-1):
-                kth = torch.topk(logits, top_k, dim=-1).values[:, -1:]
-                logits = logits.masked_fill(logits < kth, float("-inf"))
+                # eşit logitlerde bile tam k aday: topk indeksleri dışındaki her şey -inf
+                vals, idx = torch.topk(logits, top_k, dim=-1)
+                logits = torch.full_like(logits, float("-inf")).scatter(-1, idx, vals)
             probs = torch.softmax(logits, dim=-1)
             if generator is not None:  # örneklemeyi generator'ün cihazında yap
                 probs = probs.to(generator.device)
