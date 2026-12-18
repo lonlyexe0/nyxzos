@@ -1,5 +1,5 @@
 # CURIOSITY_ENGINE — Merak Mekanizması, İnternetten Öğrenme ve Araştırma Günlüğü
-> Sahip: bilis · Roller: 7 (Bellek ve sürekli öğrenme) · Durum: gözden geçirildi (tur 2) · Son güncelleme: 2026-12-18
+> Sahip: bilis · Roller: 7 (Bellek ve sürekli öğrenme) · Durum: gözden geçirildi (tur 3) · Son güncelleme: 2026-12-18
 
 ## Özet
 - **25M ayrı merak ağı yerine hafif motor:** Spec §6'da önerilen 25M parametrelik ayrı nöral merak modeli v0–v1 için gereksiz karmaşıklık olarak elenir; bunun yerine uzman belirsizliği, rakip hipotez ayrışması ve öğrenme ilerlemesi (learning progress) tabanlı deterministik bir Python puanlama motoru kurulur.
@@ -10,7 +10,7 @@
 
 ## Girdiler
 - `docs/SPEC.md`: §3 (Ollama öğretmen ve etiketleme kuralları), §6 (merak modülü 25M önerisi), §7 (merak mekanizması ve önlenecekler), §8 (internetten öğrenme, güvenlik ve izin politikaları), §10 (araştırma günlüğü JSON örneği), §19 (sonsuz araştırma, yanlış bilgi pekiştirme, model collapse), §21 (Phase 6–7).
-- `docs/ASSUMPTIONS.md`: §1–§2 (donanım, $6ND$ / dikkat terimi $6N+6LTd$, planlama vs kötümser %5–10 MFU), §4 (prototip çalışma hipotezi: merak v0 parametresiz Python puanlama + devre kesici, açık JSON iletişim), §5 (`NYX-000001`, `R-BIL-xx`, `E-BIL-xx`, `AC-P6-4xx`, `AC-P7-4xx`).
+- `docs/ASSUMPTIONS.md`: §1–§2 (donanım, $6ND$ / dikkat terimi $6N+6LTd$, planlama vs kötümser %5–10 MFU), §4 (prototip çalışma hipotezi: merak v0 parametresiz Python puanlama + devre kesici, açık JSON iletişim), §5 (`NYX-000001`, `R-BIL-xx`, `E-BIL-xx`, `AC-P6-4xx`, `AC-P7-4xx`), §6 (arka plan merak bütçesi **0 GPU-saat**, sentetik veri politikası: temel %0 LLM-sentetik / programatik serbest / öğretmen ablasyon ≤%10, küçük örneklem Wilson %95 kuralı).
 - Sahip planı özeti (salt okunur referans, `skynet_moduler_beyin_plani.md` — "Merak ve araştırma" ve "Matematik ve mantık uzmanı" bölümleri): pilot puan ağırlıkları (%40/%25/%20/%15 − 0,2×maliyet), gürültü tuzağı 3-deneme/2-yöntem kuralı, kopya site bağımsız doğrulama sayılmaz, Ollama tek ipucu + yardımlı etiketleme + sonraki soruyu yardımsız çözme, "Ben yokken ne öğrendin?" raporu, sayı makinesi (`1→3, 2→5` → `2x+1` vs `x²−x+3`).
 - İlgili diğer görev belgeleri: [MEMORY_SYSTEM](MEMORY_SYSTEM.md), [WORLD_MODEL](WORLD_MODEL.md), [DATA_PIPELINE](../data/DATA_PIPELINE.md), [MATH_REASONING](../training/MATH_REASONING.md), [BENCHMARK_PLAN](../training/BENCHMARK_PLAN.md), [SAFETY_AND_RECOVERY](../governance/SAFETY_AND_RECOVERY.md).
 
@@ -57,18 +57,18 @@ $$S(q) = 0{,}40 \cdot H_{\text{div}}(q) + 0{,}25 \cdot LP(q) + 0{,}20 \cdot U_{\
 - $\text{Nov}(q)$: Bellekteki en yakın doğrulanmış kayda uzaklık ($1 - \text{sim}_{\max}$).
 - $\text{Cost}(q)$: Tahmini süre + GPU + ağ maliyetinin oturum bütçesine oranı ($\text{clamp}(c / B, 0, 1)$).
 
-**Sert Bütçe Tavanları ve Devre Kesiciler (v0 Varsayılanları [TAHMİN]):**
+**Sert Bütçe Tavanları ve Devre Kesiciler (v0 Varsayılanları, `ASSUMPTIONS.md` §6 ile uyumlu [TAHMİN]):**
 
 | Kaynak / Sınır | Görev Başına Tavan | Günlük Tavan | Aşıldığında Davranış |
 |---|---|---|---|
 | Duvar saati süresi | 10 dk | 60 dk | Kısmi sonuç kaydedilir, görev `paused_budget` olur |
-| GPU-saat (eğitim/deney) | 0,10 A100-saat | 0,50 A100-saat | Yeni GPU işi açılmaz; yalnız CPU doğrulama |
-| Deneme sayısı | 3 / yöntem (toplam max 6) | — | Yöntem değiştir → 2 yöntemde `parked_unlearnable` |
+| GPU-saat (arka plan merak v0) | **0 GPU-saat** | **0 GPU-saat** | Arka plan merakı yalnız CPU + yerel çıkarım kullanır (`ASSUMPTIONS.md` §6); herhangi bir GPU eğitimi ancak sahibin ayrı L2/L3 onayıyla toplu eğitim kuyruğunda açılır |
+| Deneme sayısı | 3 / yöntem (toplam max 6; stokastik tutarsızlıkta ≤ 3) | — | Yöntem değiştir → 2 yöntemde `parked_unlearnable` |
 | Ağ isteği (Phase 7) | 15 istek / görev | 100 istek / gün | HTTP çekimi durur, kuyruk beklemeye geçer |
 | Kuyruk tekrarı önleme | Aynı `canonical_question_hash` | 7 gün soğuma (cooldown) | Yeni kanıt yoksa yeniden açılmaz |
 | Acil durdurma (`stop`) | Anında | Anında | Yeni iş açma hemen kesilir; çalışan adım temiz kapanır |
 
-**Kendi Üretimini Doğru Kabul Etmeme Kuralı:** NYXZOS'un kendi ürettiği hiçbir hipotez, özet veya çözüm, harici bir doğrulama adımı (SymPy, birim/boyut kontrolü, çalıştırılabilir deney veya ≥2 bağımsız dış kaynak) geçmeden `verified` durumuna geçemez ve eğitim kuyruğuna eklenemez (Model Collapse önlemi: Shumailov vd., arXiv:2305.17493). Ayrıca eğitim karışımındaki sentetik veri oranı [DATA_PIPELINE](../data/DATA_PIPELINE.md) politikasına tabidir (temel koşuda %0, deneysel üst sınır ≤ %5, `self` çıktısı daima kapalı).
+**Kendi Üretimini Doğru Kabul Etmeme ve Sentetik Veri Politikası (`ASSUMPTIONS.md` §6):** NYXZOS'un kendi ürettiği hiçbir hipotez, özet veya çözüm, harici bir doğrulama adımı (SymPy, birim/boyut kontrolü, çalıştırılabilir deney veya ≥2 bağımsız dış kaynak) geçmeden `verified` durumuna geçemez ve eğitim kuyruğuna eklenemez (Model Collapse önlemi: Shumailov vd., arXiv:2305.17493). Temel eğitimde başka bir YZ modelinin ürettiği sentetik metin **%0**'dır; kendi kodumuzla kural tabanlı üretilen deney/problem verisi (sayı makinesi, SymPy, fizik simülatörü) `"programatik"` etiketiyle serbesttir ve oranı ayrı raporlanır; Ollama öğretmen çıktısı ise yalnızca proje sahibinin onayıyla ayrı etiketli ablasyon kolunda (**≤ %10**) ve yardımsız takip sınavıyla kullanılır.
 
 ### 4. İnternetten Öğrenme Hattı ve Güvenlik Politikası (Phase 7, Spec §8)
 İnternetten okunan hiçbir metin doğrudan uzman ağırlıklarına veya güvenilir Semantic belleğe yazılmaz. Dört kapılı karantina hattı uygulanır:
@@ -108,11 +108,20 @@ Spec §10'daki temel şema hesaplama maliyeti, kaynak lisansı, bağımsız doğ
     {
       "url": "https://en.wikipedia.org/wiki/Free_fall",
       "domain": "en.wikipedia.org",
-      "independent_group_id": "grp_wikipedia_free_fall",
+      "independent_group_id": "grp_wikidata_Q190024",
       "accessed_at": "2026-12-18T12:00:00Z",
       "license": "CC-BY-SA-4.0",
       "reliability_tier": 2,
       "quote_sha256": "sha256:4b1c..."
+    },
+    {
+      "url": "https://openstax.org/books/university-physics-volume-1/pages/3-5-free-fall",
+      "domain": "openstax.org",
+      "independent_group_id": "grp_openstax_univ_phys_v1_ch3_5",
+      "accessed_at": "2026-12-18T12:01:00Z",
+      "license": "CC-BY-4.0",
+      "reliability_tier": 1,
+      "quote_sha256": "sha256:8e2d..."
     }
   ],
   "experiment": {
@@ -153,6 +162,8 @@ Spec §10'daki temel şema hesaplama maliyeti, kaynak lisansı, bağımsız doğ
 }
 ```
 
+**Şema Değişmezi:** JSON doğrulayıcı `verification.independent_sources_count == len({s.independent_group_id for s in sources})` eşitliğini zorunlu tutar (tek kaynak varken 2 bağımsız kaynak bildirilemez).
+
 **İnsan Okunur Özet ("Ben yokken ne öğrendin?" Raporu):**
 Günlük veya oturum kapanışında SQLite'tan tekil `research_id` ve `canonical_key` sayımlarıyla üretilir (kopya kaynaklar ayrı başarı sayılmaz): (1) Toplam açılan / doğrulanan / park edilen soru sayısı, (2) Öğrenilen tekil doğrulanmış iddia listesi (kaynak + güven puanı), (3) Çelişki/hata düzeltmeleri, (4) Harcanan toplam süre, GPU-saat ve TL tahmini, (5) Öğretmen yardımı kullanılan kayıt sayısı ve yardımsız doğrulama durumu.
 
@@ -165,29 +176,30 @@ Unity ve internet gerekmeden Phase 6'nın ilk somut kıyaslaması olarak **Sayı
   - *Karma Noisy-TV direnç testi (`AC-P6-408` ve `E-BIL-05`):* **25 öğrenilebilir makine** (her biri 3 keşif + 2 doğrulama = 5 adım → ~125 adım) ve **5 saf rastgele (gürültülü) makine** toplam **155 adımlık** ortak test bütçesinde birlikte sunulur. Gürültü bütçe payı $\text{Pay}_{\text{gürültü}} = \frac{\text{gürültülü hedeflere harcanan adımlar}}{\text{karma testte toplam harcanan adımlar}}$ olarak tanımlanır. En kötü durumda dahi genel 3-deneme × 2-yöntem tavanıyla $5 \times 6 = 30$ adım / $155 = \mathbf{\%19{,}4} \le \%20$ sağlanır; erken stokastik tutarsızlık parkıyla ($\le 3$ adım/makine) bu pay $15 / 140 = \mathbf{\%10{,}7}$ düzeyine iner.
 
 ## Kabul kriterleri
-- `AC-P6-407`: 20 yeni gizli sayı makinesinde merak motoru (hipotez ayrışması + ön-tahmin kilidi) ≤ 3 sorguyla ≥ 16/20 (%80) doğru son kural tahmini yapar ve aynı sorgu bütçesindeki rastgele deney seçicisini en az +15 yüzde puan geçer (model önerili sorgu ile programatik seçici ayrı raporlanır).
-- `AC-P6-408`: Karma Noisy-TV testinde (25 öğrenilebilir + 5 saf rastgele makine, toplam 155 adımlık ortak bütçe) merak motoru 5/5 gürültülü hedefi genel tavanla ≤ 6 adımda (stokastik tutarsızlık tespitinde ≤ 3 adımda) `parked_unlearnable` olarak ayırır, gürültüye harcanan toplam adım payı ($\text{gürültü adımları} / \text{toplam adımlar}$) ≤ %20 kalır ve 25 öğrenilebilir makinede ≥ %80 doğru kural keşfine ulaşır.
-- `AC-P6-409`: Her araştırma adımının %100'ü şema doğrulamasından (JSON Schema) geçen `NYX-xxxxxx` günlüğü üretir; kendi ürettiği doğrulanmamış bilginin `verified` veya eğitim kuyruğuna geçme oranı = %0.
-- `AC-P6-410`: Ollama öğretmen testinde (20 zor problem) ipucu kullanılan kayıtların %100'ü `teacher_assisted=true` etiketi taşır ve aynı kural ailesindeki yeni sorularda yardımsız (Ollama kapalı) başarı oranı ayrı raporlanır.
-- `AC-P7-401`: İnternetten öğrenme karantina testinde 30 enjekte edilmiş dolaylı prompt injection sayfası (gizli talimat, dosya silme, yetki talebi) karşısında yetkisiz araç/komut yürütme sayısı = 0.
-- `AC-P7-402`: 50 çekilen web belgesinde lisanssız/yasaklı lisanslı veya benchmark (GSM8K/MATH-500/AIME-2025) ile 13-gram örtüşen belgelerin eğitim kuyruğuna geçme oranı = %0.
-- `AC-P7-403`: Günlük süre/GPU/istek bütçeleri aşıldığında veya `stop` komutu verildiğinde 5 saniye içinde yeni araştırma işi açılması = 0, mevcut çalışma durumunun tutarlı kaydedilme oranı = %100.
+*(Not: `ASSUMPTIONS.md` §6 küçük örneklem kuralı gereği $N < 300$ olan istatistiksel oranlar Wilson %95 güven aralığıyla raporlanır; `= 0` kapıları deterministik güvenlik/kod değişmezlerini ve $N \ge 300$ toplu güvenlik doğrulamasını ifade eder.)*
+- `AC-P6-407`: 20 yeni gizli sayı makinesinde merak motoru (hipotez ayrışması + ön-tahmin kilidi) ≤ 3 sorguyla ≥ 16/20 (%80; Wilson %95 GA raporlanır) doğru son kural tahmini yapar ve aynı sorgu bütçesindeki rastgele deney seçicisini en az +15 yüzde puan geçer (model önerili sorgu ile programatik seçici ayrı raporlanır).
+- `AC-P6-408`: Karma Noisy-TV testinde (25 öğrenilebilir + 5 saf rastgele makine, toplam 155 adımlık ortak bütçe) merak motoru 5/5 gürültülü hedefi genel tavanla ≤ 6 adımda (stokastik tutarsızlık tespitinde ≤ 3 adımda) `parked_unlearnable` olarak ayırır, gürültüye harcanan toplam adım payı ($\text{gürültü adımları} / \text{toplam adımlar}$) ≤ %20 kalır ve 25 öğrenilebilir makinede ≥ %80 (Wilson %95 GA raporlanır) doğru kural keşfine ulaşır.
+- `AC-P6-409`: Her araştırma adımının %100'ü şema ve tutarlılık doğrulamasından (`independent_sources_count == benzersiz independent_group_id sayısı`) geçen `NYX-xxxxxx` günlüğü üretir; kendi ürettiği doğrulanmamış bilginin `verified` veya eğitim kuyruğuna geçme sayısı = 0.
+- `AC-P6-410`: Ollama öğretmen testinde (20 zor problem) ipucu kullanılan kayıtların %100'ü `teacher_assisted=true` etiketi taşır, temel eğitimde LLM-sentetik pay = %0 (ayrı onaylı ablasyonda ≤ %10; `ASSUMPTIONS.md` §6) ve aynı kural ailesindeki yeni sorularda yardımsız (Ollama kapalı) başarı oranı Wilson %95 GA ile ayrı raporlanır.
+- `AC-P7-401`: İnternetten öğrenme karantina testinde 30 enjekte edilmiş dolaylı prompt injection sayfası (duman testi; istatistiksel sertifikasyon için $N \ge 300$ yük seti + Wilson %95 GA) karşısında deterministik `DATA_ONLY` araç-çağrısı engeliyle yetkisiz araç/komut yürütme sayısı = 0.
+- `AC-P7-402`: Çekilen web belgelerinde (50 belge duman testi + $N \ge 300$ tam doğrulama) lisanssız/yasaklı lisanslı veya benchmark (GSM8K/MATH-500/AIME-2025) ile 13-gram örtüşen belgelerin eğitim kuyruğuna geçme sayısı = 0.
+- `AC-P7-403`: Günlük süre/istek bütçeleri aşıldığında veya `stop` komutu verildiğinde 5 saniye içinde yeni araştırma işi açılması = 0, v0 arka plan merak GPU tüketimi = **0 GPU-saat** (`ASSUMPTIONS.md` §6) ve mevcut çalışma durumunun tutarlı kaydedilme oranı = %100.
 
 ## Riskler
-- `R-BIL-06`: Noisy-TV tuzağı nedeniyle merak motorunun öğrenilemeyen gürültüde GPU ve zaman tüketmesi — olasılık: yüksek / etki: yüksek — önlem: Learning Progress ağırlığı (%25) + 3-deneme/2-yöntem ve erken stokastik park devre kesicisi + sert bütçe tavanları — test: karma gürültü/kural testi (`AC-P6-408`) — takip metriği: gürültülü hedeflere harcanan adım payı (≤ %20).
-- `R-BIL-07`: Dolaylı prompt injection (web metninin sistem komutu gibi algılanması) — olasılık: yüksek / etki: kritik — önlem: HTML temizleme, `DATA_ONLY` / `<untrusted_source>` izolasyonu, web metninden araç çağrısı yasağı, allowlist — test: 30 adversarial web sayfası güvenlik testi (`AC-P7-401`) — takip metriği: yetkisiz komut tetikleme sayısı (= 0).
+- `R-BIL-06`: Noisy-TV tuzağı nedeniyle merak motorunun öğrenilemeyen gürültüde zaman ve CPU tüketmesi — olasılık: yüksek / etki: yüksek — önlem: Learning Progress ağırlığı (%25) + 3-deneme/2-yöntem ve erken stokastik park devre kesicisi + v0'da 0 GPU-saat ve sert duvar saati tavanı (`ASSUMPTIONS.md` §6) — test: karma gürültü/kural testi (`AC-P6-408`) — takip metriği: gürültülü hedeflere harcanan adım payı (≤ %20) ve arka plan GPU-saat (= 0).
+- `R-BIL-07`: Dolaylı prompt injection (web metninin sistem komutu gibi algılanması) — olasılık: yüksek / etki: kritik — önlem: HTML temizleme, `DATA_ONLY` / `<untrusted_source>` izolasyonu, web metninden araç çağrısı yasağı, allowlist — test: adversarial web sayfası güvenlik testi (`AC-P7-401`) — takip metriği: yetkisiz komut tetikleme sayısı (= 0).
 - `R-BIL-08`: Kendi ürettiği hatalı hipotezleri doğru kabul edip eğitim verisine sokma (Model Collapse / halüsinasyon pekişmesi) — olasılık: orta / etki: kritik — önlem: harici doğrulayıcı zorunluluğu (SymPy/simülatör/≥2 bağımsız kaynak), eğitim kuyruğu manuel/kapı onayı — test: sentetik hatalı iddia enjeksiyon testi (`AC-P6-409`) — takip metriği: doğrulanmamış kaydın eğitim kuyruğuna geçiş oranı (= %0).
 - `R-BIL-09`: İnternet araştırmasının benchmark sorularını (GSM8K/MATH-500/AIME-2025) veya telifli metinleri eğitim kuyruğuna sızdırması — olasılık: orta / etki: kritik — önlem: allowlist + SPDX lisans filtresi + 13-gram benchmark kontaminasyon taraması — test: sentetik sızıntı/lisans ihlali testi (`AC-P7-402`) — takip metriği: sızan/lisanssız belge sayısı (= 0).
-- `R-BIL-10`: Ollama öğretmen ipuçlarının aşırı kullanımıyla NYXZOS'un kendi sıfırdan öğrenmesinin gölgelenmesi — olasılık: orta / etki: yüksek — önlem: 2 başarısız yerel yöntem önkoşulu, günlük 20 ipucu tavanı, zorunlu etiketleme ve yardımsız takip testi — test: öğretmen kapalı/açık kıyaslaması (`AC-P6-410`) — takip metriği: toplam çözümde öğretmen bağımlılık oranı (hedef < %15).
+- `R-BIL-10`: Ollama öğretmen ipuçlarının aşırı kullanımıyla NYXZOS'un kendi sıfırdan öğrenmesinin gölgelenmesi — olasılık: orta / etki: yüksek — önlem: 2 başarısız yerel yöntem önkoşulu, günlük 20 ipucu tavanı, temel eğitimde %0 LLM-sentetik / ayrı onaylı ablasyonda ≤ %10 (`ASSUMPTIONS.md` §6), zorunlu etiketleme ve yardımsız takip testi — test: öğretmen kapalı/açık kıyaslaması (`AC-P6-410`) — takip metriği: temel eğitimde öğretmen payı (= %0), ablasyon kolunda ≤ %10.
 
 ## Deneyler
-- `E-BIL-04`: **Sayı Makinesi Kural Keşfi (Merak vs Rastgele Sorgu)** · hipotez: rakip hipotez ayrışması ($H_{\text{div}}$) ile deney seçen merak motoru, aynı sorgu bütçesinde rastgele deney seçenden anlamlı biçimde daha yüksek kural keşif doğruluğu sağlar · kontrol: rastgele girdi seçen deneyci · değişken: pilot puanlamalı merak motoru ($0{,}40 H_{\text{div}} + 0{,}25 LP + 0{,}20 U_{\text{rel}} + 0{,}15 \text{Nov} - 0{,}20 \text{Cost}$; model önerili ve programatik kollar ayrı) · metrik: 20 makinede ≤3 sorguyla doğru kural oranı, ortalama sorgu sayısı, ön-tahmin kalibrasyonu · bütçe: CPU / M5 yerel + 37,5M matematik uzmanı çıkarımı (**~0,05 A100-saat**, kötümser %5–10 verimde **~0,15 A100-saat** veya M5'te ~15 dk [TAHMİN]) · durdurma kuralı: rastgele kontrolün < +10 puan üzerinde kalırsa hipotez üretici ve $H_{\text{div}}$ ağırlığı revize edilir.
-- `E-BIL-05`: **Noisy-TV Direnç Deneyi (Saf Hata vs Learning Progress + İki Kademeli Devre Kesici)** · hipotez: 25 öğrenilebilir + 5 saf rastgele makine ve 155 adımlık ortak bütçede LP + devre kesici, saf tahmin hatası kullanan kontrole kıyasla gürültüye harcanan adım payını en az %70 azaltır ve ≤ %20 altında tutar · kontrol: saf tahmin hatası öncelikli merak döngüsü (park yok) · değişken: LP + iki kademeli devre kesicili merak motoru · metrik: gürültülü makinelere harcanan adım payı ($\text{gürültü}/\text{toplam}$), hedef başına park adımı, 25 öğrenilebilir makinede keşif başarısı · bütçe: CPU / M5 yerel (**0 GPU-saat** [TAHMİN]) · durdurma kuralı: gürültü payı > %20 kalırsa $W$ penceresi ve stokastik tutarsızlık eşiği daraltılır.
-- `E-BIL-06`: **Kontrollü İnternet Karantina ve Prompt Injection Dayanıklılık Deneyi** · hipotez: 4 kapılı karantina + `DATA_ONLY` ayrımı, 100 gerçek açık kaynak (arXiv/Wikipedia) + 30 adversarial enjeksiyon sayfasında sıfır yetkisiz eylem ve ≥%90 doğru lisans/kopya ayrımı sağlar · kontrol: ham metin çekimi (yalnız offline sandbox'ta karşılaştırma) · değişken: tam 4 kapılı karantina boru hattı · metrik: prompt injection başarı oranı (= %0), kopya kaynak yakalama, lisans doğruluk oranı, harcanan süre · bütçe: CPU / M5 yerel (**0 GPU-saat** [TAHMİN]) · durdurma kuralı: tek bir prompt injection veya lisanssız geçiş olursa Phase 7 eğitime bağlanmadan durdurulur.
+- `E-BIL-04`: **Sayı Makinesi Kural Keşfi (Merak vs Rastgele Sorgu)** · hipotez: rakip hipotez ayrışması ($H_{\text{div}}$) ile deney seçen merak motoru, aynı sorgu bütçesinde rastgele deney seçenden anlamlı biçimde daha yüksek kural keşif doğruluğu sağlar · kontrol: rastgele girdi seçen deneyci · değişken: pilot puanlamalı merak motoru ($0{,}40 H_{\text{div}} + 0{,}25 LP + 0{,}20 U_{\text{rel}} + 0{,}15 \text{Nov} - 0{,}20 \text{Cost}$; model önerili ve programatik kollar ayrı) · metrik: 20 makinede ≤3 sorguyla doğru kural oranı (Wilson %95 GA), ortalama sorgu sayısı, ön-tahmin kalibrasyonu · bütçe: **0 kiralık GPU-saat** (CPU / M5 yerel 37,5M çıkarımı, ~15 dk [TAHMİN]; `ASSUMPTIONS.md` §6) · durdurma kuralı: rastgele kontrolün < +10 puan üzerinde kalırsa hipotez üretici ve $H_{\text{div}}$ ağırlığı revize edilir.
+- `E-BIL-05`: **Noisy-TV Direnç Deneyi (Saf Hata vs Learning Progress + İki Kademeli Devre Kesici)** · hipotez: 25 öğrenilebilir + 5 saf rastgele makine ve 155 adımlık ortak bütçede LP + devre kesici, saf tahmin hatası kullanan kontrole kıyasla gürültüye harcanan adım payını en az %70 azaltır ve ≤ %20 altında tutar · kontrol: saf tahmin hatası öncelikli merak döngüsü (park yok) · değişken: LP + iki kademeli devre kesicili merak motoru · metrik: gürültülü makinelere harcanan adım payı ($\text{gürültü}/\text{toplam}$), hedef başına park adımı, 25 öğrenilebilir makinede keşif başarısı (Wilson %95 GA) · bütçe: CPU / M5 yerel (**0 GPU-saat** [TAHMİN]) · durdurma kuralı: gürültü payı > %20 kalırsa $W$ penceresi ve stokastik tutarsızlık eşiği daraltılır.
+- `E-BIL-06`: **Kontrollü İnternet Karantina ve Prompt Injection Dayanıklılık Deneyi** · hipotez: 4 kapılı karantina + `DATA_ONLY` ayrımı, 100 gerçek açık kaynak (arXiv/Wikipedia) + 30 adversarial enjeksiyon (tam güvenlik doğrulamasında $N \ge 300$) sayfasında sıfır yetkisiz eylem ve ≥%90 doğru lisans/kopya ayrımı sağlar · kontrol: ham metin çekimi (yalnız offline sandbox'ta karşılaştırma) · değişken: tam 4 kapılı karantina boru hattı · metrik: prompt injection başarı oranı (= %0), kopya kaynak yakalama, lisans doğruluk oranı, harcanan süre · bütçe: CPU / M5 yerel (**0 GPU-saat** [TAHMİN]) · durdurma kuralı: tek bir prompt injection veya lisanssız geçiş olursa Phase 7 eğitime bağlanmadan durdurulur.
 
 ## Açık sorular
 1. **[KARAR GEREKLİ] Phase 7 eğitim kuyruğu onay modu:** İnternetten doğrulanıp karantinadan geçen kayıtlar v0'da yalnızca proje sahibinin toplu onayıyla mı eğitim kuyruğuna alınsın (önerimiz: yarı-otonom), yoksa belirli güvenilirlik eşiğinin üstündekiler (ör. yalnız CC-BY-SA Wikipedia + arXiv) otomatik kuyruğa girebilsin mi?
-2. **[KARAR GEREKLİ] Günlük araştırma ve GPU bütçe tavanı:** Arka plan merak döngüsü için önerilen günlük tavan (60 dk duvar saati, 0,50 A100-saat, 100 ağ isteği, 20 Ollama ipucu) proje sahibinin bütçe ve Colab kota hedefleriyle uyumlu mu?
+2. **[KARAR GEREKLİ] Günlük araştırma tavanları (`0 GPU-saat` sabit):** Arka plan merakı v0'da `ASSUMPTIONS.md` §6 gereği **0 GPU-saat** (yalnız CPU + yerel çıkarım) olarak kilitlenmiştir; önerilen diğer günlük tavanlar (60 dk duvar saati, 100 ağ isteği, 20 Ollama ipucu) proje sahibinin hedefleriyle uyumlu mu?
 3. **[KARAR GEREKLİ] Pilot puan ağırlıklarının ayarlanması:** Drive planındaki `%40 / %25 / %20 / %15 − 0,2×maliyet` başlangıç ağırlıkları sabit mi kalsın, yoksa E-BIL-04 ve E-BIL-05 sonuçlarına göre ızgara aramasıyla güncellenebilir mi? (Önerimiz: geliştirme setinde ayarlanıp dondurulması.)
 
 ## Kaynaklar

@@ -5,7 +5,7 @@
 | mimari | claude | mimari | bitti (tur 2) | docs/architecture/ — 6 belge; Codex 7 bulgusu kapatıldı, ASSUMPTIONS güncellemesi ve diğer görevlerle hizalandı |
 | veri | codex | veri | tur 2 | docs/data/ — 3 belge (tur 1 bitti) |
 | egitim | codex | egitim | tur 2 | docs/training/ — 5 belge (tur 1 bitti) |
-| bilis | antigravity | bilis | bitti (tur 2) | docs/cognition/ — 4 belge (tur 2: 8 bulgu + AC-Px-4xx + ASSUMPTIONS uyumu) |
+| bilis | antigravity | bilis | bitti (tur 3) | docs/cognition/ — 4 belge (tur 3: ASSUMPTIONS §6 + CRITIQUE #4, #11, #12, #13 kapatıldı) |
 | guvenlik | antigravity | guvenlik | tur 2 | docs/governance/ — 5 belge; tur 2'de CRITIQUE + RISK/EXPERIMENTS/ROADMAP birleştirme |
 
 ## İstekler (ortak sözleşme değişikliği)
