@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Sequence
 
@@ -66,23 +67,36 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", default=None, help="İsteğe bağlı çıktı JSON rapor dosya yolu")
     args = parser.parse_args(argv)
 
-    predictor, model_label = load_predictor(args.model)
-    episodes = load_world_episodes(args.data, split=args.split, families=args.families)
-    if not episodes:
-        raise SystemExit(f"Hata: {args.data} içinde seçilen filtrelerle değerlendirilecek bölüm bulunamadı.")
+    try:
+        predictor, model_label = load_predictor(args.model)
+        episodes = load_world_episodes(args.data, split=args.split, families=args.families)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Hata: {exc}", file=sys.stderr)
+        return 2
 
-    report = evaluate_world_model(
-        predictor,
-        episodes,
-        model_name=model_label,
-        horizons=args.horizons,
-        stride=args.stride,
-        energy_tol=args.energy_tol,
-        anomaly_prob=args.anomaly_prob,
-        anomaly_impulse=args.anomaly_impulse,
-        surprise_sigma=args.surprise_sigma,
-        seed=args.seed,
-    )
+    if not episodes:
+        print(
+            f"Hata: {args.data} içinde seçilen filtrelerle değerlendirilecek bölüm bulunamadı.",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        report = evaluate_world_model(
+            predictor,
+            episodes,
+            model_name=model_label,
+            horizons=args.horizons,
+            stride=args.stride,
+            energy_tol=args.energy_tol,
+            anomaly_prob=args.anomaly_prob,
+            anomaly_impulse=args.anomaly_impulse,
+            surprise_sigma=args.surprise_sigma,
+            seed=args.seed,
+        )
+    except ValueError as exc:
+        print(f"Hata: {exc}", file=sys.stderr)
+        return 2
     report["data_path"] = str(args.data)
     if args.split is not None:
         report["split_filter"] = args.split

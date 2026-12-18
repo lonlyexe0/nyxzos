@@ -143,6 +143,30 @@ def _world_from_state(
     return world
 
 
+class WorldModelAdapter:
+    """`nyxzos.world_model.WorldModel` nesnesini `WorldPredictor` arayüzüne uyarlar."""
+
+    def __init__(self, world_model: Any, name: str = "gaia_world_model") -> None:
+        self._wm = world_model
+        self.name = name
+
+    def predict(self, state: Mapping[str, Any], action: Mapping[str, Any]) -> dict[str, Any]:
+        from nyxzos.world_model.core import DYN, encode_state
+
+        vec = encode_state(dict(state), self._wm.cfg.k)
+        nxt_vec = self._wm.step(vec, dict(action), dict(state))
+        out, _ = _clone_state_step(state)
+        objs = out.get("objects") or []
+        for idx, obj in enumerate(objs):
+            if idx >= nxt_vec.shape[0]:
+                break
+            obj["x"] = float(nxt_vec[idx, DYN[0]])
+            obj["y"] = float(nxt_vec[idx, DYN[1]])
+            obj["vx"] = float(nxt_vec[idx, DYN[2]])
+            obj["vy"] = float(nxt_vec[idx, DYN[3]])
+        return out
+
+
 def load_predictor(model_spec: str | Path) -> tuple[WorldPredictor, str]:
     """CLI `--model` değerinden tahminci yükler (`baseline`, `no_change`, `oracle` veya model dizini)."""
     raw = str(model_spec).strip()
@@ -161,18 +185,7 @@ def load_predictor(model_spec: str | Path) -> tuple[WorldPredictor, str]:
             "Taban çizgisi için --model baseline (sabit-hız) veya --model no_change kullanın."
         )
 
-    # Gelecekteki eğitilmiş dünya modeli paketleri için esnek yükleme kancası
-    for mod_name in ("nyxzos.world.model", "nyxzos.world.predictor", "nyxzos.world_model"):
-        try:
-            mod = importlib.import_module(mod_name)
-        except ModuleNotFoundError:
-            continue
-        loader = getattr(mod, "load_predictor", None) or getattr(mod, "load_world_model", None)
-        if callable(loader):
-            pred = loader(path)
-            return _as_predictor(pred), str(path)
-
-    # Dizin içinde basit JSON/baseline belirtici varsa (ör. test/wrapper için)
+    # Dizin içinde basit JSON/baseline belirtici varsa (ör. test/wrapper için) önce onu destekle
     meta_path = path / "world_model.json" if path.is_dir() else path
     if meta_path.is_file() and meta_path.suffix == ".json":
         data = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -184,10 +197,24 @@ def load_predictor(model_spec: str | Path) -> tuple[WorldPredictor, str]:
         if kind == "oracle":
             return OracleSimPredictor(), f"{path} (oracle)"
 
+    # Eğitilmiş dünya modeli yükleyicisi (nyxzos.world_model.load_world_model)
+    for mod_name in ("nyxzos.world.model", "nyxzos.world.predictor", "nyxzos.world_model"):
+        try:
+            mod = importlib.import_module(mod_name)
+        except ModuleNotFoundError:
+            continue
+        loader = getattr(mod, "load_predictor", None) or getattr(mod, "load_world_model", None)
+        if callable(loader):
+            pred = loader(path)
+            if isinstance(pred, WorldPredictor):
+                return pred, str(path)
+            if hasattr(pred, "step") and hasattr(pred, "cfg"):
+                return WorldModelAdapter(pred, name=str(path)), str(path)
+            return _as_predictor(pred), str(path)
+
     raise ValueError(
-        f"Model dizini ({path}) için kayıtlı dünya modeli yükleyicisi bulunamadı "
-        "(nyxzos.world.model henüz mevcut değil). Taban çizgisi değerlendirmesi için "
-        "--model baseline veya --model no_change kullanın."
+        f"Model dizini ({path}) için kayıtlı dünya modeli yükleyicisi bulunamadı. "
+        "Taban çizgisi değerlendirmesi için --model baseline veya --model no_change kullanın."
     )
 
 

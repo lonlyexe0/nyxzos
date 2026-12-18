@@ -19,6 +19,7 @@ import threading
 import time
 import unicodedata
 import uuid
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -95,6 +96,14 @@ def _build_fts_query(query: str) -> str:
     return " ".join(_fts_prefix_expr(t) for t in terms)
 
 
+def _close_sqlite_connection(conn: sqlite3.Connection) -> None:
+    """GC veya `MemoryStore.close()` sırasında SQLite bağlantısını güvenle kapatır."""
+    try:
+        conn.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class MemoryStore:
     """SQLite (WAL) + FTS5 (BM25) + isteğe bağlı hibrit (RRF) vektör bellek deposu."""
 
@@ -131,18 +140,24 @@ class MemoryStore:
         # check_same_thread=False + RLock: çok iş parçacıklı sunucu (ThreadingHTTPServer)
         # aynı MemoryStore örneğini (WAL dosya ve :memory:) güvenle paylaşabilir.
         self._lock = threading.RLock()
+        self._closed = False
         self._conn = sqlite3.connect(
             self.path,
             timeout=_BUSY_TIMEOUT_MS / 1000.0,
             isolation_level=None,
             check_same_thread=False,
         )
+        self._finalizer = weakref.finalize(self, _close_sqlite_connection, self._conn)
         self._conn.row_factory = sqlite3.Row
         self.last_purge_info: dict[str, Any] | None = None
         self._wal_cleanup_pending: bool = False
-        self._init_db()
-        if self._hybrid:
-            self._sync_vector_index()
+        try:
+            self._init_db()
+            if self._hybrid:
+                self._sync_vector_index()
+        except Exception:
+            self.close()
+            raise
 
     def _init_db(self) -> None:
         self._conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS};")
@@ -322,7 +337,10 @@ class MemoryStore:
 
     def close(self) -> None:
         with self._lock:
-            self._conn.close()
+            if self._closed:
+                return
+            self._closed = True
+            self._finalizer()
 
     def __enter__(self) -> MemoryStore:
         return self
