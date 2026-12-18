@@ -349,12 +349,12 @@ def test_chat_brain_same_and_distinct_runs_with_fake_brain(
 
     monkeypatch.setattr(nyx_orch, "Brain", _FakeBrain, raising=False)
 
-    # Aynı dizin: model yalnızca 1 kez yüklenmeli
+    # Aynı dizin: model yalnızca 1 kez yüklenmeli; speaker alanı yoksa varsayılan '[Nyx]'
     rc = chat_main(
         ["--brain", "--dil-run", str(run_a), "--mat-run", str(run_a), "--once", "merhaba", "--device", "cpu"]
     )
     assert rc == 0
-    assert capsys.readouterr().out.strip() == "dil:yanit"
+    assert capsys.readouterr().out.strip() == "[Nyx] dil:yanit"
     assert len(load_calls) == 1
     assert set(created_brains[-1].experts.keys()) == {"dil", "mat"}
     assert created_brains[-1].verifier is math_verify
@@ -368,7 +368,7 @@ def test_chat_brain_same_and_distinct_runs_with_fake_brain(
     fake_in = io.StringIO("selam\n2 + 2\n/cikis\n")
     fake_out = io.StringIO()
     assert run_repl(session, stdin=fake_in, stdout=fake_out, interactive=False) == 0
-    assert fake_out.getvalue().splitlines() == ["dil:yanit", "mat:yanit"]
+    assert fake_out.getvalue().splitlines() == ["[Nyx] dil:yanit", "[Nyx] mat:yanit"]
 
 
 def test_real_transformer_and_checkpoint_roundtrip_via_cli(tmp_path: Path):
@@ -447,13 +447,14 @@ def test_chat_memory_commands_and_brain_memory_wiring(
         lines = fake_out.getvalue().splitlines()
         assert lines[0].startswith("Kaydedildi: ")
         saved_id = lines[0].split(": ", 1)[1].strip()
+        assert lines[1].startswith("[Mnemosyne] ")
         assert "başkentidir" in lines[1] and saved_id in lines[1]
-        assert lines[2] == "ok:Merhaba"
+        assert lines[2] == "[Nyx] ok:Merhaba"
 
         # /unut sonrası kayıt aramada 0 kez dönmeli
         forget_msg = handle_memory_command(f"/unut {saved_id}", mem)
         assert forget_msg == f"Silindi: {saved_id}"
-        assert handle_memory_command("/bellek başkent", mem) == "Eşleşen kayıt yok."
+        assert handle_memory_command("/bellek başkent", mem) == "[Mnemosyne] Eşleşen kayıt yok."
 
     # 2. Brain memory parametresini henüz almıyorsa (eski imza) yine de çökmez ve --memory CLI çalışır
     class _BrainNoMem:
@@ -481,5 +482,81 @@ def test_chat_memory_commands_and_brain_memory_wiring(
     )
     assert rc == 0
     assert capsys.readouterr().out.strip().startswith("Kaydedildi: ")
+
+
+def test_chat_brain_speaker_tags_mnemosyne_and_startup_greeting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    import re
+
+    from nyxzos.cli.chat import format_brain_greeting, handle_memory_command
+    from nyxzos.common.names import DISPLAY_NAMES, NOT_YET, display
+    from nyxzos.memory import MemoryStore
+
+    cfg = ModelConfig(vocab_size=ByteTokenizer.vocab_size, d_model=16, n_layers=1, n_heads=2, d_ff=32, max_seq_len=64)
+    run_dir, _, _ = _make_fake_run(tmp_path, cfg)
+    tok = ByteTokenizer()
+
+    def _fixed_gen(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None):
+        add = torch.tensor([tok.encode("cevap") + [END_TURN_ID]], dtype=torch.long, device=idx.device)
+        return torch.cat([idx, add], dim=1)
+
+    _patch_model_and_train(monkeypatch, generate_fn=_fixed_gen)
+
+    class _SpeakerFakeBrain:
+        def __init__(self, experts, verifier=None, memory=None):
+            self.experts = experts
+            self.memory = memory
+
+        def answer(self, text: str) -> dict[str, Any]:
+            if "+" in text:
+                return {"answer": "Cevap: 5", "speaker": "Urania", "route": ["mat"], "trace": []}
+            if "merhaba" in text.lower():
+                return {"answer": "Selam!", "speaker": "Kalliope", "route": ["dil"], "trace": []}
+            # speaker alanı eksik → varsayılan '[Nyx]'
+            return {"answer": "Genel yanıt", "route": ["dil"], "trace": []}
+
+    monkeypatch.setattr(nyx_orch, "Brain", _SpeakerFakeBrain, raising=False)
+
+    # 1. --once çıktıları speaker etiketli olmalı
+    assert chat_main(["--brain", "--run", str(run_dir), "--once", "2 + 3", "--device", "cpu"]) == 0
+    assert capsys.readouterr().out.strip() == "[Urania] Cevap: 5"
+
+    assert chat_main(["--brain", "--run", str(run_dir), "--once", "Merhaba", "--device", "cpu"]) == 0
+    assert capsys.readouterr().out.strip() == "[Kalliope] Selam!"
+
+    assert chat_main(["--brain", "--run", str(run_dir), "--once", "Bilinmeyen", "--device", "cpu"]) == 0
+    assert capsys.readouterr().out.strip() == "[Nyx] Genel yanıt"
+
+    # 2. /bellek çıktısı [Mnemosyne] öneki ve 3 ondalık skorla olmalı
+    assert handle_memory_command("/bellek", None) == "[Mnemosyne] Bellek kapalı (--memory <sqlite_yolu> ile açın)."
+    with MemoryStore(":memory:") as mem:
+        assert handle_memory_command("/bellek", mem).startswith("[Mnemosyne] Bellek durumu:")
+        mem.add("Ankara Türkiye'nin başkentidir.")
+        bellek_out = handle_memory_command("/bellek başkent", mem) or ""
+        assert bellek_out.startswith("[Mnemosyne] ")
+        assert re.search(r"skor=\d+\.\d{3}\)", bellek_out)
+        assert "skor=0.000)" not in bellek_out
+
+        # 3. Başlangıç karşılaması: görünen adlar + NOT_YET olanlar 'henüz eğitilmedi'
+        greeting = format_brain_greeting(memory_enabled=True, curiosity_enabled=False)
+        for key, name in DISPLAY_NAMES.items():
+            assert name in greeting
+            if key in NOT_YET:
+                assert f"{name} ({key}): henüz eğitilmedi" in greeting
+        assert f"{display('bellek')} (bellek): açık" in greeting
+
+        # 4. Etkileşimli REPL başlangıç karşılamasını gösterir ve '[<speaker>]' doğrudan yazar
+        session = build_brain_session(run_dir, run_dir, memory=mem, device="cpu")
+        fake_in = io.StringIO("2 + 3\n/bellek başkent\n/cikis\n")
+        fake_out = io.StringIO()
+        assert run_repl(session, stdin=fake_in, stdout=fake_out, interactive=True) == 0
+        out_text = fake_out.getvalue()
+        assert "Atlas (fizik): henüz eğitilmedi" in out_text
+        assert "Hephaistos (kod): henüz eğitilmedi" in out_text
+        assert "Gaia (dunya): henüz eğitilmedi" in out_text
+        assert "[Urania] Cevap: 5" in out_text
+        assert "NYXZOS: [Urania]" not in out_text
+        assert "[Mnemosyne] " in out_text
 
 
