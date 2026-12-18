@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import random
 from collections import Counter
@@ -10,9 +11,21 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from nyxzos.world.scenes import SCENE_FAMILIES, generate_scene, sample_action
-from nyxzos.world.schema import SI_UNITS, SIM_VERSION
+from nyxzos.world.schema import SI_UNITS, SIM_VERSION, wait
 from nyxzos.world.sim import World2D
 from nyxzos.world.validate import mechanical_energy, split_episodes_by_scene_family, validate_episode
+
+
+def _sample_invisible_push(rng: random.Random, state: dict[str, Any], anomaly_force: float) -> tuple[str, float, float]:
+    objs = state.get("objects") or []
+    target = rng.choice(objs)
+    angle = rng.uniform(0.0, 2.0 * math.pi)
+    mag = rng.uniform(0.5 * anomaly_force, anomaly_force)
+    fx = round(mag * math.cos(angle), 3)
+    fy = round(mag * math.sin(angle), 3)
+    if math.hypot(fx, fy) < 1e-3:
+        fx = round(anomaly_force, 3)
+    return str(target["id"]), fx, fy
 
 
 def generate_episode(
@@ -25,25 +38,54 @@ def generate_episode(
     action_mode: str = "mixed",
     push_prob: float = 0.25,
     max_force: float = 25.0,
+    anomaly_prob: float = 0.0,
+    anomaly_force: float = 35.0,
+    anomaly_steps: Sequence[int] | None = None,
     episode_id: str | None = None,
     energy_tol: float = 1e-2,
 ) -> list[dict[str, Any]]:
     """Tek bir 2D fizik bölümünü çalıştırır, doğrular ve geçiş kayıtları listesi döndürür."""
     if steps < 1:
         raise ValueError(f"steps >= 1 olmalı, verilen: {steps}")
+    if not (0.0 <= anomaly_prob <= 1.0):
+        raise ValueError(f"anomaly_prob [0, 1] aralığında olmalı, verilen: {anomaly_prob}")
+    if anomaly_force <= 0.0 or not math.isfinite(anomaly_force):
+        raise ValueError(f"anomaly_force > 0 sonlu olmalı, verilen: {anomaly_force}")
 
     scene = generate_scene(seed=seed, family=family)
     world = World2D.from_scene(scene, dt=dt, substeps=substeps)
     rng = random.Random(seed * 1009 + 17)
     ep_id = episode_id or f"ep-{seed:06d}-{scene.scene_family}"
     scene_meta = scene.to_metadata()
+    explicit_anom = set(int(s) for s in anomaly_steps) if anomaly_steps is not None else None
 
     transitions: list[dict[str, Any]] = []
-    for _ in range(steps):
+    for step_idx in range(steps):
         st_before = world.state()
         e_before = mechanical_energy(st_before)
-        act = sample_action(rng, st_before, mode=action_mode, push_prob=push_prob, max_force=max_force)
-        st_after = world.step(act)
+
+        inject = False
+        if explicit_anom is not None:
+            inject = step_idx in explicit_anom
+        elif anomaly_prob > 0.0 and rng.random() < anomaly_prob:
+            inject = True
+
+        if inject and st_before.get("objects"):
+            act = wait()
+            h_obj, hfx, hfy = _sample_invisible_push(rng, st_before, anomaly_force)
+            st_after = world.step(act, hidden_force=(h_obj, hfx, hfy))
+            anom_meta: dict[str, Any] = {
+                "injected": True,
+                "kind": "invisible_push",
+                "obj": h_obj,
+                "fx": hfx,
+                "fy": hfy,
+            }
+        else:
+            act = sample_action(rng, st_before, mode=action_mode, push_prob=push_prob, max_force=max_force)
+            st_after = world.step(act)
+            anom_meta = {"injected": False, "kind": None}
+
         e_after = mechanical_energy(st_after)
 
         transitions.append(
@@ -60,6 +102,7 @@ def generate_episode(
                 "seed": int(seed),
                 "units": dict(SI_UNITS),
                 "origin": "programatik",
+                "anomaly": anom_meta,
                 "energy": {"before": e_before, "after": e_after},
             }
         )
@@ -91,6 +134,8 @@ def generate_dataset(
     action_mode: str = "mixed",
     push_prob: float = 0.25,
     max_force: float = 25.0,
+    anomaly_prob: float = 0.0,
+    anomaly_force: float = 35.0,
     val_ratio: float = 0.0,
     test_ratio: float = 0.0,
     report_path: str | Path | None = None,
@@ -106,6 +151,7 @@ def generate_dataset(
     all_episodes: list[list[dict[str, Any]]] = []
     family_counts: Counter[str] = Counter()
     max_conservative_drift = 0.0
+    anomaly_transitions = 0
 
     for idx in range(episodes):
         ep_seed = seed + idx
@@ -120,8 +166,11 @@ def generate_dataset(
             action_mode=action_mode,
             push_prob=push_prob,
             max_force=max_force,
+            anomaly_prob=anomaly_prob,
+            anomaly_force=anomaly_force,
             episode_id=ep_id,
         )
+        anomaly_transitions += sum(1 for r in ep_recs if (r.get("anomaly") or {}).get("injected") is True)
         v = validate_episode(ep_recs)
         if v["max_step_energy_drift"] > max_conservative_drift:
             max_conservative_drift = float(v["max_step_energy_drift"])
@@ -176,6 +225,8 @@ def generate_dataset(
         "split_episode_counts": split_ep_counts,
         "split_transition_counts": split_tr_counts,
         "split_families": split_families,
+        "anomaly_transitions": anomaly_transitions,
+        "anomaly_rate": round(anomaly_transitions / max(1, len(all_flat)), 6),
         "max_conservative_energy_drift": round(max_conservative_drift, 8),
         "validation_passed": True,
         "files": written_files,
@@ -217,6 +268,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--push-prob", type=float, default=0.25, help="mixed modda push olasılığı")
     parser.add_argument("--max-force", type=float, default=25.0, help="push kuvveti üst sınırı [N]")
+    parser.add_argument(
+        "--anomaly-prob",
+        type=float,
+        default=0.0,
+        help="Değerlendirme için adım başına 'görünmez itme' anormallik olasılığı (eğitimde 0.0 bırakın)",
+    )
+    parser.add_argument(
+        "--anomaly-force",
+        type=float,
+        default=35.0,
+        help="Ekilen 'görünmez itme' kuvveti üst sınırı [N]",
+    )
     parser.add_argument("--val-ratio", type=float, default=0.0, help="Sahne-ailesi val bölme oranı")
     parser.add_argument("--test-ratio", type=float, default=0.0, help="Sahne-ailesi test bölme oranı")
     parser.add_argument("--report", default=None, help="İsteğe bağlı özet JSON rapor yolu")
@@ -233,6 +296,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         action_mode=args.action_mode,
         push_prob=args.push_prob,
         max_force=args.max_force,
+        anomaly_prob=args.anomaly_prob,
+        anomaly_force=args.anomaly_force,
         val_ratio=args.val_ratio,
         test_ratio=args.test_ratio,
         report_path=args.report,

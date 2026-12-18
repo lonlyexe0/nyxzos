@@ -35,14 +35,25 @@ def mechanical_energy(state: Mapping[str, Any]) -> dict[str, float]:
     return {"kinetic": kinetic, "potential": potential, "total": kinetic + potential}
 
 
+def is_injected_anomaly(rec: Mapping[str, Any]) -> bool:
+    """Değerlendirme için kasıtlı ekilmiş 'görünmez itme' anormalliği mi?"""
+    anom = rec.get("anomaly")
+    return isinstance(anom, Mapping) and anom.get("injected") is True
+
+
 def is_conservative_step(rec: Mapping[str, Any]) -> bool:
-    """Sürtünmesiz, tam esnek ve dış kuvvetsiz (`wait`) enerji korunumlu adım mı?"""
+    """Sürtünmesiz, tam esnek, anormalliksiz ve dış kuvvetsiz (`wait`) enerji korunumlu adım mı?"""
+    if is_injected_anomaly(rec):
+        return False
     act = rec.get("action") or {}
     if act.get("type") != "wait":
         return False
     scene = rec.get("scene") or {}
     wall_e = float(scene.get("wall_restitution", 1.0)) if isinstance(scene, Mapping) else 1.0
     if wall_e < 1.0 - 1e-12:
+        return False
+    planes = (rec.get("state") or {}).get("planes") or []
+    if any(float(p.get("friction", 0.0)) != 0.0 or float(p.get("restitution", 1.0)) < 1.0 for p in planes):
         return False
     objs = (rec.get("state") or {}).get("objects") or []
     if not objs:
@@ -125,6 +136,26 @@ def validate_transition(rec: Mapping[str, Any], *, energy_tol: float = 1e-2) -> 
     if ids_prev != ids_next:
         errors.append(f"Nesne kimlik listesi değişti: {ids_prev} != {ids_next}")
 
+    # Anormallik etiketi varsa şemasını doğrula
+    if "anomaly" in rec and rec["anomaly"] is not None:
+        anom = rec["anomaly"]
+        if not isinstance(anom, Mapping) or not isinstance(anom.get("injected"), bool):
+            errors.append(f"anomaly alanı geçersiz: {anom!r}")
+        elif anom["injected"] is True:
+            if anom.get("kind") != "invisible_push":
+                errors.append(f"Desteklenmeyen anomaly.kind: {anom.get('kind')!r}")
+            if anom.get("obj") not in ids_prev:
+                errors.append(f"anomaly.obj mevcut nesnelerde yok: {anom.get('obj')!r}")
+            afx, afy = anom.get("fx"), anom.get("fy")
+            if not (
+                isinstance(afx, (int, float))
+                and isinstance(afy, (int, float))
+                and math.isfinite(float(afx))
+                and math.isfinite(float(afy))
+                and math.hypot(float(afx), float(afy)) > 0.0
+            ):
+                errors.append(f"anomaly.fx/fy sonlu ve sıfırdan farklı olmalı: ({afx!r}, {afy!r})")
+
     if errors:
         return errors
 
@@ -132,6 +163,10 @@ def validate_transition(rec: Mapping[str, Any], *, energy_tol: float = 1e-2) -> 
     e_next = mechanical_energy(next_state)["total"]
     if not (math.isfinite(e_prev) and math.isfinite(e_next)):
         errors.append("Enerji sonlu değil")
+        return errors
+
+    if is_injected_anomaly(rec):
+        # Gizli dış itme bilerek enerji enjekte eder; sonlu değer ve zaman kontrolleri geçerlidir.
         return errors
 
     scale = max(1.0, abs(e_prev))

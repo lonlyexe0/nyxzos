@@ -220,6 +220,87 @@ def push(obj: str, fx: float, fy: float) -> Action:
 
 
 @dataclass(frozen=True)
+class InclinedPlane:
+    """Sabit 2D eğik düzlem parçası: `(x0, y0) → (x1, y1)` [m]; ip/yay yoktur."""
+
+    plane_id: str
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    restitution: float = 1.0
+    friction: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not self.plane_id or not isinstance(self.plane_id, str):
+            raise ValueError("plane_id boş olmayan metin olmalı")
+        x0 = _check_finite("x0", self.x0)
+        y0 = _check_finite("y0", self.y0)
+        x1 = _check_finite("x1", self.x1)
+        y1 = _check_finite("y1", self.y1)
+        if math.hypot(x1 - x0, y1 - y0) <= 1e-9:
+            raise ValueError("Eğik düzlem uzunluğu > 0 olmalı")
+        e = _check_finite("restitution", self.restitution)
+        if not (0.0 <= e <= 1.0):
+            raise ValueError(f"plane restitution [0, 1] aralığında olmalı, verilen: {e}")
+        mu = _check_finite("friction", self.friction)
+        if mu < 0.0:
+            raise ValueError(f"plane friction >= 0 olmalı, verilen: {mu}")
+        object.__setattr__(self, "x0", x0)
+        object.__setattr__(self, "y0", y0)
+        object.__setattr__(self, "x1", x1)
+        object.__setattr__(self, "y1", y1)
+        object.__setattr__(self, "restitution", e)
+        object.__setattr__(self, "friction", mu)
+
+    @property
+    def length(self) -> float:
+        return math.hypot(self.x1 - self.x0, self.y1 - self.y0)
+
+    @property
+    def tangent(self) -> tuple[float, float]:
+        L = self.length
+        return (self.x1 - self.x0) / L, (self.y1 - self.y0) / L
+
+    @property
+    def normal(self) -> tuple[float, float]:
+        """Daima yukarı (+y) bakan birim normal."""
+        tx, ty = self.tangent
+        nx, ny = -ty, tx
+        if ny < 0.0:
+            nx, ny = -nx, -ny
+        return nx, ny
+
+    @property
+    def angle_rad(self) -> float:
+        return math.atan2(abs(self.y1 - self.y0), abs(self.x1 - self.x0))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.plane_id,
+            "x0": float(self.x0),
+            "y0": float(self.y0),
+            "x1": float(self.x1),
+            "y1": float(self.y1),
+            "restitution": float(self.restitution),
+            "friction": float(self.friction),
+            "angle_deg": round(math.degrees(self.angle_rad), 3),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "InclinedPlane":
+        return cls(
+            plane_id=str(data["id"]),
+            x0=float(data["x0"]),
+            y0=float(data["y0"]),
+            x1=float(data["x1"]),
+            y1=float(data["y1"]),
+            restitution=float(data.get("restitution", 1.0)),
+            friction=float(data.get("friction", 0.0)),
+        )
+
+
+@dataclass(frozen=True)
 class SceneSpec:
     """Tekrarlanabilir başlangıç sahnesi tanımı."""
 
@@ -232,6 +313,7 @@ class SceneSpec:
     x_bounds: tuple[float, float] | None = (-5.0, 5.0)
     ceiling_y: float | None = None
     wall_restitution: float = 1.0
+    planes: tuple[InclinedPlane, ...] = ()
 
     def to_metadata(self) -> dict[str, Any]:
         return {
@@ -242,6 +324,7 @@ class SceneSpec:
             "x_bounds": list(self.x_bounds) if self.x_bounds is not None else None,
             "ceiling_y": float(self.ceiling_y) if self.ceiling_y is not None else None,
             "wall_restitution": float(self.wall_restitution),
+            "planes": [p.to_dict() for p in self.planes],
             "n_objects": len(self.bodies),
             "initial_objects": [b.to_dict() for b in self.bodies],
         }

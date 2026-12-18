@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping, Sequence
 
-from nyxzos.world.schema import SI_UNITS, SIM_VERSION, Action, Body, SceneSpec
+from nyxzos.world.schema import SI_UNITS, SIM_VERSION, Action, Body, InclinedPlane, SceneSpec
 
 
 class World2D:
@@ -30,6 +30,7 @@ class World2D:
         x_bounds: tuple[float, float] | None = (-5.0, 5.0),
         ceiling_y: float | None = None,
         wall_restitution: float = 1.0,
+        planes: Sequence[InclinedPlane] = (),
         scene_id: str = "custom",
         scene_family: str = "custom",
         seed: int = 0,
@@ -71,6 +72,7 @@ class World2D:
         self.x_bounds: tuple[float, float] | None = x_bounds
         self.ceiling_y: float | None = ceiling_y
         self.wall_restitution: float = float(wall_restitution)
+        self.planes: tuple[InclinedPlane, ...] = tuple(planes)
         self.scene_id: str = str(scene_id)
         self.scene_family: str = str(scene_family)
         self.seed: int = int(seed)
@@ -88,6 +90,7 @@ class World2D:
             x_bounds=scene.x_bounds,
             ceiling_y=scene.ceiling_y,
             wall_restitution=scene.wall_restitution,
+            planes=scene.planes,
             scene_id=scene.scene_id,
             scene_family=scene.scene_family,
             seed=scene.seed,
@@ -103,6 +106,7 @@ class World2D:
             "floor_y": self.floor_y,
             "x_bounds": list(self.x_bounds) if self.x_bounds is not None else None,
             "ceiling_y": self.ceiling_y,
+            "planes": [p.to_dict() for p in self.planes],
             "units": dict(SI_UNITS),
             "objects": [b.to_dict() for b in self.bodies],
         }
@@ -116,24 +120,42 @@ class World2D:
             potential += b.mass * self.gravity * (b.y - self.floor_y)
         return {"kinetic": kinetic, "potential": potential, "total": kinetic + potential}
 
-    def step(self, action: Action | Mapping[str, Any] | None = None) -> dict[str, Any]:
-        """Bir sabit `dt` adımı ilerler ve yeni durumu döndürür."""
+    def step(
+        self,
+        action: Action | Mapping[str, Any] | None = None,
+        *,
+        hidden_force: tuple[str, float, float] | None = None,
+    ) -> dict[str, Any]:
+        """Bir sabit `dt` adımı ilerler ve yeni durumu döndürür.
+
+        `hidden_force=(obj_id, fx, fy)` yalnız değerlendirme anormallik ekimi
+        ("görünmez itme") içindir; kayıtlı eylemi değiştirmez.
+        """
         act = Action(type="wait") if action is None else Action.from_dict(action)
-        target_body: Body | None = None
+        forces: dict[str, tuple[float, float]] = {}
         if act.type == "push":
-            target_body = self._by_id.get(act.obj or "")
-            if target_body is None:
+            if (act.obj or "") not in self._by_id:
                 raise KeyError(f"push hedef cismi bulunamadı: {act.obj!r}")
+            forces[act.obj or ""] = (act.fx, act.fy)
+
+        if hidden_force is not None:
+            h_obj, hfx, hfy = hidden_force
+            if h_obj not in self._by_id:
+                raise KeyError(f"hidden_force hedef cismi bulunamadı: {h_obj!r}")
+            if not (math.isfinite(float(hfx)) and math.isfinite(float(hfy))):
+                raise ValueError(f"hidden_force sonlu olmalı: {hidden_force!r}")
+            prev_fx, prev_fy = forces.get(h_obj, (0.0, 0.0))
+            forces[h_obj] = (prev_fx + float(hfx), prev_fy + float(hfy))
 
         h = self.dt / self.substeps
         for _ in range(self.substeps):
-            self._substep(h, target_body, act.fx, act.fy)
+            self._substep(h, forces)
 
         self.step_count += 1
         self.t = self.step_count * self.dt
         return self.state()
 
-    def _substep(self, h: float, target_body: Body | None, fx: float, fy: float) -> None:
+    def _substep(self, h: float, forces: Mapping[str, tuple[float, float]]) -> None:
         g = self.gravity
 
         # 1. Simetrik yarı-örtük Euler (Strang-split / leapfrog):
@@ -141,8 +163,9 @@ class World2D:
         #    Sabit yerçekimi altında sürtünmesiz serbest uçuşta mekanik enerji makine hassasiyetinde korunur.
         prev_state: list[tuple[float, float, float]] = []
         for b in self.bodies:
-            ax = (fx / b.mass) if (b is target_body) else 0.0
-            ay = ((fy / b.mass) if (b is target_body) else 0.0) - g
+            fx, fy = forces.get(b.obj_id, (0.0, 0.0))
+            ax = fx / b.mass
+            ay = (fy / b.mass) - g
             prev_state.append((b.y, b.vy, ay))
             vx_half = b.vx + 0.5 * ax * h
             vy_half = b.vy + 0.5 * ay * h
@@ -151,8 +174,10 @@ class World2D:
             b.vx = vx_half + 0.5 * ax * h
             b.vy = vy_half + 0.5 * ay * h
 
-        # 2. Zemin ve duvar çarpışmaları
+        # 2. Eğik düzlem ve zemin/duvar çarpışmaları
         for b, (y_prev, vy_prev, ay) in zip(self.bodies, prev_state):
+            for plane in self.planes:
+                self._resolve_plane(b, plane, h)
             self._resolve_boundaries(b, h, y_prev, vy_prev, ay)
 
         # 3. Cisim-cisim çarpışmaları (birden fazla cisim zinciri için 2 geçiş)
@@ -162,9 +187,85 @@ class World2D:
                 for i in range(n):
                     for j in range(i + 1, n):
                         self._resolve_pair(self.bodies[i], self.bodies[j])
-            # Çarpışma sonrası zemin/duvar sınırlarını yeniden garantiye al
+            # Çarpışma sonrası eğik düzlem ve zemin/duvar sınırlarını yeniden garantiye al
             for b in self.bodies:
+                for plane in self.planes:
+                    self._resolve_plane(b, plane, h)
                 self._clamp_boundaries_post_pair(b)
+
+    def _resolve_plane(self, b: Body, plane: InclinedPlane, h: float) -> None:
+        """Cisim ile sabit 2D eğik düzlem arasındaki temas, yansıma ve Coulomb sürtünmesini çözer."""
+        tx, ty = plane.tangent
+        nx, ny = plane.normal
+        L = plane.length
+
+        # Cisim şeklinin normal yönündeki destek yarıçapı (daire: r, eksen-hizalı kutu: |nx|*hx + |ny|*hy)
+        support_r = b.radius if b.shape == "circle" else (abs(nx) * b.hx + abs(ny) * b.hy)
+
+        rx = b.x - plane.x0
+        ry = b.y - plane.y0
+        s = rx * tx + ry * ty
+
+        # Parça sınırlarının dışında ise en yakın uç noktayla temas kontrolü
+        if s < 0.0 or s > L:
+            cx, cy = (plane.x0, plane.y0) if s < 0.0 else (plane.x1, plane.y1)
+            dx = b.x - cx
+            dy = b.y - cy
+            dist_sq = dx * dx + dy * dy
+            if dist_sq >= support_r * support_r or dist_sq <= 1e-18:
+                return
+            dist = math.sqrt(dist_sq)
+            enx, eny = dx / dist, dy / dist
+            pen = support_r - dist
+            b.x += enx * pen
+            b.y += eny * pen
+            vn = b.vx * enx + b.vy * eny
+            if vn < 0.0:
+                e_eff = b.restitution * plane.restitution
+                jn = -(1.0 + e_eff) * b.mass * vn
+                b.vx += (jn / b.mass) * enx
+                b.vy += (jn / b.mass) * eny
+            return
+
+        # Düzlem üzerindeki dik mesafe (yalnız üst yüzeyden yaklaşım)
+        dist = rx * nx + ry * ny
+        if dist >= support_r or dist < -support_r:
+            return
+
+        pen = support_r - dist
+        b.x += nx * pen
+        b.y += ny * pen
+
+        vn = b.vx * nx + b.vy * ny
+        mu_eff = max(b.friction, plane.friction)
+        if vn < 0.0:
+            e_eff = b.restitution * plane.restitution
+            # Düşük normal hızda mikro-sekme yerine pürüzsüz kayma (restitution<1 veya yerçekimli temas)
+            if abs(vn) < 1.5 * self.gravity * ny * h and self.gravity > 0.0:
+                e_use = 0.0 if e_eff < 1.0 else 0.0
+            else:
+                e_use = e_eff
+            jn = -(1.0 + e_use) * b.mass * vn
+            b.vx += (jn / b.mass) * nx
+            b.vy += (jn / b.mass) * ny
+            if mu_eff > 0.0 and jn > 0.0:
+                vt = b.vx * tx + b.vy * ty
+                if abs(vt) > 0.0:
+                    jt = min(abs(vt) * b.mass, mu_eff * jn)
+                    b.vx -= math.copysign(jt / b.mass, vt) * tx
+                    b.vy -= math.copysign(jt / b.mass, vt) * ty
+
+        # Eğik düzlem boyunca sürekli Coulomb kayma sürtünmesi (N = m * g * ny)
+        if mu_eff > 0.0 and self.gravity > 0.0 and ny > 0.0:
+            vt = b.vx * tx + b.vy * ty
+            dv = mu_eff * self.gravity * ny * h
+            if abs(vt) <= dv:
+                b.vx -= vt * tx
+                b.vy -= vt * ty
+            else:
+                dv_signed = math.copysign(dv, vt)
+                b.vx -= dv_signed * tx
+                b.vy -= dv_signed * ty
 
     def _resolve_boundaries(self, b: Body, h: float, y_prev: float, vy_prev: float, ay: float) -> None:
         # Zemin (y - half_height <= floor_y)

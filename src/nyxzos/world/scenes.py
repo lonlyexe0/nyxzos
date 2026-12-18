@@ -1,10 +1,11 @@
 """Deterministik (seed'li) 2D fizik sahne ailesi üreticisi ve eylem örnekleyicisi."""
 from __future__ import annotations
 
+import math
 import random
 from typing import Any, Mapping
 
-from nyxzos.world.schema import Action, Body, SceneSpec, push, wait
+from nyxzos.world.schema import Action, Body, InclinedPlane, SceneSpec, push, wait
 
 SCENE_FAMILIES: tuple[str, ...] = (
     "free_fall",
@@ -12,6 +13,8 @@ SCENE_FAMILIES: tuple[str, ...] = (
     "two_body_collision",
     "box_slide_push",
     "mixed_arena",
+    "inclined_plane",
+    "multi_object_cluster",
 )
 
 
@@ -38,6 +41,7 @@ def generate_scene(
     gravity = 9.81
     wall_restitution = 1.0
     bodies: list[Body] = []
+    planes: list[InclinedPlane] = []
 
     if fam == "free_fall":
         n = rng.choice([1, 2])
@@ -156,6 +160,89 @@ def generate_scene(
                 )
             )
 
+    elif fam == "inclined_plane":
+        # Eğik düzlem üzerinde kayan/sekerek inen 1–2 cisim (ip/yay yok)
+        angle_deg = rng.uniform(16.0, 34.0)
+        angle_rad = math.radians(angle_deg)
+        slope_right = rng.random() < 0.5
+        ramp_len = round(rng.uniform(3.2, 4.4), 3)
+        dx = ramp_len * math.cos(angle_rad)
+        dy = ramp_len * math.sin(angle_rad)
+        if slope_right:
+            x0, y0 = round(-2.6, 4), round(floor_y + dy, 4)
+            x1, y1 = round(x0 + dx, 4), round(floor_y, 4)
+        else:
+            x0, y0 = round(2.6 - dx, 4), round(floor_y, 4)
+            x1, y1 = round(2.6, 4), round(floor_y + dy, 4)
+        frictionless = rng.random() < 0.35
+        p_mu = 0.0 if frictionless else round(rng.uniform(0.05, 0.25), 3)
+        p_e = 1.0 if frictionless else round(rng.uniform(0.4, 0.9), 3)
+        plane = InclinedPlane("ramp_0", x0=x0, y0=y0, x1=x1, y1=y1, restitution=p_e, friction=p_mu)
+        planes.append(plane)
+
+        tx, ty = plane.tangent
+        nx, ny = plane.normal
+        # Cisimleri rampanın üst ucuna yakın yerleştir (çakışmasız, tam yüzey üstünde)
+        n = rng.choice([1, 2])
+        fracs = [0.22, 0.52] if slope_right else [0.78, 0.48]
+        for i in range(n):
+            shape = rng.choice(["circle", "box"])
+            mass = round(rng.uniform(0.8, 3.5), 3)
+            r = round(rng.uniform(0.20, 0.30), 3)
+            hx = round(rng.uniform(0.20, 0.32), 3)
+            hy = round(rng.uniform(0.18, 0.28), 3)
+            support_r = r if shape == "circle" else (abs(nx) * hx + abs(ny) * hy)
+            s_pos = fracs[i] * plane.length
+            px = plane.x0 + tx * s_pos + nx * (support_r + 0.01)
+            py = plane.y0 + ty * s_pos + ny * (support_r + 0.01)
+            bodies.append(
+                Body(
+                    obj_id=f"ramp_obj_{i}",
+                    shape=shape,
+                    mass=mass,
+                    x=round(px, 4),
+                    y=round(py, 4),
+                    vx=0.0,
+                    vy=0.0,
+                    radius=r,
+                    hx=hx,
+                    hy=hy,
+                    restitution=p_e,
+                    friction=p_mu,
+                )
+            )
+
+    elif fam == "multi_object_cluster":
+        # 4–6 daire ve kutudan oluşan çoklu nesne kümesi (ip/yay yok)
+        n = rng.randint(4, 6)
+        cols = 3
+        for i in range(n):
+            shape = "circle" if (i % 2 == 0) else "box"
+            mass = round(rng.uniform(0.6, 4.0), 3)
+            r = round(rng.uniform(0.18, 0.28), 3)
+            hx = round(rng.uniform(0.18, 0.30), 3)
+            hy = round(rng.uniform(0.18, 0.28), 3)
+            col = i % cols
+            row = i // cols
+            cx = -2.4 + 2.4 * col + rng.uniform(-0.35, 0.35)
+            cy = 0.65 + 1.35 * row + rng.uniform(-0.15, 0.25)
+            bodies.append(
+                Body(
+                    obj_id=f"cluster_{i}",
+                    shape=shape,
+                    mass=mass,
+                    x=round(cx, 4),
+                    y=round(cy, 4),
+                    vx=round(rng.uniform(-2.2, 2.2), 4),
+                    vy=round(rng.uniform(-0.8, 1.2), 4),
+                    radius=r,
+                    hx=hx,
+                    hy=hy,
+                    restitution=round(rng.uniform(0.55, 0.95), 3),
+                    friction=round(rng.uniform(0.05, 0.30), 3),
+                )
+            )
+
     else:  # mixed_arena
         n = rng.randint(2, 4)
         for i in range(n):
@@ -215,6 +302,7 @@ def generate_scene(
         floor_y=floor_y,
         x_bounds=(lo, hi),
         wall_restitution=wall_restitution,
+        planes=tuple(planes),
     )
 
 
