@@ -1,0 +1,7 @@
+# Merdiven M0 (~4,0M, V=24.576) — ASSUMPTIONS §4. BPE tokenizer ile.
+vocab_size: 24576
+d_model: 128
+n_layers: 4
+n_heads: 4
+d_ff: 384
+max_seq_len: 1024

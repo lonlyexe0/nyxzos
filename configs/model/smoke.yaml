@@ -1,0 +1,7 @@
+# Duman testi (~2,66M parametre, ByteTokenizer V=265). M5/MPS veya CPU.
+vocab_size: 265
+d_model: 192
+n_layers: 6
+n_heads: 6
+d_ff: 512
+max_seq_len: 256

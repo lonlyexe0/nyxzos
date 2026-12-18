@@ -1,0 +1,7 @@
+# Dil v0 (103.828.224) — yalnız A100. M5'te eğitme.
+vocab_size: 24576
+d_model: 768
+n_layers: 12
+n_heads: 12
+d_ff: 2048
+max_seq_len: 1024

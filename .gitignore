@@ -1,31 +1,7 @@
-# veri, ağırlıklar, çıktılar — GitHub'a yüklenmez (spec §20)
-data/raw/
-data/shards/
-*.pt
-*.pth
-*.bin
-*.safetensors
-*.ckpt
-*.pkl
-*.pk
-*.npy
-*.npz
-*.parquet
-*.arrow
-checkpoints/
-runs/
-wandb/
-outputs/
-# gizli bilgiler
-.env
-.env.*
-*.key
-*credentials*
-secrets/
-# araçlar
+.venv/
 __pycache__/
 *.pyc
-.venv/
+.pytest_cache/
+runs/
+*.egg-info/
 .DS_Store
-.claude/settings.local.json
-.ekip/*.log
