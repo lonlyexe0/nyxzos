@@ -4,7 +4,7 @@
 |---|---|---|---|---|
 | diagnose+brain-memory+mat-recipe | claude | mimari | başladı | growth/diagnose.py, orchestrator, Mat tarifi |
 | eval-fix+memory-cli+curiosity | antigravity | bilis | başladı | eval/, cli/, curiosity/ |
-| notebooks 04/05 | antigravity | guvenlik | başladı | notebooks/, data/ |
+| notebooks 04/05 | antigravity | guvenlik | bitti | notebooks/{04_faz1_veri,05_t0_t1_egitim}.ipynb + data/{quality,phase1_runner,prepare}.py + testler |
 
 v0.1–v0.4 bitti.
 
