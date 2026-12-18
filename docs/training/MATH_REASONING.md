@@ -35,7 +35,20 @@ Sayı makinesinde başarı, rakip kuralları ayıracak deneyi seçip yeni girdiy
 
 Son iki basamak ilk pilotun kapsamı dışındadır. Problem çözme, sembolik gösterim ve sonuç kontrolü her aşamada sürer. Eşik tutmazsa önce yanlış türüne göre örnek dağılımı, ifade biçimi ve LR incelenir. Model otomatik büyütülmez.
 
-### Pilot veri bileşimi [BEYAN]
+### Mat v0 eğitim bütçesi [TAHMİN] [KARAR GEREKLİ]
+
+10M açıklama + 10.000 × ortalama 256 token = 12,56M token. Bu miktar 37,5M parametre için yaklaşık 0,335 token/parametre eder. Yalnız veri ve biçim denetimi için uygundur. Araçsız %75 beklentisini desteklemez. [Mimari E-MIM-05](../architecture/ARCHITECTURE.md) A seçeneğinin karışımını Mat v0'a uyarlamayı öneriyorum. G-S üzerindeki 300M tokenlık karşılaştırma ayrı bir deneydir.
+
+| İçerik | Milyon token | Amaç |
+|---|---:|---|
+| Genel Türkçe / İngilizce | 150 / 37,5 | Sözel koşulları ve birimleri anlama |
+| Programatik aritmetik / cebir | 200 / 150 | Basamak, elde, denklem ve dönüşüm çeşitliliği |
+| Lisanslı, denetlenmiş matematik anlatımı ve sözel problemler | 199,94 | Diğer aileler ve yöntem seçimi |
+| Aşağıdaki özgün paket | 12,56 | Açıklama, adım ve cevap biçimi |
+
+Toplam 187,5M genel metin (%25) + 562,5M matematik (%75) = 750M, yaklaşık 20 token/parametre. [Bütçe](COST_ANALYSIS.md) tek geçişte işlenen tokenları esas alır. Özgün paketin gerçek uzunluğunu sabit tokenizer ile say, 212,5M içindeki denetlenmiş metin payını buna göre ayarla. Tekrar ve aile çeşitliliğini raporla. Kaynak yetersizse kopyalarla doldurma. 300M'de dev kaybını ve sözel görevleri denetle, ilerleme yoksa veri ve LR'yi incele. WSD son 150M'de azalır. Aşağıdaki kabul hedefleri yalnız 750M adayında sınanır, öngörülen başarı oranı değildir.
+
+### Özgün paket [BEYAN]
 
 10M açıklama tokenına ek 10.000 özgün eğitim problemi. Dev ve saklı sınavlar bu sayının dışında üretilir.
 
@@ -52,9 +65,11 @@ Son iki basamak ilk pilotun kapsamı dışındadır. Problem çözme, sembolik g
 
 - Önce problem ailesi, ifade ağacı, tanım kümesi, birim ve seed seçilir. Çözümü bilinen parametrelerden soru kurulur, bağımsız ikinci yöntemle yeniden çözülür. İstenmeyen çoklu çözüm, sıfıra bölme veya yuvarlama belirsizliğini ayıkla. Metne çevrilen örnekte sayı ve birimleri yeniden ayrıştırarak eşleştir.
 - Kaynak, lisans, üretici sürümü, seed, şablon ve aile kimliği, işlem ağacı özeti, doğrulayıcı sürümü, sonuç ve hata sınıfı tutulur. Aileyi bölmeden [sızıntı denetiminden](BENCHMARK_PLAN.md) geçir. Dev'de görülmemiş basamak uzunluğu, ters soru, yeni nesne adı ve farklı birim ayrı dilimlerdir.
-- [TAHMİN] İlk pilotta öğretmen payı %0. Sonraki tek değişkenli karşılaştırmada örneklerin en çok %10'u izinli öğretmen açıklamasıyla değiştirilebilir. Model/sürüm, istem özeti, yardım türü, lisans ve bağımsız denetim sonucuyla etiketle. Doğrulanamayanı karantinaya al. Öğretmen final sorusu görmez, kendi yanıtını onaylayamaz.
+- [TAHMİN] [Ortak kurallar §6](../ASSUMPTIONS.md) uyarınca temel eğitimde LLM metni %0. Programatik üretim serbest, `programatik` etiketi ve oranı ayrı tutulur. Yalnız sahibin onayladığı ayrı ablasyonda öğretmen payı hem örnek hem token bazında ≤%10. Ardından aynı beceriyi yeni ailelerde yardımsız sına. Model/sürüm, istem özeti, yardım türü, lisans ve bağımsız denetim sonucuyla etiketle. Doğrulanamayanı karantinaya al. Öğretmen final sorusu görmez, kendi yanıtını onaylayamaz.
 
 ### Adım değerlendirmesi ve SymPy
+
+[SPEC] Mat uzmanı son satırı `Cevap: <değer> [birim]` biçiminde üretir. Birim yalnız ilgili sorularda bulunur. [Puanlayıcı](BENCHMARK_PLAN.md) öneki ve birimi ayrı alanlara ayırır.
 
 [TAHMİN] Her çözüme verilenler/bilinmeyen, yöntem, geçerli dönüşüm, sonuç, birim ve bağımsız kontrol için ayrı 0/1 ver. Uygulanmayan alanı paydadan çıkar. Sonuç+birim tam doğruluğu, **doğrulanan adım/sunulan adım**, tüm zorunlu adımları eksiksiz geçme oranı ve ilk yanlış adım konumunu birlikte bildir. Eksik çözüm izine adım başarısı verme. Farklı geçerli yöntemlere izin ver. Bir ispatın tamlığı için insan incelemesi gerekir.
 
@@ -68,7 +83,7 @@ Son iki basamak ilk pilotun kapsamı dışındadır. Problem çözme, sembolik g
 
 Lee vd. küçük Transformer'larda ters sonuç yazımını araştırır. Nye vd. ara hesap üretimini ele alır. Singh ve Strouse'un token gruplama çalışması büyük modeller üzerinedir. Küçük Türkçe uzmana doğrudan genellenemez.
 
-[TAHMİN] Ortak sözlüğü değiştirmeden normal metin, boşlukla ayrık tek rakam, tek rakam + ters sonuç ve tek rakam + kısa elde satırlarını karşılaştır. Tokenizer izinde gerçekten tek rakam olduğunu doğrula. Ters çevirmeyi yalnız negatif olmayan tamsayı çıktı alanında uygula. Örneğin 120 için 0 2 1 dizisini sayı dönüşümünden önce geri çevir. Eğitimde 1–3 basamak, dev'de 4–6 basamak. Aynı FLOP tavanında tam sayı doğruluğu, elde zinciri, token/örnek, tamamlanan örnek sayısı ve doğal metne aktarım farkı raporlanır.
+[TAHMİN] P1'de dondurulan tokenizer her kolda 0–9 rakamlarını tek tek işler, birleştirme yoktur. Tokenizer hash'i değişirse deneyi durdur. E-EGT-71 yalnız gösterimi değiştirir. Bitişik normal yazımı kontrol al, diğer kollarda ayrı ayrı rakam arası boşluk, ters sonuç veya kısa elde satırlarını sına. Tokenizer izinde gerçekten tek rakam olduğunu doğrula. Ters çevirmeyi yalnız negatif olmayan tamsayı çıktı alanında uygula. Örneğin 120 için 0 2 1 dizisini sayı dönüşümünden önce geri çevir. Eğitimde 1–3 basamak, dev'de 4–6 basamak. Aynı FLOP tavanında tam sayı doğruluğu, elde zinciri, token/örnek, tamamlanan örnek sayısı ve doğal metne aktarım farkı raporlanır.
 
 ### Sayı makinesi
 
@@ -87,10 +102,11 @@ Lee vd. küçük Transformer'larda ters sonuç yazımını araştırır. Nye vd.
 [BEYAN] 20 yeni makine, her birinde ≤3 ek sorgu. [TAHMİN] Aynı makinelerde model, programatik minimax ve tekrarsız eş olasılıklı rastgele seçim kolları çalışır. Sorgu politikasını ayırmak için ortak adaylar, eleme, eşitlik bozma ve son tahmin yöntemi kullan. Her sorgudan önce girdi ve aday tahminlerini zaman damgasıyla kilitle. Sonunda iki saklı yanıtı birlikte kilitle, ikisi de doğruysa makineyi başarılı say. Kalan aday sayısını ve ilk ayırıcı sorguyu da raporla. Modelin bağımsız kural üretimini ayrı değerlendir. [Merak motorunun](../cognition/CURIOSITY_ENGINE.md) entropi ve gürültü testlerini ana skora katma.
 
 ## Kabul kriterleri
+[SPEC] 300'den az örnekte %95 Wilson aralığını da ver. Küçük örneklemde sıfır hata kapısı kurma.
 - AC-P3-371: [BEYAN] Saklı 200 yeni problemde ≥150 doğru sonuç ve birim, iki araç koşulu ayrı, temel geçiş araçsız.
 - AC-P3-372: [BEYAN] 40 eksik soruda ≥32 doğru eksik koşul tespiti.
 - AC-P3-373: [BEYAN] 20 makinede ≤3 sorguyla ≥16 doğru son tahmin ve eşit bütçeli rastgele kontrol raporu. [TAHMİN] [H5a](../architecture/RESEARCH_QUESTIONS.md) için ayrıca modelin rastgeleye göre ≥4 ek makine çözmesi gerekir.
-- AC-P3-374: [TAHMİN] 100 kasıtlı yanlış dönüşümde yanlış kabul 0, zaman aşımına uğrayanların tamamı belirsiz işaretli.
+- AC-P3-374: [TAHMİN] 300 bağımsız kasıtlı yanlış dönüşümde yanlış kabul 0, zaman aşımına uğrayanların tamamı belirsiz işaretli.
 
 ## Riskler
 - R-EGT-71: Şablon ezberi — yüksek/yüksek — aile ayrımı — uzunluk dışı test — aileler arası puan farkı.
@@ -98,12 +114,12 @@ Lee vd. küçük Transformer'larda ters sonuç yazımını araştırır. Nye vd.
 - R-EGT-73: Öğretmen hatası yayılır — orta/yüksek — köken etiketi ve karantina — bağımsız tekrar çözüm — reddedilen örnek payı.
 
 ## Deneyler
-- E-EGT-71: [TAHMİN] Rakam ayrımı ve ters çıktı elde başarısını artırır · normal yazım · dört gösterim · uzunluk dışı tam doğruluk · 4 × 0,1 A100 saat · biçim kaybı >%5 ise kolu durdur.
-- E-EGT-72: [TAHMİN] Ayırıcı sorgu rastgeleyi geçer · rastgele kontrol · seçim politikası · son tahmin ve sorgu sayısı · ≤0,25 A100 saat · hedef sızıntısında veya tüm sorgular aynı ayrımı veriyorsa iptal.
+- E-EGT-71: [TAHMİN] Sabit tokenizer ile gösterim değişikliği elde başarısını artırır · normal yazım · dört gösterim · uzunluk dışı tam doğruluk · 4 × 0,1 A100 saat · biçim kaybı >%5 ise kolu durdur.
+- E-EGT-72: [TAHMİN] Ayırıcı sorgu rastgeleyi geçer · rastgele kontrol · seçim politikası · son tahmin ve sorgu sayısı · 0 GPU-saat, CPU ve yerel çıkarım · hedef sızıntısında veya tüm sorgular aynı ayrımı veriyorsa iptal.
 - E-EGT-73: [TAHMİN] Denetlenmiş öğretmen açıklaması aktarımı artırır · %0 kontrol · %10 yardım · yeni aile puanı · 2 × 0,25 A100 saat · doğrulanmamış tek kayıtta dur.
 
 ## Açık sorular
-- **[KARAR GEREKLİ]** Tek rakam etkisi olumluysa ortak tokenizer yeniden eğitilmeli mi?
+- **[KARAR GEREKLİ]** 750M tokenlık A karışımı için veri ve bütçe yeterli mi?
 - **[KARAR GEREKLİ]** Öğretmen verisi için hangi lisanslar ve ek hesap bütçesi kabul edilecek?
 
 ## Kaynaklar

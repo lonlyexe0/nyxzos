@@ -4,8 +4,8 @@
 ## Özet
 Önce M5 üzerinde kesintiden dönüşü, sonra A100 üzerinde veri akışını sınamak en ucuz başlangıç.
 İlk sohbet adayı T1 kopyasıdır. T2 ancak geliştirme sonuçları gerektirirse sürer.
-Matematik pilotu kısa tutulur. Başarıyı harcanan token değil saklı görevler belirler.
-[TAHMİN] İlk adayın saf eğitimi yaklaşık 1,60 A100 GPU-saat, kötümser aralık 5,60–11,19 saat, önerilen tüm deneme tavanı 5 GPU-saat.
+Mat v0 için [TAHMİN] 750M token öneriliyor. Başarıyı harcanan token değil saklı görevler belirler.
+[TAHMİN] İlk adayın saf eğitimi yaklaşık 2,19 A100 GPU-saat, kötümser aralık 7,07–14,14 saat, önerilen tüm deneme tavanı 5 GPU-saat.
 [BEYAN] B200 deneme paketi tek başına 1.000 TL tutuyor. İlk prototip için gerekli görünmüyor.
 
 ## Girdiler
@@ -44,9 +44,11 @@ A100 hücreleri **saat / TL** (60 TL/saat örnek tarife). Plan sütununda Dil %3
 | Dil T2 | 3.968 / 238.1 | 13.89 / 833.3 | 27.78 / 1667 | +%9.07 | 4.328 |
 | Dil T3 | 15.87 / 952.4 | 55.56 / 3333 | 111.1 / 6667 | +%9.07 | 17.31 |
 | Dil SFT | 0.004063 / 0.2438 | 0.01422 / 0.8533 | 0.02844 / 1.707 | +%9.07 | 0.004432 |
-| Mat pilot | 0.01006 / 0.6038 | 0.02516 / 1.51 | 0.05032 / 3.019 | +%11.18 | 0.01119 |
-| T1 + SFT + Mat | 1.601 / 96.09 | 5.595 / 335.7 | 11.19 / 671.4 | +%9.08 | 1.747 |
-| T2 + iki SFT + Mat | 3.986 / 239.2 | 13.94 / 836.5 | 27.88 / 1673 | +%9.08 | 4.348 |
+| Mat v0 | 0.601 / 36.06 | 1.502 / 90.14 | 3.005 / 180.3 | +%11.18 | 0.6682 |
+| T1 + SFT + Mat v0 | 2.192 / 131.5 | 7.072 / 424.3 | 14.14 / 848.7 | +%9.52 | 2.404 |
+| T2 + T1 dalı + iki SFT + Mat v0 | 4.895 / 293.7 | 16.53 / 991.9 | 33.06 / 1984 | +%9.27 | 5.352 |
+
+[TAHMİN] Dil satırları tek eğitim yolunu gösterir. Toplamlar Mat v0 için 750M ve sohbet uyarlaması başına 2,56M token içerir. T2 karşılaştırmasında iki uyarlama ve T1'in 800M sabit LR kaydından ayrılan 200M tokenlık WSD azalma dalı ayrıca sayılır. Dil iş yükü böylece 2.500 + 200 + 2 × 2,56 = 2.705,12M token olur.
 
 ### Tam matris [TAHMİN]
 
@@ -176,17 +178,34 @@ Oran 1,2e20 / 3,135e19 ≈ **3,828×**. Bu FLOP farkı aynı MFU ve tarifede ora
 
 ### Harcama sırası [TAHMİN]
 
-1. §24 ilk beş hedef için en düşük maliyetli **aday** olarak [eğitim planındaki](TRAINING_PLAN.md) M5 dumanını (kiralık GPU 0 saat), A100 Dil T1'i (T0 dahil), tek sohbet uyarlamasını ve Mat pilotunu öneriyorum. Aynı tabloda daha küçük modeller ucuz ancak sohbet eşiğini geçtiklerine dair kanıt yok.
-2. T1, 20 × 104M = 2,08B referansının yaklaşık %48'inde düşük maliyetli erken karardır. Dev kaybı düşmeye devam ediyorsa kapasite kararı öncesinde T2 değerlendirilmeli. T1 %35 MFU ile 1,5873 saat. Sohbet için 5.000 × ortalama 512 işlenen token × tek geçiş = 2,56M ek token, 1,5873 × 0,00256 = 0,0041 saat. Mat için 10M + 10.000 × 256 = 12,56M token, %25 MFU ile 6 × 37,5M × 12,56M / (312e12 × 0,25 × 3600) = 0,0101 saat. Toplam **1,601 saat ≈ 96,1 TL**. T2 ve iki ayrı sohbet kopyasıyla toplam 3,968 + 0,0081 + 0,0101 ≈ 3,99 saat, 239 TL. Maskeleme hesaplanan konumları bedava yapmaz.
-3. Kötümser senaryoda T1 paketi tek başına 335,7–671,4 TL tutar. Tavanı aşacağı anlaşılırsa T0 sonrasında dur. İlk T1 denemesinde saf eğitim için 2,5 saat, LR ve performans testleri için 1 saat, veri hazırlığı, kesinti, kayıt ve değerlendirme için 1,5 saat ayır. Toplam üst sınır **5 A100 saati ≈ 300 TL**. Deneyler aynı kotadan düşer. Beklenen süre kalan kotayı aşarsa dur. Örneğin [BEYAN] eski plandaki varsayımsal 25.000 tok/s hızla T1 tek başına 1e9/25.000/3600 ≈ 11,11 saat, 667 TL gerektirir. T0 sonunda tüm hesabı yenile. [Kabul sınavları](BENCHMARK_PLAN.md) geçilmeden başarı ilan edilmez.
-4. Büyüme ek maliyeti, ortak başlangıç kaydı hazırsa, 3 tohum × (aday + sabit kontrol) × 0,25 A100 saat = **1,5 saat, 90 TL**. Tek aday koşusuna göre fazladan 1,25 saat, 75 TL. Sabit süreli bu ön testte %10 ve %5 MFU bedeli değiştirmez, %35'e göre işlenen token miktarını sırasıyla 2/7 ve 1/7'ye düşürür. Aynı işi tamamlamak gerekirse toplam süre 5,25 veya 10,5 saat, bedel 315 veya 630 TL olur. [E-MIM-10](../architecture/DYNAMIC_GROWTH.md) iki sabit kontrol ve adayla üç kollu ayrı araştırmadır. Bu ön test onun yerine geçmez. Her kolun süresine dönüşüm ve doğrulama dahil. Eşit FLOP karşılaştırması için ayrıca her çiftte küçük olan kümülatif FLOP noktasındaki ara kayıtları karşılaştır.
+1. §24 ilk beş hedef için en düşük maliyetli **aday** olarak [eğitim planındaki](TRAINING_PLAN.md) M5 dumanını (kiralık GPU 0 saat), A100 Dil T1'i (T0 dahil), tek sohbet uyarlamasını ve Mat v0 eğitimini öneriyorum. Aynı tabloda daha küçük modeller ucuz ancak sohbet eşiğini geçtiklerine dair kanıt yok.
+2. T1, 20 × 104M = 2,08B referansının yaklaşık %48'inde düşük maliyetli erken karardır. Dev kaybı düşmeye devam ediyorsa kapasite kararı öncesinde T2 değerlendirilmeli. T1 %35 MFU ile 1,5873 saat. Sohbet için 5.000 × ortalama 512 işlenen token × tek geçiş = 2,56M ek token, 1,5873 × 0,00256 = 0,0041 saat. Eski Mat paketi 12,56M / 37,5M ≈ 0,335 token/parametreyle sözel problem hedefini desteklemiyordu. [Yeni karışım](MATH_REASONING.md) 750M / 37,5M = 20 token/parametre. %25 MFU ile 6 × 37,5M × 750M / (312e12 × 0,25 × 3600) = 0,601 saat. İlk aday **2,192 saat ≈ 131,5 TL**, dikkat dahil 2,404 saat ≈ 144,2 TL. T2 karşılaştırması 4,895 saat ≈ 293,7 TL, dikkat dahil 5,352 saat ≈ 321,1 TL. T2 için ek bütçe değerlendirmesi gerekir. Maskeleme hesaplanan konumları bedava yapmaz.
+3. Kötümser senaryoda T1 paketi tek başına 424,3–848,7 TL tutar. Tavanı aşacağı anlaşılırsa T0 sonrasında dur. İlk T1 denemesinde saf eğitim için 2,5 saat, LR ve performans testleri için 1 saat, veri hazırlığı, kesinti, kayıt ve değerlendirme için 1,5 saat ayır. Toplam üst sınır **5 A100 saati ≈ 300 TL**. Deneyler aynı kotadan düşer. Beklenen süre kalan kotayı aşarsa dur. Örneğin [BEYAN] eski plandaki varsayımsal 25.000 tok/s hızla T1 tek başına 1e9/25.000/3600 ≈ 11,11 saat, 667 TL gerektirir. T0 sonunda tüm hesabı yenile. [Kabul sınavları](BENCHMARK_PLAN.md) geçilmeden başarı ilan edilmez.
+4. [SPEC] Arka plan merakı v0 için 0 GPU-saat, yalnız CPU ve yerel çıkarım. GPU kullanımı ayrı sahip onayı gerektirir. Büyüme de ilk ay tavanının dışında ayrı onaylanır.
 5. 1B × 20B için %35'te 1,2e20 FLOP, 305,3 A100 veya 96,3 H200 ya da 42,33 B200 saati gerekir. Oransal B200 bedeli yaklaşık 16.930 TL. Yalnız tam paket varsa yukarı yuvarlayınca 17 paket, 17.000 TL, ek süre hariç. %10 ve %5'te 148,15 ve 296,30 saat için sırasıyla 60 ve 119 tam paket (60.000 ve 119.000 TL) gerekir. Bir oturumun %35'te teorik payı 2,5/42,33 ≈ %5,9. Doğrulanmış veri hacmi, sürdürme testi ve ayrı bütçe olmadan bu hedef ertelenmeli.
+
+### Büyüme için iki bütçe [TAHMİN]
+
+**Hızlı pilot.** Mevcut kayıttan 3 tohum × 2 kol (sabit ve genişleyen) × 0,25 saat = 1,5 A100 saat. Dönüşüm, kayıt, logit kontrolü ve geri alma sınanır. Süre sabittir, düşük MFU'da daha az token işlenir. Bu koşudan beceri üstünlüğü kararı çıkmaz.
+
+**Gerçek karşılaştırma.** [DYNAMIC_GROWTH §6](../architecture/DYNAMIC_GROWTH.md#6-eşit-hesap-bütçesi-protokolü) uyarınca c = 6N + 6LTd, C = ΣcᵢDᵢ. Her tohumda aynı veri sırası ve karışımıyla K-küçük C/cₛ, K-büyük C/cᵦ, büyüyen kol önce 0,5C/cₛ sonra 0,5C/cᵦ token işler. Son %20 WSD azalması her kolda bütçeye dahildir. GPU-saat ve değerlendirme ayrıca kaydedilir.
+
+E-MIM-10 için G-M 23,6M → 28,32M FFN genişlemesi, C ≈ 1,07e17 FLOP/kol. Yaklaşık 666M, 566M ve 333M + 283M token. 3 kol × 3 tohum × C / (312e12 × 0,25 × 3600) ≈ 3,43 saat, değerlendirme için %15 ekle yaklaşık 4 saat. Bu deney merdivenin içindedir. E-MIM-10–15 bütçeleri 4 + 5 + 2 + 3 + 3 + 3 ≈ 20 saat.
+
+| A100 saat / TL | Plan | Kötümser %10 | Kötümser %5 |
+|---|---|---|---|
+| Sabit süreli hızlı pilot | 1,5 / 90 | 1,5 / 90 | 1,5 / 90 |
+| Merdiven, %25 taban | 20 / 1.200 | 50 / 3.000 | 100 / 6.000 |
+| Pilot + merdiven | 21,5 / 1.290 | 51,5 / 3.090 | 101,5 / 6.090 |
+| İsteğe bağlı Dil v0 doğrulaması, %35 taban | +10 / 600 | +35 / 2.100 | +70 / 4.200 |
+
+Sabit iş için h = plan saati × taban MFU / senaryo MFU. Ek giderler de aynı oranda ölçeklenmiş kaba tahminlerdir. D7c sondası ayrıca istenirse 8,5e16 FLOP için %25/%10/%5'te yaklaşık 0,30/0,76/1,51 saat daha ayır. Kapsam kararı [yol haritasında](../governance/ROADMAP.md) verilir.
 
 ## Kabul kriterleri
 [TAHMİN] Önerilen hesap ve harcama denetimleri.
 - AC-P2-341: T0 sonunda sayaç ve fatura kaydıyla GPU-saat, TL ve token alanlarının %100'ü dolu olmalı. Tarife yoksa ücretli devam durur.
 - AC-P3-341: T1 öncesi kalan süre tahmini + harcanan süre ≤5 saat ve bedel ≤300 TL olmalı.
-- AC-P4-341: 3 çiftte aday/kontrol süre sapması ≤%1 olmalı, günlüğe her kolun gerçek FLOP tahmini de yazılmalı.
+- AC-P4-341: E-MIM-10'da 3 tohumun her birinde 3 kolun kümülatif FLOP farkı ≤%1 olmalı. Saatleri ayrıca kaydet.
 
 ## Riskler
 - R-EGT-41: CU tarifesi değişir — yüksek/yüksek — oturum başında fiyatı sabitle — ilk tüketimi ekstreyle karşılaştır — TL/saat.
@@ -194,7 +213,7 @@ Oran 1,2e20 / 3,135e19 ≈ **3,828×**. Bu FLOP farkı aynı MFU ve tarifede ora
 
 ## Deneyler
 - E-EGT-41: [TAHMİN] Ölçülen hız sabit %35 varsayımından daha iyi süre verir · kontrol 6ND/%35 tepe · değişken ilk yarıdaki uçtan uca hız · ikinci yarı süre hatası · T0 içinde ≤0,75 A100 saat · hata >%20 ise T1 planını yenile.
-- E-EGT-42: [TAHMİN] Genişletme aynı sürede beceriyi artırır · sabit uzman · FFN genişliği · saklı puan farkı ve TL/puan · yukarıdaki 1,5 A100 saat · eski eşik kaybında geri dön.
+- E-EGT-42: [TAHMİN] Genişletme ve geri alma ayrılan süreye sığar · sabit uzman · FFN genişliği · dönüşüm süresi ve FP32 logit farkı · hızlı pilot 1,5 A100 saat · fark >1e-5 ise dur. Kalite karşılaştırmasını E-MIM-10 yapar.
 
 ## Açık sorular
 - **[KARAR GEREKLİ]** [TAHMİN] İlk ay 5 saat × 60 = 300 TL A100 tavanı ve B200 için sıfır bütçe uygun mu? Gerçek tarife yüksekse saat düşürülür.

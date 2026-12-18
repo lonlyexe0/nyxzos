@@ -52,11 +52,13 @@ A100 hücreleri **saat / TL** (60 TL/saat örnek tarife). Plan sütununda Dil %3
 | Dil T2 | 3.968 / 238.1 | 13.89 / 833.3 | 27.78 / 1667 | +%9.07 | 4.328 |
 | Dil T3 | 15.87 / 952.4 | 55.56 / 3333 | 111.1 / 6667 | +%9.07 | 17.31 |
 | Dil SFT | 0.004063 / 0.2438 | 0.01422 / 0.8533 | 0.02844 / 1.707 | +%9.07 | 0.004432 |
-| Mat pilot | 0.01006 / 0.6038 | 0.02516 / 1.51 | 0.05032 / 3.019 | +%11.18 | 0.01119 |
-| T1 + SFT + Mat | 1.601 / 96.09 | 5.595 / 335.7 | 11.19 / 671.4 | +%9.08 | 1.747 |
-| T2 + iki SFT + Mat | 3.986 / 239.2 | 13.94 / 836.5 | 27.88 / 1673 | +%9.08 | 4.348 |
+| Mat v0 | 0.601 / 36.06 | 1.502 / 90.14 | 3.005 / 180.3 | +%11.18 | 0.6682 |
+| T1 + SFT + Mat v0 | 2.192 / 131.5 | 7.072 / 424.3 | 14.14 / 848.7 | +%9.52 | 2.404 |
+| T2 + T1 dalı + iki SFT + Mat v0 | 4.895 / 293.7 | 16.53 / 991.9 | 33.06 / 1984 | +%9.27 | 5.352 |
 
-[TAHMİN] T1 ve T2 toplamlarına sırasıyla 1 ve 2 adet 2,56M tokenlık sohbet uyarlaması ve 12,56M tokenlık Mat pilotu girer. [Tam matris](COST_ANALYSIS.md) diğer kartları ve boyutları da kapsar. %10 MFU'da bile ilk aday 5 saatlik tavanı aşar. Hız ve kalan kota T0 içinde kontrol edilir.
+[TAHMİN] Dil satırları tek eğitim yolunu gösterir. Toplamlar Mat v0 için 750M ve sohbet uyarlaması başına 2,56M token içerir. T2 karşılaştırmasında iki uyarlama ve T1'in 800M sabit LR kaydından ayrılan 200M tokenlık WSD azalma dalı ayrıca sayılır. Dil iş yükü böylece 2.500 + 200 + 2 × 2,56 = 2.705,12M token olur.
+
+[Tam matris](COST_ANALYSIS.md) diğer kartları ve boyutları da kapsar. %10 MFU'da bile ilk aday 5 saatlik tavanı aşar. Hız ve kalan kota T0 içinde kontrol edilir.
 
 ### Hız ve darboğaz ayrımı
 
@@ -64,7 +66,7 @@ A100 hücreleri **saat / TL** (60 TL/saat örnek tarife). Plan sütununda Dil %3
 - [TAHMİN] Pencere başı/sonu cihaz senkronizasyonu ve monoton saat kullan. Hız q = tüm kartlarda padding hariç işlenen token / en yavaş rank süresi. SFT'de ayrıca denetlenen token/s yaz. MFU ≈ 6Nq/(k × yoğun BF16 FLOP/s). Yeniden hesaplanan işlemleri paya ekleme. Uçtan uca q için kayıt, veri bekleme ve doğrulama dahil toplam zamanı kullan. [Maliyet](COST_ANALYSIS.md) ile kontrol örneği 104M × 50M, A100 %35 → 3,12e16/(312e12 × 0,35 × 3600) = 0,07937 saat.
 - [TAHMİN] Aynı shard ve sırayla Drive FUSE, SHA-256 doğrulanmış yerel SSD ve RAM'de hazır batch'i karşılaştır. İlk kopyalama süresi, soğuk/sıcak okuma MB/s, hazır token/s, kuyruk boş bekleme oranı, adım p50/p95 ayrı. Yerel /content varsayılan. Worker sayısını 0/2/4, pinned memory ve asenkron aktarımı tek tek değiştir. Ön getirme tüketim imlecini ilerletmez.
 - [TAHMİN] torch.profiler ile CPU/CUDA olayları, şekiller ve bellek için 2 bekle + 2 ısın + 6 aktif adım. Veri, H2D, forward, backward, iletişim, AdamW ve kayıt aralıklarını ayır. Flash veya math backend'i izden doğrula. Profiler kapalı tekrarda saniyelik utilization, güç, saat ve VRAM örnekle. Eager ve torch.compile için aynı girdide dev kaybı ve ilk derleme dahil toplam süre karşılaştır.
-- [SPEC] M5 MPS birleşik bellekli geliştirme hedefi. [TAHMİN] ≤5M modelde FP32 referans, küçük sentetik batch ve CPU karşılaştırması kullan. Desteklenmeyen işlem, CPU fallback ve bellek baskısını kaydet. CUDA çekirdekleri, NCCL ve A100 MFU hakkında MPS hızından çıkarım yapma.
+- [SPEC] M5 MPS birleşik bellekli geliştirme hedefi. [TAHMİN] ≤5M modelde FP32 referans, küçük programatik batch ve CPU karşılaştırması kullan. Desteklenmeyen işlem, CPU fallback ve bellek baskısını kaydet. CUDA çekirdekleri, NCCL ve A100 MFU hakkında MPS hızından çıkarım yapma.
 
 ### B200 ön koşulları ve süre çizelgesi
 
@@ -93,7 +95,7 @@ A100 hücreleri **saat / TL** (60 TL/saat örnek tarife). Plan sütununda Dil %3
 ## Kabul kriterleri
 [TAHMİN] Önerilen geçiş eşikleri.
 - AC-P2-351: Her uzmanda ≥500 ölçüm mikro adımında 0 OOM, en yüksek cihaz kullanımı ≤%80.
-- AC-P2-352: Yerel veri bekleme süresi toplamın ≤%10'u, hazır token/s ≥1,2 × tüketim hızı olmalı.
+- AC-P2-352: [SPEC] Yerel yükleyicide bekleme payı = örtüşmeyen veri bekleme süresi / toplam eğitim adımı süresi. Hedef ≤%5. %5'in üzerinde ve %10 dahilinde ayarları iyileştirip yeniden ölç. >%10 alarmında ölçeklemeyi durdur. [TAHMİN] Hazır token/s ≥1,2 × tüketim hızı olmalı.
 - AC-P9-351: B200 oturumunda 9 temel gösterge (q, MFU, utilization, VRAM, loader, kayıt, eğitim TL, büyüme TL, TL/1B) eksiksiz ve süre ≤150 dakika olmalı.
 
 ## Riskler
