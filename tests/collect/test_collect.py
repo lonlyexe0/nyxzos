@@ -14,7 +14,7 @@ def test_missing_consent_writes_nothing(tmp_path):
 
 def test_collect_masks_pii_and_writes_sft_conversation(tmp_path):
     output=tmp_path/"nested"/"chats.jsonl"
-    stdin=io.StringIO("Ada\nEVET\nmatematik\nE-posta a@example.com\nGüzel soru\n/bitir\n")
+    stdin=io.StringIO("Ada\nEVET\nmatematik\nE-posta a@example.com\nİlk yanıt\nGüzel soru\nİkinci yanıt\n/bitir\n")
     assert collect_one(output,stdin=stdin,stdout=io.StringIO()) is True
     record=json.loads(output.read_text())
     assert record["messages"][0]["content"]=="E-posta <EMAIL>"
