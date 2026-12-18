@@ -176,8 +176,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--tool-mode",
         choices=("arac", "aracsiz", "ikisi"),
-        default="ikisi",
-        help="Matematik değerlendirme modu (varsayılan: ikisi — ayrı raporlanır)",
+        default=None,
+        help="Matematik değerlendirme modu (--brain için varsayılan: ikisi; --run için yalnız aracsiz)",
     )
     p.add_argument("--routing", default=None, help="Etiketli yönlendirme JSONL dosyası")
     p.add_argument(
@@ -213,15 +213,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         mode = "router_only"
 
+    effective_tool_mode = args.tool_mode if args.tool_mode is not None else ("ikisi" if args.brain else "aracsiz")
+    if args.math and not args.brain and effective_tool_mode != "aracsiz":
+        parser.error(
+            "--run (tek model) yalnızca --tool-mode aracsiz destekler; araçlı değerlendirme için --brain kullanın."
+        )
+
     report: dict[str, Any] = {
         "created_at": datetime.now(timezone.utc).isoformat(),
         "mode": mode,
-        "tool_mode_requested": args.tool_mode,
+        "tool_mode_requested": effective_tool_mode,
     }
 
     if args.math:
         items = load_jsonl(args.math)
-        modes = ["aracsiz", "arac"] if args.tool_mode == "ikisi" else [args.tool_mode]
+        modes = ["aracsiz", "arac"] if effective_tool_mode == "ikisi" else [effective_tool_mode]
         math_results: dict[str, Any] = {}
         loaded_cache: dict[tuple[Path, str | None], Any] = {}
 
@@ -274,8 +280,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         old_report = json.loads(Path(args.compare_old).read_text(encoding="utf-8"))
         old_scores = _scores_from_report(old_report)
         new_scores = _scores_from_report(report)
-        common_old = {k: v for k, v in old_scores.items() if k in new_scores}
-        report["forgetting"] = forgetting_decision(common_old, new_scores)
+        report["forgetting"] = forgetting_decision(old_scores, new_scores)
 
     out_path = Path(args.out)
     _atomic_write_json(out_path, report)

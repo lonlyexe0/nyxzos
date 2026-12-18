@@ -137,7 +137,11 @@ def test_crash_simulation_before_purge_wal_persistence(tmp_path: Path):
 
     # 1. Oturum: ekle ve sil, ama purge() çağırmadan bağlantıyı kapat (ani kesinti benzetimi)
     mem1 = MemoryStore(db_path)
-    mode = sqlite3.connect(db_path).execute("PRAGMA journal_mode;").fetchone()[0]
+    raw_conn = sqlite3.connect(db_path)
+    try:
+        mode = raw_conn.execute("PRAGMA journal_mode;").fetchone()[0]
+    finally:
+        raw_conn.close()
     assert str(mode).lower() == "wal"
 
     kept_id = mem1.add("Kalıcı doğrulanmış fizik formülü serbest düşüş", kind="semantic")

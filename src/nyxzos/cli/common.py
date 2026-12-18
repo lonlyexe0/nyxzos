@@ -64,12 +64,25 @@ def _resolve_checkpoint_path(run_dir: Path, ckpt: str | Path | None) -> Path:
             raise FileNotFoundError(f"Geçerli checkpoint bulunamadı: {run_dir}")
         return Path(latest)
 
+    raw_str = str(ckpt)
     candidate = Path(ckpt)
-    if candidate.is_dir():
-        return candidate
-    nested = run_dir / ckpt
-    if nested.is_dir():
-        return nested
+    is_bare_name = (
+        not candidate.is_absolute()
+        and len(candidate.parts) == 1
+        and "/" not in raw_str
+        and "\\" not in raw_str
+    )
+    nested = run_dir / candidate
+    if is_bare_name:
+        if nested.is_dir():
+            return nested
+        if candidate.is_dir():
+            return candidate
+    else:
+        if candidate.is_dir():
+            return candidate
+        if not candidate.is_absolute() and nested.is_dir():
+            return nested
     raise FileNotFoundError(f"Checkpoint dizini bulunamadı: {ckpt}")
 
 
@@ -104,6 +117,16 @@ def load_run(
     if not tok_dir.is_dir():
         raise FileNotFoundError(f"Tokenizer dizini bulunamadı: {tok_dir}")
     tokenizer = load_tokenizer(tok_dir)
+
+    if tokenizer.vocab_size > model_cfg.vocab_size:
+        raise ValueError(
+            f"Tokenizer sözlüğü ({tokenizer.vocab_size}) model kapasitesini ({model_cfg.vocab_size}) aşıyor"
+        )
+    saved_tok_hash = state.get("tokenizer_hash")
+    if isinstance(saved_tok_hash, str) and saved_tok_hash.strip() and saved_tok_hash != tokenizer.hash:
+        raise ValueError(
+            f"Tokenizer hash uyuşmazlığı: checkpoint={saved_tok_hash!r}, run={tokenizer.hash!r}"
+        )
 
     return LoadedRun(
         run_dir=run_path,

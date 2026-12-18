@@ -7,6 +7,7 @@ from typing import Any
 
 ACCEPT_MAX_DROP = 1.0   # ≤ 1 yüzde puan → accept
 REVIEW_MAX_DROP = 5.0   # 1 < düşüş ≤ 5 yüzde puan → review; > 5 → rollback
+_THRESHOLD_TOL = Decimal("1e-9")
 
 
 def _to_finite_decimal(val: float, label: str) -> Decimal:
@@ -71,9 +72,9 @@ def forgetting_decision(
     worst_drop_dec = drops_dec[worst_task]
     worst_drop = float(worst_drop_dec)
 
-    if worst_drop_dec > review_dec:
+    if worst_drop_dec > review_dec + _THRESHOLD_TOL:
         decision = "rollback"
-    elif worst_drop_dec > accept_dec:
+    elif worst_drop_dec > accept_dec + _THRESHOLD_TOL:
         decision = "review"
     else:
         decision = "accept"

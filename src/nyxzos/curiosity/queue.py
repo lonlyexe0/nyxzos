@@ -8,6 +8,7 @@ Bu modül tamamen CPU üzerinde, saf Python standart kütüphanesiyle çalışı
 from __future__ import annotations
 
 import hashlib
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -21,10 +22,15 @@ W_NOVELTY = 0.15
 W_COST = 0.20
 LP_WINDOW = 3
 INITIAL_LP = 0.50
+TERMINAL_STATUSES = frozenset({"verified", "parked_unlearnable"})
 
 
 def _clamp01(x: float) -> float:
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        raise ValueError(f"sonlu sayısal değer gerekli, verilen: {x!r}")
     v = float(x)
+    if not math.isfinite(v):
+        raise ValueError(f"sonlu sayısal değer gerekli, verilen: {x!r}")
     if v < 0.0:
         return 0.0
     if v > 1.0:
@@ -122,6 +128,7 @@ class CuriosityQueue:
         source: str,
         *,
         module: str = "curiosity",
+        independent_group_id: str | None = None,
     ) -> str:
         """Kuyruğa yeni araştırma konusu ekler ve kimliğini (`NYX-xxxxxx`) döner."""
         clean_topic = topic.strip()
@@ -143,17 +150,28 @@ class CuriosityQueue:
             uncertainty=_clamp01(uncertainty),
             value=_clamp01(value),
             cost=_clamp01(cost),
-            sources=[make_source_record(source)],
+            sources=[make_source_record(source, independent_group_id=independent_group_id)],
             module=module,
         )
         self._items[rid] = item
         self._by_hash[chash] = rid
         return rid
 
-    def add_source(self, item_id: str, source: str, *, license_id: str = "CC-BY-SA-4.0") -> bool:
+    def add_source(
+        self,
+        item_id: str,
+        source: str,
+        *,
+        license_id: str = "CC-BY-SA-4.0",
+        independent_group_id: str | None = None,
+    ) -> bool:
         """Mevcut öğeye bağımsız ek kaynak ekler (aynı grup tekrar eklenmez)."""
         item = self._get(item_id)
-        rec = make_source_record(source, license_id=license_id)
+        rec = make_source_record(
+            source,
+            license_id=license_id,
+            independent_group_id=independent_group_id,
+        )
         existing_groups = {s["independent_group_id"] for s in item.sources}
         if rec["independent_group_id"] in existing_groups:
             return False
@@ -186,8 +204,15 @@ class CuriosityQueue:
         return best.to_public_dict()
 
     def report(self, item_id: str, learned: bool, info_gain: float) -> None:
-        """Bir deneme adımını işler; `max_attempts` art arda öğrenilemeyen öğeyi park eder."""
+        """Bir deneme adımını işler; `max_attempts` art arda öğrenilemeyen öğeyi park eder.
+
+        Terminal durumdaki (`verified`, `parked_unlearnable`) öğelere gelen yinelenen raporlar
+        etkisizdir ve bütçe tüketmez.
+        """
         item = self._get(item_id)
+        ig = _clamp01(info_gain)
+        if item.status in TERMINAL_STATUSES:
+            return
         if self.steps_spent >= self.budget_steps:
             item.status = "paused_budget"
             item.updated_at = utc_now_iso()
@@ -195,7 +220,6 @@ class CuriosityQueue:
 
         self.steps_spent += 1
         item.attempts += 1
-        ig = _clamp01(info_gain)
         item.lp_history.append(ig)
         item.total_info_gain += ig
         item.updated_at = utc_now_iso()
