@@ -1,7 +1,8 @@
 # LİDER hafızası
 
 ## Durum
-- **Sürüm: v0.6 tur 1 gönderildi (~16:50)**. v0.5 BİTTİ (256 test; Mat araçsız %63,3; sonuçlar PLAN.md). Claude 5s kotası ~%97 — mimari işi kısa tutuldu.
+- **Sürüm: v0.6** (17:05): mimari bitti+merge (260 test; brain-curiosity, dil_sft_smoke — koşu kural gelmeden yapılmıştı, n=16 anlamsız fark). bilis+guvenlik ANTIGRAVITY KOTASI DOLU (19:06). guvenlik worktree'sinde 3 commit'siz dosya (yarım). Codex 18:56. Claude ~%97+.
+- SAHİP KURALI: ekip eğitim/deney/uzun değerlendirme KOŞMAZ; pytest + <1 dk duman; her sürüm sonu PLAN.md 'Nasıl denenir'.
 - **ANA KOD CLAUDE'DA (sahip):** mimari (claude) → model+train (ileride growth, ana beyin). guvenlik (antigravity) → data+tokenizer+notebooks. bilis (antigravity) → cli+eval (model+train'den durduruldu; değişiklik yapmamıştı). egitim/veri (codex) → 18:56 sonrası yalnız çevre işi yedek.
 - Ortak sözleşme main'de: pyproject, src/nyxzos/common/{config,interfaces}.py, configs/, tests/common (5 test geçiyor), tests/fixtures/tiny_corpus.txt. Ortak venv: /Users/lonly/Developer/nyxzos/.venv (torch 2.16, MPS).
 - 2026-12-18 ~16:30: mimari (model+train) ve bilis (cli+eval) main'de. pytest 60/60. scripts/smoke_e2e.sh [ÖLÇÜLDÜ, M5 CPU]: val loss 5,63→0,20 (300 adım, fixture çok tekrarlı → ezber; anlamlı kalite ölçümü değil), SIGKILL@100 → devam 300'e, generate+chat çalışıyor. calistir.sh hazır. Bekleyen: guvenlik (data+tokenizer). Codex incele 18:56 sonrası (mimari, bilis, guvenlik).
@@ -43,6 +44,6 @@
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
 ## Sıradaki adım
-- `ekip bekle 9` → v0.6 topla/test → 18:56 sonrası Codex `ekip incele mimari|bilis|guvenlik` (v0.2–v0.6 kodu hiç Codex incelemesinden geçmedi!) → P1'leri sahiplere.
-- Claude kotası biterse: mimari worktree'sini commit et, Claude işini kota açılınca sürdür; çevre işler Antigravity/Codex'te devam.
-- v0.7 adayları: Dil uzmanının gerçek Türkçe veriyle (sahibin Colab koşusu sonrası) değerlendirmesi, öğrenilmiş yönlendirici deneyi (E-MIM-21), bellek 6b (kendi gömmeleri), dünya modeli 8a (2D fizik).
+- 18:57: Codex `ekip incele mimari|bilis|guvenlik` (v0.2–v0.6 hiç incelenmedi) — bulguları topla.
+- 19:07: bilis ve guvenlik'e "kota açıldı, v0.6 işine kaldığın yerden devam" mesajı (+ Codex P1 bulguları kendi klasörlerindeyse).
+- v0.6 bitince PLAN.md'ye 'Nasıl denenir' (v0.2–v0.6 tüm sahip komutları) yaz, bildir.
