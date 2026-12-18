@@ -20,9 +20,9 @@ def request(url, method="GET", data=None):
         return e.code,e.headers,e.read()
 
 
-def start(tmp_path):
+def start(tmp_path, brain_factory=FakeBrain):
     static=tmp_path/"static"; static.mkdir(exist_ok=True); (static/"index.html").write_text("ok")
-    app=create_app(tmp_path/"ui.db",FakeBrain,static,port=0)
+    app=create_app(tmp_path/"ui.db",brain_factory,static,port=0)
     thread=threading.Thread(target=app.serve_forever,daemon=True); thread.start()
     return app,thread,f"http://127.0.0.1:{app.server_port}"
 
@@ -62,3 +62,32 @@ def test_settings_validation(tmp_path):
     assert request(base+"/api/settings","PUT",{"tool_mode":"arac"})[0]==200
     assert request(base+"/api/settings","PUT",{"max_new":0})[0]==400
     app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_real_brain_not_yet_answer_fields_are_forwarded(tmp_path):
+    class AddressedBrain:
+        def answer(self, text):
+            return {"answer":"Atlas henüz eğitilmedi; şimdilik bu konuda yardımcı olamıyor.",
+                    "speaker":"Nyx","speaker_key":"brain","route":[],"verified":None}
+    app,thread,base=start(tmp_path,AddressedBrain)
+    chat=json.loads(request(base+"/api/chats","POST",{})[2])["id"]
+    _,_,raw=request(base+f"/api/chats/{chat}/messages","POST",{"content":"Atlas, anlat"})
+    events=[(line[7:],json.loads(data[6:])) for block in raw.decode().strip().split("\n\n")
+            for line,data in [block.splitlines()[:2]] if line.startswith("event: ")]
+    meta=next(data for event,data in events if event=="meta")
+    assert meta["speaker"]=="Nyx" and meta["speaker_key"]=="brain"
+    assert "henüz eğitilmedi" in "".join(data["text"] for event,data in events if event=="token")
+    app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_brain_factory_is_lazy_until_called(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from nyxzos.ui.__main__ import make_brain_factory
+    calls=[]
+    fake=SimpleNamespace(Brain=SimpleNamespace(from_config=lambda path: calls.append(path) or "brain"))
+    monkeypatch.setitem(sys.modules,"nyxzos.orchestrator",fake)
+    factory=make_brain_factory("demo.yaml")
+    assert calls==[]
+    assert factory()=="brain"
+    assert calls==["demo.yaml"]

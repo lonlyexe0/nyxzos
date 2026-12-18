@@ -3,10 +3,32 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import webbrowser
 from pathlib import Path
 
 from nyxzos.ui.server import create_app
+
+
+def _model_summary(config_path):
+    """Summarize configured runs from JSON checkpoint metadata without torch."""
+    config_path=Path(config_path).resolve()
+    text=config_path.read_text(encoding="utf-8")
+    runs={key:value.strip().strip("\"'") for key,value in re.findall(r"^\s*(dil_run|mat_run):\s*(.+?)\s*$",text,re.M)}
+    items=[]
+    for key,raw in runs.items():
+        run=(config_path.parent/raw).resolve()
+        latest=run/"LATEST"
+        if not latest.is_file(): continue
+        generation=latest.read_text(encoding="utf-8").strip()
+        if not re.fullmatch(r"gen-[A-Za-z0-9_-]+",generation): continue
+        try:
+            cfg=json.loads((run/generation/"state.json").read_text(encoding="utf-8"))["model_config"]
+            d=cfg["d_model"]
+            n=cfg["vocab_size"]*d+cfg["n_layers"]*(4*d*d+3*d*cfg["d_ff"]+2*d)+d
+        except (OSError,ValueError,KeyError,TypeError): continue
+        items.append(f"{key.removesuffix('_run')}={run.name} ({n:,})")
+    return ", ".join(items) if items else "yerel (henüz checkpoint yok)"
 
 
 def build_parser():
@@ -18,13 +40,17 @@ def build_parser():
     return p
 
 
-def main(argv=None):
-    args=build_parser().parse_args(argv)
+def make_brain_factory(config_path):
     def brain_factory():
         from nyxzos.orchestrator import Brain
-        brain=Brain.from_config(args.config)
-        brain.tool_mode=app.store.settings()["tool_mode"]
-        return brain
+        return Brain.from_config(config_path)
+    brain_factory.model_summary=lambda: _model_summary(config_path)
+    return brain_factory
+
+
+def main(argv=None):
+    args=build_parser().parse_args(argv)
+    brain_factory=make_brain_factory(args.config)
     static=Path(__file__).with_name("static")
     server=create_app(args.db,brain_factory,static,port=args.port)
     url=f"http://127.0.0.1:{args.port}/"
