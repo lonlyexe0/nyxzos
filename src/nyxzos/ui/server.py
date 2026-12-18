@@ -8,12 +8,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from nyxzos.common.names import AVAILABLE, DISPLAY_NAMES
+from nyxzos.common.names import AVAILABLE, DISPLAY_NAMES, NOT_YET
 from nyxzos.ui.store import Store
 
 
 def create_app(db_path, brain_factory, static_dir, *, port=8765):
     store = Store(db_path, initial_settings=getattr(brain_factory, "ui_settings", None))
+    memory_path=getattr(brain_factory,"memory_db_path",None)
     static_root = Path(static_dir).resolve()
     class Handler(BaseHTTPRequestHandler):
         def _json(self, status, value):
@@ -39,7 +40,7 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
             if path == "/api/settings": return self._json(200, store.settings())
             if path == "/api/stats":
                 stats = store.stats()
-                stats.setdefault("mnemosyne_records", 0)
+                stats.setdefault("mnemosyne_records", self._memory_stats())
                 stats.setdefault("model", brain_factory.model_summary() if hasattr(brain_factory, "model_summary") else "yerel")
                 stats.setdefault("tok_s_last", 0)
                 stats.setdefault("experts", [
@@ -106,6 +107,16 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                 def emit(name,data):
                     self.wfile.write(f"event: {name}\ndata: {json.dumps(data,ensure_ascii=False)}\n\n".encode()); self.wfile.flush()
                 store.add_message(cid,"user",content)
+                if content.startswith("/"):
+                    answer,key=self._memory_command(content)
+                    speaker=DISPLAY_NAMES[key]
+                    meta={"speaker":speaker,"speaker_key":key,"route":[],"verified":None,"tool_mode":store.settings()["tool_mode"],"status":None}
+                    emit("meta",meta)
+                    for i in range(0,len(answer),24): emit("token",{"text":answer[i:i+24]})
+                    mid=store.add_message(cid,"assistant",answer,speaker=speaker,speaker_key=key)
+                    elapsed=time.monotonic()-start
+                    emit("done",{"message_id":mid,"tok_s":len(answer.split())/elapsed if elapsed else 0,"elapsed_s":elapsed})
+                    return
                 brain=brain_factory()
                 if hasattr(brain, "tool_mode"):
                     brain.tool_mode=store.settings()["tool_mode"]
@@ -114,7 +125,7 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                 route=result.get("route",[])
                 key=result.get("speaker_key") or (route[-1] if route else "brain")
                 speaker=result.get("speaker") or DISPLAY_NAMES.get(key,key)
-                emit("meta",{"speaker":speaker,"speaker_key":key,"route":route,"verified":result.get("verified"),"tool_mode":store.settings()["tool_mode"]})
+                emit("meta",{"speaker":speaker,"speaker_key":key,"route":route,"verified":result.get("verified"),"tool_mode":store.settings()["tool_mode"],"status":self._status(result)})
                 for i in range(0,len(answer),24): emit("token",{"text":answer[i:i+24]})
                 mid=store.add_message(cid,"assistant",answer,speaker=speaker,speaker_key=key,verified=result.get("verified"),route=route)
                 elapsed=time.monotonic()-start
@@ -124,6 +135,39 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
             except Exception as e:
                 try: emit("error",{"message":str(e)})
                 except Exception: pass
+        def _status(self,result):
+            if "status" in result: return result["status"]
+            if result.get("answer_source")=="tool": return "aracla_hesaplandi"
+            if result.get("verified") is True: return "dogrulandi"
+            if result.get("verified") is False or result.get("fallback") or result.get("intent")=="not_yet": return "dogrulanamadi" if result.get("intent")!="not_yet" else "henuz_egitilmedi"
+            return None
+        def _memory_command(self,text):
+            if memory_path is None:
+                return "Bellek kapalı; brain config memory_db içermiyor.", "bellek"
+            parts=text.strip().split(maxsplit=1)
+            cmd=parts[0].lower(); arg=parts[1].strip() if len(parts)>1 else ""
+            from nyxzos.memory import MemoryStore
+            with MemoryStore(memory_path) as memory:
+                if cmd in ("/hatirla","/hatırla"):
+                    if not arg: return "Kullanım: /hatirla <metin>", "bellek"
+                    rid=memory.add(arg,kind="note",source="ui_chat")
+                    return f"Kaydedildi: {rid}","bellek"
+                if cmd=="/unut":
+                    if not arg: return "Kullanım: /unut <id>","bellek"
+                    return (f"Silindi: {arg}" if memory.delete(arg) else f"Kayıt bulunamadı: {arg}"),"bellek"
+                if cmd=="/bellek":
+                    if not arg:
+                        stats=memory.stats()
+                        return f"Bellek durumu: {stats.get('active',0)} kayıt","bellek"
+                    hits=memory.search(arg,k=5)
+                    if not hits: return "Eşleşen kayıt yok.","bellek"
+                    return "\n".join(f"[{h['id']}] {h['text']}" for h in hits),"bellek"
+            return "Komutlar: /hatirla <metin>, /unut <id>, /bellek <sorgu>","bellek"
+        def _memory_stats(self):
+            if memory_path is None: return 0
+            from nyxzos.memory import MemoryStore
+            with MemoryStore(memory_path) as memory:
+                return memory.stats().get("active",0)
         def log_message(self,*args): pass
     class LocalServer(ThreadingHTTPServer):
         daemon_threads=True

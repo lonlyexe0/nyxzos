@@ -8,6 +8,7 @@ import webbrowser
 from pathlib import Path
 
 from nyxzos.ui.server import create_app
+from nyxzos.common.names import DISPLAY_NAMES
 
 
 def _model_summary(config_path):
@@ -27,8 +28,9 @@ def _model_summary(config_path):
             d=cfg["d_model"]
             n=cfg["vocab_size"]*d+cfg["n_layers"]*(4*d*d+3*d*cfg["d_ff"]+2*d)+d
         except (OSError,ValueError,KeyError,TypeError): continue
-        items.append(f"{key.removesuffix('_run')}={run.name} ({n:,})")
-    return ", ".join(items) if items else "yerel (henüz checkpoint yok)"
+        label=DISPLAY_NAMES["dil" if key=="dil_run" else "mat"]
+        items.append(f"{label} {n/1_000_000:.1f}M".replace(".",","))
+    return " · ".join(items) if items else "yerel (henüz checkpoint yok)"
 
 
 def build_parser():
@@ -48,13 +50,16 @@ def make_brain_factory(config_path):
         if not match: continue
         value=match.group(1).strip().strip("\"'")
         if key=="curiosity": settings["curiosity"]=value.lower() in {"true","yes","1"}
-        elif key=="memory_db": settings["memory"]=bool(value and value.lower() not in {"null","none","false"})
+        elif key=="memory_db":
+            settings["memory"]=bool(value and value.lower() not in {"null","none","false"})
+            settings["memory_db_path"]=(Path(config_path).resolve().parent/value).resolve() if settings["memory"] else None
         else: settings["tool_mode"]=value
     def brain_factory():
         from nyxzos.orchestrator import Brain
         return Brain.from_config(config_path)
     brain_factory.model_summary=lambda: _model_summary(config_path)
-    brain_factory.ui_settings=settings
+    brain_factory.ui_settings={key:value for key,value in settings.items() if key!="memory_db_path"}
+    brain_factory.memory_db_path=settings.get("memory_db_path")
     return brain_factory
 
 
