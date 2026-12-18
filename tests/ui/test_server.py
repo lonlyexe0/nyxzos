@@ -246,6 +246,60 @@ def test_stats_include_expert_status_today_and_recent_speed(tmp_path):
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
 
+def test_memory_api_search_and_delete_use_configured_store(tmp_path):
+    class Memory:
+        def __init__(self): self.calls=[]; self.deleted=[]
+        def search(self,q,k):
+            self.calls.append((q,k))
+            return [{"id":"MEM-1","text":"Ankara kaydı","score":0.7}]
+        def delete(self,rid):
+            self.deleted.append(rid)
+            return rid=="MEM-1"
+    memory=Memory()
+    class Brain:
+        def __init__(self): self.memory=memory; self.curiosity=None
+        def answer(self,text): return {"answer":"ok"}
+    Brain.memory_store=memory
+    app,thread,base=start(tmp_path,Brain)
+    status,_,raw=request(base+"/api/memory?q=Ankara&limit=7")
+    result=json.loads(raw)
+    assert status==200 and result["records"][0]["id"]=="MEM-1"
+    assert memory.calls==[("Ankara",7)]
+    assert request(base+"/api/memory?q=Ankara&limit=bad")[0]==400
+    assert request(base+"/api/memory/MEM-1","DELETE")[0]==200
+    assert request(base+"/api/memory/absent","DELETE")[0]==404
+    assert memory.deleted==["MEM-1","absent"]
+    app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_curiosity_api_reports_items_parked_and_recent_logs_from_brain_queue(tmp_path):
+    from types import SimpleNamespace
+    class Item:
+        def __init__(self,item_id,topic,status,updated_at):
+            self.item_id=item_id; self.updated_at=updated_at
+            self.row={"id":item_id,"topic":topic,"score":0.5,"status":status}
+        def to_public_dict(self): return self.row
+    class Queue:
+        def __init__(self):
+            self._items={"NYX-000001":Item("NYX-000001","Kuantum","planned","2026-01-01"),
+                         "NYX-000002":Item("NYX-000002","Gürültü","parked_unlearnable","2026-01-02")}
+        def stats(self): return {"total_items":2,"budget_remaining":4}
+        def log_entry(self,item_id): return {"research_id":item_id,"status":self._items[item_id].row["status"]}
+    queue=Queue(); seen=[]
+    class Brain:
+        def __init__(self): self.memory=None; self.curiosity=queue; seen.append(self.curiosity)
+        def answer(self,text): return {"answer":"ok"}
+    app,thread,base=start(tmp_path,Brain)
+    status,_,raw=request(base+"/api/curiosity")
+    result=json.loads(raw)
+    assert status==200 and result["enabled"] is True
+    assert [item["topic"] for item in result["items"]]==["Gürültü","Kuantum"]
+    assert [item["topic"] for item in result["parked"]]==["Gürültü"]
+    assert len(result["logs"])==2 and result["stats"]["total_items"]==2
+    assert seen[-1] is queue
+    app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
 def test_answer_stream_events_replace_final_status_and_persist_final_text(tmp_path):
     class StreamingBrain:
         def answer_stream(self, text):
