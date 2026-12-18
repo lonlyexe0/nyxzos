@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # NYXZOS'u yerelde çalıştır (M5/CPU, küçük duman modeli).
-#   ./calistir.sh            → gerekirse duman eğitimi (runs/demo), sonra sohbet
+#   ./calistir.sh            → gerekirse duman eğitimi (runs/demo), sonra ana beyin (yönlendirici + doğrulayıcı) ile sohbet
 #   ./calistir.sh egit       → runs/demo'yu sıfırdan eğit
 #   ./calistir.sh test       → pytest + uçtan uca kesinti/devam testi
 #   ./calistir.sh dur        → arka planda kalan eğitim süreçlerini durdur
@@ -18,5 +18,5 @@ case "${1:-}" in
   egit) egit ;;
   test) "$P" -m pytest && scripts/smoke_e2e.sh ;;
   *)    [ -f "$RUN/LATEST" ] || egit
-        "$P" -m nyxzos.cli.chat --run "$RUN" ;;
+        "$P" -m nyxzos.cli.chat --brain --dil-run "$RUN" --mat-run "$RUN" ;;
 esac

@@ -3,7 +3,7 @@
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
 | growth+orchestrator | claude | mimari | bitti | src/nyxzos/{growth,orchestrator} + tests; pytest 132 passed; büyüme ölçümü commit mesajında |
-| memory+verify+cli | antigravity | bilis | başladı | src/nyxzos/{memory,eval,cli} |
+| memory+verify+cli | antigravity | bilis | bitti | src/nyxzos/{memory,eval,cli} |
 | a100 defteri | antigravity | guvenlik | bitti | notebooks/03_a100_olcum.ipynb + 01/02 gözden geçirme + synthetic shards + ShardStream çoklu-shard/epoch/resume testleri |
 
 v0.2 bitti (model/train, data/tokenizer, cli/eval). v0.1 bitti (belgeler).
