@@ -3,7 +3,7 @@
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
 | ana kod denetim düzeltmeleri | claude | mimari | başladı | v0.6; sırada: Codex denetim bulguları (ana kod) |
-| memory-score+facts-eval | antigravity | bilis | denetim bitti | memory/, eval/ (9 denetim bulgusu TDD ile düzeltildi; pytest 310/310) |
+| memory-score+facts-eval | antigravity | bilis | bitti (v1_smoke) | eval/v1_smoke.py (8 adımlı uçtan uca orkestratör, --quick <15 sn; pytest 330/330) |
 | nb06+tok-vocab-tarama | antigravity | guvenlik | bitti | notebooks/06_buyume_deneyi.ipynb (E-MIM-10, 4 sa) + tokenizer.measure --vocabs tarama + testler |
 | data denetimi+düzeltme | codex | veri | başladı | data/ |
 | cli+curiosity denetimi | codex | egitim | başladı | cli/, curiosity/ |
