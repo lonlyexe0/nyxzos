@@ -205,7 +205,11 @@ def load_predictor(model_spec: str | Path) -> tuple[WorldPredictor, str]:
             continue
         loader = getattr(mod, "load_predictor", None) or getattr(mod, "load_world_model", None)
         if callable(loader):
-            pred = loader(path)
+            try:
+                pred = loader(path)
+            except (FileNotFoundError, ValueError) as exc:
+                # Yükleyici sürümleri farklı hata türü fırlatabilir; tek ve anlaşılır türe çevir.
+                raise FileNotFoundError(f"geçerli Gaia checkpoint'i yok: {path} ({exc})") from exc
             if isinstance(pred, WorldPredictor):
                 return pred, str(path)
             if hasattr(pred, "step") and hasattr(pred, "cfg"):
