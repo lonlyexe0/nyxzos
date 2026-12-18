@@ -12,6 +12,7 @@ from nyxzos.common.interfaces import ByteTokenizer, Tokenizer, iter_texts, load_
 from nyxzos.data.clean import clean_text
 from nyxzos.data.dedup import dedup_documents, exact_hash
 from nyxzos.data.leakage import GSM8K_CANARY_GUID, LeakageFilter
+from nyxzos.data.quality import check_quality, detect_language
 from nyxzos.data.shards import write_shards
 from nyxzos.data.split import SplitLedger
 
@@ -48,18 +49,29 @@ def prepare_dataset(
     test_ratio: float = 0.0,
     seed: int = 42,
     mask_pii: bool = True,
+    enable_quality_filter: bool = False,
+    min_chars: int = 20,
+    min_words: int = 3,
+    max_dup_line_ratio: float = 0.30,
+    max_symbol_ratio: float = 0.35,
+    allowed_langs: Sequence[str] | None = None,
+    max_docs: int | None = None,
 ) -> dict[str, Any]:
-    """Uçtan uca veri hattı: temizle → dedup (exact+near) → sızıntı engeli → kalıcı split → shard."""
+    """Uçtan uca veri hattı: temizle → [opsiyonel kalite/dil] → dedup → sızıntı engeli → kalıcı split → shard."""
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
     tok: Tokenizer = ByteTokenizer() if str(tok_spec) == "byte" else load_tokenizer(tok_spec)
     raw_docs = _read_docs([Path(p) for p in input_paths])
+    if max_docs is not None and max_docs > 0 and len(raw_docs) > max_docs:
+        raw_docs = raw_docs[:max_docs]
 
     reject_reasons: Counter[str] = Counter()
     pii_totals: Counter[str] = Counter()
+    lang_distribution: Counter[str] = Counter()
+    allowed_lang_set = {lang.lower() for lang in allowed_langs} if allowed_langs else None
 
-    # 1. Temizleme + PII maskeleme
+    # 1. Temizleme + PII maskeleme + opsiyonel kalite ve dil kimliği filtreleri
     cleaned_docs: list[str] = []
     for doc in raw_docs:
         cleaned, pii_counts = clean_text(doc, mask_pii_enabled=mask_pii)
@@ -67,6 +79,27 @@ def prepare_dataset(
         if not cleaned.strip():
             reject_reasons["empty_after_clean"] += 1
             continue
+
+        if enable_quality_filter:
+            qres = check_quality(
+                cleaned,
+                min_chars=min_chars,
+                min_words=min_words,
+                max_dup_line_ratio=max_dup_line_ratio,
+                max_symbol_ratio=max_symbol_ratio,
+            )
+            if not qres["passed"]:
+                for reason in qres["reasons"]:
+                    reject_reasons[f"quality:{reason}"] += 1
+                continue
+
+        linfo = detect_language(cleaned)
+        lang_tag = str(linfo["lang"])
+        if allowed_lang_set is not None and lang_tag not in allowed_lang_set:
+            reject_reasons[f"lang_filtered:{lang_tag}"] += 1
+            continue
+
+        lang_distribution[lang_tag] += 1
         cleaned_docs.append(cleaned)
 
     # 2. Dedup (exact + MinHash/LSH near)
@@ -161,6 +194,7 @@ def prepare_dataset(
         "split_token_counts": token_counts,
         "split_shard_counts": shard_counts,
         "pii_counts": dict(pii_totals),
+        "lang_distribution": dict(sorted(lang_distribution.items())),
         "reject_reasons": dict(sorted(reject_reasons.items())),
         "tokenizer_hash": tok.hash,
         "vocab_size": tok.vocab_size,
@@ -189,6 +223,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--val-ratio", type=float, default=0.1, help="Doğrulama (val) oranı")
     parser.add_argument("--test-ratio", type=float, default=0.0, help="İç test oranı")
     parser.add_argument("--seed", type=int, default=42, help="Deterministik tohum")
+    parser.add_argument("--quality-filter", action="store_true", help="Kural tabanlı kalite filtresini etkinleştir")
+    parser.add_argument("--min-chars", type=int, default=20, help="Kalite filtresi: en az karakter")
+    parser.add_argument("--min-words", type=int, default=3, help="Kalite filtresi: en az kelime")
+    parser.add_argument("--max-dup-line-ratio", type=float, default=0.30, help="Kalite filtresi: azami tekrarlı satır oranı")
+    parser.add_argument("--max-symbol-ratio", type=float, default=0.35, help="Kalite filtresi: azami sembol oranı")
+    parser.add_argument("--allowed-langs", nargs="*", default=None, help="İzinli dil etiketleri (ör. tr en mixed)")
+    parser.add_argument("--max-docs", type=int, default=None, help="Büyük girdi için belge üst sınırı (örneklem modu)")
     parser.add_argument("--report", default=None, help="İsteğe bağlı ek rapor JSON yolu")
     args = parser.parse_args(argv)
 
@@ -204,6 +245,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         val_ratio=args.val_ratio,
         test_ratio=args.test_ratio,
         seed=args.seed,
+        enable_quality_filter=args.quality_filter,
+        min_chars=args.min_chars,
+        min_words=args.min_words,
+        max_dup_line_ratio=args.max_dup_line_ratio,
+        max_symbol_ratio=args.max_symbol_ratio,
+        allowed_langs=args.allowed_langs,
+        max_docs=args.max_docs,
     )
     encoded = json.dumps(report, indent=2, ensure_ascii=False, sort_keys=True)
     if args.report:
