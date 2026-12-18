@@ -46,7 +46,7 @@ Toplam 3.168 kayıt. Dört puanı ayrı göster. Soru bloklarını yalnız kimli
 
 > Aşağıdaki problemi çöz. Son satıra yalnızca nihai cevabını yaz.
 
-Her soruda boş geçmiş ve yeni sohbet. İlk tur tek deneme, internet, bellek, hesap makinesi, SymPy ve başka model kapalı. Boş yanıt yanlış. Puan = 100 × doğru / sorulan. Son satır puanlanır. [TAHMİN] Eksik kimlik veya yarım koşu varsa tam skor yayımlama. Taşan girdiyi sessiz kesme, başarısız say ve kapsama oranını yaz. Belirsiz eşdeğerliği sürüm adını görmeyen insan hakeme gönder. Yardımlı tur yeni oturumda aynı sorular ve tek yanıtla, yalnız [izinli doğrulayıcı](MATH_REASONING.md) açık yürür. Çevrimdışı puanlayıcının sonradan yaptığı kontrol modele yardım sayılmaz.
+Her soruda boş geçmiş ve yeni sohbet. İlk tur tek deneme, internet, bellek, hesap makinesi, SymPy ve başka model kapalı. Boş yanıt yanlış. Puan = 100 × doğru / sorulan. Son satır puanlanır. [SPEC] [Ortak biçim](../ASSUMPTIONS.md) `Cevap: <değer> [birim]` için puanlayıcı isteğe bağlı `Cevap:` önekini kaldırır, değer ile tanınan birimi ayırır ve sınavın eşdeğerlik kuralını uygular. İstemde önek bulunmaması biçim hatası sayılmaz. Sayısal anahtarda `12` ve `Cevap: 12 parça` sorunun birimi parçaysa aynı değeri verir. Birim isteniyorsa boyut ve dönüşüm de doğrulanır. Yanlış birimi gizleme. Birimsiz sembolik ifadede değişkeni birim sanma. Belirsiz ayrımı hakeme gönder. [TAHMİN] Eksik kimlik veya yarım koşu varsa tam skor yayımlama. Taşan girdiyi sessiz kesme, başarısız say ve kapsama oranını yaz. Belirsiz eşdeğerliği sürüm adını görmeyen insan hakeme gönder. Yardımlı tur yeni oturumda aynı sorular ve tek yanıtla, yalnız [izinli doğrulayıcı](MATH_REASONING.md) açık yürür. Çevrimdışı puanlayıcının sonradan yaptığı kontrol modele yardım sayılmaz.
 
 ### Değerlendirme koşucusu [TAHMİN]
 
@@ -68,15 +68,15 @@ NYX kimliği, UTC tarih, kod ve model sürümü, checkpoint ve tokenizer özeti,
 
 ### Sürüm kararı
 
-[TAHMİN] Önce/sonra ve sabit kontrol için aynı geliştirme görevleri ve eşit bütçe. Seçim bitince yeni saklı kabul bloğu aç. Tohum başına sonuç, ortalama ve aralık ver. Aileleri yerine koyarak 10.000 kez örnekle, eşli farkın %2,5 ve %97,5 yüzdeliklerini raporla. TR/EN çifti tek küme, sohbet tek birim. Eğitim tohumu varyansını soru bootstrap'iyle karıştırma. Küçük örneklemde Wilson aralığı da ver. AIME'de tek doğru 100/30 ≈ 3,33 puan. Tümü yanlışsa sıfır genişlikli bootstrap güvence sayılmaz.
+[TAHMİN] Önce/sonra ve sabit kontrol için aynı geliştirme görevleri ve eşit bütçe. Seçim bitince yeni saklı kabul bloğu aç. Tohum başına sonuç, ortalama ve aralık ver. Aileleri yerine koyarak 10.000 kez örnekle, eşli farkın %2,5 ve %97,5 yüzdeliklerini raporla. TR/EN çifti tek küme, sohbet tek birim. Eğitim tohumu varyansını soru bootstrap'iyle karıştırma. [SPEC] N < 300 ise Wilson %95 aralığı ver, sıfır hata kapısı kullanma. N ≥ 300 koşulunu ilgili alt grubun kendi sayısında ara. AIME'de tek doğru 100/30 ≈ 3,33 puan. Tümü yanlışsa sıfır genişlikli bootstrap güvence sayılmaz.
 
-[BEYAN] Büyüme için 3 tekrarın en az 2'sinde kazanım, geniş doğrulamada ≥2 puan artış ve eski eşiklerin korunması aranır. [TAHMİN] Birincil görev ve geniş puan (eski ve yeni görev yüzdelerinin eşit ağırlıklı ortalaması) önceden sabitlenir. Eşli fark aralığı sıfırı içerirse beklet. Eski kabul kaybı veya >5 puan gerilemede geri al. Final sınavları bu kararlara girmez.
+[BEYAN] Büyüme için 3 tekrarın en az 2'sinde kazanım, geniş doğrulamada ≥2 puan artış ve eski eşiklerin korunması aranır. [TAHMİN] Birincil görev ve geniş puan (eski ve yeni görev yüzdelerinin eşit ağırlıklı ortalaması) önceden sabitlenir. Eşli fark aralığı sıfırı içerirse beklet. [SPEC] Aynı sınav ve istemde her eski görevin yüzde puan düşüşünü ayrı denetle. En kötü düşüş ≤1 ise unutma koşulu geçer. 1 < düşüş ≤5 ise kabul yok, inceleme gerekir. >5 ise otomatik geri al. Bu son kural güven aralığı nedeniyle ertelenmez. Final sınavları bu kararlara girmez.
 
 ## Kabul kriterleri
-- AC-P1-361: [TAHMİN] Tüm shard'larda çözülmemiş final çakışması 0, yapay canary ve kopya kontrolünde yakalama %100.
+- AC-P1-361: [TAHMİN] Tüm shard'larda çözülmemiş final çakışması 0, en az 300 ayrı yapay canary ve kopya vakasında yakalama %100.
 - AC-P3-361: [BEYAN] Beş turlu Türkçe sohbet ≥16/20. [TAHMİN] Saklı 100 basit açık bilgi sorusunda ≥70 doğru ve en sık yanıttan yüksek skor.
 - AC-P3-362: [TAHMİN] Tam final raporunda 3.168 benzersiz (sınav, no) kaydı, 0 anahtar erişimi ve araçsız turda 0 araç çağrısı.
-- AC-P5-361: [BEYAN] 100 istekte ≥90 doğru yön, 20 saf sohbette 0 gereksiz uzman çağrısı.
+- AC-P5-361: [SPEC] Kilitli 1.000 istekte ≥%90 doğru yön, Wilson %95 alt sınırı ≥%88. Saf sohbet alt grubunda gereksiz çağrı ≤%1 (en az 300 saf sohbet). [BEYAN] 100 istekte ≥90 doğru yön. [TAHMİN] 20 saf sohbetlik duman testinde ≤1 gereksiz çağrı hedefle, aşımda uyarı ver. İki küçük testi Wilson %95 aralığıyla raporla.
 
 ## Riskler
 - R-EGT-61: Çeviri kopyası gözden kaçar — yüksek/yüksek — aile ayrımı — yapay çift ekleme testi — açık eşleşme sayısı.

@@ -28,16 +28,18 @@ Büyüme öncesi temiz bir geri dönüş noktası ve aynı bütçede sabit kontr
 | Sıra | Girdi ve işlem | İlerleme koşulu |
 |---|---|---|
 | P1 | [Veri hattı](../data/DATA_PIPELINE.md) lisanslı aile-ayrık train/dev, sızıntı raporu, token shard ve hash üretir | Bilinmeyen lisans ve açık çakışma yok |
-| P2 duman | [TAHMİN] M5/MPS FP32, sentetik 1–5M, bağlam 128, mikro 2, biriktirme 4 | Tek batch kaybı düşer, kesinti ve üretim geçer |
+| P2 duman | [TAHMİN] M5/MPS FP32, programatik veri, 1–5M, bağlam 128, mikro 2, biriktirme 4 | Tek batch kaybı düşer, kesinti ve üretim geçer |
 | P2 T0 | [BEYAN] Dil v0 ilk 50M TR token, tek A100 | İmleç, hız, kayıp ve [bütçe](COST_ANALYSIS.md) denetimi geçer |
 | P3 T1 | [BEYAN] +900M TR ve +50M EN, toplam 1B | Dondurulmuş kopyada sohbet uyarlaması ve dev |
-| P3 T2 | [BEYAN] Gerekirse T1 temel kaydına +1,30B TR ve +200M EN, toplam 2,5B | Aynı uyarlama ile T1 kopyasını karşılaştır |
-| P3 Mat | [BEYAN] Dil adayı seçildikten sonra ayrı rastgele başlangıç, 10M açıklama tokenı ve [10.000 problem](MATH_REASONING.md) | Matematik ve eksik bilgi eşikleri |
+| P3 T2 | [BEYAN] T1 veri bileşimine +1,30B TR ve +200M EN, toplam 2,5B | Sabit LR kaydından ilerle, aynı uyarlamayla karşılaştır |
+| P3 Mat | [TAHMİN] Ayrı rastgele başlangıç, [750M token](MATH_REASONING.md) içinde %75 matematik ve %25 genel TR/EN | Matematik ve eksik bilgi eşikleri |
 | Sonraki seçenek | [BEYAN] T3 birikimli 8B TR + 2B EN | Ek bütçe ve veri kalite onayı olmadan açılmaz |
 
 [SPEC] [Ortak merdiven](../ASSUMPTIONS.md) M0 (d=128, L=4, FFN=384, 3.998.848 parametre) ile başlar. Duman ve LR taraması bu modeli kullanır. Büyüme karşılaştırmaları G-S 11,1M, G-M 23,6M ve G-L 37,5M ölçeklerindedir. [KARAR GEREKLİ] Dil-P 27,1M isteğe bağlı ön pilot olarak ayrı bütçelenir.
 
 [TAHMİN] T1 bilinçli bir erken kontrol noktasıdır. 1B / 103,8M ≈ 9,63 token/parametre, 20N ≈ 2,08B referansının %48'i. Önce düşük maliyetle sohbet verisini ve düzeltme takibini sına. T1'de yetersiz sonuç kapasite sınırı sayılmaz. Dev kaybı hâlâ düşüyorsa, veri ve LR denetimi geçerse büyümeden önce T2'yi (≈24,1 token/parametre) değerlendir. T1 eşikleri geçerse kalan bütçeyi koru. [Maliyet karşılaştırması](COST_ANALYSIS.md) T0 sonundaki hızla yenilenir.
+
+[SPEC] [Ortak kurallar §6](../ASSUMPTIONS.md) gereği temel eğitimde LLM üretimi metin %0. Kural tabanlı üretimi `programatik` olarak ayrı say. Öğretmen yalnız sahip onaylı, etiketli ≤%10 ablasyon ve yardımsız takip testiyle kullanılabilir. 0–9 rakamları tek tek tokenlenir, birleşmez. P1'de [envanter](../data/DATASET_INVENTORY.md) ve E-VER-02 ile Türkçe token ve konuşma sayısını doğrula. [TAHMİN] Açık ≥2.500 konuşmaysa kürasyonu erkene al. Yetersiz temiz tokenla ilgili basamağa geçme.
 
 [BEYAN] Sohbet için 5.000 izinli konuşma hedefi gündelik 1.500, takip 1.000, düzeltme 750, talimat 750, eksik koşul 500 ve yazım hatası 500. En az 1.250 konuşmada ≥5 kullanıcı turu. Bu havuzun varlığı doğrulanmadı. Eksikse sohbet aşamasını beklet. Yalnız asistan yanıtları kayba girer. SFT kopyasını temel eğitime geri besleme.
 
@@ -47,8 +49,10 @@ Büyüme öncesi temiz bir geri dönüş noktası ve aynı bütçede sabit kontr
 2. CUDA'da FP32 parametreler, BF16 autocast altında forward, causal SDPA, FP32 çapraz entropi. BF16 başlangıcında scaler kapalı. Backward autocast dışında. Dev sırasında dropout sıfır ve gradyan kapalı. Destek dışı çekirdeği kaydet.
 3. Kart başına 4 dizi × 1.024 × 16 biriktirme = 65.536 konum/güncelleme. Mikro kayıp toplamlarını tüm pencerenin geçerli hedef sayısına böl. DDP gradyan ortaladığı için yerel toplamı dünya boyutu/global hedef sayısı ile ölçekle. Son mikro adıma kadar senkronizasyonu ertele. Son kısa pencereyi gerçek payda ile işle.
 4. Birikim sonunda sonluluk kontrolü, global norm clipping 1,0, AdamW adımı, LR sayacı ve veri imlecini birlikte ilerlet, gradyanları temizle. NaN/Inf varsa güncellemeyi iptal et ve girdiyi karantinaya al. AdamW β=(0,9, 0,95), ε=1e−8, decay 0,1, norm ve bias'ta 0, dropout 0. Bağlı ağırlık yalnız bir kez güncellenir.
-5. Tepe LR Dil 3e−4, Mat 5e−4, SFT 3e−5. Planlı işlenen tokenların ilk %2'sinde doğrusal warmup, kalanda ilerleme u ∈ [0,1] için LR = tepe × [0,1 + 0,45(1 + cos(πu))]. T0 T1'in ilk parçası, yeniden ısınma yok. T2 uzatması T1 son LR'sinden başlar ve yarısına iner. SFT ve Mat bağımsız takvim kullanır.
+5. [SPEC] Varsayılan [WSD](https://arxiv.org/abs/2405.18392) ile ısınma, sabit LR ve doğrusal azalma uygula. [TAHMİN] Dil 3e−4, Mat 5e−4, SFT 3e−5 tepe LR. İlk %2 doğrusal ısınma, son %20'de tepeden sıfıra doğrusal azalma, arada sabit LR. Dil için tek ısınma T1'in ilk 20M tokenında biter. Mat, SFT ve tarama kendi takvimlerini kullanır. Kosinüs yalnız önceden tanımlanmış ablasyon kolunda sınanır.
 6. TensorBoard yerel günlükte NYX kimliği, seed, adım, işlenen/denetlenen token, örnek, loss, LR, norm, clipping oranı, tok/s, VRAM ve CU farkı tutulur. LR taraması dışında her 100 güncellemede ve faz sonunda sabit dev kaybı al. Harici günlük varsayılan kapalı. Blok bazlı non-reentrant activation checkpointing yalnız bellek baskısında. torch.compile yalnız eager eşdeğerliği ve [hız testi](GPU_OPTIMIZATION.md) sonrası.
+
+[TAHMİN] T0'dan sonra LR'yi koru. T1'in 800M noktasında sabit LR neslini sabitle. Ayrı kopyada son 200M tokenla LR'yi sıfıra indir, bu kopyayı değerlendir ve SFT uygula. T2 için **800M sabit LR kaydına** optimizer, RNG ve veri imleciyle dön. Aynı 200M aralığı sabit LR ile yeniden işle, 2B'ye kadar devam et, son 500M'de LR'yi azalt. Böylece T2 yolu 2,5B, iki dalın toplam işi 2,7B tokendır. T3 veya büyüme de azaltma öncesi sabit kayıttan başlar. Genişlemede mevcut grubun LR'sini sıfırlama, yeni grup için [mimari protokolünü](../architecture/DYNAMIC_GROWTH.md) uygula. Azaltma veya SFT sonundan temel eğitime dönme.
 
 [TAHMİN] E-EGT-31 için M0 ile A100 üzerinde 1.024 bağlamla aynı başlangıç, sıra ve 5M işlenen token/kol ile 1e−4, 3e−4, 1e−3 tara. Tam dolu 65.536 konumda 76 tam güncelleme + 19.264 konumluk son pencere = 77 güncelleme. Adım 0'da ve her 10 güncellemede aynı dev kümesinde NLL al. Ardışık üç artış dört nokta gerektirir, ilk durdurma adımı 30'dur. Erken duran kol seçilemez. Tamamlayanlarda 50, 60 ve 70. adımların ortalamasını karşılaştır. Adım 77 son denetimdir, eşit aralıklı ortalamaya girmez. %1 içinde düşük LR'yi tercih et. Tüm kollar durursa seçim yapma. Büyük boyutta T0 dev eğrisiyle yeniden doğrula, final sınavlarını kullanma.
 
@@ -57,7 +61,7 @@ Büyüme öncesi temiz bir geri dönüş noktası ve aynı bütçede sabit kontr
 - [BEYAN] Her 15 dakikada ilk tamamlanmış optimizer sınırında, faz/kabul öncesinde ve **her büyümeden önce** kayıt. Birikim ortasında kaydetme. Büyüme, uzak kopya doğrulanmadan başlamaz.
 - [SPEC] Ağırlık ve bağlılık haritası, adlandırılmış optimizer grupları, moment ve adım, scheduler, varsa scaler, global adım, görülen ve denetlenen token, modül boyutları, mimari/şema sürümü, büyüme geçmişi, yapılandırma, en iyi doğrulama değeri ve kayıt kimliği. Ayrıca tokenizer dosyası ve hash, kod/ortam sürümü, seed, her rank için Python, NumPy bağımsız üreteçleri, Torch CPU/CUDA/MPS RNG ve sampler durumu saklanır. NovaV2'nin rastgele pencere örneklemesi yalnız adım saklamanın neden yetersiz olduğunu gösterir.
 - [TAHMİN] Veri kimliği manifest hash + epoch + karıştırma permütasyonu/seed + shard + sıradaki örnek ve token ofseti + yarım paket tamponu + rank bölümü. Önceden okunan kuyruğu tüketilmiş sayma. Worker rastgeleliğini örnek kimliğinden türet. Kesin devamda dünya boyutu ve sıra sabit. Farklı topolojide yeniden bölümleme ayrıca test edilene kadar dur.
-- [TAHMİN] Tüm rank'lar aynı sınırda bekler. Yeni nesli yerel aynı dosya sisteminde benzersiz tmp dizinine yaz. Tensörler Safetensors, metadata şema kontrollü JSON. Her parçayı flush ve fsync et. Boyut ve SHA-256 manifestini yaz, fsync et, yeniden oku. Tamam işaretini en son ekle, dizini fsync et, rename ile yayımla, üst dizini fsync et. Son işaretçisini aynı yöntemle değiştir. Drive'a ayrı nesil olarak yükle, yeniden okuyup özeti doğrula, tamam işaretini en son gönder. FUSE üzerinde atomiklik varsayma.
+- [TAHMİN] Tüm rank'lar aynı sınırda bekler. Yeni nesli yerel aynı dosya sisteminde benzersiz tmp dizinine yaz. Pickle içermeyen atomik nesil dizininde ağırlıklar `model.safetensors`, momentler `optimizer.safetensors`, her parametrenin step sayacı, parametre grupları ve eşlemesi, büyüme geçmişi ve diğer durum alanları `state.json` içinde tutulur. Her parçayı flush ve fsync et. Boyut ve SHA-256 özetlerini içeren `manifest.sha256` dosyasını yaz, fsync et, yeniden oku. `COMPLETE` işaretini en son ekleyip fsync et, dizini fsync et, rename ile yayımla, üst dizini fsync et. Son işaretçisini aynı yöntemle değiştir. Drive'a ayrı nesil olarak yükle, yeniden okuyup özeti doğrula, `COMPLETE` işaretini en son gönder. FUSE üzerinde atomiklik varsayma.
 - [BEYAN] Son 2 temiz + en iyi kaydı tut. [TAHMİN] Büyüme öncesi kaydı karar bitene kadar ayrıca sabitle. Yeni uzak nesil doğrulanmadan eskisini silme. Eksik parça, yanlış hash, şema, sözlük veya şekil uyuşmazlığında yükleme öncesi reddet, önceki uyumlu nesle dön. Güvenilir manifest yoksa dur. Hash tek başına kaynağın kimliğini kanıtlamaz.
 - [TAHMİN] Kesintisiz referansa karşı birikim ortasında, tmp yazarken, rename sonrası ve uzak aktarımda süreci kes. Bir parçayı da kasıtlı boz. Son sağlam sınırdan RNG ve imleci yükle. Kesinleşmiş güncellemelerin sıralı (epoch, örnek, token aralığı) defterini kıyasla. Atlanan ve fazladan tekrarlanan aralık 0 olmalı. Son kayıt sonrası kaybolmuş hesap fiziksel olarak tekrarlanabilir, bu süre ayrıca yazılır. Aynı deterministik CPU koşusunda son ağırlık özeti de eşit olmalı.
 
@@ -77,9 +81,11 @@ Büyüme öncesi temiz bir geri dönüş noktası ve aynı bütçede sabit kontr
 
 ## Kabul kriterleri
 - AC-P2-331: [TAHMİN] Sabit batch'te 200 güncellemede kayıp ≥%50 azalmalı ve en az 1 geçerli token üretilmeli.
-- AC-P2-332: [BEYAN] Kesinti defterinde atlanan ve çift işlenen örnek sayısı 0. [TAHMİN] 5 kesintinin 5'inde devam ve 5 bozuk neslin 5'inde ret sağlanmalı.
+- AC-P2-332: [BEYAN] Kesinti defterinde atlanan ve çift işlenen örnek sayısı 0. [TAHMİN] 5 kesinti ve 5 bozulma provasının başarı oranlarını Wilson %95 aralıklarıyla raporla. Küçük örneklemi hata oranı kapısı yapma.
 - AC-P2-333: [TAHMİN] T0 sonunda 50M işlenen TR token, 0 sonlu olmayan güncelleme ve başlangıçtan düşük dev NLL.
-- AC-P4-331: [TAHMİN] Genişletme öncesi/sonrası sabit FP32 girdilerde maksimum mutlak logit farkı ≤1e−5, geri dönüşte değişen diğer uzman hash sayısı 0.
+- AC-P4-331: [TAHMİN] Genişletme öncesi/sonrası tutulan dev girdilerinde FP32 maksimum mutlak logit farkı ≤1e-5 (BF16 yalnız raporlanır), geri dönüşte değişen diğer uzman hash sayısı 0.
+
+[SPEC] [Unutma denetiminde](BENCHMARK_PLAN.md) aynı eski sınav ve istemle düşüş ≤1 yüzde puanıysa bu koşul geçer. 1 puanı aşan ve 5'i geçmeyen düşüşte kabulü durdur ve incele. >5 puanda otomatik geri al.
 
 ## Riskler
 - R-EGT-31: Prefetch imleci öne taşır — yüksek/yüksek — tüketim defteri — kasıtlı kesinti — kayıp/çift örnek sayısı.
