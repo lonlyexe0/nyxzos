@@ -2,9 +2,9 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| diagnose+brain-memory+mat-recipe | claude | mimari | başladı | growth/diagnose.py, orchestrator, Mat tarifi |
+| diagnose+brain-memory+mat-recipe | claude | mimari | bitti | growth/diagnose.py, orchestrator, Mat tarifi |
 | eval-fix+memory-cli+curiosity | antigravity | bilis | bitti | src/nyxzos/{eval,cli,curiosity} + tests (pytest: 101/101; toplam 225/225) |
-| notebooks 04/05 | antigravity | guvenlik | başladı | notebooks/, data/ |
+| notebooks 04/05 | antigravity | guvenlik | bitti | notebooks/, data/ |
 
 v0.1–v0.4 bitti.
 

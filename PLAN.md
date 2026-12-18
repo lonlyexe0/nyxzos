@@ -156,3 +156,8 @@ Liste `docs/governance/ROADMAP.md` "Sahip kararları" tablosunda; v0.2'de her bi
 | `mimari` | **claude** | growth/, orchestrator/, train/, model/ (+ testler) |
 | `bilis` | antigravity | eval/, memory/, cli/, **curiosity/** (+ testler) |
 | `guvenlik` | antigravity | data/, tokenizer/, notebooks/ (+ testler) |
+
+### v0.5 sonuçları [ÖLÇÜLDÜ, M5] (2026-12-18)
+- pytest 256/256. Defterler 04 (Faz 1 gerçek veri) ve 05 (T0/T1 A100 eğitimi) hazır — sahibi çalıştırır.
+- Mat tarifi (aynı 1625 val sorusu, araçsız): v0.4 %8,8 · çoğunluk tabanı %11,2 · tarif bayt %23,8 [21,8–25,9] · tarif BPE (rakam tek token) %63,3 [60,9–65,6].
+- Teşhis ağacı D0–D7, bellekli ana beyin (/hatirla, /unut, /bellek), merak v0 (parametresiz) çalışıyor.
