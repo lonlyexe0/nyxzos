@@ -6,3 +6,5 @@
     q.report(item_id, learned: bool, info_gain: float) -> None   # devre kesici: art arda öğrenilemeyen → park
     q.log_entry(item_id) -> dict     # araştırma günlüğü JSON (NYX-000001 kimlik), şema doğrulaması
 """
+from nyxzos.curiosity.journal import validate_log_entry  # noqa: F401
+from nyxzos.curiosity.queue import CuriosityQueue  # noqa: F401

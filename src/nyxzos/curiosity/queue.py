@@ -1,0 +1,292 @@
+"""Parametresiz merak kuyruğu ve Noisy-TV devre kesicisi (`CURIOSITY_ENGINE.md`, 0 GPU).
+
+Pilot puanlama formülü (`CURIOSITY_ENGINE.md` §3):
+    S(q) = 0.40 * uncertainty + 0.25 * learning_progress + 0.20 * value + 0.15 * novelty - 0.20 * cost
+
+Bu modül tamamen CPU üzerinde, saf Python standart kütüphanesiyle çalışır (`torch` YOK).
+"""
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from typing import Any
+
+from nyxzos.curiosity.journal import make_source_record, utc_now_iso, validate_log_entry
+
+# CURIOSITY_ENGINE.md §3 pilot ağırlıkları
+W_UNCERTAINTY = 0.40
+W_LEARNING_PROGRESS = 0.25
+W_VALUE = 0.20
+W_NOVELTY = 0.15
+W_COST = 0.20
+LP_WINDOW = 3
+INITIAL_LP = 0.50
+
+
+def _clamp01(x: float) -> float:
+    v = float(x)
+    if v < 0.0:
+        return 0.0
+    if v > 1.0:
+        return 1.0
+    return v
+
+
+def _canonical_topic_hash(topic: str) -> str:
+    norm = " ".join(topic.strip().lower().split())
+    return f"sha256:{hashlib.sha256(norm.encode('utf-8')).hexdigest()[:16]}"
+
+
+@dataclass
+class _QueueItem:
+    item_id: str
+    research_id: str
+    topic: str
+    canonical_hash: str
+    novelty: float
+    uncertainty: float
+    value: float
+    cost: float
+    sources: list[dict[str, Any]]
+    module: str = "curiosity"
+    status: str = "planned"  # planned | in_progress | verified | parked_unlearnable | paused_budget
+    attempts: int = 0
+    consecutive_no_learn: int = 0
+    lp_history: list[float] = field(default_factory=list)
+    total_info_gain: float = 0.0
+    created_at: str = field(default_factory=utc_now_iso)
+    updated_at: str = field(default_factory=utc_now_iso)
+
+    @property
+    def learning_progress(self) -> float:
+        if not self.lp_history:
+            return INITIAL_LP
+        window = self.lp_history[-LP_WINDOW:]
+        return sum(window) / len(window)
+
+    @property
+    def score(self) -> float:
+        return (
+            W_UNCERTAINTY * self.uncertainty
+            + W_LEARNING_PROGRESS * self.learning_progress
+            + W_VALUE * self.value
+            + W_NOVELTY * self.novelty
+            - W_COST * self.cost
+        )
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.item_id,
+            "research_id": self.research_id,
+            "topic": self.topic,
+            "score": self.score,
+            "novelty": self.novelty,
+            "uncertainty": self.uncertainty,
+            "learning_progress": self.learning_progress,
+            "value": self.value,
+            "cost": self.cost,
+            "source": self.sources[0]["url"] if self.sources else "",
+            "status": self.status,
+            "attempts": self.attempts,
+            "consecutive_no_learn": self.consecutive_no_learn,
+        }
+
+
+class CuriosityQueue:
+    """Parametresiz araştırma kuyruğu, devre kesici ve bütçe denetleyicisi (0 GPU)."""
+
+    def __init__(self, budget_steps: int, max_attempts: int = 3) -> None:
+        if budget_steps < 0:
+            raise ValueError("budget_steps >= 0 olmalı")
+        if max_attempts < 1:
+            raise ValueError("max_attempts >= 1 olmalı")
+        self.budget_steps = int(budget_steps)
+        self.max_attempts = int(max_attempts)
+        self.steps_spent = 0
+        self._seq = 0
+        self._items: dict[str, _QueueItem] = {}
+        self._by_hash: dict[str, str] = {}
+        self._stopped = False
+
+    def stop(self) -> None:
+        """Acil durdurma: yeni iş seçimini anında keser."""
+        self._stopped = True
+
+    def propose(
+        self,
+        topic: str,
+        novelty: float,
+        uncertainty: float,
+        value: float,
+        cost: float,
+        source: str,
+        *,
+        module: str = "curiosity",
+    ) -> str:
+        """Kuyruğa yeni araştırma konusu ekler ve kimliğini (`NYX-xxxxxx`) döner."""
+        clean_topic = topic.strip()
+        if not clean_topic:
+            raise ValueError("topic boş olamaz")
+
+        chash = _canonical_topic_hash(clean_topic)
+        if chash in self._by_hash:
+            return self._by_hash[chash]
+
+        self._seq += 1
+        rid = f"NYX-{self._seq:06d}"
+        item = _QueueItem(
+            item_id=rid,
+            research_id=rid,
+            topic=clean_topic,
+            canonical_hash=chash,
+            novelty=_clamp01(novelty),
+            uncertainty=_clamp01(uncertainty),
+            value=_clamp01(value),
+            cost=_clamp01(cost),
+            sources=[make_source_record(source)],
+            module=module,
+        )
+        self._items[rid] = item
+        self._by_hash[chash] = rid
+        return rid
+
+    def add_source(self, item_id: str, source: str, *, license_id: str = "CC-BY-SA-4.0") -> bool:
+        """Mevcut öğeye bağımsız ek kaynak ekler (aynı grup tekrar eklenmez)."""
+        item = self._get(item_id)
+        rec = make_source_record(source, license_id=license_id)
+        existing_groups = {s["independent_group_id"] for s in item.sources}
+        if rec["independent_group_id"] in existing_groups:
+            return False
+        item.sources.append(rec)
+        item.updated_at = utc_now_iso()
+        return True
+
+    def _get(self, item_id: str) -> _QueueItem:
+        if item_id not in self._items:
+            raise KeyError(f"bilinmeyen curiosity item_id: {item_id!r}")
+        return self._items[item_id]
+
+    @property
+    def budget_remaining(self) -> int:
+        return max(0, self.budget_steps - self.steps_spent)
+
+    def next(self) -> dict[str, Any] | None:
+        """Bütçe bitmediyse ve durdurulmadıysa en yüksek puanlı aktif konuyu döner."""
+        if self._stopped or self.steps_spent >= self.budget_steps:
+            return None
+
+        candidates = [
+            it for it in self._items.values() if it.status in ("planned", "in_progress")
+        ]
+        if not candidates:
+            return None
+
+        # En yüksek puan; eşitlikte daha erken önerilen (daha küçük research_id) önce.
+        best = max(candidates, key=lambda it: (it.score, -int(it.research_id.split("-")[1])))
+        return best.to_public_dict()
+
+    def report(self, item_id: str, learned: bool, info_gain: float) -> None:
+        """Bir deneme adımını işler; `max_attempts` art arda öğrenilemeyen öğeyi park eder."""
+        item = self._get(item_id)
+        if self.steps_spent >= self.budget_steps:
+            item.status = "paused_budget"
+            item.updated_at = utc_now_iso()
+            return
+
+        self.steps_spent += 1
+        item.attempts += 1
+        ig = _clamp01(info_gain)
+        item.lp_history.append(ig)
+        item.total_info_gain += ig
+        item.updated_at = utc_now_iso()
+
+        if learned:
+            item.consecutive_no_learn = 0
+            item.status = "verified"
+        else:
+            item.consecutive_no_learn += 1
+            if item.consecutive_no_learn >= self.max_attempts:
+                item.status = "parked_unlearnable"
+            else:
+                item.status = "in_progress"
+
+    def log_entry(self, item_id: str) -> dict[str, Any]:
+        """`CURIOSITY_ENGINE.md` §6 şemasına uygun doğrulanmış araştırma günlüğü döner."""
+        item = self._get(item_id)
+        n_sources = len({s["independent_group_id"] for s in item.sources})
+        if item.status == "verified":
+            conf = min(0.95, 0.5 + 0.45 * item.learning_progress)
+            passed: bool | None = True
+        elif item.status == "parked_unlearnable":
+            conf = 0.0
+            passed = False
+        else:
+            conf = None
+            passed = None
+
+        entry: dict[str, Any] = {
+            "research_id": item.research_id,
+            "module": item.module,
+            "question": item.topic,
+            "canonical_question_hash": item.canonical_hash,
+            "hypothesis": f"Konu araştırılabilir ve doğrulanabilir: {item.topic}",
+            "sources": list(item.sources),
+            "experiment": {
+                "attempts": item.attempts,
+                "max_attempts": self.max_attempts,
+                "consecutive_no_learn": item.consecutive_no_learn,
+            },
+            "prediction": None,
+            "observed_result": {
+                "total_info_gain": round(item.total_info_gain, 6),
+                "learning_progress": round(item.learning_progress, 6),
+            },
+            "prediction_error": None,
+            "verification": {
+                "method": "curiosity_circuit_breaker",
+                "verifier": "local_cpu",
+                "passed": passed,
+                "independent_sources_count": n_sources,
+                "verified_at": item.updated_at if passed is not None else None,
+            },
+            "confidence": round(conf, 4) if conf is not None else None,
+            "compute_spent": {
+                "wall_sec": 0.0,
+                "gpu_sec": 0.0,
+                "gpu_type": "none_cpu",
+                "steps": item.attempts,
+                "estimated_cost_tl": 0.0,
+            },
+            "teacher_assistance": {
+                "used": False,
+                "provider": None,
+                "hint_only": False,
+                "followup_unaided_passed": None,
+            },
+            "lesson_learned": (
+                "Doğrulandı."
+                if item.status == "verified"
+                else ("Öğrenilemeyen/gürültülü hedef park edildi." if item.status == "parked_unlearnable" else "")
+            ),
+            "module_impact": {"weights_updated": False},
+            "status": item.status,
+            "model_version": "0.5",
+            "created_at": item.created_at,
+            "updated_at": item.updated_at,
+        }
+        errs = validate_log_entry(entry)
+        if errs:
+            raise ValueError(f"geçersiz araştırma günlüğü: {errs}")
+        return entry
+
+    def stats(self) -> dict[str, Any]:
+        counts: dict[str, int] = {}
+        for it in self._items.values():
+            counts[it.status] = counts.get(it.status, 0) + 1
+        return {
+            "total_items": len(self._items),
+            "steps_spent": self.steps_spent,
+            "budget_steps": self.budget_steps,
+            "budget_remaining": self.budget_remaining,
+            "by_status": counts,
+        }

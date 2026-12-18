@@ -99,6 +99,11 @@ def _build_brain_answer_fn(
     return _answer
 
 
+def format_math_prompt(question: str) -> str:
+    """Tek-model matematik değerlendirmesinde eğitimle aynı istem biçimi."""
+    return f"Soru: {question}\nCevap:"
+
+
 def _build_single_answer_fn(
     run_dir: str | Path,
     *,
@@ -110,13 +115,27 @@ def _build_single_answer_fn(
     seed: int | None = 0,
 ) -> Callable[[str], str]:
     loaded = load_run(run_dir, ckpt=ckpt, device=device)
-    return make_expert_callable(
+    raw_fn = make_expert_callable(
         loaded,
         max_new_tokens=max_new_tokens,
         temperature=temperature,
         top_k=top_k,
         seed=seed,
     )
+
+    def _answer(question: str) -> str:
+        prompt = format_math_prompt(question)
+        completion = raw_fn(prompt)
+        if not completion or not completion.strip():
+            return ""
+        # Model `Soru: ...\nCevap:` sonrasını tamamlar; sonraki olası satırlara taşmadan ilk satırı al.
+        lines = [ln.strip() for ln in completion.splitlines() if ln.strip()]
+        first = lines[0] if lines else completion.strip()
+        if first.lower().startswith("cevap:"):
+            return first
+        return f"Cevap: {first}"
+
+    return _answer
 
 
 def _scores_from_report(report: dict[str, Any]) -> dict[str, float]:

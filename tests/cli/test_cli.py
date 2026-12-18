@@ -396,3 +396,90 @@ def test_real_transformer_and_checkpoint_roundtrip_via_cli(tmp_path: Path):
     txt = generate_text(loaded.model, loaded.tokenizer, "Test", max_new_tokens=6, temperature=0.0, device=loaded.device)
     assert txt.startswith("Test")
 
+
+def test_chat_memory_commands_and_brain_memory_wiring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    from nyxzos.cli.chat import handle_memory_command
+    from nyxzos.memory import MemoryStore
+
+    # Bellek kapalıyken nazik uyarı
+    assert "Bellek kapalı" in (handle_memory_command("/hatirla test", None) or "")
+    assert handle_memory_command("normal mesaj", None) is None
+
+    cfg = ModelConfig(vocab_size=ByteTokenizer.vocab_size, d_model=16, n_layers=1, n_heads=2, d_ff=32, max_seq_len=64)
+    run_dir, _, _ = _make_fake_run(tmp_path, cfg)
+    tok = ByteTokenizer()
+
+    def _fixed_gen(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None):
+        add = torch.tensor([tok.encode("selam") + [END_TURN_ID]], dtype=torch.long, device=idx.device)
+        return torch.cat([idx, add], dim=1)
+
+    _patch_model_and_train(monkeypatch, generate_fn=_fixed_gen)
+
+    # 1. Brain memory parametresini desteklediğinde memory aktarılır
+    captured_mem: list[Any] = []
+
+    class _BrainWithMem:
+        def __init__(self, experts, verifier=None, memory=None):
+            self.experts = experts
+            self.memory = memory
+            captured_mem.append(memory)
+
+        def answer(self, text: str) -> dict[str, Any]:
+            return {"answer": f"ok:{text}", "route": ["dil"], "verified": None, "trace": []}
+
+    monkeypatch.setattr(nyx_orch, "Brain", _BrainWithMem, raising=False)
+
+    db_path = tmp_path / "chat_mem.db"
+    with MemoryStore(db_path) as mem:
+        session = build_brain_session(run_dir, run_dir, memory=mem, device="cpu")
+        assert captured_mem[-1] is mem
+
+        fake_in = io.StringIO(
+            "/hatirla Ankara Türkiye'nin başkentidir.\n"
+            "/bellek başkent\n"
+            "Merhaba\n"
+            "/cikis\n"
+        )
+        fake_out = io.StringIO()
+        assert run_repl(session, stdin=fake_in, stdout=fake_out, interactive=False) == 0
+        lines = fake_out.getvalue().splitlines()
+        assert lines[0].startswith("Kaydedildi: ")
+        saved_id = lines[0].split(": ", 1)[1].strip()
+        assert "başkentidir" in lines[1] and saved_id in lines[1]
+        assert lines[2] == "ok:Merhaba"
+
+        # /unut sonrası kayıt aramada 0 kez dönmeli
+        forget_msg = handle_memory_command(f"/unut {saved_id}", mem)
+        assert forget_msg == f"Silindi: {saved_id}"
+        assert handle_memory_command("/bellek başkent", mem) == "Eşleşen kayıt yok."
+
+    # 2. Brain memory parametresini henüz almıyorsa (eski imza) yine de çökmez ve --memory CLI çalışır
+    class _BrainNoMem:
+        def __init__(self, experts, verifier=None):
+            self.experts = experts
+
+        def answer(self, text: str) -> dict[str, Any]:
+            return {"answer": "cevap", "route": ["dil"], "verified": None, "trace": []}
+
+    monkeypatch.setattr(nyx_orch, "Brain", _BrainNoMem, raising=False)
+    rc = chat_main(
+        [
+            "--brain",
+            "--dil-run",
+            str(run_dir),
+            "--mat-run",
+            str(run_dir),
+            "--memory",
+            str(db_path),
+            "--once",
+            "/hatirla Kitaplarımızdan biri kayıp.",
+            "--device",
+            "cpu",
+        ]
+    )
+    assert rc == 0
+    assert capsys.readouterr().out.strip().startswith("Kaydedildi: ")
+
+

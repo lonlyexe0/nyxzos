@@ -202,3 +202,75 @@ def test_eval_run_cli_brain_math_routing_and_forgetting(tmp_path: Path, capsys: 
     assert data["forgetting"]["decision"] in {"accept", "review", "rollback"}
     stdout = capsys.readouterr().out
     assert "math[aracsiz]=" in stdout and "math[arac]=" in stdout and "routing=" in stdout
+
+
+def test_eval_run_single_model_uses_training_prompt_and_family_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """İŞ 1: tek-model (--run) yolu 'Soru: {q}\\nCevap:' istemini kullanır ve by_family family_id'den dolar."""
+    import nyxzos.eval.run as eval_run_mod
+
+    cfg = ModelConfig(vocab_size=ByteTokenizer.vocab_size, d_model=32, n_layers=1, n_heads=2, d_ff=64, max_seq_len=64)
+    run_dir = tmp_path / "single_run"
+    run_dir.mkdir()
+    ByteTokenizer().save(run_dir / "tokenizer")
+    model = nyx_model.Transformer(cfg)
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    nyx_train.save_checkpoint(
+        run_dir,
+        model,
+        opt,
+        {"step": 1, "model_config": to_dict(cfg), "tokenizer_hash": ByteTokenizer().hash, "growth_history": []},
+    )
+
+    seen_prompts: list[str] = []
+
+    def _fake_expert_factory(_loaded, **_kw):
+        def _call(prompt: str) -> str:
+            seen_prompts.append(prompt)
+            if "2 + 3" in prompt:
+                # Model sonraki soru satırına taşsa bile yalnızca ilk satır alınmalı
+                return " 5\nSoru: 9 + 1 kaç eder?\nCevap: 10"
+            return " 20"
+
+        return _call
+
+    monkeypatch.setattr(eval_run_mod, "make_expert_callable", _fake_expert_factory)
+
+    math_jsonl = tmp_path / "synth_val.jsonl"
+    math_jsonl.write_text(
+        "\n".join(
+            [
+                json.dumps({"question": "2 + 3 kaç eder?", "answer": "5", "unit": None, "family_id": "add:t0:d1_d1"}),
+                json.dumps({"question": "4 * 5 kaç eder?", "answer": "20", "unit": None, "family_id": "mul:t0:d1_d1"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    out_json = tmp_path / "single_rapor.json"
+    rc = eval_run_main(
+        [
+            "--run",
+            str(run_dir),
+            "--math",
+            str(math_jsonl),
+            "--tool-mode",
+            "aracsiz",
+            "--device",
+            "cpu",
+            "--out",
+            str(out_json),
+        ]
+    )
+    assert rc == 0
+    assert seen_prompts == [
+        "Soru: 2 + 3 kaç eder?\nCevap:",
+        "Soru: 4 * 5 kaç eder?\nCevap:",
+    ]
+    data = json.loads(out_json.read_text(encoding="utf-8"))
+    aracsiz = data["math"]["aracsiz"]
+    assert aracsiz["correct"] == 2 and aracsiz["total"] == 2
+    assert set(aracsiz["by_family"].keys()) == {"add:t0:d1_d1", "mul:t0:d1_d1"}
+    assert aracsiz["by_family"]["add:t0:d1_d1"]["pct"] == 100.0
+

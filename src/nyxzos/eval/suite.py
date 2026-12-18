@@ -78,7 +78,9 @@ def run_math_eval(
         q = str(item["question"])
         expected = str(item["answer"])
         unit = item.get("unit")
-        family = item.get("family")
+        family = item.get("family_id")
+        if family is None:
+            family = item.get("family")
 
         try:
             raw_out = answer_fn(q)

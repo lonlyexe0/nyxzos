@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import sys
 from pathlib import Path
 from typing import Any, Callable, Sequence, TextIO
@@ -24,6 +25,7 @@ from nyxzos.common.interfaces import (
     USER_ID,
 )
 from nyxzos.eval.math_verify import verify
+from nyxzos.memory import MemoryStore
 
 EXIT_COMMANDS: frozenset[str] = frozenset({"/cikis", "/çıkış", "/exit", "/quit"})
 STOP_IDS: tuple[int, ...] = (END_TURN_ID, EOS_ID)
@@ -184,11 +186,52 @@ def make_expert_callable(
     return _call
 
 
+def handle_memory_command(msg: str, memory: MemoryStore | None) -> str | None:
+    """`/hatirla`, `/unut`, `/bellek` komutlarını işler; bellek komutu değilse `None` döner."""
+    parts = msg.strip().split(maxsplit=1)
+    if not parts:
+        return None
+    cmd = parts[0].lower()
+    arg = parts[1].strip() if len(parts) > 1 else ""
+
+    if cmd in ("/hatirla", "/hatırla"):
+        if memory is None:
+            return "Bellek kapalı (--memory <sqlite_yolu> ile açın)."
+        if not arg:
+            return "Kullanım: /hatirla <metin>"
+        rid = memory.add(arg, kind="note", source="cli_chat")
+        return f"Kaydedildi: {rid}"
+
+    if cmd == "/unut":
+        if memory is None:
+            return "Bellek kapalı (--memory <sqlite_yolu> ile açın)."
+        if not arg:
+            return "Kullanım: /unut <id>"
+        ok = memory.delete(arg)
+        return f"Silindi: {arg}" if ok else f"Kayıt bulunamadı: {arg}"
+
+    if cmd == "/bellek":
+        if memory is None:
+            return "Bellek kapalı (--memory <sqlite_yolu> ile açın)."
+        if not arg:
+            st = memory.stats()
+            return f"Bellek durumu: aktif={st['active']}, silinmeyi_bekleyen={st['pending_purge']}"
+        hits = memory.search(arg, k=5)
+        if not hits:
+            return "Eşleşen kayıt yok."
+        return "\n".join(
+            f"[{h['id']}] ({h['kind']}, skor={h['score']:.2f}) {h['text']}" for h in hits
+        )
+
+    return None
+
+
 class BrainChatSession:
     """`nyxzos.orchestrator.Brain` üzerinden dil+mat uzmanlı sohbet oturumu."""
 
-    def __init__(self, brain: Any) -> None:
+    def __init__(self, brain: Any, memory: MemoryStore | None = None) -> None:
         self.brain = brain
+        self.memory = memory
         self.history: list[tuple[str, str]] = []
         self.last_result: dict[str, Any] | None = None
 
@@ -206,6 +249,7 @@ def build_brain_session(
     *,
     dil_ckpt: str | Path | None = None,
     mat_ckpt: str | Path | None = None,
+    memory: MemoryStore | None = None,
     device: str = "auto",
     max_new_tokens: int = 128,
     temperature: float = 0.7,
@@ -248,19 +292,25 @@ def build_brain_session(
             seed=None if seed is None else seed + 1,
         ),
     }
+    init_params = inspect.signature(brain_cls.__init__).parameters
+    brain_kwargs: dict[str, Any] = {"experts": experts, "verifier": verify}
+    if memory is not None and "memory" in init_params:
+        brain_kwargs["memory"] = memory
+
     try:
-        brain = brain_cls(experts=experts, verifier=verify)
+        brain = brain_cls(**brain_kwargs)
     except NotImplementedError as exc:
         raise RuntimeError(
             "nyxzos.orchestrator.Brain henüz uygulanmadı (mimari görevi bekleniyor)."
         ) from exc
 
-    return BrainChatSession(brain)
+    return BrainChatSession(brain, memory=memory)
 
 
 def run_repl(
     session: ChatSession | BrainChatSession,
     *,
+    memory: MemoryStore | None = None,
     stdin: TextIO | None = None,
     stdout: TextIO | None = None,
     interactive: bool | None = None,
@@ -269,6 +319,7 @@ def run_repl(
     in_stream = stdin if stdin is not None else sys.stdin
     out_stream = stdout if stdout is not None else sys.stdout
     is_tty = interactive if interactive is not None else bool(getattr(in_stream, "isatty", lambda: False)())
+    mem = memory if memory is not None else getattr(session, "memory", None)
 
     while True:
         if is_tty:
@@ -282,6 +333,11 @@ def run_repl(
             continue
         if msg.lower() in EXIT_COMMANDS:
             break
+        mem_reply = handle_memory_command(msg, mem)
+        if mem_reply is not None:
+            out_stream.write(f"{mem_reply}\n")
+            out_stream.flush()
+            continue
         response = session.reply(msg)
         if is_tty:
             out_stream.write(f"NYXZOS: {response}\n")
@@ -303,6 +359,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mat-run", default=None, help="--brain için matematik uzmanı run dizini")
     p.add_argument("--dil-ckpt", default=None, help="--brain dil uzmanı checkpoint adı/yolu")
     p.add_argument("--mat-ckpt", default=None, help="--brain mat uzmanı checkpoint adı/yolu")
+    p.add_argument("--memory", default=None, help="SQLite bellek dosyası yolu (ör. runs/memory.db veya :memory:)")
     p.add_argument("--once", default=None, help="Tek soru sorup yanıtı yazdır ve çık")
     p.add_argument("--max-new", type=int, default=128, help="Tur başına en fazla yeni token")
     p.add_argument("--temperature", type=float, default=0.7, help="Örnekleme sıcaklığı (0 = argmax)")
@@ -316,42 +373,52 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    session: ChatSession | BrainChatSession
-    if args.brain:
-        dil_run = args.dil_run or args.run
-        mat_run = args.mat_run or args.run
-        if not dil_run or not mat_run:
-            parser.error("--brain kullanımı için --dil-run ve --mat-run (veya ortak --run) gereklidir.")
-        session = build_brain_session(
-            dil_run,
-            mat_run,
-            dil_ckpt=args.dil_ckpt or args.ckpt,
-            mat_ckpt=args.mat_ckpt or args.ckpt,
-            device=args.device,
-            max_new_tokens=args.max_new,
-            temperature=args.temperature,
-            top_k=args.top_k,
-            seed=args.seed,
-        )
-    else:
-        if not args.run:
-            parser.error("--run gereklidir (veya --brain --dil-run ... --mat-run ... kullanın).")
-        loaded = load_run(args.run, ckpt=args.ckpt, device=args.device)
-        session = ChatSession(
-            loaded.model,
-            loaded.tokenizer,
-            loaded.model_config.max_seq_len,
-            device=loaded.device,
-            max_new_tokens=args.max_new,
-            temperature=args.temperature,
-            top_k=args.top_k,
-            seed=args.seed,
-        )
+    mem_store: MemoryStore | None = MemoryStore(args.memory) if args.memory else None
+    try:
+        session: ChatSession | BrainChatSession
+        if args.brain:
+            dil_run = args.dil_run or args.run
+            mat_run = args.mat_run or args.run
+            if not dil_run or not mat_run:
+                parser.error("--brain kullanımı için --dil-run ve --mat-run (veya ortak --run) gereklidir.")
+            session = build_brain_session(
+                dil_run,
+                mat_run,
+                dil_ckpt=args.dil_ckpt or args.ckpt,
+                mat_ckpt=args.mat_ckpt or args.ckpt,
+                memory=mem_store,
+                device=args.device,
+                max_new_tokens=args.max_new,
+                temperature=args.temperature,
+                top_k=args.top_k,
+                seed=args.seed,
+            )
+        else:
+            if not args.run:
+                parser.error("--run gereklidir (veya --brain --dil-run ... --mat-run ... kullanın).")
+            loaded = load_run(args.run, ckpt=args.ckpt, device=args.device)
+            session = ChatSession(
+                loaded.model,
+                loaded.tokenizer,
+                loaded.model_config.max_seq_len,
+                device=loaded.device,
+                max_new_tokens=args.max_new,
+                temperature=args.temperature,
+                top_k=args.top_k,
+                seed=args.seed,
+            )
 
-    if args.once is not None:
-        print(session.reply(args.once))
-        return 0
-    return run_repl(session)
+        if args.once is not None:
+            mem_reply = handle_memory_command(args.once, mem_store)
+            if mem_reply is not None:
+                print(mem_reply)
+                return 0
+            print(session.reply(args.once))
+            return 0
+        return run_repl(session, memory=mem_store)
+    finally:
+        if mem_store is not None:
+            mem_store.close()
 
 
 if __name__ == "__main__":
