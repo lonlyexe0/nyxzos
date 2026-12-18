@@ -27,6 +27,8 @@ HTTP API (JSON, UTF-8):
          Kullanıcı mesajı ve tamamlanan asistan cevabı SQLite'a yazılır; ilk mesajda başlık otomatik (ilk 40 karakter).
   GET    /api/stats                     → {"chats","messages","mnemosyne_records" (Brain memory_db kayıt sayısı),"model" (kısa: "Kalliope 2,7M · Urania 2,7M"),"tok_s_last",
                                            "experts":[{"key","name","status":"hazir"|"henuz_egitilmedi"}]}
+  GET    /api/memory?q=&limit=          → Mnemosyne kayıtları (arama) · DELETE /api/memory/<id> → unut
+  GET    /api/curiosity                 → Pandora kuyruğu (konu, puan, durum, park edilenler, son günlük kayıtları)
   GET    /api/settings · PUT /api/settings {"tool_mode":"arac"|"aracsiz","temperature","max_new","memory":bool,"curiosity":bool}
 Uzman görünen adları: nyxzos.common.names.
 """
