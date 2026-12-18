@@ -168,6 +168,22 @@ def test_app_js_status_badges_multiline_footer_and_slash_hints():
     assert ".flash {" in css
     assert '<span class="flash">' in js
 
+    # (5) İstatistik paneli: by_expert, today, avg_tok_s, durum dağılımı ASCII çubukları
+    stats_sec = js.split('if (appState.activePanel === "stats")', 1)[1].split('else if (appState.activePanel === "settings")', 1)[0]
+    for tok in ("st.by_expert", "st.today", "st.avg_tok_s", "uzman basina cevaplar:", "durum dagilimi:", "asciiBar("):
+        assert tok in stats_sec, f"İstatistik panelinde eksik: {tok}"
+
+    # (6) Ayarlar paneli: 5 ayar, PUT /api/settings ve panel içi hata mesajı gösterimi
+    settings_sec = js.split('else if (appState.activePanel === "settings")', 1)[1].split('else if (appState.activePanel === "help")', 1)[0]
+    for tok in ("tool_mode", "temperature", "max_new", "memory", "curiosity", "appState.panelError", '<span class="err">'):
+        assert tok in settings_sec, f"Ayarlar panelinde eksik: {tok}"
+    assert "api.putSettings(" in js
+
+    # (7) Eski mesajlar (GET /api/chats/<id>/messages) status alanını koruyup STATUS_BADGES ile gösterir
+    load_fn = js.split("async function loadMessages(", 1)[1].split("async function initApp(", 1)[0]
+    assert "status: null" in load_fn
+    assert "STATUS_BADGES[m.status]" in js
+
 
 def test_js_syntax_valid_with_node_if_available():
     node = shutil.which("node")

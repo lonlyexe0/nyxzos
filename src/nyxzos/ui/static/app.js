@@ -443,13 +443,34 @@
         handlers.onDone({ message_id: mid, tok_s: tokS, elapsed_s: Number(elapsed.toFixed(2)) });
       },
       async getStats() {
-        const totalMsgs = Object.values(state.messages).reduce((acc, l) => acc + l.length, 0);
+        const allMsgs = Object.values(state.messages).flat();
+        const byExpert = {};
+        const todayStr = new Date().toISOString().slice(0, 10);
+        let todayCount = 0;
+        for (const m of allMsgs) {
+          if (String(m.created_at || "").slice(0, 10) === todayStr) todayCount += 1;
+          if (m.role !== "assistant") continue;
+          const spk = m.speaker || "Nyx";
+          if (!byExpert[spk]) {
+            byExpert[spk] = {
+              answers: 0,
+              status: { dogrulandi: 0, aracla_hesaplandi: 0, dogrulanamadi: 0 },
+            };
+          }
+          byExpert[spk].answers += 1;
+          if (m.status && m.status in byExpert[spk].status) {
+            byExpert[spk].status[m.status] += 1;
+          }
+        }
         return {
           chats: state.chats.length,
-          messages: totalMsgs,
+          messages: allMsgs.length,
+          today: todayCount,
+          avg_tok_s: state.tok_s_last,
           mnemosyne_records: state.mnemosyne.length,
           model: "Kalliope 2,7M · Urania 2,7M",
           tok_s_last: state.tok_s_last,
+          by_expert: byExpert,
           experts: DEFAULT_EXPERTS.map((e) => Object.assign({}, e)),
         };
       },
@@ -522,7 +543,16 @@
       const res = await fetch(url, opts);
       if (!res.ok) {
         const body = await res.text().catch(() => "");
-        throw new Error("HTTP " + res.status + (body ? ": " + body.slice(0, 140) : ""));
+        let detail = "";
+        if (body) {
+          try {
+            const parsed = JSON.parse(body);
+            detail = (parsed && (parsed.error || parsed.message)) || body.slice(0, 140);
+          } catch (_e) {
+            detail = body.slice(0, 140);
+          }
+        }
+        throw new Error(detail ? detail : "HTTP " + res.status);
       }
       return res.json();
     }
@@ -596,9 +626,12 @@
     stats: {
       chats: 0,
       messages: 0,
+      today: 0,
+      avg_tok_s: 0,
       mnemosyne_records: 0,
       model: "demo",
       tok_s_last: 0,
+      by_expert: {},
       experts: DEFAULT_EXPERTS.slice(),
     },
     settings: {
@@ -617,6 +650,7 @@
     bannerNote: IS_MOCK ? "mock=1 (sahte veri)" : "ana beyin hazir",
     bannerErr: null,
     panelNotice: null,
+    panelError: null,
   };
 
   // DOM referansları
@@ -726,16 +760,21 @@
       );
       rows.push(F("+" + "-".repeat(W - 2) + "+"));
 
-      const tokVal = Number(st.tok_s_last || 0);
-      const tokPct = Math.min(100, Math.round((tokVal / 100) * 100));
+      const avgTok = Number(st.avg_tok_s || 0);
+      const lastTok = Number(st.tok_s_last || 0);
+      const effTok = avgTok > 0 ? avgTok : lastTok;
+      const tokPct = Math.min(100, Math.round((effTok / 100) * 100));
       const memRec = Number(st.mnemosyne_records || 0);
       const memPct = Math.min(100, Math.round((memRec / 50) * 100));
+      const todayVal = Number(st.today || 0);
 
       const s1 =
         "sohbet: " +
         (st.chats ?? 0) +
         "  |  mesaj: " +
         (st.messages ?? 0) +
+        "  |  bugun: " +
+        todayVal +
         "  |  model: " +
         (st.model || "—");
       for (const wl of wrapText(s1, inner)) {
@@ -747,11 +786,82 @@
         memRec +
         " kayit " +
         asciiBar(memPct, 10) +
-        "   son hiz: " +
-        tokVal.toFixed(1) +
+        "  |  ort: " +
+        avgTok.toFixed(1) +
         " tok/s " +
-        asciiBar(tokPct, 10);
-      rows.push(renderPanelRow(esc(truncVis(s2, inner)), Math.min(visLen(s2), inner), W));
+        asciiBar(tokPct, 10) +
+        " (son: " +
+        lastTok.toFixed(1) +
+        ")";
+      for (const wl of wrapText(s2, inner)) {
+        rows.push(renderPanelRow(esc(wl), visLen(wl), W));
+      }
+
+      // Uzman başına cevap sayısı (by_expert) ve ASCII çubuklar
+      const byExpert = st.by_expert && typeof st.by_expert === "object" ? st.by_expert : {};
+      const expertEntries = Object.entries(byExpert).sort(
+        (a, b) => Number((b[1] && b[1].answers) || 0) - Number((a[1] && a[1].answers) || 0)
+      );
+      const totalAnswers = expertEntries.reduce((acc, [, v]) => acc + Number((v && v.answers) || 0), 0);
+
+      rows.push(renderPanelRow(F("uzman basina cevaplar:"), 22, W));
+      if (!expertEntries.length || totalAnswers === 0) {
+        const emptyMsg = "  (henuz uzman cevabi yok)";
+        rows.push(renderPanelRow('<span class="m">' + esc(emptyMsg) + "</span>", visLen(emptyMsg), W));
+      } else {
+        for (const [name, info] of expertEntries) {
+          const ans = Number((info && info.answers) || 0);
+          const pct = Math.round((ans / totalAnswers) * 100);
+          const bar = asciiBar(pct, 10);
+          const tag = padRight("[" + name + "]", 12);
+          const stCounts = (info && info.status) || {};
+          const detailParts = [];
+          if (stCounts.dogrulandi) detailParts.push("dogr:" + stCounts.dogrulandi);
+          if (stCounts.aracla_hesaplandi) detailParts.push("arac:" + stCounts.aracla_hesaplandi);
+          if (stCounts.dogrulanamadi) detailParts.push("uyari:" + stCounts.dogrulanamadi);
+          const detailStr = detailParts.length ? " (" + detailParts.join(" ") + ")" : "";
+          const tail = " " + bar + " " + ans + " (" + pct + "%)" + detailStr;
+          const plain = "  " + tag + tail;
+          if (visLen(plain) <= inner) {
+            rows.push(
+              renderPanelRow('  <span class="n">' + esc(tag) + "</span>" + esc(tail), visLen(plain), W)
+            );
+          } else {
+            for (const wl of wrapText(plain, inner)) {
+              rows.push(renderPanelRow(esc(wl), visLen(wl), W));
+            }
+          }
+        }
+      }
+
+      // Durum dağılımı (dogrulandi / aracla_hesaplandi / dogrulanamadi)
+      const statusTotals = { dogrulandi: 0, aracla_hesaplandi: 0, dogrulanamadi: 0 };
+      for (const [, info] of expertEntries) {
+        const sc = (info && info.status) || {};
+        statusTotals.dogrulandi += Number(sc.dogrulandi || 0);
+        statusTotals.aracla_hesaplandi += Number(sc.aracla_hesaplandi || 0);
+        statusTotals.dogrulanamadi += Number(sc.dogrulanamadi || 0);
+      }
+      const statusSum =
+        statusTotals.dogrulandi + statusTotals.aracla_hesaplandi + statusTotals.dogrulanamadi;
+      if (statusSum > 0) {
+        rows.push(renderPanelRow(F("durum dagilimi:"), 15, W));
+        const statusOrder = [
+          ["dogrulandi", "dogrulandi", "ok"],
+          ["aracla_hesaplandi", "aracla hesaplandi", "tool"],
+          ["dogrulanamadi", "dogrulanamadi", "warn"],
+        ];
+        for (const [k, label, cls] of statusOrder) {
+          const cnt = statusTotals[k];
+          const pct = Math.round((cnt / statusSum) * 100);
+          const lblPad = padRight(label, 18);
+          const rest = " " + asciiBar(pct, 10) + " " + cnt + " (" + pct + "%)";
+          const plain = "  " + lblPad + rest;
+          rows.push(
+            renderPanelRow('  <span class="' + cls + '">' + esc(lblPad) + "</span>" + esc(rest), visLen(plain), W)
+          );
+        }
+      }
 
       rows.push(renderPanelRow(F("uzmanlar:"), 9, W));
       const experts = Array.isArray(st.experts) && st.experts.length ? st.experts : DEFAULT_EXPERTS;
@@ -827,8 +937,14 @@
       );
 
       if (appState.panelNotice) {
-        const note = truncVis(appState.panelNotice, inner);
-        rows.push(renderPanelRow('<span class="ok">' + esc(note) + "</span>", visLen(note), W));
+        for (const wl of wrapText(appState.panelNotice, inner)) {
+          rows.push(renderPanelRow('<span class="ok">' + esc(wl) + "</span>", visLen(wl), W));
+        }
+      }
+      if (appState.panelError) {
+        for (const wl of wrapText(appState.panelError, inner)) {
+          rows.push(renderPanelRow('<span class="err">' + esc(wl) + "</span>", visLen(wl), W));
+        }
       }
     } else if (appState.activePanel === "help") {
       const title = "YARDIM";
@@ -1045,7 +1161,7 @@
     const spk = appState.activeSpeaker || "Nyx";
     const memCount = Number(st.mnemosyne_records || 0);
     const modelName = String(st.model || "demo").trim() || "demo";
-    const tokS = Number(st.tok_s_last || 0);
+    const tokS = Number(st.tok_s_last || st.avg_tok_s || 0);
     const speedPct = Math.min(100, Math.round((tokS / 100) * 100));
     const speedBar = asciiBar(speedPct, 10);
 
@@ -1137,7 +1253,9 @@
     }
     try {
       const list = await api.getMessages(chatId);
-      appState.messages = Array.isArray(list) ? list : [];
+      appState.messages = Array.isArray(list)
+        ? list.map((m) => Object.assign({ status: null }, m))
+        : [];
       const lastAssist = appState.messages.slice().reverse().find((m) => m.role === "assistant" && m.speaker);
       appState.activeSpeaker = lastAssist ? lastAssist.speaker : "Nyx";
       appState.bannerErr = null;
@@ -1358,6 +1476,7 @@
     } else if (action === "panel:settings") {
       appState.activePanel = appState.activePanel === "settings" ? null : "settings";
       appState.panelNotice = null;
+      appState.panelError = null;
       if (appState.activePanel === "settings") await refreshSettings();
       renderAll();
     } else if (action === "panel:help") {
@@ -1366,6 +1485,7 @@
     } else if (action === "panel:close") {
       appState.activePanel = null;
       appState.panelNotice = null;
+      appState.panelError = null;
       renderAll();
     } else if (action === "stats:refresh") {
       await refreshStats();
@@ -1373,38 +1493,47 @@
     } else if (action === "set:tool_mode") {
       appState.settings.tool_mode = appState.settings.tool_mode === "arac" ? "aracsiz" : "arac";
       appState.panelNotice = null;
+      appState.panelError = null;
       renderPanel();
     } else if (action === "set:temp_dec") {
       appState.settings.temperature = Math.max(0, Number((appState.settings.temperature - 0.1).toFixed(2)));
       appState.panelNotice = null;
+      appState.panelError = null;
       renderPanel();
     } else if (action === "set:temp_inc") {
       appState.settings.temperature = Math.min(2, Number((appState.settings.temperature + 0.1).toFixed(2)));
       appState.panelNotice = null;
+      appState.panelError = null;
       renderPanel();
     } else if (action === "set:max_dec") {
       appState.settings.max_new = Math.max(16, Number(appState.settings.max_new) - 16);
       appState.panelNotice = null;
+      appState.panelError = null;
       renderPanel();
     } else if (action === "set:max_inc") {
       appState.settings.max_new = Math.min(512, Number(appState.settings.max_new) + 16);
       appState.panelNotice = null;
+      appState.panelError = null;
       renderPanel();
     } else if (action === "set:memory") {
       appState.settings.memory = !appState.settings.memory;
       appState.panelNotice = null;
+      appState.panelError = null;
       renderPanel();
     } else if (action === "set:curiosity") {
       appState.settings.curiosity = !appState.settings.curiosity;
       appState.panelNotice = null;
+      appState.panelError = null;
       renderPanel();
     } else if (action === "settings:save") {
       try {
         appState.settings = await api.putSettings(appState.settings);
         appState.panelNotice = "Ayarlar kaydedildi.";
+        appState.panelError = null;
         appState.bannerErr = null;
       } catch (err) {
         appState.panelNotice = null;
+        appState.panelError = "Ayar hatasi: " + err.message;
         appState.bannerErr = "ayarlar kaydedilemedi (" + err.message + ")";
       }
       renderAll();
