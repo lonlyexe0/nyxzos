@@ -182,3 +182,12 @@ def test_tokenizer_cli_train_and_measure(tmp_path: Path):
     assert meas["digit_rule_violations"] == 0
     assert meas["special_token_leaks"] == 0
     assert meas["roundtrip_rate"] == 1.0
+
+
+def test_colab_turkish_byte_roundtrip_after_reload(tmp_path):
+    texts = ["Türkçe 123", "İstanbul şğüı öç 2026!", "Merhaba dünya.", "Günaydın\nNasıl gidiyor?"]
+    trained = train_bpe(texts * 3, vocab_size=512, out_dir=tmp_path)
+    for tokenizer in (trained, load(tmp_path)):
+        for text in texts:
+            assert tokenizer.decode(tokenizer.encode(text)) == text
+        assert len(tokenizer.encode("1234567890")) == 10

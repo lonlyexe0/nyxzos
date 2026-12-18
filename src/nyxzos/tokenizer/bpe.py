@@ -1,4 +1,4 @@
-"""Byte-level BPE tokenizer (HF `tokenizers` 1.0 + tek-rakam + NFC + özel ID 0–8)."""
+"""Byte-level BPE tokenizer (HF `tokenizers` 0.23/1.0 + tek-rakam + NFC + özel ID 0–8)."""
 from __future__ import annotations
 
 import hashlib
@@ -73,7 +73,10 @@ def _canonical_hf_json_bytes(hf_tok: HFTokenizer) -> bytes:
 
 def _build_hf_tokenizer(vocab: dict[str, int], merges: list[tuple[str, str]]) -> HFTokenizer:
     """Özel tokenlar (0–8), NFC, Digits(individual_digits=True), Split ve ByteLevel ile HF Tokenizer kurar."""
-    hf_tok = HFTokenizer(models.BPE(vocab=vocab, merges=merges, byte_level=True))
+    # 0.23 silently ignores byte_level on BPE. Map bytes exactly once.
+    native_bytes = hasattr(HFTokenizer, "compile")
+    options = {"byte_level": True} if native_bytes else {}
+    hf_tok = HFTokenizer(models.BPE(vocab=vocab, merges=merges, **options))
     hf_tok.normalizer = normalizers.NFC()
     hf_tok.pre_tokenizer = pre_tokenizers.Sequence(
         [
@@ -81,6 +84,11 @@ def _build_hf_tokenizer(vocab: dict[str, int], merges: list[tuple[str, str]]) ->
             pre_tokenizers.Split(tokenizers.Regex(PRETOKEN_PATTERN), behavior="isolated"),
         ]
     )
+    if not native_bytes:
+        hf_tok.pre_tokenizer = pre_tokenizers.Sequence([
+            hf_tok.pre_tokenizer,
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+        ])
     hf_tok.decoder = decoders.ByteLevel()
     hf_tok.add_special_tokens(list(SPECIAL_TOKENS))
     return hf_tok
@@ -91,7 +99,7 @@ def _compile_plain_encoder(hf_tok: HFTokenizer) -> tokenizers.CompiledTokenizer:
     cfg = json.loads(hf_tok.to_str(pretty=False))
     cfg["added_tokens"] = []
     plain = HFTokenizer.from_str(json.dumps(cfg, ensure_ascii=False))
-    return plain.compile()
+    return plain.compile() if hasattr(plain, "compile") else plain
 
 
 def _validate_special_tokens(hf_tok: HFTokenizer, compiled: tokenizers.CompiledTokenizer) -> None:
@@ -137,7 +145,7 @@ class BPETokenizer:
 
     def __init__(self, hf_tok: HFTokenizer) -> None:
         self._hf_tok = hf_tok
-        self._dec = hf_tok.compile()
+        self._dec = hf_tok.compile() if hasattr(hf_tok, "compile") else hf_tok
         _validate_special_tokens(hf_tok, self._dec)
         self._enc = _compile_plain_encoder(hf_tok)
         self.vocab_size: int = int(self._dec.get_vocab_size())
