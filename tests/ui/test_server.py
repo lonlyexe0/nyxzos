@@ -207,3 +207,70 @@ def test_stats_include_expert_status_today_and_recent_speed(tmp_path):
         assert stats["chats"]==1 and stats["messages"]==2
     finally:
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_answer_stream_events_replace_final_status_and_persist_final_text(tmp_path):
+    class StreamingBrain:
+        def answer_stream(self, text):
+            yield {"type":"meta","final":False,"route":["mat"],"speaker":"Urania","speaker_key":"mat","status":"running"}
+            yield {"type":"token","text":"ara cevap"}
+            yield {"type":"replace","text":"Cevap: 84 (araçla hesaplandı)"}
+            yield {"type":"meta","final":True,"route":["mat"],"speaker":"Urania","speaker_key":"mat","verified":True,"status":"tool","answer_source":"tool"}
+            yield {"type":"done","answer":{"answer":"Cevap: 84 (araçla hesaplandı)","route":["mat"],"speaker":"Urania","speaker_key":"mat","verified":True,"answer_source":"tool","status":"aracla_hesaplandi","budget":{"tokens":7}}}
+    app,thread,base=start(tmp_path,StreamingBrain)
+    try:
+        cid=json.loads(request(base+"/api/chats","POST",{})[2])["id"]
+        _,_,raw=request(base+f"/api/chats/{cid}/messages","POST",{"content":"12*7"})
+        blocks=[b for b in raw.decode().strip().split("\n\n") if b]
+        kinds=[b.splitlines()[0].removeprefix("event: ") for b in blocks]
+        assert kinds==["meta","token","replace","final","done"]
+        history=json.loads(request(base+f"/api/chats/{cid}/messages")[2])
+        assert history[-1]["content"]=="Cevap: 84 (araçla hesaplandı)"
+        assert history[-1]["status"]=="aracla_hesaplandi"
+        final=json.loads(blocks[3].split("data: ",1)[1])
+        assert final["speaker"]=="Urania"
+        assert final["status"]=="aracla_hesaplandi"
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_stream_generator_closed_when_client_disconnects(tmp_path):
+    closed=threading.Event()
+    class StreamingBrain:
+        def answer_stream(self,text):
+            try:
+                yield {"type":"meta","final":False,"route":["dil"],"speaker":"Kalliope","speaker_key":"dil"}
+                for _ in range(10000):
+                    yield {"type":"token","text":"x"*4096}
+            finally:
+                closed.set()
+    app,thread,base=start(tmp_path,StreamingBrain)
+    try:
+        cid=json.loads(request(base+"/api/chats","POST",{})[2])["id"]
+        req=urllib.request.Request(base+f"/api/chats/{cid}/messages",data=json.dumps({"content":"hi"}).encode(),method="POST",headers={"Content-Type":"application/json"})
+        response=urllib.request.urlopen(req,timeout=5)
+        response.read(256)
+        response.close()
+        assert closed.wait(3)
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_stream_status_legacy_vocabulary_maps_to_ui_contract(tmp_path):
+    from nyxzos.ui.server import create_app
+    app,thread,base=start(tmp_path)
+    try:
+        handler=app.RequestHandlerClass if hasattr(app,"RequestHandlerClass") else None
+        # Exercise the same status mapper through stream meta with legacy Brain vocabulary.
+        class LegacyStreamBrain:
+            def answer_stream(self,text):
+                yield {"type":"meta","final":True,"speaker":"Urania","speaker_key":"mat","status":"verified","verified":True}
+                yield {"type":"done","answer":{"answer":"Cevap: 1","speaker":"Urania","speaker_key":"mat","status":"verified","verified":True,"budget":{"tokens":1}}}
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+        app,thread,base=start(tmp_path,LegacyStreamBrain)
+        cid=json.loads(request(base+"/api/chats","POST",{})[2])["id"]
+        _,_,raw=request(base+f"/api/chats/{cid}/messages","POST",{"content":"soru"})
+        final=next(json.loads(b.split("data: ",1)[1]) for b in raw.decode().split("\n\n") if b.startswith("event: final"))
+        assert final["status"]=="dogrulandi"
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
