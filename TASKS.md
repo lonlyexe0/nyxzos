@@ -1,12 +1,12 @@
-# TASKS — v0.4 (SFT + programatik mat + eval + mini büyüme)
+# TASKS — v0.5
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| train-sft+growth-exp+brain-tool | claude | mimari | bitti | train --sft/--init-from/--data-kind; growth/experiment.py; Brain tool_mode; pytest temiz; mini deney özeti commit mesajında |
-| sft-data+synth-math | antigravity | guvenlik | bitti | src/nyxzos/data/{sft,synth_math}.py |
-| eval-suite+memory-fix | antigravity | bilis | bitti | src/nyxzos/{eval,memory} + tests/{eval,memory} (pytest: 94/94; toplam 196/196) |
+| diagnose+brain-memory+mat-recipe | claude | mimari | başladı | growth/diagnose.py, orchestrator, Mat tarifi |
+| eval-fix+memory-cli+curiosity | antigravity | bilis | başladı | eval/, cli/, curiosity/ |
+| notebooks 04/05 | antigravity | guvenlik | başladı | notebooks/, data/ |
 
-v0.3, v0.2, v0.1 bitti.
+v0.1–v0.4 bitti.
 
 ## İstekler (ortak sözleşme değişikliği)
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->

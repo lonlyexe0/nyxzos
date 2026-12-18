@@ -1,7 +1,7 @@
 # NYXZOS — Ekip planı
 
 ## Hedef
-> **Güncel sürüm: v0.4 (sohbet SFT + programatik matematik + değerlendirme paketi + M5 mini büyüme deneyi)** — v0.3 BİTTİ 2026-12-18. OTONOM MOD.
+> **Güncel sürüm: v0.5 (kapasite teşhisi + bellekli ana beyin + Mat tarifi + A100 eğitim defterleri)** — v0.4 BİTTİ. OTONOM MOD.
 
 **v0.1 = Phase 0 (araştırma + mimari + dokümantasyon).** `docs/SPEC.md`'deki ana spesifikasyonu teknik olarak incele, eksik/hatalı fikirleri kanıtla belirle ve 20 planlama belgesini + NovaV2 analizini + bağımsız eleştiriyi üret.
 Bu sürümde **kod yazılmaz, model eğitilmez, veri indirilmez, ücretli hiçbir şey başlatılmaz.** Kodlama (Phase 1–2) proje sahibinin onayından sonra v0.2'de başlar.
@@ -137,3 +137,22 @@ Liste `docs/governance/ROADMAP.md` "Sahip kararları" tablosunda; v0.2'de her bi
 - pytest 218/218.
 - Mini eşit-FLOP büyüme (≈1M, bayt, 2 tohum, C=1,695e13): K-küçük 1,3895 ± 0,0138 · K-büyük 1,4250 ± 0,0058 · büyüyen 1,4182 ± 0,0038 nat/bayt; büyüme anı Δlogit 0. Bu bütçede büyüme küçük sabit modeli geçmedi; genellenemez.
 - Mat duman (2,7M, bayt, 1500 adım, 2 basamaklı toplama, val = farklı yapılı aileler): araçsız 143/1625 = %8,8 [7,5–10,3], araçlı 1625/1625; yönlendirme 67/67.
+
+---
+## v0.5 — Kapasite teşhisi (D0–D7), bellekli ana beyin, Mat eğitim tarifi, merak v0, A100 eğitim defterleri
+
+### Bitti kriterleri
+1. `pytest` temiz.
+2. `growth/diagnose.py`: DYNAMIC_GROWTH teşhis ağacı (D0 plato POZİTİF + D1–D6 alternatif teşhisler negatif → D7 kapasite önerisi); sentetik kayıp eğrileriyle her dal test edilir; büyüme yalnız öneri üretir, otomatik uygulamaz.
+3. Ana beyin + bellek: Brain bilgi sorusunda MemoryStore'dan ilgili kayıtları dil uzmanı istemine ekler (iz/trace'te kaynak id'leri); bellek kapalıyken davranış değişmez. CLI'de /hatirla <metin>, /unut <id>.
+4. Mat tarifi: M5'te ≤5M Mat modeli (BPE, rakam tek token, programatik müfredat 1→2→3 basamak) — v0.4'teki %8,8'i aynı val ailelerinde geçer [ÖLÇÜLDÜ]; geçemezse nedeni raporlanır.
+5. Merak v0 (`curiosity/`, parametresiz): araştırma kuyruğu puanlama + devre kesici + 0 GPU; günlük şeması doğrulanır.
+6. `notebooks/04_faz1_veri.ipynb` (Drive'daki gerçek veriyle manifest→prepare→tokenizer) ve `05_t0_t1_egitim.ipynb` (Dil/Mat A100 eğitimi, checkpoint Drive'a, bütçe koruması) — sahibi çalıştırır.
+7. eval tek model yolu eğitim istem biçimini kullanır (`Soru: ...\nCevap:`); by_family dolu.
+
+### Görev dağılımı
+| Görev | Ajan | Klasörler |
+|---|---|---|
+| `mimari` | **claude** | growth/, orchestrator/, train/, model/ (+ testler) |
+| `bilis` | antigravity | eval/, memory/, cli/, **curiosity/** (+ testler) |
+| `guvenlik` | antigravity | data/, tokenizer/, notebooks/ (+ testler) |
