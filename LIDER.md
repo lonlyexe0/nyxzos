@@ -1,9 +1,12 @@
 # LİDER hafızası
 
 ## Durum
-- Sürüm: v0.1 (Phase 0 — yalnız dokümantasyon) · Tur: 2 gönderildi (2026-12-18)
-- Tur 1: 5 görev bitti, Codex incele yapıldı (P1/P2 belge bulguları), hepsi main'e merge, check_docs 0 hata. ASSUMPTIONS tur-1 istekleriyle güncellendi.
-- Tur 2 mesajları: her göreve Codex bulguları + AC yeniden numaralama (AC-Px-<hane>NN) + çapraz okuma. guvenlik: CRITIQUE ≥10 belge-bazlı + RISK/EXP birleştirme + ROADMAP. Mesaj metinleri: scratchpad/msg/*.txt (geçici).
+- Sürüm: v0.1 · Tur: 3 gönderildi (2026-12-18)
+- Tur 1, 2: bitti ve main'e merge (check_docs 0 hata). Tur 2'de guvenlik CRITIQUE'e 14 belge-bazlı çelişki ekledi, 94 risk / 75 deney birleştirdi.
+- ASSUMPTIONS §6 eklendi (ortak eşikler) — tur 3'te mimari/veri/egitim/bilis bunlara uyuyor + CRITIQUE maddeleri.
+- guvenlik tur 3'te BEKLİYOR: diğerleri bitince tur 4'te son birleştirme (ID'ler, ROADMAP, CRITIQUE'te çözülenleri işaretle).
+- Codex kotası düşük (%14, 18:56'da sıfırlanır) → tur 2'de `ekip incele` atlandı. Codex ajanı limit verirse işi antigravity'ye ver.
+- Codex worktree'leri `git merge main` yapamıyor → lider merge edip commit ediyor.
 
 ## PROJE SAHİBİNİN KURALLARI (skill varsayılanlarını EZER)
 - **PUSH YOK**: Spec §26 "GitHub'a otomatik olarak yayınlama". Repo PUBLIC. Push yalnız proje sahibi sohbette açıkça onaylayınca. Döngüde push adımlarını ATLA, sadece main'e commit et.
@@ -23,6 +26,7 @@
 - Tur 3: CRITIQUE bulgularını sahip görevlere dağıt.
 
 ## Kararlar
+- 2026-12-18 tur 2: ASSUMPTIONS §6 — WSD (2405.18392), fp32 1e-5, unutma ≤1/1-5/>5, LLM-sentetik %0 + programatik serbest, rakam tek token, atomik checkpoint dizini, Mat cevap biçimi, merak 0 GPU, N≥300 kuralı, veri bekleme ≤%5.
 - 2026-12-18: Sahibi push sorusuna "Hayır, önce bakarım" dedi → v0.1 bitince de PUSH ETME; sahibi belgeleri yerelde inceleyecek.
 - 2026-12-18: Prototip hipotezi = ayrı dense uzmanlar + kural tabanlı ana beyin (ASSUMPTIONS §4). Gerekçe: en basit ölçülebilir yol, Drive planıyla uyumlu; MoE/öğrenilmiş router ölçüme bağlı.
 - 2026-12-18: Gemini anahtarı yok → antigravity (agy) iki göreve verildi (Claude kotasını koru).
