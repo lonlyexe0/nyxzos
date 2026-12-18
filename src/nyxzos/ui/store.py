@@ -36,10 +36,16 @@ class Store:
         CREATE TABLE IF NOT EXISTS messages(
           id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
           role TEXT NOT NULL CHECK(role IN ('user','assistant')), content TEXT NOT NULL,
-          speaker TEXT, speaker_key TEXT, verified INTEGER, route TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+          speaker TEXT, speaker_key TEXT, verified INTEGER, route TEXT, status TEXT, tok_s REAL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         CREATE INDEX IF NOT EXISTS messages_chat_idx ON messages(chat_id, created_at);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
+        # Backward-compatible migrations for databases created by earlier UI versions.
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(messages)")}
+        if "status" not in columns:
+            self.db.execute("ALTER TABLE messages ADD COLUMN status TEXT")
+        if "tok_s" not in columns:
+            self.db.execute("ALTER TABLE messages ADD COLUMN tok_s REAL")
         defaults = DEFAULT_SETTINGS | (initial_settings or {})
         for key, value in defaults.items():
             self.db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (key, json.dumps(value)))
@@ -91,10 +97,10 @@ class Store:
         return out
 
     @_serialized
-    def add_message(self, chat_id: str, role: str, content: str, *, speaker=None, speaker_key=None, verified=None, route=None) -> str:
+    def add_message(self, chat_id: str, role: str, content: str, *, speaker=None, speaker_key=None, verified=None, route=None, status=None, tok_s=None) -> str:
         mid = str(uuid.uuid4())
-        self.db.execute("INSERT INTO messages(id,chat_id,role,content,speaker,speaker_key,verified,route) VALUES(?,?,?,?,?,?,?,?)",
-                        (mid, chat_id, role, content, speaker, speaker_key, None if verified is None else int(verified), json.dumps(route or [], ensure_ascii=False)))
+        self.db.execute("INSERT INTO messages(id,chat_id,role,content,speaker,speaker_key,verified,route,status,tok_s) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (mid, chat_id, role, content, speaker, speaker_key, None if verified is None else int(verified), json.dumps(route or [], ensure_ascii=False), status, tok_s))
         if role == "user":
             self.db.execute("UPDATE chats SET title=CASE WHEN title='Yeni sohbet' THEN ? ELSE title END,updated_at=CURRENT_TIMESTAMP WHERE id=?",
                             (content[:40], chat_id))
@@ -104,9 +110,19 @@ class Store:
         return mid
 
     @_serialized
-    def stats(self) -> dict[str, int]:
+    def stats(self) -> dict[str, Any]:
+        by_expert: dict[str, dict[str, Any]] = {}
+        for row in self.db.execute("SELECT speaker, status, count(*) AS n FROM messages WHERE role='assistant' GROUP BY speaker,status"):
+            name = row["speaker"] or "Nyx"
+            item = by_expert.setdefault(name, {"answers": 0, "status": {"dogrulandi": 0, "aracla_hesaplandi": 0, "dogrulanamadi": 0}})
+            item["answers"] += row["n"]
+            if row["status"] in item["status"]:
+                item["status"][row["status"]] += row["n"]
+        today = self.db.execute("SELECT count(*) FROM messages WHERE date(created_at)=date('now')").fetchone()[0]
+        avg = self.db.execute("SELECT avg(tok_s) FROM (SELECT tok_s FROM messages WHERE role='assistant' AND tok_s IS NOT NULL ORDER BY rowid DESC LIMIT 20)").fetchone()[0]
         return {"chats": self.db.execute("SELECT count(*) FROM chats").fetchone()[0],
-                "messages": self.db.execute("SELECT count(*) FROM messages").fetchone()[0]}
+                "messages": self.db.execute("SELECT count(*) FROM messages").fetchone()[0],
+                "by_expert": by_expert, "today": today, "avg_tok_s": float(avg or 0.0)}
 
     @_serialized
     def settings(self) -> dict[str, Any]:

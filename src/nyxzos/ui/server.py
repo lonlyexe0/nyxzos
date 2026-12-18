@@ -113,9 +113,10 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                     meta={"speaker":speaker,"speaker_key":key,"route":[],"verified":None,"tool_mode":store.settings()["tool_mode"],"status":None}
                     emit("meta",meta)
                     for i in range(0,len(answer),24): emit("token",{"text":answer[i:i+24]})
-                    mid=store.add_message(cid,"assistant",answer,speaker=speaker,speaker_key=key)
                     elapsed=time.monotonic()-start
-                    emit("done",{"message_id":mid,"tok_s":len(answer.split())/elapsed if elapsed else 0,"elapsed_s":elapsed})
+                    tok_s=len(answer.split())/elapsed if elapsed else 0
+                    mid=store.add_message(cid,"assistant",answer,speaker=speaker,speaker_key=key,status=None,tok_s=tok_s)
+                    emit("done",{"message_id":mid,"tok_s":tok_s,"elapsed_s":elapsed})
                     return
                 brain=brain_factory()
                 if hasattr(brain, "tool_mode"):
@@ -127,9 +128,11 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                 speaker=result.get("speaker") or DISPLAY_NAMES.get(key,key)
                 emit("meta",{"speaker":speaker,"speaker_key":key,"route":route,"verified":result.get("verified"),"tool_mode":store.settings()["tool_mode"],"status":self._status(result)})
                 for i in range(0,len(answer),24): emit("token",{"text":answer[i:i+24]})
-                mid=store.add_message(cid,"assistant",answer,speaker=speaker,speaker_key=key,verified=result.get("verified"),route=route)
                 elapsed=time.monotonic()-start
-                emit("done",{"message_id":mid,"tok_s":len(answer.split())/elapsed if elapsed else 0,"elapsed_s":elapsed})
+                tok_s=len(answer.split())/elapsed if elapsed else 0
+                status=self._status(result)
+                mid=store.add_message(cid,"assistant",answer,speaker=speaker,speaker_key=key,verified=result.get("verified"),route=route,status=status,tok_s=tok_s)
+                emit("done",{"message_id":mid,"tok_s":tok_s,"elapsed_s":elapsed})
             except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):
                 return
             except Exception as e:
