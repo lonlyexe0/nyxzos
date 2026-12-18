@@ -258,3 +258,37 @@ def test_notebook_nyxzos_api_kwargs_and_repo_paths_exist(nb_name: str):
                 val.startswith("tests/") and val.endswith(".jsonl")
             ):
                 assert (ROOT / val).is_file(), f"{nb_name}: referans verilen depo dosyası eksik: {val}"
+
+
+def test_nb06_uses_parameterized_growth_experiment_cli_and_nb03_measure_note():
+    # 1. 06_buyume_deneyi: doğrudan `python -m nyxzos.growth.experiment` CLI'si ve tüm A100 bayrakları
+    code06 = "\n\n".join(_code_cells(ROOT / "notebooks" / "06_buyume_deneyi.ipynb"))
+    cmds06 = _extract_python_m_commands(code06)
+    exp_flags = {f for m, fl in cmds06 if m == "nyxzos.growth.experiment" for f in fl}
+    expected_exp_flags = {
+        "--out",
+        "--seed-list",
+        "--big-steps",
+        "--batch",
+        "--seq-len",
+        "--lr",
+        "--device",
+        "--eval-points",
+        "--small-cfg",
+        "--big-cfg",
+        "--shard-dir",
+        "--dtype",
+        "--grad-accum",
+        "--max-gpu-hours",
+        "--ckpt-points",
+    }
+    assert expected_exp_flags <= exp_flags, f"06 eksik CLI bayrakları: {sorted(expected_exp_flags - exp_flags)}"
+    valid_exp_flags = _help_flags("nyxzos.growth.experiment")
+    assert exp_flags <= valid_exp_flags, f"06 geçersiz bayraklar: {sorted(exp_flags - valid_exp_flags)}"
+
+    # 2. 03_a100_olcum: nyxzos.train.measure kontrolü + açık not (TODO yok) + mevcut yol korunur
+    code03 = "\n\n".join(_code_cells(ROOT / "notebooks" / "03_a100_olcum.ipynb"))
+    assert "nyxzos.train.measure" in code03
+    assert "find_spec('nyxzos.train.measure')" in code03
+    assert "TODO" not in code03
+    assert "from nyxzos.train import train" in code03
