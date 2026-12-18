@@ -73,8 +73,11 @@ def main(argv: list[str] | None = None) -> int:
         tok, stream, val = _shard_streams(args.data, args.tok, tcfg.micro_batch, tcfg.seq_len, tcfg.seed)
     else:
         tok, stream, val = _text_streams(args.data, tcfg.micro_batch, tcfg.seq_len, tcfg.seed)
-    if tok.vocab_size != mcfg.vocab_size:
-        raise SystemExit(f"tokenizer vocab_size {tok.vocab_size} ≠ model vocab_size {mcfg.vocab_size}")
+    if mcfg.vocab_size == 0:  # yaml'da vocab_size: 0 → tokenizer'dan al
+        mcfg = replace(mcfg, vocab_size=tok.vocab_size)
+    if tok.vocab_size > mcfg.vocab_size:
+        raise SystemExit(f"tokenizer vocab_size {tok.vocab_size} > model vocab_size {mcfg.vocab_size}")
+    # model V ≥ tokenizer V: fazla gömme satırları hiç üretilmeyen kimliklerdir (hizalama için olağan)
 
     args.out.mkdir(parents=True, exist_ok=True)
     tok.save(args.out / "tokenizer")

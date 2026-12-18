@@ -116,6 +116,7 @@ def prepare_dataset(
 
     assignments = ledger.assign_clusters([mkeys for _, mkeys in surviving_clusters])
     ledger_hash = ledger.save(lpath)
+    tok.save(out_path / "tokenizer")  # train --data <shard_dir> tokenizer'ı burada bulur
 
     split_texts: dict[str, list[str]] = {"train": [], "val": [], "test": []}
     quarantined_families = 0
