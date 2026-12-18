@@ -9,7 +9,7 @@
 - Sonuç: NovaV2 **"nasıl büyütülür"** sorusunu çözmüş, **"ne zaman ve büyümek gerçekten işe yaradı mı"** sorusunu çözmemiş. NYXZOS'un büyüme araştırması ([DYNAMIC_GROWTH.md](DYNAMIC_GROWTH.md)) tam olarak bu boşluğa odaklanır.
 
 ## Girdiler
-- NovaV2 (salt okunur, `/Users/lonly/Developer/nyxzos-ref/NovaV2/`, private): `brain/nova_brain/growth.py` (234 satır), `trainer.py` (364), `brain.py` (428), `model.py` (293), `tokenizer.py` (203), `evaluate.py` (416), `mixing.py` (138), `train.py` (104); `brain/tests/test_growth.py`, `test_brain.py`, `conftest.py`; `data/nova_data/*` (fetch, clean, dedup, shards, evalsets, mathgen); `PLAN.md`, `RESEARCH.md`, `LIDER.md`, `TASKS.md`.
+- NovaV2 (salt okunur referans kopyası, private): `brain/nova_brain/growth.py` (234 satır), `trainer.py` (364), `brain.py` (428), `model.py` (293), `tokenizer.py` (203), `evaluate.py` (416), `mixing.py` (138), `train.py` (104); `brain/tests/test_growth.py`, `test_brain.py`, `conftest.py`; `data/nova_data/*` (fetch, clean, dedup, shards, evalsets, mathgen); `PLAN.md`, `RESEARCH.md`, `LIDER.md`, `TASKS.md`.
 - Drive: `skynet_moduler_beyin_plani.md` → "Parametre büyümesi (NovaV2'den)" bölümü (önerilen ek denetimler ve kabul kuralı).
 - Spec §5 (dinamik büyüme), §17 (checkpoint), §21 Phase 0 ("NovaV2 incele").
 - Ölçüm yok: bu belgedeki NovaV2 kayıp sayıları NovaV2'nin kendi günlüklerinden alınmıştır ve **[BEYAN]** etiketlidir (biz tekrar üretmedik).
