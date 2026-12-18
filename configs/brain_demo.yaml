@@ -1,0 +1,9 @@
+# NYXZOS yerel demo ana beyin yapılandırması (./calistir.sh ve python -m nyxzos.ui).
+# Not: nyxzos.orchestrator.config göreli yolları bu YAML dosyasının bulunduğu
+# `configs/` dizinine göre çözer; bu nedenle `../runs/...` depo kökündeki
+# `runs/` dizinine karşılık gelir.
+dil_run: ../runs/demo
+mat_run: ../runs/demo
+tool_mode: arac
+memory_db: ../runs/demo_mem.db
+curiosity: true
