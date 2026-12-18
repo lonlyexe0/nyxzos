@@ -18,6 +18,7 @@ tool_mode (MODULE_COMMUNICATION; araçlı/araçsız puan ayrı raporlanır):
 """
 from __future__ import annotations
 
+import re
 import time
 from fractions import Fraction
 from typing import Callable
@@ -30,7 +31,44 @@ from nyxzos.orchestrator.router import route
 
 _DEFAULT = object()
 TOOL_MODES = ("arac", "aracsiz")
-MAT_INSTRUCTION = "Son satıra yalnızca 'Cevap: <değer> [birim]' yaz."
+MAT_INSTRUCTION = "Son satıra yalnızca 'Cevap: <değer> [birim]' yaz."  # eski (v0.4) istem; artık kullanılmıyor
+MEMORY_K = 3
+
+
+def mat_prompt(text: str) -> str:
+    """Mat uzmanının EĞİTİLDİĞİ biçim (ASSUMPTIONS §6, synth_math.format_problem_text): küçük model
+    talimat izleyemez; v0.4'teki talimatlı istem eğitim dağılımının dışındaydı."""
+    return f"Soru: {text.strip()}\nCevap:"
+
+
+def normalize_mat_output(out: str) -> str:
+    """İstem 'Cevap:' ile bittiği için model önce değeri üretir, sonra yeni bir "Soru:" uydurabilir.
+    Yalnız ilk "Soru:"dan önceki kısım kullanılır: orada "Cevap:" satırı varsa ilki, yoksa ilk boş
+    olmayan satır cevap kabul edilir (sonraki uydurma soruların cevapları asla alınmaz)."""
+    head = re.split(r"(?i)\bsoru\s*:", out, maxsplit=1)[0]
+    lines = [ln.strip() for ln in head.splitlines() if ln.strip()]
+    for ln in lines:
+        if ln.lower().startswith("cevap:"):
+            return ln
+    for ln in lines:
+        m = re.search(r"(?i)cevap\s*:", ln)
+        if m:
+            return ln[m.start():]
+    return f"Cevap: {lines[0]}" if lines else ""
+
+
+_STOP = set("ne neresi nedir nasıl kim kimdir hangi hangisi mı mi mu mü bir ve ile için da de bu şu o "
+            "ki gibi çok daha en the a an is are was what where who how which of to in on for and".split())
+
+
+def memory_keywords(text: str) -> list[str]:
+    words = re.findall(r"[^\W\d_]+(?:['’][^\W\d_]+)?", text.lower().replace("İ", "i"))
+    out = []
+    for w in words:
+        w = re.split(r"['’]", w)[0]  # "türkiye'nin" → "türkiye"
+        if len(w) >= 3 and w not in _STOP and w not in out:
+            out.append(w)
+    return out
 UNSURE = "Emin değilim: matematik sonucu doğrulanamadı."
 OUT_OF_SCOPE = "Bu konuda (ör. kod) henüz bir uzmanım yok; emin değilim."
 
@@ -59,22 +97,25 @@ def _lang(text: str) -> str:
 
 class Brain:
     def __init__(self, experts: dict[str, Callable[[str], str]], verifier=_DEFAULT,
-                 budget_factory: Callable[[], Budget] = Budget, tool_mode: str = "arac"):
+                 budget_factory: Callable[[], Budget] = Budget, tool_mode: str = "arac", memory=None):
         if tool_mode not in TOOL_MODES:
             raise ValueError(f"tool_mode {TOOL_MODES} olmalı")
         self.tool_mode = tool_mode
         self.experts = experts
         self.verifier = _default_verifier() if verifier is _DEFAULT else verifier
         self.budget_factory = budget_factory
+        self.memory = memory  # nyxzos.memory.MemoryStore | None
 
     # -------------------------------------------------------------- uzman çağrısı
     def _call(self, task_id, expert, prompt, trace, budget, *, kind="main", index=1, reason=None,
-              expected_type="text"):
+              expected_type="text", memory_ids=None):
         budget.charge_call(expert)
         req = Message.request(task_id, expert, prompt, call_kind=kind, call_index=index, reason=reason,
                               expected_type=expected_type, lang=_lang(prompt),
                               calls_left=max(0, budget.max_calls_per_expert - budget.per_expert.get(expert, 0)),
                               max_new_tokens=min(256, budget.tokens_left))
+        if memory_ids:
+            req["input"]["memory_ids"] = list(memory_ids)
         trace.append(req)
         t0 = time.perf_counter()
         try:
@@ -84,6 +125,8 @@ class Brain:
                                           elapsed_ms=int((time.perf_counter() - t0) * 1000)))
             return None
         out = out if isinstance(out, str) else str(out)
+        if expert == "mat":
+            out = normalize_mat_output(out)
         n_tok = len(out.split())
         budget.charge_tokens(n_tok)
         value, unit = parse_answer(out) if expected_type == "number" else (None, None)
@@ -92,6 +135,36 @@ class Brain:
                                       elapsed_ms=int((time.perf_counter() - t0) * 1000),
                                       tokens_in=len(prompt.split()), tokens_out=n_tok))
         return out
+
+    def _with_memory(self, text: str, res: dict) -> tuple[str, list[str]]:
+        """Bilgi/sohbet niyeti: bellekten k ≤ 3 kayıt → '<system>Bilgi: ...' öneki. Bellek yoksa
+        istem değişmez (v0.4 davranışı birebir)."""
+        if self.memory is None:
+            return text, []
+        try:
+            hits = self.memory.search(text, k=MEMORY_K)[:MEMORY_K]  # FTS5 önek terimleri VE ile bağlanır
+            if len(hits) < MEMORY_K:
+                # tam sorgu soru kelimeleri yüzünden boş dönebilir: anahtar kelime başına ara,
+                # en çok anahtar kelimeyle eşleşen kayıtlar önce
+                found: dict[str, dict] = {h["id"]: h for h in hits}
+                score: dict[str, int] = {h["id"]: 100 for h in hits}
+                order: list[str] = [h["id"] for h in hits]
+                for kw in memory_keywords(text):
+                    for h in self.memory.search(kw, k=10):
+                        if h["id"] not in found:
+                            found[h["id"]], score[h["id"]] = h, 0
+                            order.append(h["id"])
+                        score[h["id"]] += 1
+                ranked = sorted(order, key=lambda i: (-score[i], order.index(i)))
+                hits = [found[i] for i in ranked[:MEMORY_K]]
+        except Exception as e:  # noqa: BLE001 - bellek hatası cevabı engellemez
+            res["memory_error"] = f"{type(e).__name__}: {e}"
+            return text, []
+        res["memory"] = [{"id": h["id"], "source": h.get("source"), "score": h.get("score")} for h in hits]
+        if not hits:
+            return text, []
+        info = " | ".join(" ".join(str(h["text"]).split()) for h in hits)
+        return f"<system>Bilgi: {info}\n{text}", [h["id"] for h in hits]
 
     def _verify(self, out: str, expected: str | None):
         if self.tool_mode == "aracsiz":
@@ -123,7 +196,8 @@ class Brain:
             elif dec.intent == "out_of_scope":
                 res["answer"] = OUT_OF_SCOPE
             elif dec.intent == "chat":
-                out = self._call(task_id, "dil", text, trace, budget)
+                prompt, mem_ids = self._with_memory(text, res)
+                out = self._call(task_id, "dil", prompt, trace, budget, memory_ids=mem_ids)
                 res["answer"] = out if out is not None else "Şu an yanıt üretemedim."
             else:
                 self._math(text, dec, task_id, trace, budget, res)
@@ -140,7 +214,7 @@ class Brain:
                 expected = fmt(evaluate(dec.expression))
             except ArithError:
                 expected = None
-        prompt = f"{text}\n{MAT_INSTRUCTION}"
+        prompt = mat_prompt(text)
         out = self._call(task_id, "mat", prompt, trace, budget, expected_type="number")
         value, unit = parse_answer(out) if out else (None, None)
         ok, why = self._verify(out, expected) if out else (False, "uzman yanıt vermedi")
@@ -152,7 +226,8 @@ class Brain:
                     raise BudgetExceeded("düzeltme için bütçe yok")
                 out = None  # araçlı mod: düzeltme bütçesi yok → aracın sonucuna düşülür
             else:
-                out = self._call(task_id, "mat", f"{prompt}\nÖnceki yanıt kabul edilmedi: {reason}. Yeniden çöz.",
+                # küçük model talimat izleyemez: aynı eğitim biçimi, gerekçe yalnız zarfta (call.reason)
+                out = self._call(task_id, "mat", prompt,
                                  trace, budget, kind="correction", index=2, reason=reason, expected_type="number")
             value, unit = parse_answer(out) if out else (None, None)
             ok, why = self._verify(out, expected) if out else (False, why or "uzman yanıt vermedi")

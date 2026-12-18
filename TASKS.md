@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| diagnose+brain-memory+mat-recipe | claude | mimari | başladı | growth/diagnose.py, orchestrator, Mat tarifi |
+| diagnose+brain-memory+mat-recipe | claude | mimari | bitti | growth/diagnose.py (D0–D7, yalnız öneri); Brain(memory=) + Mat istemi eğitim biçimi; train/recipes.py mat_smoke; pytest temiz; ölçüm commit mesajında |
 | eval-fix+memory-cli+curiosity | antigravity | bilis | başladı | eval/, cli/, curiosity/ |
 | notebooks 04/05 | antigravity | guvenlik | başladı | notebooks/, data/ |
 

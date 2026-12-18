@@ -244,3 +244,75 @@ def test_real_math_verify_if_available():
     pytest.importorskip("nyxzos.eval.math_verify")
     res = Brain({"dil": Spy("x"), "mat": Spy("Cevap: 19")}).answer("12 + 7 kaç eder?")
     assert res["verified"] is True
+
+
+# ------------------------------------------------------------------ v0.5: bellek + Mat istem biçimi
+from nyxzos.memory import MemoryStore  # noqa: E402
+from nyxzos.orchestrator.brain import mat_prompt, normalize_mat_output  # noqa: E402
+
+
+def _store():
+    m = MemoryStore(":memory:")
+    ids = [m.add("Türkiye'nin başkenti Ankara'dır.", kind="fact", source="test:1"),
+           m.add("Ankara İç Anadolu bölgesindedir.", kind="fact", source="test:2"),
+           m.add("Kedim Pamuk süt sever.", kind="note", source="test:3")]
+    return m, ids
+
+
+def test_memory_injected_into_dil_prompt_with_ids_in_trace():
+    m, ids = _store()
+    dil = Spy("Ankara.")
+    res = Brain({"dil": dil, "mat": Spy("Cevap: 1")}, verifier=fake_verify, memory=m).answer(
+        "Türkiye'nin başkenti neresi?")
+    assert dil.calls[0].startswith("<system>Bilgi: ") and "Ankara" in dil.calls[0]
+    assert dil.calls[0].endswith("Türkiye'nin başkenti neresi?")
+    req = next(t for t in res["trace"] if t["kind"] == "request")
+    used = req["input"]["memory_ids"]
+    assert 1 <= len(used) <= 3 and ids[0] in used and set(used) <= set(ids)
+    assert [x["id"] for x in res["memory"]] == used
+    _all_valid(res)
+
+
+def test_memory_none_is_identical_to_v04():
+    q = "Türkiye'nin başkenti neresi?"
+    a, b = Spy("Ankara."), Spy("Ankara.")
+    r1 = Brain({"dil": a, "mat": Spy("x")}, verifier=fake_verify).answer(q)
+    r2 = Brain({"dil": b, "mat": Spy("x")}, verifier=fake_verify, memory=None).answer(q)
+    assert a.calls == b.calls == [q] and r1["answer"] == r2["answer"] and "memory" not in r2
+
+
+def test_memory_no_hits_and_deleted_records():
+    m, ids = _store()
+    dil = Spy("Bilmiyorum.")
+    res = Brain({"dil": dil, "mat": Spy("x")}, memory=m).answer("Bugün hava nasıl olacak?")
+    assert dil.calls[0] == "Bugün hava nasıl olacak?" and res["memory"] == []
+    m.delete(ids[0])
+    m.delete(ids[1])
+    dil2 = Spy("x")
+    res2 = Brain({"dil": dil2, "mat": Spy("x")}, memory=m).answer("Türkiye'nin başkenti neresi?")
+    assert all(i not in (res2["memory"] and [x["id"] for x in res2["memory"]] or []) for i in ids[:2])
+
+
+def test_memory_not_used_for_math():
+    m, _ = _store()
+    mat = Spy("Cevap: 19")
+    res = Brain({"dil": Spy("x"), "mat": mat}, verifier=fake_verify, memory=m).answer("12 + 7 kaç eder?")
+    assert "Bilgi" not in mat.calls[0] and "memory" not in res
+
+
+def test_broken_memory_does_not_break_answer():
+    class Bad:
+        def search(self, *a, **k):
+            raise RuntimeError("db kilitli")
+    res = Brain({"dil": Spy("Merhaba!"), "mat": Spy("x")}, memory=Bad()).answer("Merhaba")
+    assert res["answer"] == "Merhaba!" and "db kilitli" in res["memory_error"]
+
+
+def test_mat_prompt_uses_training_format():
+    mat = Spy(" 19\n\nSoru: 3 + 4 kaç eder?\nCevap: 7")  # model değer üretip yeni soruya geçiyor
+    res = Brain({"dil": Spy("x"), "mat": mat}, tool_mode="aracsiz").answer("12 + 7 kaç eder?")
+    assert mat.calls[0] == "Soru: 12 + 7 kaç eder?\nCevap:"
+    # 'Cevap:' içeren çıktı olduğu gibi kalır → son Cevap (7) alınırdı; bu yüzden ilk satır kuralı:
+    assert normalize_mat_output(" 19\nbaşka") == "Cevap: 19"
+    assert mat_prompt(" 5 + 5 ") == "Soru: 5 + 5\nCevap:"
+    assert res["tool_mode"] == "aracsiz"
