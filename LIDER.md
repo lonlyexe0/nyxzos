@@ -1,7 +1,7 @@
 # LİDER hafızası
 
 ## Durum
-- **Sürüm: v0.5** (~16:40): bilis+guvenlik main'de (230 test). mimari arka planda Mat tarifi koşusunu bekliyor, 6 dosya commit'siz. CLAUDE 5s KOTASI %97 → lider minimum çalışır; kota biterse mimari'nin dosyalarını commit et (worktree), v0.5 kalan Claude işi (diagnose/brain-memory/mat) kota açılınca.
+- **Sürüm: v0.6 tur 1 gönderildi (~16:50)**. v0.5 BİTTİ (256 test; Mat araçsız %63,3; sonuçlar PLAN.md). Claude 5s kotası ~%97 — mimari işi kısa tutuldu.
 - **ANA KOD CLAUDE'DA (sahip):** mimari (claude) → model+train (ileride growth, ana beyin). guvenlik (antigravity) → data+tokenizer+notebooks. bilis (antigravity) → cli+eval (model+train'den durduruldu; değişiklik yapmamıştı). egitim/veri (codex) → 18:56 sonrası yalnız çevre işi yedek.
 - Ortak sözleşme main'de: pyproject, src/nyxzos/common/{config,interfaces}.py, configs/, tests/common (5 test geçiyor), tests/fixtures/tiny_corpus.txt. Ortak venv: /Users/lonly/Developer/nyxzos/.venv (torch 2.16, MPS).
 - 2026-12-18 ~16:30: mimari (model+train) ve bilis (cli+eval) main'de. pytest 60/60. scripts/smoke_e2e.sh [ÖLÇÜLDÜ, M5 CPU]: val loss 5,63→0,20 (300 adım, fixture çok tekrarlı → ezber; anlamlı kalite ölçümü değil), SIGKILL@100 → devam 300'e, generate+chat çalışıyor. calistir.sh hazır. Bekleyen: guvenlik (data+tokenizer). Codex incele 18:56 sonrası (mimari, bilis, guvenlik).
@@ -42,6 +42,6 @@
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
 ## Sıradaki adım
-- `ekip bekle 9` → topla, pytest, PLAN v0.3 kriterlerini çalıştırarak doğrula → v0.4 (öneri: Türkçe sohbet SFT hattı + chat şablonlu eğitim, forgetting/eval paketi, bellek→ana beyin bağlantısı, büyüme eşit-FLOP deneyinin M5 mini sürümü).
-- 18:56 sonrası Codex: `ekip incele mimari|bilis|guvenlik`.
-- A100 defteri hazır olunca `ekip bildir` (sahibi çalıştırır), beklemeden devam.
+- `ekip bekle 9` → v0.6 topla/test → 18:56 sonrası Codex `ekip incele mimari|bilis|guvenlik` (v0.2–v0.6 kodu hiç Codex incelemesinden geçmedi!) → P1'leri sahiplere.
+- Claude kotası biterse: mimari worktree'sini commit et, Claude işini kota açılınca sürdür; çevre işler Antigravity/Codex'te devam.
+- v0.7 adayları: Dil uzmanının gerçek Türkçe veriyle (sahibin Colab koşusu sonrası) değerlendirmesi, öğrenilmiş yönlendirici deneyi (E-MIM-21), bellek 6b (kendi gömmeleri), dünya modeli 8a (2D fizik).
