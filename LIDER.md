@@ -44,7 +44,6 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
-## Sıradaki adım
-- 19:10 dağıtıldı: bilis (memory/eval), guvenlik (notebooks/tokenizer), Codex veri (data/ denetim), Codex egitim (cli/curiosity denetim). Codex worktree'lerine main'i lider merge etti; commit'lerini lider yapar.
-- `ekip danis` ile ana kod denetimi arka planda → scratchpad/danis_core.txt → bulgular mimari'ye (claude).
-- v1.0 tanımı PLAN.md'de. v1.0'a ulaşınca: lider M5'te kısa uçtan uca dener + docs/SURUM_1.md + ekip bildir. O zamana kadar deneme koşma yok.
+## Sıradaki adım (19:35)
+- Herkes v1.0 denetim/düzeltmede: mimari (claude) = Codex danis ana kod bulguları 7×P1 16×P2 4×P3 (scratchpad/core_findings.txt); bilis = memory+eval denetim; guvenlik = tokenizer + notebooks + tests/notebooks; Codex veri = data/ denetim; Codex egitim = cli+curiosity denetim (Codex git yapamaz → lider commit eder; merge'ü lider yapar).
+- Hepsi bitince: merge, pytest, v1.0 kriterleri → v1.0 ise lider M5'te kısa uçtan uca dener + docs/SURUM_1.md + ekip bildir.
