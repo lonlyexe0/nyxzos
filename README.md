@@ -25,6 +25,26 @@ kontrollü biçimde büyüyebilen modüler bir yapay zekâ araştırma projesidi
   (yalnız öneri üretir, otomatik büyüme yapmaz) ve eşit-FLOP (`c = 6N + 6·L·T·d`) karşılaştırma
   protokolü.
 
+## Uzmanlar
+
+NYXZOS uzmanları Yunan mitolojisinden görünen adlar taşır (kod paket adları değişmez; kaynak:
+[docs/ISIMLER.md](docs/ISIMLER.md) ve `src/nyxzos/common/names.py`):
+
+| Görünen ad | Görev | Durum |
+|---|---|---|
+| **Nyx** | Ana beyin: isteği anlar, uzmana yönlendirir, cevabı doğrular | çalışıyor (kural tabanlı v0) |
+| **Kalliope** | Dil uzmanı (Türkçe/İngilizce sohbet ve anlatım) | çalışıyor (küçük duman modeli) |
+| **Urania** | Matematik uzmanı | çalışıyor (küçük duman modeli + SymPy doğrulayıcı) |
+| **Atlas** | Fizik uzmanı | henüz eğitilmedi |
+| **Hephaistos** | Kodlama uzmanı | henüz eğitilmedi |
+| **Mnemosyne** | Bellek (`SQLite + FTS5`) | çalışıyor (SQLite + FTS5) |
+| **Pandora** | Merak (`0 GPU-saat`, devre kesicili) | çalışıyor (parametresiz) |
+| **Gaia** | Dünya modeli | henüz eğitilmedi |
+
+**Sohbette seslenme örnekleri:** `Urania, 12×7 kaç?` · `@Urania` · `Urania'ya sor: 12×7` ·
+`Kalliope'ye bir şiir yazdır`. Henüz eğitilmemiş uzmanlara (**Atlas**, **Hephaistos**, **Gaia**)
+seslenildiğinde kibarca *"henüz eğitilmedi"* yanıtı döner; ayrıntılar için [docs/ISIMLER.md](docs/ISIMLER.md).
+
 ## Mimari özet (`src/nyxzos/`)
 
 | Paket | Rolü |
@@ -110,7 +130,7 @@ Aşağıdaki değerler [PLAN.md](PLAN.md) içinde kayıtlı küçük ölçekli y
 
 ## Belgeler (`docs/`)
 
-- **Ana sözleşmeler:** [docs/SPEC.md](docs/SPEC.md) · [docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md) · [docs/README.md](docs/README.md) · [PLAN.md](PLAN.md) · [TASKS.md](TASKS.md)
+- **Ana sözleşmeler:** [docs/SPEC.md](docs/SPEC.md) · [docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md) · [docs/ISIMLER.md](docs/ISIMLER.md) · [docs/README.md](docs/README.md) · [PLAN.md](PLAN.md) · [TASKS.md](TASKS.md)
 - **Mimari (`docs/architecture/`):** [PROJECT_OVERVIEW.md](docs/architecture/PROJECT_OVERVIEW.md) · [ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md) · [DYNAMIC_GROWTH.md](docs/architecture/DYNAMIC_GROWTH.md) · [MODULE_COMMUNICATION.md](docs/architecture/MODULE_COMMUNICATION.md) · [RESEARCH_QUESTIONS.md](docs/architecture/RESEARCH_QUESTIONS.md) · [NOVAV2_ANALYSIS.md](docs/architecture/NOVAV2_ANALYSIS.md)
 - **Veri ve tokenizer (`docs/data/`):** [DATASET_INVENTORY.md](docs/data/DATASET_INVENTORY.md) · [DATA_PIPELINE.md](docs/data/DATA_PIPELINE.md) · [TOKENIZER_PLAN.md](docs/data/TOKENIZER_PLAN.md)
 - **Eğitim ve değerlendirme (`docs/training/`):** [TRAINING_PLAN.md](docs/training/TRAINING_PLAN.md) · [GPU_OPTIMIZATION.md](docs/training/GPU_OPTIMIZATION.md) · [COST_ANALYSIS.md](docs/training/COST_ANALYSIS.md) · [BENCHMARK_PLAN.md](docs/training/BENCHMARK_PLAN.md) · [MATH_REASONING.md](docs/training/MATH_REASONING.md)

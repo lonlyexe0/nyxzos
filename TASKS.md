@@ -33,3 +33,7 @@ v0.1–v0.5 bitti.
 
 ### v0.6 — istekler
 - [guvenlik] `src/nyxzos/growth/experiment.py` (mimari): `run_experiment()` şu an `d128/L4/f256→512` + `ByteTokenizer` + `ListTokenStream` + `fp32` + `grad_accum=1` sabit kodlu ve başlangıçta `out` dizinini siliyor (`shutil.rmtree`). E-MIM-10 A100 koşusu için `small_cfg`, `big_cfg`, `shard_dir` (`ShardStream`), `dtype` (`bfloat16`), `grad_accum`, `max_gpu_hours` ve kol bazlı kesintiden devam desteği eklenirse `notebooks/06_buyume_deneyi.ipynb` doğrudan tek çağrıyla `run_experiment()` kullanacaktır (defter her iki imzayı otomatik algılar).
+
+### v1.0 — uyarı taraması istekleri
+- [guvenlik] `tests/train/test_audit.py:214` (mimari): tam `pytest` koşusundaki tek varsayılan uyarı burada (`UserWarning: Converting a tensor with requires_grad=True to a scalar` — `ref = float(m(x, y)[1].detach())` yapılırsa 0 uyarı).
+- [guvenlik] `tests/memory/` (bilis): `pytest -W always` altında `ResourceWarning: unclosed database in <sqlite3.Connection>` uyarısı görünüyor (`MemoryStore.close()` eksik testlerde kapatılabilir). `tests/data`, `tests/tokenizer`, `tests/notebooks` `-W error::DeprecationWarning` altında 0 uyarı veriyor.
