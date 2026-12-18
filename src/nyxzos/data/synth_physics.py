@@ -1,0 +1,959 @@
+"""Atlas (fizik uzmanı) için programatik fizik problem üreteci (`Fraction` ile kesin cevap, SI birimleri, CLI).
+
+Özellikler:
+- Konular: kinematik (sabit ivme, serbest düşme, eğik atış), Newton F=ma, iş/enerji,
+  momentum korunumu, Ohm yasası ve SI birim dönüşümü (km/h↔m/s, g↔kg).
+- TR ve EN sözel şablonlar; yerçekimi kullanılan tüm sorularda `g = 9.81 m/s^2` açıkça yazılır.
+- Cevaplar `Fraction` ile kesin hesaplanır; `eval.math_verify` birim ve sayı ayrıştırıcısıyla
+  %100 uyumlu `'Soru: ...\\nCevap: <değer> <birim>'` biçiminde üretilir (birim zorunlu).
+- `origin = "programatik"`, `family_id` ve aile bazlı ayrık `train`/`val`/`test` bölmesi.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import random
+from collections import Counter
+from fractions import Fraction
+from pathlib import Path
+from typing import Any, Sequence
+
+G_EXACT = Fraction(981, 100)  # 9.81 m/s^2 (kesin rasyonel sabit)
+G_LABEL = "g = 9.81 m/s^2"
+
+DEFAULT_KINDS: tuple[str, ...] = (
+    "kinematics_accel",
+    "free_fall",
+    "projectile",
+    "newton",
+    "work_energy",
+    "momentum",
+    "ohm",
+    "unit_conv",
+)
+VALID_KINDS: frozenset[str] = frozenset(DEFAULT_KINDS)
+
+# eval.math_verify + parse_answer ile birebir uyumlu SI / fizik birimleri
+VALID_UNITS: frozenset[str] = frozenset(
+    {"m", "s", "m/s", "m/s^2", "km/h", "kg", "g", "N", "J", "kg*m/s", "V", "A", "ohm", "W"}
+)
+
+# Eğik atış için kesin rasyonel (cos_theta, sin_theta) Pisagor üçlüleri
+_PYTHAGOREAN_ANGLES: tuple[tuple[Fraction, Fraction, str], ...] = (
+    (Fraction(4, 5), Fraction(3, 5), "cos(θ) = 4/5, sin(θ) = 3/5"),
+    (Fraction(3, 5), Fraction(4, 5), "cos(θ) = 3/5, sin(θ) = 4/5"),
+    (Fraction(12, 13), Fraction(5, 13), "cos(θ) = 12/13, sin(θ) = 5/13"),
+    (Fraction(5, 13), Fraction(12, 13), "cos(θ) = 5/13, sin(θ) = 12/13"),
+)
+
+
+def format_exact_value(val: Fraction) -> str:
+    """`Fraction` değerini `eval.answer.parse_answer` ile çakışmadan kesin biçimler.
+
+    - Tam sayı → `"42"`
+    - Payda 100'ü bölüyorsa (en çok 2 ondalık basamak; Türkçe binlik `1.234` kuralını asla
+      tetiklemez) → `"19.62"`, `"4.5"`, `"0.25"`
+    - Diğer durumlarda indirgenmiş kesin kesir → `"981/20"`, `"5/3"`
+    """
+    if val.denominator == 1:
+        return str(val.numerator)
+    if 100 % val.denominator == 0:
+        scaled = val.numerator * (100 // val.denominator)
+        sign = "-" if scaled < 0 else ""
+        a = abs(scaled)
+        whole, frac = divmod(a, 100)
+        frac_str = f"{frac:02d}".rstrip("0")
+        return f"{sign}{whole}.{frac_str}"
+    return f"{val.numerator}/{val.denominator}"
+
+
+def _make_record(
+    *,
+    question: str,
+    answer_frac: Fraction,
+    unit: str,
+    kind: str,
+    subkind: str,
+    lang: str,
+    tmpl_idx: int,
+    uses_g: bool,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    if unit not in VALID_UNITS:
+        raise ValueError(f"Geçersiz fizik birimi: {unit!r}")
+    if uses_g and "9.81" not in question:
+        raise ValueError(f"g kullanılan soruda 9.81 sabiti açıkça yazılmalı: {question}")
+    return {
+        "question": question,
+        "answer": format_exact_value(answer_frac),
+        "unit": unit,
+        "kind": kind,
+        "subkind": subkind,
+        "lang": lang,
+        "origin": "programatik",
+        "uses_g": uses_g,
+        "family_id": f"{kind}:{subkind}:{lang}:t{tmpl_idx}:{unit}",
+        "params": params,
+    }
+
+
+def _gen_kinematics_accel(rng: random.Random) -> dict[str, Any]:
+    subkind = rng.choice(["v_final", "displacement", "accel", "v_final_kmh"])
+    lang = rng.choice(["tr", "en"])
+    tmpl_idx = rng.randrange(2)
+
+    if subkind == "v_final":
+        v0 = rng.randint(0, 25)
+        a = rng.randint(1, 10)
+        t = rng.randint(1, 12)
+        ans = Fraction(v0) + Fraction(a) * Fraction(t)
+        if lang == "tr":
+            q = (
+                f"Başlangıç hızı {v0} m/s olan bir araç {a} m/s^2 sabit ivmeyle {t} s hızlanıyor. Son hızı kaç m/s olur?"
+                if tmpl_idx == 0
+                else f"Doğrusal yolda {v0} m/s hızla giden cisim {t} s boyunca {a} m/s^2 ivmeyle hızlanırsa son hızı kaç m/s'dir?"
+            )
+        else:
+            q = (
+                f"A car with initial velocity {v0} m/s accelerates at {a} m/s^2 for {t} s. What is its final velocity in m/s?"
+                if tmpl_idx == 0
+                else f"An object moving at {v0} m/s undergoes constant acceleration of {a} m/s^2 for {t} s. Find its final speed in m/s."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="m/s", kind="kinematics_accel", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"v0": v0, "a": a, "t": t},
+        )
+
+    if subkind == "displacement":
+        v0 = rng.randint(0, 20)
+        a = rng.randint(1, 8)
+        t = rng.randint(1, 10)
+        ans = Fraction(v0) * Fraction(t) + Fraction(1, 2) * Fraction(a) * Fraction(t * t)
+        if lang == "tr":
+            q = (
+                f"İlk hızı {v0} m/s olan cisim {a} m/s^2 sabit ivmeyle {t} s hareket ediyor. Aldığı yol kaç m'dir?"
+                if tmpl_idx == 0
+                else f"Başlangıç hızı {v0} m/s ve ivmesi {a} m/s^2 olan bir araç {t} s sonunda kaç m yer değiştirir?"
+            )
+        else:
+            q = (
+                f"An object starts at {v0} m/s with constant acceleration {a} m/s^2 for {t} s. What distance in m does it travel?"
+                if tmpl_idx == 0
+                else f"A vehicle with initial speed {v0} m/s accelerates uniformly at {a} m/s^2 for {t} s. Find its displacement in m."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="m", kind="kinematics_accel", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"v0": v0, "a": a, "t": t},
+        )
+
+    if subkind == "accel":
+        v0 = rng.randint(0, 20)
+        t = rng.randint(2, 10)
+        v1 = v0 + rng.randint(2, 40)
+        ans = Fraction(v1 - v0, t)
+        if lang == "tr":
+            q = (
+                f"Hızı {t} s içinde {v0} m/s'den {v1} m/s'ye çıkan bir aracın sabit ivmesi kaç m/s^2'dir?"
+                if tmpl_idx == 0
+                else f"{v0} m/s hızla giderken {t} s sonunda {v1} m/s hıza ulaşan cismin ivmesi kaç m/s^2 olur?"
+            )
+        else:
+            q = (
+                f"A car speeds up uniformly from {v0} m/s to {v1} m/s in {t} s. What is its acceleration in m/s^2?"
+                if tmpl_idx == 0
+                else f"An object changes velocity from {v0} m/s to {v1} m/s over {t} s at constant acceleration. Find the acceleration in m/s^2."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="m/s^2", kind="kinematics_accel", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"v0": v0, "v1": v1, "t": t},
+        )
+
+    # v_final_kmh: km/h -> m/s dönüşümlü kinematik
+    v0_ms = rng.choice([5, 10, 15, 20, 25, 30])
+    v0_kmh = int(Fraction(v0_ms) * Fraction(18, 5))
+    a = rng.randint(1, 6)
+    t = rng.randint(2, 10)
+    ans = Fraction(v0_ms) + Fraction(a) * Fraction(t)
+    if lang == "tr":
+        q = (
+            f"{v0_kmh} km/h hızla giden bir otomobil {a} m/s^2 sabit ivmeyle {t} s hızlanıyor. Son hızı kaç m/s olur?"
+            if tmpl_idx == 0
+            else f"Başlangıç hızı {v0_kmh} km/h olan tren {t} s boyunca {a} m/s^2 ivmeyle hızlanırsa son hızı kaç m/s'dir?"
+        )
+    else:
+        q = (
+            f"A car traveling at {v0_kmh} km/h accelerates at {a} m/s^2 for {t} s. What is its final speed in m/s?"
+            if tmpl_idx == 0
+            else f"A train initially moving at {v0_kmh} km/h accelerates uniformly at {a} m/s^2 for {t} s. Find its final velocity in m/s."
+        )
+    return _make_record(
+        question=q, answer_frac=ans, unit="m/s", kind="kinematics_accel", subkind=subkind,
+        lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"v0_kmh": v0_kmh, "a": a, "t": t},
+    )
+
+
+def _gen_free_fall(rng: random.Random) -> dict[str, Any]:
+    subkind = rng.choice(["fall_speed", "fall_height", "vertical_peak"])
+    lang = rng.choice(["tr", "en"])
+    tmpl_idx = rng.randrange(2)
+
+    if subkind == "fall_speed":
+        t = rng.randint(1, 10)
+        ans = G_EXACT * Fraction(t)
+        if lang == "tr":
+            q = (
+                f"Durgun halden serbest bırakılan bir taş {t} s boyunca düşüyor ({G_LABEL}, hava direnci ihmal). {t} s sonundaki hızı kaç m/s'dir?"
+                if tmpl_idx == 0
+                else f"Serbest düşmeye bırakılan cismin {t} s sonundaki hız büyüklüğü kaç m/s olur? ({G_LABEL})"
+            )
+        else:
+            q = (
+                f"A stone is dropped from rest and falls freely for {t} s ({G_LABEL}, no air resistance). What is its speed in m/s?"
+                if tmpl_idx == 0
+                else f"An object falls from rest under gravity for {t} s ({G_LABEL}). Find its speed in m/s."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="m/s", kind="free_fall", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=True, params={"t": t},
+        )
+
+    if subkind == "fall_height":
+        t = rng.randint(1, 8)
+        ans = Fraction(1, 2) * G_EXACT * Fraction(t * t)
+        if lang == "tr":
+            q = (
+                f"Bir kuleden ilk hızsız serbest bırakılan cisim {t} s'de yere çarpıyor ({G_LABEL}, hava direnci yok). Kule yüksekliği kaç m'dir?"
+                if tmpl_idx == 0
+                else f"Durgun halden bırakılan bir bilye {t} s serbest düşerse kaç m yol alır? ({G_LABEL})"
+            )
+        else:
+            q = (
+                f"An object dropped from rest hits the ground after {t} s ({G_LABEL}, ignore air drag). How high is the drop in m?"
+                if tmpl_idx == 0
+                else f"How far in m does a ball fall from rest in {t} s under free fall? ({G_LABEL})"
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="m", kind="free_fall", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=True, params={"t": t},
+        )
+
+    # vertical_peak: düşey yukarı atışta maksimum yükseklik H = v0^2 / (2g)
+    v0 = rng.randint(5, 30)
+    ans = Fraction(v0 * v0, 2) / G_EXACT
+    if lang == "tr":
+        q = (
+            f"Yerden düşey yukarı {v0} m/s hızla atılan bir topun çıkabileceği en büyük yükseklik kaç m'dir? ({G_LABEL})"
+            if tmpl_idx == 0
+            else f"Düşey doğrultuda yukarı doğru {v0} m/s ilk hızla fırlatılan cisim en fazla kaç m yükselir? ({G_LABEL})"
+        )
+    else:
+        q = (
+            f"A ball is thrown straight upward at {v0} m/s ({G_LABEL}). What is its maximum height in m?"
+            if tmpl_idx == 0
+            else f"Find the maximum height in m reached by an object launched vertically upward at {v0} m/s ({G_LABEL})."
+        )
+    return _make_record(
+        question=q, answer_frac=ans, unit="m", kind="free_fall", subkind=subkind,
+        lang=lang, tmpl_idx=tmpl_idx, uses_g=True, params={"v0": v0},
+    )
+
+
+def _gen_projectile(rng: random.Random) -> dict[str, Any]:
+    subkind = rng.choice(["flight_time", "max_height", "range"])
+    lang = rng.choice(["tr", "en"])
+    tmpl_idx = rng.randrange(2)
+    cos_t, sin_t, trig_desc = rng.choice(_PYTHAGOREAN_ANGLES)
+    # v0'ı paydanın katı seçerek vx0 ve vy0 tam sayı olsun
+    denom = int(cos_t.denominator)
+    v0 = denom * rng.randint(2, 6)
+    vx0 = Fraction(v0) * cos_t
+    vy0 = Fraction(v0) * sin_t
+
+    if subkind == "flight_time":
+        ans = (Fraction(2) * vy0) / G_EXACT
+        if lang == "tr":
+            q = (
+                f"Yatay zeminden {v0} m/s ilk hızla ({trig_desc}) eğik atılan bir cismin havada kalma süresi kaç s'dir? ({G_LABEL})"
+                if tmpl_idx == 0
+                else f"Eğik atışta {v0} m/s hızla ({trig_desc}) fırlatılan top aynı düzleme kaç s sonra düşer? ({G_LABEL})"
+            )
+        else:
+            q = (
+                f"A projectile is launched from level ground at {v0} m/s ({trig_desc}, {G_LABEL}). What is its total time of flight in s?"
+                if tmpl_idx == 0
+                else f"Find the total flight time in s of a ball launched from flat ground at {v0} m/s with {trig_desc} ({G_LABEL})."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="s", kind="projectile", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=True,
+            params={"v0": v0, "cos": str(cos_t), "sin": str(sin_t)},
+        )
+
+    if subkind == "max_height":
+        ans = (vy0 * vy0) / (Fraction(2) * G_EXACT)
+        if lang == "tr":
+            q = (
+                f"Yatay zeminden {v0} m/s ilk hızla ({trig_desc}) eğik atılan cismin maksimum yüksekliği kaç m'dir? ({G_LABEL})"
+                if tmpl_idx == 0
+                else f"{v0} m/s hız ve {trig_desc} ile eğik fırlatılan bir top en çok kaç m yüksekliğe çıkar? ({G_LABEL})"
+            )
+        else:
+            q = (
+                f"A projectile is launched from level ground at {v0} m/s ({trig_desc}, {G_LABEL}). What is its maximum height in m?"
+                if tmpl_idx == 0
+                else f"Calculate the maximum height in m for a projectile fired at {v0} m/s with {trig_desc} ({G_LABEL})."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="m", kind="projectile", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=True,
+            params={"v0": v0, "cos": str(cos_t), "sin": str(sin_t)},
+        )
+
+    # range: R = vx0 * (2 * vy0 / g)
+    ans = (Fraction(2) * vx0 * vy0) / G_EXACT
+    if lang == "tr":
+        q = (
+            f"Yatay zeminden {v0} m/s ilk hızla ({trig_desc}) eğik atılan bir cismin yatay menzili kaç m'dir? ({G_LABEL})"
+            if tmpl_idx == 0
+            else f"{v0} m/s hızla ({trig_desc}) eğik fırlatılan cisim atıldığı yatay düzlemde kaç m uzağa düşer? ({G_LABEL})"
+        )
+    else:
+        q = (
+            f"A projectile is launched from level ground at {v0} m/s ({trig_desc}, {G_LABEL}). What is its horizontal range in m?"
+            if tmpl_idx == 0
+            else f"Find the horizontal range in m of a ball fired from flat ground at {v0} m/s with {trig_desc} ({G_LABEL})."
+        )
+    return _make_record(
+        question=q, answer_frac=ans, unit="m", kind="projectile", subkind=subkind,
+        lang=lang, tmpl_idx=tmpl_idx, uses_g=True,
+        params={"v0": v0, "cos": str(cos_t), "sin": str(sin_t)},
+    )
+
+
+def _gen_newton(rng: random.Random) -> dict[str, Any]:
+    subkind = rng.choice(["force", "accel", "mass", "force_grams"])
+    lang = rng.choice(["tr", "en"])
+    tmpl_idx = rng.randrange(2)
+
+    if subkind == "force":
+        m = rng.randint(1, 30)
+        a = rng.randint(1, 15)
+        ans = Fraction(m * a)
+        if lang == "tr":
+            q = (
+                f"Kütlesi {m} kg olan bir bloğa {a} m/s^2 ivme kazandırmak için uygulanması gereken net kuvvet kaç N'dir?"
+                if tmpl_idx == 0
+                else f"{m} kg kütleli bir cisim {a} m/s^2 ivmeyle hızlanıyorsa üzerine etkiyen net kuvvet kaç N olur?"
+            )
+        else:
+            q = (
+                f"What net force in N is needed to give a {m} kg block an acceleration of {a} m/s^2?"
+                if tmpl_idx == 0
+                else f"A {m} kg object accelerates at {a} m/s^2. Calculate the net force acting on it in N."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="N", kind="newton", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"m": m, "a": a},
+        )
+
+    if subkind == "accel":
+        m = rng.randint(2, 20)
+        f = rng.randint(4, 120)
+        ans = Fraction(f, m)
+        if lang == "tr":
+            q = (
+                f"Sürtünmesiz yatay düzlemde {m} kg kütleli cisme {f} N net kuvvet uygulanıyor. Cismin ivmesi kaç m/s^2'dir?"
+                if tmpl_idx == 0
+                else f"{m} kg kütleli bir araca {f} N net kuvvet etki ederse ivmesi kaç m/s^2 olur?"
+            )
+        else:
+            q = (
+                f"A net force of {f} N acts on a {m} kg block on a frictionless floor. What is its acceleration in m/s^2?"
+                if tmpl_idx == 0
+                else f"Find the acceleration in m/s^2 of a {m} kg mass pushed by a net force of {f} N."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="m/s^2", kind="newton", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"m": m, "F": f},
+        )
+
+    if subkind == "mass":
+        a = rng.randint(2, 12)
+        f = rng.randint(6, 120)
+        ans = Fraction(f, a)
+        if lang == "tr":
+            q = (
+                f"{f} N net kuvvet uygulandığında {a} m/s^2 ivmeyle hareket eden cismin kütlesi kaç kg'dır?"
+                if tmpl_idx == 0
+                else f"Üzerine {f} N net kuvvet etkiyince {a} m/s^2 ivme kazanan bloğun kütlesi kaç kg olur?"
+            )
+        else:
+            q = (
+                f"A net force of {f} N produces an acceleration of {a} m/s^2. What is the mass of the object in kg?"
+                if tmpl_idx == 0
+                else f"An object accelerates at {a} m/s^2 under a net force of {f} N. Find its mass in kg."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="kg", kind="newton", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"F": f, "a": a},
+        )
+
+    # force_grams: g -> kg dönüşümlü F = m*a
+    m_g = rng.choice([200, 250, 400, 500, 750, 1200, 1500, 2500])
+    a = rng.randint(2, 12)
+    ans = Fraction(m_g, 1000) * Fraction(a)
+    if lang == "tr":
+        q = (
+            f"Kütlesi {m_g} g olan bir cisim {a} m/s^2 ivmeyle hızlandırılıyor. Uygulanan net kuvvet kaç N'dir?"
+            if tmpl_idx == 0
+            else f"{m_g} g kütleli bir topa {a} m/s^2 ivme kazandırmak için kaç N net kuvvet gerekir?"
+        )
+    else:
+        q = (
+            f"A {m_g} g object accelerates at {a} m/s^2. What is the net force acting on it in N?"
+            if tmpl_idx == 0
+            else f"Calculate the net force in N required to accelerate a {m_g} g ball at {a} m/s^2."
+        )
+    return _make_record(
+        question=q, answer_frac=ans, unit="N", kind="newton", subkind=subkind,
+        lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"m_g": m_g, "a": a},
+    )
+
+
+def _gen_work_energy(rng: random.Random) -> dict[str, Any]:
+    subkind = rng.choice(["work", "kinetic", "kinetic_kmh", "potential"])
+    lang = rng.choice(["tr", "en"])
+    tmpl_idx = rng.randrange(2)
+
+    if subkind == "work":
+        f = rng.randint(5, 80)
+        d = rng.randint(2, 25)
+        ans = Fraction(f * d)
+        if lang == "tr":
+            q = (
+                f"Yatay doğrultuda {f} N sabit kuvvetle bir kutu {d} m itiliyor. Kuvvetin yaptığı iş kaç J'dir?"
+                if tmpl_idx == 0
+                else f"{f} N sabit kuvvet bir cismi kuvvet yönünde {d} m hareket ettirirse kaç J iş yapılmış olur?"
+            )
+        else:
+            q = (
+                f"A constant horizontal force of {f} N pushes a box {d} m along the floor. How much work in J is done?"
+                if tmpl_idx == 0
+                else f"Calculate the work done in J by a {f} N force moving an object {d} m in the direction of the force."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="J", kind="work_energy", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"F": f, "d": d},
+        )
+
+    if subkind == "kinetic":
+        m = rng.randint(1, 20)
+        v = rng.randint(2, 18)
+        ans = Fraction(1, 2) * Fraction(m * v * v)
+        if lang == "tr":
+            q = (
+                f"Kütlesi {m} kg olan bir cisim {v} m/s hızla hareket ediyor. Kinetik enerjisi kaç J'dir?"
+                if tmpl_idx == 0
+                else f"{v} m/s hızla giden {m} kg kütleli bir topun kinetik enerjisi kaç J olur?"
+            )
+        else:
+            q = (
+                f"What is the kinetic energy in J of a {m} kg object moving at {v} m/s?"
+                if tmpl_idx == 0
+                else f"A {m} kg ball travels at {v} m/s. Find its kinetic energy in J."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="J", kind="work_energy", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"m": m, "v": v},
+        )
+
+    if subkind == "kinetic_kmh":
+        m = rng.randint(2, 15)
+        v_ms = rng.choice([5, 10, 15, 20, 25])
+        v_kmh = int(Fraction(v_ms) * Fraction(18, 5))
+        ans = Fraction(1, 2) * Fraction(m * v_ms * v_ms)
+        if lang == "tr":
+            q = (
+                f"Kütlesi {m} kg olan bir araç {v_kmh} km/h hızla giderken kinetik enerjisi kaç J olur?"
+                if tmpl_idx == 0
+                else f"{v_kmh} km/h hızla hareket eden {m} kg kütleli cismin kinetik enerjisi kaç J'dir?"
+            )
+        else:
+            q = (
+                f"A {m} kg cart moves at {v_kmh} km/h. What is its kinetic energy in J?"
+                if tmpl_idx == 0
+                else f"Find the kinetic energy in J of a {m} kg object traveling at {v_kmh} km/h."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="J", kind="work_energy", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"m": m, "v_kmh": v_kmh},
+        )
+
+    # potential: Ep = m * g * h (g = 9.81 m/s^2 açıkça yazılı)
+    m = rng.randint(1, 25)
+    h = rng.randint(1, 20)
+    ans = Fraction(m) * G_EXACT * Fraction(h)
+    if lang == "tr":
+        q = (
+            f"Kütlesi {m} kg olan bir cisim yerden {h} m yüksekliğe kaldırılıyor ({G_LABEL}). Yerçekimi potansiyel enerjisi kaç J'dir?"
+            if tmpl_idx == 0
+            else f"Yerden {h} m yükseklikte duran {m} kg kütleli bloğun potansiyel enerjisi kaç J olur? ({G_LABEL})"
+        )
+    else:
+        q = (
+            f"A {m} kg object is lifted to a height of {h} m above the ground ({G_LABEL}). What is its gravitational potential energy in J?"
+            if tmpl_idx == 0
+            else f"Calculate the gravitational potential energy in J of a {m} kg block held {h} m high ({G_LABEL})."
+        )
+    return _make_record(
+        question=q, answer_frac=ans, unit="J", kind="work_energy", subkind=subkind,
+        lang=lang, tmpl_idx=tmpl_idx, uses_g=True, params={"m": m, "h": h},
+    )
+
+
+def _gen_momentum(rng: random.Random) -> dict[str, Any]:
+    subkind = rng.choice(["single_p", "inelastic_merge", "collision_v2"])
+    lang = rng.choice(["tr", "en"])
+    tmpl_idx = rng.randrange(2)
+
+    if subkind == "single_p":
+        m = rng.randint(1, 20)
+        v = rng.randint(2, 25)
+        ans = Fraction(m * v)
+        if lang == "tr":
+            q = (
+                f"Kütlesi {m} kg olan bir cisim {v} m/s hızla hareket ediyor. Çizgisel momentumu kaç kg*m/s'dir?"
+                if tmpl_idx == 0
+                else f"{v} m/s hızla giden {m} kg kütleli bir topun momentum büyüklüğü kaç kg*m/s olur?"
+            )
+        else:
+            q = (
+                f"What is the linear momentum in kg*m/s of a {m} kg object moving at {v} m/s?"
+                if tmpl_idx == 0
+                else f"A {m} kg ball moves at {v} m/s. Find its momentum in kg*m/s."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="kg*m/s", kind="momentum", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"m": m, "v": v},
+        )
+
+    if subkind == "inelastic_merge":
+        m1 = rng.randint(1, 10)
+        m2 = rng.randint(1, 10)
+        v1 = rng.randint(2, 15)
+        v2 = rng.randint(-8, 8)
+        ans = Fraction(m1 * v1 + m2 * v2, m1 + m2)
+        if lang == "tr":
+            q = (
+                f"Sürtünmesiz yatay eksende {m1} kg kütleli {v1} m/s hızlı cisim, {m2} kg kütleli {v2} m/s hızlı cisimle çarpışıp kenetleniyor. Ortak son hız kaç m/s'dir?"
+                if tmpl_idx == 0
+                else f"{m1} kg ({v1} m/s) ve {m2} kg ({v2} m/s) kütleli iki araba sürtünmesiz rayda çarpışıp birleşirse ortak hızları kaç m/s olur?"
+            )
+        else:
+            q = (
+                f"On a frictionless track, a {m1} kg cart moving at {v1} m/s collides and sticks to a {m2} kg cart moving at {v2} m/s. What is their combined velocity in m/s?"
+                if tmpl_idx == 0
+                else f"Two carts of masses {m1} kg (velocity {v1} m/s) and {m2} kg (velocity {v2} m/s) collide and stick together on a frictionless line. Find their final velocity in m/s."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="m/s", kind="momentum", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=False,
+            params={"m1": m1, "v1": v1, "m2": m2, "v2": v2},
+        )
+
+    # collision_v2: 1D momentum korunumu ile v2_after hesabı
+    m1 = rng.randint(1, 8)
+    m2 = rng.randint(1, 8)
+    v1 = rng.randint(4, 16)
+    v2 = rng.randint(-6, 6)
+    v1_after = rng.randint(-4, v1 - 1)
+    ans = Fraction(m1 * v1 + m2 * v2 - m1 * v1_after, m2)
+    if lang == "tr":
+        q = (
+            f"Sürtünmesiz doğrusal yolda {m1} kg ({v1} m/s) ve {m2} kg ({v2} m/s) kütleli iki cisim çarpışıyor. Çarpışma sonrası birinci cismin hızı {v1_after} m/s olduğuna göre ikinci cismin hızı kaç m/s'dir?"
+            if tmpl_idx == 0
+            else f"İzole sistemde {m1} kg kütleli {v1} m/s hızlı cisim ile {m2} kg kütleli {v2} m/s hızlı cisim çarpışıyor. İlk cisim çarpışma sonrası {v1_after} m/s hızla giderse ikinci cismin son hızı kaç m/s olur?"
+        )
+    else:
+        q = (
+            f"In an isolated 1D collision, a {m1} kg object at {v1} m/s strikes a {m2} kg object at {v2} m/s. If the first object moves at {v1_after} m/s afterward, what is the second object's velocity in m/s?"
+            if tmpl_idx == 0
+            else f"Two objects of {m1} kg ({v1} m/s) and {m2} kg ({v2} m/s) collide on a frictionless line. After collision the first object has velocity {v1_after} m/s. Find the final velocity of the second object in m/s."
+        )
+    return _make_record(
+        question=q, answer_frac=ans, unit="m/s", kind="momentum", subkind=subkind,
+        lang=lang, tmpl_idx=tmpl_idx, uses_g=False,
+        params={"m1": m1, "v1": v1, "m2": m2, "v2": v2, "v1_after": v1_after},
+    )
+
+
+def _gen_ohm(rng: random.Random) -> dict[str, Any]:
+    subkind = rng.choice(["voltage", "current", "resistance", "power"])
+    lang = rng.choice(["tr", "en"])
+    tmpl_idx = rng.randrange(2)
+
+    if subkind == "voltage":
+        i_val = rng.randint(1, 15)
+        r_val = rng.randint(2, 40)
+        ans = Fraction(i_val * r_val)
+        if lang == "tr":
+            q = (
+                f"{r_val} ohm dirençten {i_val} A akım geçmektedir. Direncin uçları arasındaki gerilim kaç V'dir?"
+                if tmpl_idx == 0
+                else f"Üzerinden {i_val} A akım geçen {r_val} ohm'luk bir dirençte potansiyel farkı kaç V olur?"
+            )
+        else:
+            q = (
+                f"A current of {i_val} A flows through a {r_val} ohm resistor. What is the voltage across it in V?"
+                if tmpl_idx == 0
+                else f"Find the voltage in V across a {r_val} ohm resistor carrying {i_val} A of current."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="V", kind="ohm", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"I": i_val, "R": r_val},
+        )
+
+    if subkind == "current":
+        v_val = rng.randint(6, 240)
+        r_val = rng.randint(2, 40)
+        ans = Fraction(v_val, r_val)
+        if lang == "tr":
+            q = (
+                f"Uçlarına {v_val} V gerilim uygulanan {r_val} ohm'luk dirençten geçen akım kaç A'dır?"
+                if tmpl_idx == 0
+                else f"{v_val} V kaynak bağlı {r_val} ohm dirençli devrede akım şiddeti kaç A olur?"
+            )
+        else:
+            q = (
+                f"A {v_val} V voltage is applied across a {r_val} ohm resistor. What is the current in A?"
+                if tmpl_idx == 0
+                else f"Calculate the current in A flowing through a {r_val} ohm resistor connected to {v_val} V."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="A", kind="ohm", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"V": v_val, "R": r_val},
+        )
+
+    if subkind == "resistance":
+        v_val = rng.randint(6, 240)
+        i_val = rng.randint(1, 20)
+        ans = Fraction(v_val, i_val)
+        if lang == "tr":
+            q = (
+                f"Uçlarına {v_val} V uygulandığında üzerinden {i_val} A akım geçen iletkenin direnci kaç ohm'dur?"
+                if tmpl_idx == 0
+                else f"{v_val} V gerilim altında {i_val} A akım çeken bir direncin değeri kaç ohm olur?"
+            )
+        else:
+            q = (
+                f"A resistor draws {i_val} A when connected to {v_val} V. What is its resistance in ohm?"
+                if tmpl_idx == 0
+                else f"Find the resistance in ohm of a component carrying {i_val} A at {v_val} V."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="ohm", kind="ohm", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"V": v_val, "I": i_val},
+        )
+
+    # power: P = V * I
+    v_val = rng.randint(5, 120)
+    i_val = rng.randint(1, 15)
+    ans = Fraction(v_val * i_val)
+    if lang == "tr":
+        q = (
+            f"{v_val} V gerilim altında {i_val} A akım çeken bir elektrikli cihazın gücü kaç W'tır?"
+            if tmpl_idx == 0
+            else f"Uçlarında {v_val} V bulunan ve {i_val} A akım geçiren devrenin elektriksel gücü kaç W olur?"
+        )
+    else:
+        q = (
+            f"An electrical device operates at {v_val} V and draws {i_val} A. What is its power in W?"
+            if tmpl_idx == 0
+            else f"Calculate the electrical power in W consumed by a circuit carrying {i_val} A at {v_val} V."
+        )
+    return _make_record(
+        question=q, answer_frac=ans, unit="W", kind="ohm", subkind=subkind,
+        lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"V": v_val, "I": i_val},
+    )
+
+
+def _gen_unit_conv(rng: random.Random) -> dict[str, Any]:
+    subkind = rng.choice(["kmh_to_ms", "ms_to_kmh", "g_to_kg", "kg_to_g"])
+    lang = rng.choice(["tr", "en"])
+    tmpl_idx = rng.randrange(2)
+
+    if subkind == "kmh_to_ms":
+        v_kmh = rng.choice([18, 27, 36, 45, 54, 72, 90, 108, 126, 144, 180])
+        ans = Fraction(v_kmh) * Fraction(5, 18)
+        if lang == "tr":
+            q = (
+                f"{v_kmh} km/h hız kaç m/s eder?"
+                if tmpl_idx == 0
+                else f"Saatte {v_kmh} km/h hızla giden bir aracın hızı m/s cinsinden kaç m/s'dir?"
+            )
+        else:
+            q = (
+                f"Convert {v_kmh} km/h to m/s."
+                if tmpl_idx == 0
+                else f"A vehicle moves at {v_kmh} km/h. What is its speed in m/s?"
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="m/s", kind="unit_conv", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"v_kmh": v_kmh},
+        )
+
+    if subkind == "ms_to_kmh":
+        v_ms = rng.randint(2, 40)
+        ans = Fraction(v_ms) * Fraction(18, 5)
+        if lang == "tr":
+            q = (
+                f"{v_ms} m/s hız kaç km/h eder?"
+                if tmpl_idx == 0
+                else f"{v_ms} m/s hızla ilerleyen bir koşucunun hızı km/h cinsinden kaç km/h'dir?"
+            )
+        else:
+            q = (
+                f"Convert {v_ms} m/s to km/h."
+                if tmpl_idx == 0
+                else f"An object moves at {v_ms} m/s. Express its speed in km/h."
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="km/h", kind="unit_conv", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"v_ms": v_ms},
+        )
+
+    if subkind == "g_to_kg":
+        m_g = rng.choice([50, 100, 250, 400, 500, 750, 1200, 1500, 2250, 3500, 4800])
+        ans = Fraction(m_g, 1000)
+        if lang == "tr":
+            q = (
+                f"{m_g} g kütle kaç kg eder?"
+                if tmpl_idx == 0
+                else f"Kütlesi {m_g} g olan bir paketin kütlesi kilogram cinsinden kaç kg'dır?"
+            )
+        else:
+            q = (
+                f"Convert {m_g} g to kg."
+                if tmpl_idx == 0
+                else f"A package has a mass of {m_g} g. What is its mass in kg?"
+            )
+        return _make_record(
+            question=q, answer_frac=ans, unit="kg", kind="unit_conv", subkind=subkind,
+            lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"m_g": m_g},
+        )
+
+    # kg_to_g
+    m_kg_tenths = rng.randint(2, 65)  # 0.2 .. 6.5 kg
+    m_kg_frac = Fraction(m_kg_tenths, 10)
+    m_kg_str = format_exact_value(m_kg_frac)
+    ans = m_kg_frac * Fraction(1000)
+    if lang == "tr":
+        q = (
+            f"{m_kg_str} kg kütle kaç g eder?"
+            if tmpl_idx == 0
+            else f"Kütlesi {m_kg_str} kg olan bir cismin kütlesi gram cinsinden kaç g'dır?"
+        )
+    else:
+        q = (
+            f"Convert {m_kg_str} kg to g."
+            if tmpl_idx == 0
+            else f"An object has a mass of {m_kg_str} kg. Express its mass in g."
+        )
+    return _make_record(
+        question=q, answer_frac=ans, unit="g", kind="unit_conv", subkind=subkind,
+        lang=lang, tmpl_idx=tmpl_idx, uses_g=False, params={"m_kg": m_kg_str},
+    )
+
+
+_GENERATORS = {
+    "kinematics_accel": _gen_kinematics_accel,
+    "free_fall": _gen_free_fall,
+    "projectile": _gen_projectile,
+    "newton": _gen_newton,
+    "work_energy": _gen_work_energy,
+    "momentum": _gen_momentum,
+    "ohm": _gen_ohm,
+    "unit_conv": _gen_unit_conv,
+}
+
+
+def generate_physics_problems(
+    n: int,
+    seed: int = 0,
+    kinds: Sequence[str] = DEFAULT_KINDS,
+) -> list[dict[str, Any]]:
+    """`n` adet deterministik programatik fizik problemi üretir (`Fraction` kesin cevap + SI birim)."""
+    if n < 0:
+        raise ValueError("n >= 0 olmalı")
+    kind_list = list(kinds)
+    if not kind_list:
+        raise ValueError("kinds boş olamaz")
+    unknown = [k for k in kind_list if k not in VALID_KINDS]
+    if unknown:
+        raise ValueError(f"Bilinmeyen fizik problem türleri: {unknown} (geçerli: {sorted(VALID_KINDS)})")
+
+    rng = random.Random(seed)
+    problems: list[dict[str, Any]] = []
+    for i in range(n):
+        kind = kind_list[i % len(kind_list)]
+        problems.append(_GENERATORS[kind](rng))
+    return problems
+
+
+def format_physics_text(problem: dict[str, Any]) -> str:
+    """`Soru: ...\\nCevap: <değer> <birim>` biçimi (fizik problemlerinde birim zorunludur)."""
+    unit = problem.get("unit")
+    if not unit or not str(unit).strip():
+        raise ValueError(f"Fizik probleminde birim zorunludur: {problem!r}")
+    return f"Soru: {problem['question']}\nCevap: {problem['answer']} {unit}"
+
+
+def split_physics_by_family(
+    problems: Sequence[dict[str, Any]],
+    *,
+    val_ratio: float = 0.1,
+    test_ratio: float = 0.0,
+    seed: int = 42,
+) -> dict[str, list[dict[str, Any]]]:
+    """Problemleri `family_id` bazında böler; aynı aile asla farklı split'lere düşmez."""
+    if val_ratio < 0.0 or test_ratio < 0.0 or (val_ratio + test_ratio) >= 1.0:
+        raise ValueError("val_ratio >= 0, test_ratio >= 0 ve val_ratio + test_ratio < 1.0 olmalı")
+
+    families = sorted({str(p["family_id"]) for p in problems})
+    fam_to_split: dict[str, str] = {}
+    test_cut = int(round(test_ratio * 10_000))
+    val_cut = test_cut + int(round(val_ratio * 10_000))
+
+    for fid in families:
+        digest = hashlib.sha256(f"synth-physics-{seed}:{fid}".encode("utf-8")).digest()
+        bucket = int.from_bytes(digest[:8], "big") % 10_000
+        if bucket < test_cut:
+            fam_to_split[fid] = "test"
+        elif bucket < val_cut:
+            fam_to_split[fid] = "val"
+        else:
+            fam_to_split[fid] = "train"
+
+    if len(families) >= 2:
+        train_f = [f for f in families if fam_to_split[f] == "train"]
+        val_f = [f for f in families if fam_to_split[f] == "val"]
+        test_f = [f for f in families if fam_to_split[f] == "test"]
+
+        if val_ratio > 0.0 and not val_f:
+            donor = test_f.pop(0) if test_f else (train_f.pop(0) if len(train_f) >= 2 else families[0])
+            if donor in train_f:
+                train_f.remove(donor)
+            fam_to_split[donor] = "val"
+            val_f.append(donor)
+
+        if test_ratio > 0.0 and not test_f and len(families) >= (3 if val_ratio > 0.0 else 2):
+            donor = train_f.pop() if len(train_f) >= 2 else val_f.pop()
+            fam_to_split[donor] = "test"
+            test_f.append(donor)
+
+        if not train_f:
+            donor = test_f.pop() if test_f else next(f for f in reversed(families) if f not in val_f)
+            fam_to_split[donor] = "train"
+            train_f.append(donor)
+
+    splits: dict[str, list[dict[str, Any]]] = {"train": [], "val": [], "test": []}
+    for p in problems:
+        splits[fam_to_split[str(p["family_id"])]].append(p)
+    return splits
+
+
+def _write_output(problems: Sequence[dict[str, Any]], path: Path, fmt: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    if fmt == "txt":
+        body = "\n\n".join(format_physics_text(p) for p in problems)
+        tmp.write_text(body + ("\n" if body else ""), encoding="utf-8")
+    elif fmt == "jsonl":
+        with tmp.open("w", encoding="utf-8") as fh:
+            for p in problems:
+                rec = {**p, "text": format_physics_text(p)}
+                fh.write(json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n")
+    else:
+        raise ValueError(f"Desteklenmeyen çıktı biçimi: {fmt!r}")
+    os.replace(tmp, path)
+
+
+def _resolve_format(path: Path, fmt_arg: str) -> str:
+    if fmt_arg != "auto":
+        return fmt_arg
+    return "txt" if path.suffix.lower() == ".txt" else "jsonl"
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="NYXZOS Atlas (fizik uzmanı) programatik fizik problem üreteci"
+    )
+    parser.add_argument("--n", type=int, default=1000, help="Üretilecek problem sayısı")
+    parser.add_argument("--seed", type=int, default=42, help="Deterministik tohum")
+    parser.add_argument("--kinds", nargs="+", default=list(DEFAULT_KINDS), choices=DEFAULT_KINDS, help="Fizik konu türleri")
+    parser.add_argument("--out", required=True, help="Ana çıktı yolu (.jsonl veya .txt)")
+    parser.add_argument("--format", choices=("auto", "jsonl", "txt"), default="auto", help="Çıktı biçimi")
+    parser.add_argument("--txt-out", default=None, help="İsteğe bağlı ek düz metin (.txt) çıktı yolu")
+    parser.add_argument("--val-ratio", type=float, default=0.0, help=">0 ise aile bazlı train/val bölmesi yazar")
+    parser.add_argument("--test-ratio", type=float, default=0.0, help=">0 ise aile bazlı test bölmesi yazar")
+    args = parser.parse_args(argv)
+
+    problems = generate_physics_problems(n=args.n, seed=args.seed, kinds=args.kinds)
+    out_path = Path(args.out)
+    fmt = _resolve_format(out_path, args.format)
+    written_files: dict[str, str] = {}
+
+    if args.val_ratio > 0.0 or args.test_ratio > 0.0:
+        splits = split_physics_by_family(
+            problems,
+            val_ratio=args.val_ratio,
+            test_ratio=args.test_ratio,
+            seed=args.seed,
+        )
+        tagged: list[dict[str, Any]] = []
+        for sp_name in ("train", "val", "test"):
+            sp_items = splits[sp_name]
+            if not sp_items:
+                continue
+            sp_path = out_path.with_name(f"{out_path.stem}.{sp_name}{out_path.suffix}")
+            _write_output(sp_items, sp_path, fmt)
+            written_files[sp_name] = str(sp_path)
+            if args.txt_out:
+                tp = Path(args.txt_out)
+                sp_txt = tp.with_name(f"{tp.stem}.{sp_name}{tp.suffix}")
+                _write_output(sp_items, sp_txt, "txt")
+                written_files[f"{sp_name}_txt"] = str(sp_txt)
+            for item in sp_items:
+                tagged.append({**item, "split": sp_name})
+        _write_output(tagged, out_path, fmt)
+        written_files["all"] = str(out_path)
+        split_counts = {k: len(v) for k, v in splits.items()}
+    else:
+        _write_output(problems, out_path, fmt)
+        written_files["all"] = str(out_path)
+        if args.txt_out:
+            _write_output(problems, Path(args.txt_out), "txt")
+            written_files["txt"] = str(Path(args.txt_out))
+        split_counts = {"train": len(problems), "val": 0, "test": 0}
+
+    summary = {
+        "n": len(problems),
+        "seed": args.seed,
+        "format": fmt,
+        "origin": "programatik",
+        "g_constant": "9.81 m/s^2",
+        "kinds": dict(sorted(Counter(p["kind"] for p in problems).items())),
+        "langs": dict(sorted(Counter(p["lang"] for p in problems).items())),
+        "units": dict(sorted(Counter(p["unit"] for p in problems).items())),
+        "unique_families": len({p["family_id"] for p in problems}),
+        "split_counts": split_counts,
+        "files": written_files,
+    }
+    print(json.dumps(summary, indent=2, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
