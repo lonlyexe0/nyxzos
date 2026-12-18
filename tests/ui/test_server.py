@@ -185,3 +185,25 @@ def test_model_summary_uses_short_public_names_for_both_runs(tmp_path):
     cfg=tmp_path/"brain.yaml"
     cfg.write_text("dil_run: demo\nmat_run: demo\n")
     assert _model_summary(cfg)=="Kalliope 0,0M · Urania 0,0M"
+
+
+def test_stats_include_expert_status_today_and_recent_speed(tmp_path):
+    class StatusBrain:
+        def answer(self, text):
+            return {"answer":"Cevap: 84", "speaker":"Urania", "speaker_key":"mat",
+                    "route":["mat"], "verified":True, "status":"dogrulandi"}
+    app,thread,base=start(tmp_path,StatusBrain)
+    try:
+        cid=json.loads(request(base+"/api/chats","POST",{})[2])["id"]
+        _,_,sse=request(base+f"/api/chats/{cid}/messages","POST",{"content":"12*7"})
+        assert '"status": "dogrulandi"' in sse.decode()
+        history=json.loads(request(base+f"/api/chats/{cid}/messages")[2])
+        assert history[-1]["status"]=="dogrulandi"
+        stats=json.loads(request(base+"/api/stats")[2])
+        assert stats["by_expert"]["Urania"]["answers"]==1
+        assert stats["by_expert"]["Urania"]["status"]["dogrulandi"]==1
+        assert stats["today"]==2
+        assert stats["avg_tok_s"]>0
+        assert stats["chats"]==1 and stats["messages"]==2
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
