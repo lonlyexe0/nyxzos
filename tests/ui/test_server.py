@@ -80,14 +80,50 @@ def test_real_brain_not_yet_answer_fields_are_forwarded(tmp_path):
     app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
 
-def test_brain_factory_is_lazy_until_called(monkeypatch):
+def test_brain_factory_is_lazy_until_called(monkeypatch,tmp_path):
     import sys
     from types import SimpleNamespace
     from nyxzos.ui.__main__ import make_brain_factory
     calls=[]
     fake=SimpleNamespace(Brain=SimpleNamespace(from_config=lambda path: calls.append(path) or "brain"))
     monkeypatch.setitem(sys.modules,"nyxzos.orchestrator",fake)
-    factory=make_brain_factory("demo.yaml")
+    cfg=tmp_path/"demo.yaml"
+    cfg.write_text("tool_mode: aracsiz\n")
+    factory=make_brain_factory(cfg)
     assert calls==[]
     assert factory()=="brain"
-    assert calls==["demo.yaml"]
+    assert calls==[cfg]
+
+
+def test_config_settings_seed_store_and_user_override_reaches_brain(tmp_path):
+    seen=[]
+    class ConfiguredBrain:
+        tool_mode=None
+        def answer(self,text):
+            seen.append(self.tool_mode)
+            return {"answer":"ok","speaker":"Nyx","speaker_key":"brain","route":[],"verified":None}
+    def factory(): return ConfiguredBrain()
+    factory.ui_settings={"tool_mode":"arac","memory":True,"curiosity":True}
+    app,thread,base=start(tmp_path,factory)
+    assert request(base+"/api/settings")[2]
+    settings=json.loads(request(base+"/api/settings")[2])
+    assert settings["tool_mode"]=="arac" and settings["memory"] and settings["curiosity"]
+    cid=json.loads(request(base+"/api/chats","POST",{})[2])["id"]
+    _,_,raw=request(base+f"/api/chats/{cid}/messages","POST",{"content":"soru"})
+    meta=next(json.loads(line[6:]) for line in raw.decode().splitlines() if line.startswith("data: ")
+              and "tool_mode" in line)
+    assert meta["tool_mode"]=="arac" and seen[-1]=="arac"
+    assert request(base+"/api/settings","PUT",{"tool_mode":"aracsiz"})[0]==200
+    _,_,raw=request(base+f"/api/chats/{cid}/messages","POST",{"content":"yeni soru"})
+    meta=next(json.loads(line[6:]) for line in raw.decode().splitlines() if line.startswith("data: ")
+              and "tool_mode" in line)
+    assert meta["tool_mode"]=="aracsiz" and seen[-1]=="aracsiz"
+    app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_brain_factory_reads_ui_settings_without_constructing_brain(tmp_path, monkeypatch):
+    from nyxzos.ui.__main__ import make_brain_factory
+    cfg=tmp_path/"brain.yaml"
+    cfg.write_text("tool_mode: arac\nmemory_db: runs/memory.db\ncuriosity: true\ndil_run: runs/d\nmat_run: runs/m\n")
+    factory=make_brain_factory(cfg)
+    assert factory.ui_settings=={"tool_mode":"arac","memory":True,"curiosity":True}
