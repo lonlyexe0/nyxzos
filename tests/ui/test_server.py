@@ -22,7 +22,7 @@ def request(url, method="GET", data=None):
 
 def start(tmp_path):
     static=tmp_path/"static"; static.mkdir(); (static/"index.html").write_text("ok")
-    app=create_app(tmp_path/"ui.db",FakeBrain,static)
+    app=create_app(tmp_path/"ui.db",FakeBrain,static,port=0)
     thread=threading.Thread(target=app.serve_forever,daemon=True); thread.start()
     return app,thread,f"http://127.0.0.1:{app.server_port}"
 

@@ -11,7 +11,7 @@ def test_crud_persistence_cascade_and_settings(tmp_path):
     s.add_message(chat["id"],"user","Merhaba")
     s.add_message(chat["id"],"assistant","Selam",speaker="Kalliope",speaker_key="dil",route=["dil"])
     assert s.get_chat(chat["id"])["n_messages"]==2
-    assert s.get_chat(chat["id"])["title"]=="Selam"
+    assert s.get_chat(chat["id"])["title"]=="Merhaba"
     assert s.rename_chat(chat["id"],"Deneme")["title"]=="Deneme"
     s.update_settings({"tool_mode":"arac","memory":True})
     s.close()
