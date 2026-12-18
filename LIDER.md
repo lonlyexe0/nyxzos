@@ -1,7 +1,7 @@
 # LİDER hafızası
 
 ## Durum
-- **Sürüm: v0.2 BİTTİ (2026-12-18)** — tüm bitti kriterleri sağlandı, main'de. v0.3'e sahip onayı olmadan GEÇİLMEDİ (A100 gerekir).
+- **Sürüm: v0.3 tur 1 gönderildi (2026-12-18 ~16:00)** — OTONOM MOD: kriter geçince sormadan sonraki sürüm. mimari(claude)=growth+orchestrator, bilis=memory+math_verify+chat --brain, guvenlik=A100 defteri+stream testleri. v0.2 bitti.
 - **ANA KOD CLAUDE'DA (sahip):** mimari (claude) → model+train (ileride growth, ana beyin). guvenlik (antigravity) → data+tokenizer+notebooks. bilis (antigravity) → cli+eval (model+train'den durduruldu; değişiklik yapmamıştı). egitim/veri (codex) → 18:56 sonrası yalnız çevre işi yedek.
 - Ortak sözleşme main'de: pyproject, src/nyxzos/common/{config,interfaces}.py, configs/, tests/common (5 test geçiyor), tests/fixtures/tiny_corpus.txt. Ortak venv: /Users/lonly/Developer/nyxzos/.venv (torch 2.16, MPS).
 - 2026-12-18 ~16:30: mimari (model+train) ve bilis (cli+eval) main'de. pytest 60/60. scripts/smoke_e2e.sh [ÖLÇÜLDÜ, M5 CPU]: val loss 5,63→0,20 (300 adım, fixture çok tekrarlı → ezber; anlamlı kalite ölçümü değil), SIGKILL@100 → devam 300'e, generate+chat çalışıyor. calistir.sh hazır. Bekleyen: guvenlik (data+tokenizer). Codex incele 18:56 sonrası (mimari, bilis, guvenlik).
@@ -41,6 +41,6 @@
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
 ## Sıradaki adım
-- 18:56 sonrası (Codex kotası): `ekip incele mimari`, `ekip incele guvenlik`, `ekip incele bilis` → ciddi bulguları sahiplere (mimari=claude ana kod).
-- Sahibe sor: v0.3 (A100 ilk ölçümleri — sahibi Colab'da çalıştırır; büyüme deney iskeleti `growth/` Claude'da) başlasın mı?
-- Bilinen sınırlar: fixture çok küçük/tekrarlı → loss düşüşü ezber, kalite ölçümü değil; aritmetik cevaplar yanlış (beklenen). [KARAR GEREKLİ] varsayılanları v0.2 kodunda: rakam tek token, WSD, atomik checkpoint, LLM-sentetik %0 — hepsi ASSUMPTIONS §6 önerisi.
+- `ekip bekle 9` → topla, pytest, PLAN v0.3 kriterlerini çalıştırarak doğrula → v0.4 (öneri: Türkçe sohbet SFT hattı + chat şablonlu eğitim, forgetting/eval paketi, bellek→ana beyin bağlantısı, büyüme eşit-FLOP deneyinin M5 mini sürümü).
+- 18:56 sonrası Codex: `ekip incele mimari|bilis|guvenlik`.
+- A100 defteri hazır olunca `ekip bildir` (sahibi çalıştırır), beklemeden devam.
