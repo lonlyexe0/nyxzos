@@ -1,0 +1,1372 @@
+/* NYXZOS v1.0 Retro Terminal ASCII Ön Yüzü (vanilla JS, derleme adımı yok).
+ * API sözleşmesi: src/nyxzos/ui/__init__.py
+ * Geliştirme sahte veri modu: ?mock=1
+ */
+(function () {
+  "use strict";
+
+  const ROLE_LABELS = {
+    brain: "ana beyin",
+    dil: "dil",
+    mat: "matematik",
+    bellek: "bellek",
+    merak: "merak",
+    fizik: "fizik",
+    kod: "kod",
+    dunya: "dunya",
+  };
+
+  const SPEAKER_TO_KEY = {
+    nyx: "brain",
+    kalliope: "dil",
+    urania: "mat",
+    mnemosyne: "bellek",
+    pandora: "merak",
+    atlas: "fizik",
+    hephaistos: "kod",
+    gaia: "dunya",
+  };
+
+  const DEFAULT_EXPERTS = [
+    { key: "brain", name: "Nyx", status: "hazir" },
+    { key: "dil", name: "Kalliope", status: "hazir" },
+    { key: "mat", name: "Urania", status: "hazir" },
+    { key: "bellek", name: "Mnemosyne", status: "hazir" },
+    { key: "merak", name: "Pandora", status: "hazir" },
+    { key: "fizik", name: "Atlas", status: "henuz_egitilmedi" },
+    { key: "kod", name: "Hephaistos", status: "henuz_egitilmedi" },
+    { key: "dunya", name: "Gaia", status: "henuz_egitilmedi" },
+  ];
+
+  const LOGO_LINES = [
+    " _  _ __  __ __  __ ____  ___  ____",
+    "| \\| |\\ \\/ / \\ \\/ /|_  / / _ \\/ ___|",
+    "| .` | \\  /   >  <  / / | (_) \\___ \\",
+    "|_|\\_| /_/   /_/\\_\\/___| \\___/|____/",
+  ];
+
+  const IS_MOCK = new URLSearchParams(window.location.search).get("mock") === "1";
+
+  // ------------------------------------------------------------------ yardımcı metin/hizalama
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function visLen(s) {
+    return Array.from(String(s == null ? "" : s)).length;
+  }
+
+  function sliceVis(s, n) {
+    const arr = Array.from(String(s == null ? "" : s));
+    if (arr.length <= n) return arr.join("");
+    if (n <= 1) return arr.slice(0, Math.max(0, n)).join("");
+    return arr.slice(0, n).join("");
+  }
+
+  function truncVis(s, n) {
+    const arr = Array.from(String(s == null ? "" : s));
+    if (arr.length <= n) return arr.join("");
+    if (n <= 3) return arr.slice(0, Math.max(0, n)).join("");
+    return arr.slice(0, n - 1).join("") + "~";
+  }
+
+  function padRight(s, n) {
+    const t = sliceVis(s, n);
+    const gap = Math.max(0, n - visLen(t));
+    return t + " ".repeat(gap);
+  }
+
+  function wrapText(text, width) {
+    const w = Math.max(8, width);
+    const raw = String(text == null ? "" : text).replace(/\r\n/g, "\n");
+    const paragraphs = raw.split("\n");
+    const out = [];
+
+    for (const para of paragraphs) {
+      if (!para) {
+        out.push("");
+        continue;
+      }
+      const words = para.split(" ");
+      let line = "";
+      for (const word of words) {
+        if (visLen(word) > w) {
+          if (line) {
+            out.push(line);
+            line = "";
+          }
+          const chars = Array.from(word);
+          for (let i = 0; i < chars.length; i += w) {
+            const chunk = chars.slice(i, i + w).join("");
+            if (i + w < chars.length) {
+              out.push(chunk);
+            } else {
+              line = chunk;
+            }
+          }
+          continue;
+        }
+        const cand = line ? line + " " + word : word;
+        if (visLen(cand) <= w) {
+          line = cand;
+        } else {
+          if (line) out.push(line);
+          line = word;
+        }
+      }
+      out.push(line);
+    }
+    return out.length ? out : [""];
+  }
+
+  function asciiBar(pct, slots) {
+    const n = slots || 10;
+    const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+    const filled = Math.round((clamped / 100) * n);
+    return "[" + "#".repeat(filled) + "-".repeat(n - filled) + "]";
+  }
+
+  function fmtTime(isoOrSec) {
+    if (!isoOrSec) return "";
+    let d;
+    if (typeof isoOrSec === "number") {
+      d = new Date(isoOrSec > 1e12 ? isoOrSec : isoOrSec * 1000);
+    } else {
+      d = new Date(isoOrSec);
+    }
+    if (Number.isNaN(d.getTime())) return "";
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    return hh + ":" + mm;
+  }
+
+  function F(s) {
+    return '<span class="f">' + esc(s) + "</span>";
+  }
+
+  function B(label, action, extra) {
+    const attrs = extra || "";
+    return (
+      '<button type="button" class="b" data-action="' +
+      esc(action) +
+      '"' +
+      attrs +
+      ">" +
+      esc(label) +
+      "</button>"
+    );
+  }
+
+  function roleForSpeaker(speakerKey, speakerName) {
+    if (speakerKey && ROLE_LABELS[speakerKey]) return ROLE_LABELS[speakerKey];
+    const k = SPEAKER_TO_KEY[String(speakerName || "").toLowerCase()];
+    return (k && ROLE_LABELS[k]) || "uzman";
+  }
+
+  // ------------------------------------------------------------------ sahte geliştirme sunucusu (?mock=1)
+  function createMockApi() {
+    let seq = 10;
+    let msgSeq = 100;
+    const nowIso = () => new Date().toISOString();
+
+    const state = {
+      settings: {
+        tool_mode: "arac",
+        temperature: 0.7,
+        max_new: 128,
+        memory: true,
+        curiosity: true,
+      },
+      mnemosyne: [
+        { id: "0199-mock-01", text: "Ankara Türkiye'nin başkentidir." },
+        { id: "0199-mock-02", text: "Defter rengi: yeşil." },
+      ],
+      tok_s_last: 48.2,
+      chats: [
+        { id: "mock-1", title: "Matematik", created_at: nowIso(), updated_at: nowIso(), n_messages: 2 },
+        { id: "mock-2", title: "Defter denemesi", created_at: nowIso(), updated_at: nowIso(), n_messages: 4 },
+        { id: "mock-3", title: "Selam", created_at: nowIso(), updated_at: nowIso(), n_messages: 0 },
+      ],
+      messages: {
+        "mock-1": [
+          { id: "m-1", role: "user", content: "Urania, 12x7 kac?", created_at: nowIso() },
+          {
+            id: "m-2",
+            role: "assistant",
+            content: "Cevap: 84",
+            speaker: "Urania",
+            speaker_key: "mat",
+            verified: true,
+            route: ["mat"],
+            created_at: nowIso(),
+          },
+        ],
+        "mock-2": [
+          { id: "m-3", role: "user", content: "Defterim mavi.", created_at: nowIso() },
+          {
+            id: "m-4",
+            role: "assistant",
+            content: "Not ettim: defterin mavi.",
+            speaker: "Kalliope",
+            speaker_key: "dil",
+            verified: null,
+            route: ["dil"],
+            created_at: nowIso(),
+          },
+          { id: "m-5", role: "user", content: "Pardon, yesildi.", created_at: nowIso() },
+          {
+            id: "m-6",
+            role: "assistant",
+            content: "Guncelledim: defter yesil (eski kayit: mavi).",
+            speaker: "Mnemosyne",
+            speaker_key: "bellek",
+            verified: null,
+            route: ["bellek"],
+            created_at: nowIso(),
+          },
+        ],
+        "mock-3": [],
+      },
+    };
+
+    function pickReply(content) {
+      const low = content.trim().toLowerCase();
+      if (/^(atlas|hephaistos|gaia)\b/i.test(low)) {
+        const key = low.startsWith("atlas") ? "fizik" : low.startsWith("hephaistos") ? "kod" : "dunya";
+        const name = DEFAULT_EXPERTS.find((e) => e.key === key).name;
+        return {
+          speaker: "Nyx",
+          speaker_key: "brain",
+          route: ["brain"],
+          verified: null,
+          text: name + " henüz eğitilmedi; şimdilik bu konuda yardımcı olamıyor.",
+        };
+      }
+      if (/^\/hatirla\s+/i.test(content)) {
+        const note = content.replace(/^\/hatirla\s+/i, "").trim();
+        state.mnemosyne.push({ id: "0199-mock-" + ++seq, text: note });
+        return {
+          speaker: "Mnemosyne",
+          speaker_key: "bellek",
+          route: ["bellek"],
+          verified: true,
+          text: "Kaydedildi: " + note + " (toplam " + state.mnemosyne.length + " kayit).",
+        };
+      }
+      if (/^(\/bellek|mnemosyne\b)/i.test(low)) {
+        const summary = state.mnemosyne.map((r) => "- " + r.text).join("\n");
+        return {
+          speaker: "Mnemosyne",
+          speaker_key: "bellek",
+          route: ["bellek"],
+          verified: null,
+          text: "Bellek kayitlari (" + state.mnemosyne.length + "):\n" + summary,
+        };
+      }
+      if (/^pandora\b/i.test(low)) {
+        return {
+          speaker: "Pandora",
+          speaker_key: "merak",
+          route: ["merak"],
+          verified: null,
+          text: "Merak kuyrugu aktif (0 GPU). Onerilen yeni konu bekleniyor.",
+        };
+      }
+      const mathMatch = content.match(/(-?\d+)\s*([+\-*xX\/])\s*(-?\d+)/);
+      if (mathMatch || /^urania\b/i.test(low)) {
+        let ans = "42";
+        if (mathMatch) {
+          const a = Number(mathMatch[1]);
+          const op = mathMatch[2].toLowerCase();
+          const b = Number(mathMatch[3]);
+          if (op === "+") ans = String(a + b);
+          else if (op === "-") ans = String(a - b);
+          else if (op === "*" || op === "x") ans = String(a * b);
+          else if (op === "/" && b !== 0) ans = String(a / b);
+        }
+        const isTool = state.settings.tool_mode === "arac";
+        return {
+          speaker: "Urania",
+          speaker_key: "mat",
+          route: ["mat"],
+          verified: isTool ? true : null,
+          text: "Cevap: " + ans + (isTool ? " (mock: aracli dogrulama)" : " (mock: aracsiz)"),
+        };
+      }
+      return {
+        speaker: "Kalliope",
+        speaker_key: "dil",
+        route: ["dil"],
+        verified: null,
+        text: "(mock=1) Mesajini aldim: " + content + ". Gercek model icin sunucuyu baslatip ?mock=1 olmadan acin.",
+      };
+    }
+
+    return {
+      async listChats() {
+        return state.chats.slice().sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+      },
+      async createChat(title) {
+        const id = "mock-" + ++seq;
+        const c = {
+          id: id,
+          title: (title || "Yeni sohbet").trim() || "Yeni sohbet",
+          created_at: nowIso(),
+          updated_at: nowIso(),
+          n_messages: 0,
+        };
+        state.chats.unshift(c);
+        state.messages[id] = [];
+        return Object.assign({}, c);
+      },
+      async renameChat(id, title) {
+        const c = state.chats.find((x) => x.id === id);
+        if (!c) throw new Error("Sohbet bulunamadi");
+        c.title = title.trim() || c.title;
+        c.updated_at = nowIso();
+        return Object.assign({}, c);
+      },
+      async deleteChat(id) {
+        const idx = state.chats.findIndex((x) => x.id === id);
+        if (idx !== -1) state.chats.splice(idx, 1);
+        delete state.messages[id];
+        return { ok: true };
+      },
+      async getMessages(id) {
+        return (state.messages[id] || []).map((m) => Object.assign({}, m));
+      },
+      async streamMessage(id, content, handlers, signal) {
+        const list = state.messages[id] || (state.messages[id] = []);
+        const chat = state.chats.find((c) => c.id === id);
+        list.push({ id: "m-" + ++msgSeq, role: "user", content: content, created_at: nowIso() });
+        if (chat) {
+          if (list.length === 1 && chat.title === "Yeni sohbet") {
+            chat.title = sliceVis(content.trim(), 40);
+          }
+          chat.n_messages = list.length;
+          chat.updated_at = nowIso();
+        }
+        const rep = pickReply(content);
+        handlers.onMeta({
+          speaker: rep.speaker,
+          speaker_key: rep.speaker_key,
+          route: rep.route,
+          verified: rep.verified,
+          tool_mode: state.settings.tool_mode,
+        });
+        const chunks = rep.text.split(/(\s+)/);
+        const t0 = performance.now();
+        for (const piece of chunks) {
+          if (signal && signal.aborted) return;
+          await new Promise((r) => setTimeout(r, 25));
+          if (signal && signal.aborted) return;
+          handlers.onToken({ text: piece });
+        }
+        const elapsed = Math.max(0.05, (performance.now() - t0) / 1000);
+        const tokS = Number((Math.max(4, chunks.length) / elapsed).toFixed(1));
+        state.tok_s_last = tokS;
+        const mid = "m-" + ++msgSeq;
+        list.push({
+          id: mid,
+          role: "assistant",
+          content: rep.text,
+          speaker: rep.speaker,
+          speaker_key: rep.speaker_key,
+          verified: rep.verified,
+          route: rep.route,
+          created_at: nowIso(),
+        });
+        if (chat) {
+          chat.n_messages = list.length;
+          chat.updated_at = nowIso();
+        }
+        handlers.onDone({ message_id: mid, tok_s: tokS, elapsed_s: Number(elapsed.toFixed(2)) });
+      },
+      async getStats() {
+        const totalMsgs = Object.values(state.messages).reduce((acc, l) => acc + l.length, 0);
+        return {
+          chats: state.chats.length,
+          messages: totalMsgs,
+          mnemosyne_records: state.mnemosyne.length,
+          model: "mock-demo (0 GPU)",
+          tok_s_last: state.tok_s_last,
+          experts: DEFAULT_EXPERTS.map((e) => Object.assign({}, e)),
+        };
+      },
+      async getSettings() {
+        return Object.assign({}, state.settings);
+      },
+      async putSettings(next) {
+        state.settings = Object.assign({}, state.settings, next);
+        return Object.assign({}, state.settings);
+      },
+    };
+  }
+
+  // ------------------------------------------------------------------ gerçek HTTP + POST SSE istemcisi
+  async function parseSseStream(response, handlers) {
+    if (!response.body) {
+      throw new Error("Sunucu akış gövdesi döndürmedi");
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buf = "";
+
+    function dispatchBlock(block) {
+      const lines = block.split("\n");
+      let evName = "message";
+      const dataLines = [];
+      for (const rawLine of lines) {
+        const line = rawLine.replace(/\r$/, "");
+        if (!line || line.startsWith(":")) continue;
+        const colon = line.indexOf(":");
+        const field = colon === -1 ? line : line.slice(0, colon);
+        let value = colon === -1 ? "" : line.slice(colon + 1);
+        if (value.startsWith(" ")) value = value.slice(1);
+        if (field === "event") evName = value;
+        else if (field === "data") dataLines.push(value);
+      }
+      if (!dataLines.length) return;
+      const joined = dataLines.join("\n");
+      let payload = joined;
+      try {
+        payload = JSON.parse(joined);
+      } catch (_err) {
+        payload = { text: joined };
+      }
+      if (evName === "meta" && handlers.onMeta) handlers.onMeta(payload);
+      else if (evName === "token" && handlers.onToken) handlers.onToken(payload);
+      else if (evName === "done" && handlers.onDone) handlers.onDone(payload);
+      else if (evName === "error" && handlers.onError) handlers.onError(payload);
+    }
+
+    while (true) {
+      const step = await reader.read();
+      if (step.done) break;
+      buf += decoder.decode(step.value, { stream: true }).replace(/\r\n/g, "\n");
+      let sep;
+      while ((sep = buf.indexOf("\n\n")) !== -1) {
+        const block = buf.slice(0, sep);
+        buf = buf.slice(sep + 2);
+        if (block.trim()) dispatchBlock(block);
+      }
+    }
+    buf += decoder.decode().replace(/\r\n/g, "\n");
+    if (buf.trim()) dispatchBlock(buf);
+  }
+
+  function createHttpApi() {
+    async function jsonFetch(url, opts) {
+      const res = await fetch(url, opts);
+      if (!res.ok) {
+        const body = await res.text().catch(() => "");
+        throw new Error("HTTP " + res.status + (body ? ": " + body.slice(0, 140) : ""));
+      }
+      return res.json();
+    }
+
+    return {
+      listChats() {
+        return jsonFetch("/api/chats");
+      },
+      createChat(title) {
+        return jsonFetch("/api/chats", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(title ? { title: title } : {}),
+        });
+      },
+      renameChat(id, title) {
+        return jsonFetch("/api/chats/" + encodeURIComponent(id), {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: title }),
+        });
+      },
+      deleteChat(id) {
+        return jsonFetch("/api/chats/" + encodeURIComponent(id), { method: "DELETE" });
+      },
+      getMessages(id) {
+        return jsonFetch("/api/chats/" + encodeURIComponent(id) + "/messages");
+      },
+      async streamMessage(id, content, handlers, signal) {
+        const res = await fetch("/api/chats/" + encodeURIComponent(id) + "/messages", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "text/event-stream",
+          },
+          body: JSON.stringify({ content: content }),
+          signal: signal,
+        });
+        if (!res.ok) {
+          const body = await res.text().catch(() => "");
+          throw new Error("HTTP " + res.status + (body ? ": " + body.slice(0, 140) : ""));
+        }
+        await parseSseStream(res, handlers);
+      },
+      getStats() {
+        return jsonFetch("/api/stats");
+      },
+      getSettings() {
+        return jsonFetch("/api/settings");
+      },
+      putSettings(next) {
+        return jsonFetch("/api/settings", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(next),
+        });
+      },
+    };
+  }
+
+  const api = IS_MOCK ? createMockApi() : createHttpApi();
+
+  // ------------------------------------------------------------------ uygulama durumu
+  const appState = {
+    W: 84,
+    L: 22,
+    R: 59,
+    chats: [],
+    currentChatId: null,
+    messages: [],
+    stats: {
+      chats: 0,
+      messages: 0,
+      mnemosyne_records: 0,
+      model: "demo",
+      tok_s_last: 0,
+      experts: DEFAULT_EXPERTS.slice(),
+    },
+    settings: {
+      tool_mode: "arac",
+      temperature: 0.7,
+      max_new: 128,
+      memory: true,
+      curiosity: true,
+    },
+    activePanel: null, // null | 'stats' | 'settings' | 'help'
+    renamingChatId: null,
+    renameDraft: "",
+    activeSpeaker: "Nyx",
+    streaming: false,
+    abortCtrl: null,
+    bannerNote: IS_MOCK ? "mock=1 (sahte veri)" : "ana beyin hazir",
+    bannerErr: null,
+    panelNotice: null,
+  };
+
+  // DOM referansları
+  const nxEl = document.getElementById("nx");
+  const probeEl = document.getElementById("char-probe");
+  const headEl = document.getElementById("head-frame");
+  const panelEl = document.getElementById("panel-slot");
+  const bodyEl = document.getElementById("body-frame");
+  const midSepEl = document.getElementById("mid-sep");
+  const inputForm = document.getElementById("input-form");
+  const inpEl = document.getElementById("inp");
+  const inpGapEl = document.getElementById("inp-gap");
+  const sendBtn = document.getElementById("send");
+  const inpTailEl = document.getElementById("inp-tail");
+  const footEl = document.getElementById("foot-frame");
+
+  // ------------------------------------------------------------------ pencere genişliği ölçümü
+  function measureGeometry() {
+    const probeRect = probeEl.getBoundingClientRect();
+    const chW = probeRect.width > 0 ? probeRect.width / 40 : 7.8;
+    const availPx = Math.max(480, nxEl.clientWidth - 4);
+    const W = Math.max(66, Math.floor(availPx / chW));
+    const L = Math.max(22, Math.min(30, Math.floor(W * 0.25)));
+    const R = Math.max(40, W - L - 3);
+    appState.W = L + R + 3;
+    appState.L = L;
+    appState.R = R;
+  }
+
+  // ------------------------------------------------------------------ üst başlık ve panel çizimi
+  function renderHeader() {
+    const W = appState.W;
+    const L = appState.L;
+    const R = appState.R;
+    const lines = [];
+
+    lines.push(F(LOGO_LINES[0]));
+    lines.push(F(LOGO_LINES[1]) + "   " + F("deneme sürümü v1.0"));
+    lines.push(F(LOGO_LINES[2]));
+    lines.push(F(LOGO_LINES[3]));
+    lines.push(F("+" + "=".repeat(W - 2) + "+"));
+
+    const statusText = appState.bannerErr
+      ? "  nyx :: " + appState.bannerErr
+      : "  nyx :: " + appState.bannerNote;
+    const statusCls = appState.bannerErr ? "err" : "m";
+
+    const btnLabels = ["[ İstatistik ]", "[ Ayarlar ]", "[ ? ]"];
+    const btnBlockLen = btnLabels.join("  ").length;
+    const maxStatusLen = Math.max(10, W - 2 - btnBlockLen - 4);
+    const clippedStatus = truncVis(statusText, maxStatusLen);
+    const gap = Math.max(1, W - 2 - visLen(clippedStatus) - btnBlockLen - 2);
+
+    const bSt = B(btnLabels[0], "panel:stats", ' aria-expanded="' + String(appState.activePanel === "stats") + '"');
+    const bAy = B(btnLabels[1], "panel:settings", ' aria-expanded="' + String(appState.activePanel === "settings") + '"');
+    const bHp = B(btnLabels[2], "panel:help", ' aria-expanded="' + String(appState.activePanel === "help") + '"');
+
+    lines.push(
+      F("|") +
+        '<span class="' +
+        statusCls +
+        '">' +
+        esc(clippedStatus) +
+        "</span>" +
+        " ".repeat(gap) +
+        bSt +
+        "  " +
+        bAy +
+        "  " +
+        bHp +
+        "  " +
+        F("|")
+    );
+    lines.push(F("+" + "=".repeat(L) + "+" + "=".repeat(R) + "+"));
+
+    headEl.innerHTML = lines.join("\n");
+  }
+
+  function renderPanelRow(contentHtml, plainLen, W) {
+    const inner = W - 4;
+    const pad = Math.max(0, inner - plainLen);
+    return F("| ") + contentHtml + " ".repeat(pad) + F(" |");
+  }
+
+  function renderPanel() {
+    if (!appState.activePanel) {
+      panelEl.hidden = true;
+      panelEl.innerHTML = "";
+      return;
+    }
+    const W = appState.W;
+    const inner = W - 4;
+    const rows = [];
+
+    if (appState.activePanel === "stats") {
+      const st = appState.stats || {};
+      const title = "ISTATISTIK (/api/stats)";
+      const headBtns = B("[ Yenile ]", "stats:refresh") + "  " + B("[ Kapat ]", "panel:close");
+      const headBtnsLen = "[ Yenile ]  [ Kapat ]".length;
+      const headGap = Math.max(1, inner - visLen(title) - headBtnsLen);
+      rows.push(
+        renderPanelRow(
+          '<span class="n">' + esc(title) + "</span>" + " ".repeat(headGap) + headBtns,
+          visLen(title) + headGap + headBtnsLen,
+          W
+        )
+      );
+      rows.push(F("+" + "-".repeat(W - 2) + "+"));
+
+      const tokVal = Number(st.tok_s_last || 0);
+      const tokPct = Math.min(100, Math.round((tokVal / 100) * 100));
+      const memRec = Number(st.mnemosyne_records || 0);
+      const memPct = Math.min(100, Math.round((memRec / 50) * 100));
+
+      const s1 =
+        "sohbet: " +
+        (st.chats ?? 0) +
+        "  |  mesaj: " +
+        (st.messages ?? 0) +
+        "  |  model: " +
+        (st.model || "—");
+      rows.push(renderPanelRow(esc(truncVis(s1, inner)), Math.min(visLen(s1), inner), W));
+
+      const s2 =
+        "Mnemosyne: " +
+        memRec +
+        " kayit " +
+        asciiBar(memPct, 10) +
+        "   son hiz: " +
+        tokVal.toFixed(1) +
+        " tok/s " +
+        asciiBar(tokPct, 10);
+      rows.push(renderPanelRow(esc(truncVis(s2, inner)), Math.min(visLen(s2), inner), W));
+
+      rows.push(renderPanelRow(F("uzmanlar:"), 9, W));
+      const experts = Array.isArray(st.experts) && st.experts.length ? st.experts : DEFAULT_EXPERTS;
+      for (const ex of experts) {
+        const ready = ex.status === "hazir";
+        const badgeTxt = ready ? "hazir" : "henüz eğitilmedi";
+        const badgeCls = ready ? "ok" : "warn";
+        const leftTxt = "  - [" + ex.name + "] (" + ex.key + ") ";
+        const dots = Math.max(2, Math.min(28, inner - visLen(leftTxt) - visLen(badgeTxt) - 2));
+        const rowHtml =
+          '  - <span class="n">[' +
+          esc(ex.name) +
+          "]</span>" +
+          F(" (" + ex.key + ") " + ".".repeat(dots) + " ") +
+          '<span class="' +
+          badgeCls +
+          '">' +
+          esc(badgeTxt) +
+          "</span>";
+        const plainLen = visLen(leftTxt) + dots + 1 + visLen(badgeTxt);
+        rows.push(renderPanelRow(rowHtml, plainLen, W));
+      }
+    } else if (appState.activePanel === "settings") {
+      const cfg = appState.settings;
+      const title = "AYARLAR (/api/settings)";
+      const headBtns = B("[ Kaydet ]", "settings:save") + "  " + B("[ Kapat ]", "panel:close");
+      const headBtnsLen = "[ Kaydet ]  [ Kapat ]".length;
+      const headGap = Math.max(1, inner - visLen(title) - headBtnsLen);
+      rows.push(
+        renderPanelRow(
+          '<span class="n">' + esc(title) + "</span>" + " ".repeat(headGap) + headBtns,
+          visLen(title) + headGap + headBtnsLen,
+          W
+        )
+      );
+      rows.push(F("+" + "-".repeat(W - 2) + "+"));
+
+      const tmLabel = cfg.tool_mode === "arac" ? "[ arac ]" : "[ aracsiz ]";
+      const r1Prefix = "tool_mode (Urania dogrulama) : ";
+      const r1Html = esc(r1Prefix) + B(tmLabel, "set:tool_mode") + F("  (tikla degistir)");
+      rows.push(renderPanelRow(r1Html, visLen(r1Prefix) + visLen(tmLabel) + 18, W));
+
+      const tempVal = Number(cfg.temperature).toFixed(2);
+      const r2Prefix = "temperature                  : ";
+      const r2Html =
+        esc(r2Prefix) + B("[-]", "set:temp_dec") + " " + esc(tempVal) + " " + B("[+]", "set:temp_inc");
+      rows.push(renderPanelRow(r2Html, visLen(r2Prefix) + 3 + 1 + visLen(tempVal) + 1 + 3, W));
+
+      const maxVal = String(cfg.max_new);
+      const r3Prefix = "max_new (token)              : ";
+      const r3Html =
+        esc(r3Prefix) + B("[-]", "set:max_dec") + " " + esc(maxVal) + " " + B("[+]", "set:max_inc");
+      rows.push(renderPanelRow(r3Html, visLen(r3Prefix) + 3 + 1 + visLen(maxVal) + 1 + 3, W));
+
+      const memBtn = cfg.memory ? "[ ACIK ]" : "[ KAPALI ]";
+      const r4Prefix = "Mnemosyne (bellek)           : ";
+      rows.push(
+        renderPanelRow(
+          esc(r4Prefix) + B(memBtn, "set:memory"),
+          visLen(r4Prefix) + visLen(memBtn),
+          W
+        )
+      );
+
+      const curBtn = cfg.curiosity ? "[ ACIK ]" : "[ KAPALI ]";
+      const r5Prefix = "Pandora (merak, 0 GPU)       : ";
+      rows.push(
+        renderPanelRow(
+          esc(r5Prefix) + B(curBtn, "set:curiosity"),
+          visLen(r5Prefix) + visLen(curBtn),
+          W
+        )
+      );
+
+      if (appState.panelNotice) {
+        const note = truncVis(appState.panelNotice, inner);
+        rows.push(renderPanelRow('<span class="ok">' + esc(note) + "</span>", visLen(note), W));
+      }
+    } else if (appState.activePanel === "help") {
+      const title = "YARDIM";
+      const closeBtn = B("[ Kapat ]", "panel:close");
+      const gap = Math.max(1, inner - visLen(title) - 9);
+      rows.push(
+        renderPanelRow(
+          '<span class="n">' + esc(title) + "</span>" + " ".repeat(gap) + closeBtn,
+          visLen(title) + gap + 9,
+          W
+        )
+      );
+      rows.push(F("+" + "-".repeat(W - 2) + "+"));
+      const helpLines = [
+        "Uzmanlara dogrudan seslen: 'Urania, 12*7 kac?', 'Kalliope, ...', 'Mnemosyne, ...'",
+        "Sohbet: soldan sec, cift tik veya [r] ile yeniden adlandir, [x] ile sil.",
+        "Kisayollar: Enter gonderir · Esc acik paneli/yeniden adlandirmayi kapatir.",
+        "Gelistirme sahte veri modu: URL sonuna ?mock=1 ekleyin.",
+      ];
+      for (const hl of helpLines) {
+        for (const wl of wrapText(hl, inner)) {
+          rows.push(renderPanelRow(esc(wl), visLen(wl), W));
+        }
+      }
+    }
+
+    rows.push(F("+" + "=".repeat(appState.L) + "+" + "=".repeat(appState.R) + "+"));
+    panelEl.hidden = false;
+    panelEl.innerHTML = rows.join("\n");
+  }
+
+  // ------------------------------------------------------------------ sol kolon (sohbet listesi)
+  function buildLeftColumn() {
+    const innerL = appState.L - 2;
+    const rows = [];
+
+    const newLabel = "[ + Yeni sohbet ]";
+    rows.push([B(newLabel, "chat:new"), visLen(newLabel)]);
+    rows.push(["", 0]);
+    rows.push([F("sohbetler"), 9]);
+    rows.push([F("~~~~~~~~~"), 9]);
+
+    if (!appState.chats.length) {
+      const emptyTxt = "(henuz sohbet yok)";
+      rows.push(['<span class="m">' + esc(truncVis(emptyTxt, innerL)) + "</span>", Math.min(visLen(emptyTxt), innerL)]);
+      return rows;
+    }
+
+    for (const c of appState.chats) {
+      const isCur = c.id === appState.currentChatId;
+      if (appState.renamingChatId === c.id) {
+        const inpW = Math.max(6, innerL - 2);
+        const html =
+          '&gt; <input id="rename-inp" class="ascii-input inline-rename" type="text" ' +
+          'aria-label="Sohbet basligini yeniden adlandir" ' +
+          'style="width:' +
+          inpW +
+          'ch" value="' +
+          esc(appState.renameDraft) +
+          '">';
+        rows.push([html, 2 + inpW]);
+        continue;
+      }
+
+      if (isCur) {
+        // '> ' + title + ' [r][x]'
+        const actionsLen = 7; // ' [r][x]'
+        const titleBudget = Math.max(4, innerL - 2 - actionsLen);
+        const titleTxt = padRight(truncVis(c.title || "Yeni sohbet", titleBudget), titleBudget);
+        const prefixAndTitle = "> " + titleTxt;
+        const btnSelect =
+          '<button type="button" class="b sel" data-action="chat:select" data-id="' +
+          esc(c.id) +
+          '" title="Cift tikla yeniden adlandir">' +
+          esc(prefixAndTitle) +
+          "</button>";
+        const btnRen = B("[r]", "chat:rename", ' data-id="' + esc(c.id) + '" aria-label="Sohbeti yeniden adlandir"');
+        const btnDel = B("[x]", "chat:delete", ' data-id="' + esc(c.id) + '" aria-label="Sohbeti sil"');
+        rows.push([btnSelect + " " + btnRen + btnDel, 2 + titleBudget + actionsLen]);
+      } else {
+        const titleBudget = Math.max(4, innerL - 2);
+        const titleTxt = padRight(truncVis(c.title || "Yeni sohbet", titleBudget), titleBudget);
+        const prefixAndTitle = "  " + titleTxt;
+        const btnSelect =
+          '<button type="button" class="b" data-action="chat:select" data-id="' +
+          esc(c.id) +
+          '" title="Cift tikla yeniden adlandir">' +
+          esc(prefixAndTitle) +
+          "</button>";
+        rows.push([btnSelect, 2 + titleBudget]);
+      }
+    }
+
+    return rows;
+  }
+
+  // ------------------------------------------------------------------ sağ kolon (ASCII mesaj balonları)
+  function buildRightColumn() {
+    const R = appState.R;
+    const bw = Math.max(24, R - 4); // '.---.' toplam bw+2; başında ' ' ve sonunda ' ' ile <= R
+    const innerBw = bw - 2; // '| ' + text + ' |' → bw+2 toplam; metin alanı bw-2
+    const rows = [];
+
+    if (!appState.messages.length) {
+      const hint1 = "Bir mesaj yazip Enter'a bas (veya 'Urania, 12*7 kac?' dene).";
+      rows.push(["", 0]);
+      for (const l of wrapText(hint1, bw)) {
+        rows.push([" " + '<span class="m">' + esc(l) + "</span>", 1 + visLen(l)]);
+      }
+      return rows;
+    }
+
+    for (const m of appState.messages) {
+      if (m.role === "user") {
+        const ts = fmtTime(m.created_at) || "simdi";
+        const dots = Math.max(2, bw + 2 - 4 - visLen(ts) - 1);
+        const hdr = "sen " + ".".repeat(dots) + " " + ts;
+        rows.push([" " + F(hdr), 1 + visLen(hdr)]);
+      } else {
+        const spk = m.speaker || "Nyx";
+        const role = roleForSpeaker(m.speaker_key, spk);
+        let badgeTxt = "";
+        let badgeCls = "ok";
+        if (m._streaming) {
+          badgeTxt = "yaziyor...";
+          badgeCls = "m";
+        } else if (m.verified === true) {
+          badgeTxt = "dogrulandi";
+          badgeCls = "ok";
+        } else if (m.verified === false) {
+          badgeTxt = "dogrulanamadi";
+          badgeCls = "err";
+        }
+        const leftPlain = "[" + spk + "] ~ " + role;
+        const rightPlain = badgeTxt ? " " + badgeTxt : "";
+        const dots = Math.max(2, bw + 2 - visLen(leftPlain) - visLen(rightPlain) - 1);
+        const hdrHtml =
+          ' <span class="n">[' +
+          esc(spk) +
+          "]</span>" +
+          F(" ~ " + role + " " + ".".repeat(dots)) +
+          (badgeTxt ? ' <span class="' + badgeCls + '">' + esc(badgeTxt) + "</span>" : "");
+        rows.push([hdrHtml, 1 + visLen(leftPlain) + 1 + dots + visLen(rightPlain)]);
+      }
+
+      const topEdge = "." + "-".repeat(bw) + ".";
+      const botEdge = "'" + "-".repeat(bw) + "'";
+      rows.push([" " + F(topEdge), 1 + visLen(topEdge)]);
+
+      const bodyText = m._error
+        ? "[HATA] " + m._error
+        : (m.content || "") + (m._streaming ? "_" : "");
+      const wrapped = wrapText(bodyText, innerBw);
+      for (const wl of wrapped) {
+        const padded = padRight(wl, innerBw);
+        const textHtml = m._error ? '<span class="err">' + esc(padded) + "</span>" : esc(padded);
+        rows.push([" " + F("| ") + textHtml + F(" |"), 1 + 2 + innerBw + 2]);
+      }
+
+      rows.push([" " + F(botEdge), 1 + visLen(botEdge)]);
+    }
+
+    return rows;
+  }
+
+  // ------------------------------------------------------------------ ana gövde, yazma satırı ve durum çubuğu
+  function renderBody() {
+    const L = appState.L;
+    const R = appState.R;
+    const lc = buildLeftColumn();
+    const rc = buildRightColumn();
+    const minH = 12;
+    const H = Math.max(minH, lc.length, rc.length);
+    const lines = [];
+
+    for (let i = 0; i < H; i++) {
+      const a = lc[i] || ["", 0];
+      const b = rc[i] || ["", 0];
+      const padA = Math.max(0, L - 2 - a[1]);
+      const padB = Math.max(0, R - b[1]);
+      lines.push(F("| ") + a[0] + " ".repeat(padA) + F(" |") + b[0] + " ".repeat(padB) + F("|"));
+    }
+
+    const wasAtBottom = bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight < 40;
+    bodyEl.innerHTML = lines.join("\n");
+    if (wasAtBottom || appState.streaming) {
+      bodyEl.scrollTop = bodyEl.scrollHeight;
+    }
+
+    midSepEl.innerHTML = F("+" + "-".repeat(L) + "+" + "-".repeat(R) + "+");
+  }
+
+  function renderInputRow() {
+    const W = appState.W;
+    const sendLabel = appState.streaming ? "[ Durdur ]" : "[ Gonder >> ]";
+    sendBtn.textContent = sendLabel;
+    // '| ' (2) + '> ' (2) + input + '  ' (2) + sendLabel + ' |' (2) = W
+    const overhead = 2 + 2 + 2 + visLen(sendLabel) + 2;
+    const inpCh = Math.max(12, W - overhead);
+    inpEl.style.width = inpCh + "ch";
+    inpGapEl.textContent = "  ";
+    inpTailEl.textContent = " |";
+  }
+
+  function renderFooter() {
+    const W = appState.W;
+    const st = appState.stats || {};
+    const inner = W - 2;
+    const spk = appState.activeSpeaker || "Nyx";
+    const memCount = Number(st.mnemosyne_records || 0);
+    const modelName = truncVis(st.model || "demo", 18);
+    const tokS = Number(st.tok_s_last || 0);
+    const speedPct = Math.min(100, Math.round((tokS / 100) * 100));
+    const speedBar = asciiBar(speedPct, 10);
+
+    const segs = [
+      { html: ' aktif <span class="n">[' + esc(spk) + "]</span> ", plain: " aktif [" + spk + "] " },
+      { html: " Mnemosyne " + esc(memCount) + " kayit ", plain: " Mnemosyne " + memCount + " kayit " },
+      { html: " model: " + esc(modelName) + " ", plain: " model: " + modelName + " " },
+      { html: " " + esc(tokS.toFixed(1)) + " tok/s " + esc(speedBar) + " ", plain: " " + tokS.toFixed(1) + " tok/s " + speedBar + " " },
+    ];
+
+    let usedHtml = "";
+    let usedPlain = 0;
+    for (let i = 0; i < segs.length; i++) {
+      const sepLen = i === 0 ? 0 : 1;
+      if (usedPlain + sepLen + visLen(segs[i].plain) <= inner) {
+        if (i > 0) {
+          usedHtml += F("|");
+          usedPlain += 1;
+        }
+        usedHtml += segs[i].html;
+        usedPlain += visLen(segs[i].plain);
+      }
+    }
+    const pad = Math.max(0, inner - usedPlain);
+    const border = F("+" + "=".repeat(W - 2) + "+");
+    footEl.innerHTML = border + "\n" + F("|") + usedHtml + " ".repeat(pad) + F("|") + "\n" + border;
+  }
+
+  function renderAll() {
+    renderHeader();
+    renderPanel();
+    renderBody();
+    renderInputRow();
+    renderFooter();
+  }
+
+  // ------------------------------------------------------------------ veri yükleme ve eylemler
+  async function refreshStats() {
+    try {
+      const st = await api.getStats();
+      if (st && typeof st === "object") {
+        appState.stats = st;
+      }
+    } catch (_err) {
+      // durum çubuğu son değerini korur
+    }
+  }
+
+  async function refreshSettings() {
+    try {
+      const cfg = await api.getSettings();
+      if (cfg && typeof cfg === "object") {
+        appState.settings = Object.assign({}, appState.settings, cfg);
+      }
+    } catch (_err) {
+      // varsayılanlar korunur
+    }
+  }
+
+  async function loadMessages(chatId) {
+    if (!chatId) {
+      appState.messages = [];
+      renderAll();
+      return;
+    }
+    try {
+      const list = await api.getMessages(chatId);
+      appState.messages = Array.isArray(list) ? list : [];
+      const lastAssist = appState.messages.slice().reverse().find((m) => m.role === "assistant" && m.speaker);
+      appState.activeSpeaker = lastAssist ? lastAssist.speaker : "Nyx";
+      appState.bannerErr = null;
+    } catch (err) {
+      appState.bannerErr = "mesajlar yuklenemedi (" + err.message + ")";
+    }
+    renderAll();
+  }
+
+  async function initApp() {
+    measureGeometry();
+    renderAll();
+    try {
+      const [chats] = await Promise.all([api.listChats(), refreshStats(), refreshSettings()]);
+      appState.chats = Array.isArray(chats) ? chats : [];
+      if (!appState.chats.length) {
+        const created = await api.createChat("Yeni sohbet");
+        appState.chats = [created];
+      }
+      appState.currentChatId = appState.chats[0].id;
+      appState.bannerErr = null;
+      await loadMessages(appState.currentChatId);
+    } catch (err) {
+      appState.bannerErr = "sunucuya ulasilamadi — gelistirme icin ?mock=1 deneyin (" + err.message + ")";
+      renderAll();
+    }
+  }
+
+  async function handleNewChat() {
+    if (appState.streaming) return;
+    try {
+      const c = await api.createChat("Yeni sohbet");
+      appState.chats.unshift(c);
+      appState.currentChatId = c.id;
+      appState.messages = [];
+      appState.renamingChatId = null;
+      appState.bannerErr = null;
+      await refreshStats();
+      renderAll();
+      inpEl.focus();
+    } catch (err) {
+      appState.bannerErr = "yeni sohbet acilamadi (" + err.message + ")";
+      renderAll();
+    }
+  }
+
+  async function handleDeleteChat(id) {
+    if (appState.streaming || !id) return;
+    try {
+      await api.deleteChat(id);
+      appState.chats = appState.chats.filter((c) => c.id !== id);
+      if (!appState.chats.length) {
+        const fresh = await api.createChat("Yeni sohbet");
+        appState.chats = [fresh];
+      }
+      appState.currentChatId = appState.chats[0].id;
+      appState.renamingChatId = null;
+      await Promise.all([loadMessages(appState.currentChatId), refreshStats()]);
+    } catch (err) {
+      appState.bannerErr = "sohbet silinemedi (" + err.message + ")";
+      renderAll();
+    }
+  }
+
+  function startRename(id) {
+    const c = appState.chats.find((x) => x.id === id);
+    if (!c) return;
+    appState.renamingChatId = id;
+    appState.renameDraft = c.title || "";
+    renderBody();
+    const rInp = document.getElementById("rename-inp");
+    if (rInp) {
+      rInp.focus();
+      rInp.select();
+    }
+  }
+
+  async function commitRename() {
+    const id = appState.renamingChatId;
+    if (!id) return;
+    const rInp = document.getElementById("rename-inp");
+    const nextTitle = (rInp ? rInp.value : appState.renameDraft).trim();
+    appState.renamingChatId = null;
+    if (!nextTitle) {
+      renderBody();
+      return;
+    }
+    try {
+      const updated = await api.renameChat(id, nextTitle);
+      const c = appState.chats.find((x) => x.id === id);
+      if (c) c.title = updated.title || nextTitle;
+      appState.bannerErr = null;
+    } catch (err) {
+      appState.bannerErr = "yeniden adlandirma basarisiz (" + err.message + ")";
+    }
+    renderAll();
+  }
+
+  async function handleSend() {
+    if (appState.streaming) {
+      if (appState.abortCtrl) appState.abortCtrl.abort();
+      appState.streaming = false;
+      renderAll();
+      return;
+    }
+    const text = inpEl.value.trim();
+    if (!text) return;
+
+    if (!appState.currentChatId) {
+      await handleNewChat();
+      if (!appState.currentChatId) return;
+    }
+
+    inpEl.value = "";
+    const userMsg = { role: "user", content: text, created_at: new Date().toISOString() };
+    const assistMsg = {
+      role: "assistant",
+      content: "",
+      speaker: "Nyx",
+      speaker_key: "brain",
+      verified: null,
+      route: [],
+      created_at: new Date().toISOString(),
+      _streaming: true,
+    };
+    appState.messages.push(userMsg, assistMsg);
+    appState.streaming = true;
+    appState.abortCtrl = new AbortController();
+    appState.bannerErr = null;
+    renderAll();
+
+    try {
+      await api.streamMessage(
+        appState.currentChatId,
+        text,
+        {
+          onMeta(meta) {
+            if (meta.speaker) assistMsg.speaker = meta.speaker;
+            if (meta.speaker_key) assistMsg.speaker_key = meta.speaker_key;
+            if (Array.isArray(meta.route)) assistMsg.route = meta.route;
+            if ("verified" in meta) assistMsg.verified = meta.verified;
+            appState.activeSpeaker = assistMsg.speaker || "Nyx";
+            renderBody();
+            renderFooter();
+          },
+          onToken(tok) {
+            const piece = typeof tok === "string" ? tok : tok && tok.text != null ? String(tok.text) : "";
+            assistMsg.content += piece;
+            renderBody();
+          },
+          onDone(done) {
+            assistMsg._streaming = false;
+            if (done && done.message_id) assistMsg.id = done.message_id;
+            if (done && done.tok_s != null) appState.stats.tok_s_last = done.tok_s;
+          },
+          onError(errObj) {
+            assistMsg._streaming = false;
+            assistMsg._error = (errObj && errObj.message) || "bilinmeyen akis hatasi";
+          },
+        },
+        appState.abortCtrl.signal
+      );
+    } catch (err) {
+      if (err.name !== "AbortError") {
+        assistMsg._streaming = false;
+        assistMsg._error = err.message || String(err);
+      }
+    } finally {
+      assistMsg._streaming = false;
+      appState.streaming = false;
+      appState.abortCtrl = null;
+      try {
+        const [chats] = await Promise.all([api.listChats(), refreshStats()]);
+        if (Array.isArray(chats) && chats.length) appState.chats = chats;
+      } catch (_err) {
+        // yoksay
+      }
+      renderAll();
+    }
+  }
+
+  // ------------------------------------------------------------------ olay dinleyicileri
+  nxEl.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("button[data-action]");
+    if (!btn) return;
+    const action = btn.dataset.action;
+    const id = btn.dataset.id;
+
+    if (action === "panel:stats") {
+      appState.activePanel = appState.activePanel === "stats" ? null : "stats";
+      if (appState.activePanel === "stats") await refreshStats();
+      renderAll();
+    } else if (action === "panel:settings") {
+      appState.activePanel = appState.activePanel === "settings" ? null : "settings";
+      appState.panelNotice = null;
+      if (appState.activePanel === "settings") await refreshSettings();
+      renderAll();
+    } else if (action === "panel:help") {
+      appState.activePanel = appState.activePanel === "help" ? null : "help";
+      renderAll();
+    } else if (action === "panel:close") {
+      appState.activePanel = null;
+      appState.panelNotice = null;
+      renderAll();
+    } else if (action === "stats:refresh") {
+      await refreshStats();
+      renderAll();
+    } else if (action === "set:tool_mode") {
+      appState.settings.tool_mode = appState.settings.tool_mode === "arac" ? "aracsiz" : "arac";
+      appState.panelNotice = null;
+      renderPanel();
+    } else if (action === "set:temp_dec") {
+      appState.settings.temperature = Math.max(0, Number((appState.settings.temperature - 0.1).toFixed(2)));
+      appState.panelNotice = null;
+      renderPanel();
+    } else if (action === "set:temp_inc") {
+      appState.settings.temperature = Math.min(2, Number((appState.settings.temperature + 0.1).toFixed(2)));
+      appState.panelNotice = null;
+      renderPanel();
+    } else if (action === "set:max_dec") {
+      appState.settings.max_new = Math.max(16, Number(appState.settings.max_new) - 16);
+      appState.panelNotice = null;
+      renderPanel();
+    } else if (action === "set:max_inc") {
+      appState.settings.max_new = Math.min(512, Number(appState.settings.max_new) + 16);
+      appState.panelNotice = null;
+      renderPanel();
+    } else if (action === "set:memory") {
+      appState.settings.memory = !appState.settings.memory;
+      appState.panelNotice = null;
+      renderPanel();
+    } else if (action === "set:curiosity") {
+      appState.settings.curiosity = !appState.settings.curiosity;
+      appState.panelNotice = null;
+      renderPanel();
+    } else if (action === "settings:save") {
+      try {
+        appState.settings = await api.putSettings(appState.settings);
+        appState.panelNotice = "Ayarlar kaydedildi.";
+        appState.bannerErr = null;
+      } catch (err) {
+        appState.panelNotice = null;
+        appState.bannerErr = "ayarlar kaydedilemedi (" + err.message + ")";
+      }
+      renderAll();
+    } else if (action === "chat:new") {
+      await handleNewChat();
+    } else if (action === "chat:select" && id) {
+      if (id !== appState.currentChatId) {
+        appState.currentChatId = id;
+        appState.renamingChatId = null;
+        await loadMessages(id);
+      }
+    } else if (action === "chat:rename" && id) {
+      startRename(id);
+    } else if (action === "chat:delete" && id) {
+      await handleDeleteChat(id);
+    }
+  });
+
+  // Çift tıklama ile sohbet yeniden adlandırma
+  nxEl.addEventListener("dblclick", (ev) => {
+    const btn = ev.target.closest('button[data-action="chat:select"]');
+    if (!btn || !btn.dataset.id) return;
+    startRename(btn.dataset.id);
+  });
+
+  // Satır içi yeniden adlandırma klavye desteği
+  nxEl.addEventListener("keydown", async (ev) => {
+    if (ev.target && ev.target.id === "rename-inp") {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        await commitRename();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        appState.renamingChatId = null;
+        renderBody();
+      }
+      return;
+    }
+    if (ev.key === "Escape" && appState.activePanel) {
+      appState.activePanel = null;
+      renderAll();
+      return;
+    }
+    if (
+      (ev.key === "r" || ev.key === "R" || ev.key === "F2") &&
+      ev.target &&
+      ev.target.matches &&
+      ev.target.matches('button[data-action="chat:select"]') &&
+      ev.target.dataset.id
+    ) {
+      ev.preventDefault();
+      startRename(ev.target.dataset.id);
+    }
+  });
+
+  nxEl.addEventListener("focusout", (ev) => {
+    if (ev.target && ev.target.id === "rename-inp") {
+      commitRename();
+    }
+  });
+
+  inputForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    handleSend();
+  });
+
+  // Pencere yeniden boyutlandırmada karakter genişliğine göre yeniden çiz
+  let resizeRaf = 0;
+  window.addEventListener("resize", () => {
+    if (resizeRaf) cancelAnimationFrame(resizeRaf);
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0;
+      measureGeometry();
+      renderAll();
+    });
+  });
+
+  initApp();
+})();

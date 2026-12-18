@@ -1,0 +1,187 @@
+/* NYXZOS v1.0 Retro Terminal ASCII Arayüzü — CSS border YOK, yalnız ASCII çerçeveler. */
+:root {
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --text-primary: #e8e6e3;
+  --text-secondary: #8a8a8a;
+  --text-muted: #6f6f6f;
+  --text-accent: #7fb2ff;
+  --text-success: #7ad37a;
+  --text-warn: #f5c26b;
+  --text-error: #f28b82;
+  --surface-1: #111111;
+  --fill-ghost-selected: rgba(255, 255, 255, 0.12);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.35;
+  min-height: 100vh;
+}
+
+body {
+  padding: 1.25rem 1.5rem;
+}
+
+#nx {
+  width: 100%;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--text-primary);
+  overflow-x: auto;
+}
+
+/* Gizli karakter genişliği ölçüm düğümü */
+#char-probe {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: pre;
+  font: inherit;
+  top: -9999px;
+  left: -9999px;
+}
+
+.ascii-block {
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  line-height: inherit;
+  white-space: pre;
+}
+
+#body-frame {
+  max-height: 62vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+#panel-slot {
+  display: block;
+}
+
+#panel-slot[hidden] {
+  display: none;
+}
+
+/* Metin renk sınıfları */
+.f {
+  color: var(--text-secondary);
+}
+
+.n {
+  color: var(--text-accent);
+}
+
+.ok {
+  color: var(--text-success);
+}
+
+.warn {
+  color: var(--text-warn);
+}
+
+.err {
+  color: var(--text-error);
+}
+
+.m {
+  color: var(--text-muted);
+}
+
+.sel {
+  background: var(--fill-ghost-selected);
+}
+
+/* Gerçek <button> elemanları — CSS kenarlık yok, hover/focus'ta renkler tersine */
+button.b {
+  appearance: none;
+  -webkit-appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  line-height: inherit;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  display: inline;
+  white-space: pre;
+  text-align: left;
+  outline: none;
+}
+
+button.b.sel {
+  background: var(--fill-ghost-selected);
+}
+
+button.b:hover,
+button.b:focus-visible {
+  background: var(--text-primary);
+  color: var(--surface-1);
+}
+
+button.b:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+button.b:disabled:hover,
+button.b:disabled:focus-visible {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+/* Yazma satırı ve satır içi yeniden adlandırma girdisi — CSS kenarlık yok */
+.row {
+  display: flex;
+  align-items: baseline;
+  white-space: pre;
+  font: inherit;
+  line-height: inherit;
+}
+
+.ascii-input {
+  appearance: none;
+  -webkit-appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  line-height: inherit;
+  padding: 0;
+  margin: 0;
+  outline: none;
+  caret-color: var(--text-primary);
+}
+
+.ascii-input::placeholder {
+  color: var(--text-muted);
+}
+
+.inline-rename {
+  background: var(--fill-ghost-selected);
+  color: var(--text-primary);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: none;
+}
