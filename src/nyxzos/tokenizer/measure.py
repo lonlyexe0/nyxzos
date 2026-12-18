@@ -82,24 +82,27 @@ def measure_tokenizer(tok: Tokenizer, texts: Iterable[str]) -> dict[str, Any]:
         if decoded == text:
             roundtrip_raw_ok += 1
 
-        doc_digits = sum(1 for ch in nfc_text if "0" <= ch <= "9")
-        total_ascii_digits += doc_digits
+        doc_ascii_digits = sum(1 for ch in nfc_text if "0" <= ch <= "9")
+        total_ascii_digits += doc_ascii_digits
 
-        single_digit_tokens = 0
+        single_ascii_digit_tokens = 0
         for tid in ids:
             if tid < len(SPECIAL_TOKENS):
                 special_token_leaks += 1
                 continue
             piece = tok.decode([tid])
-            has_ascii_digit = any("0" <= ch <= "9" for ch in piece)
-            if has_ascii_digit:
-                if len(piece) == 1 and "0" <= piece <= "9":
-                    single_digit_tokens += 1
+            has_decimal_digit = any(unicodedata.category(ch) == "Nd" for ch in piece)
+            if has_decimal_digit:
+                if len(piece) == 1:
+                    if "0" <= piece <= "9":
+                        single_ascii_digit_tokens += 1
                 else:
+                    # Herhangi bir ondalık rakam (ASCII 0-9, tam genişlik ０-９, Arap-Hint ٠-٩/۰-۹)
+                    # başka rakam/harf/boşlukla birleşmiş → tek-rakam kuralı ihlali
                     digit_rule_violations += 1
 
-        if single_digit_tokens != doc_digits:
-            digit_rule_violations += abs(doc_digits - single_digit_tokens)
+        if single_ascii_digit_tokens != doc_ascii_digits:
+            digit_rule_violations += abs(doc_ascii_digits - single_ascii_digit_tokens)
 
     bytes_per_token = (total_bytes / total_tokens) if total_tokens > 0 else None
     tokens_per_word = (total_tokens / total_words) if total_words > 0 else None

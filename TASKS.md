@@ -4,7 +4,7 @@
 |---|---|---|---|---|
 | ana kod denetim düzeltmeleri | claude | mimari | başladı | v0.6; sırada: Codex denetim bulguları (ana kod) |
 | memory-score+facts-eval | antigravity | bilis | bitti | memory/, eval/ |
-| nb06+tok-vocab-tarama | antigravity | guvenlik | bitti | notebooks/06_buyume_deneyi.ipynb (E-MIM-10, 4 sa) + tokenizer.measure --vocabs tarama + testler |
+| nb06+tok-vocab-tarama | antigravity | guvenlik | denetim bitti | tokenizer/ + notebooks/03–06 denetim düzeltmeleri + tests/{tokenizer,notebooks}/ |
 | data denetimi+düzeltme | codex | veri | başladı | data/ |
 | cli+curiosity denetimi | codex | egitim | başladı | cli/, curiosity/ |
 
