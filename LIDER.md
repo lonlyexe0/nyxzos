@@ -1,7 +1,7 @@
 # LİDER hafızası
 
 ## Durum
-- **Sürüm: v0.3 tur 1 gönderildi (2026-12-18 ~16:00)** — OTONOM MOD: kriter geçince sormadan sonraki sürüm. mimari(claude)=growth+orchestrator, bilis=memory+math_verify+chat --brain, guvenlik=A100 defteri+stream testleri. v0.2 bitti.
+- **Sürüm: v0.4 tur 1 gönderildi (16:10)**. v0.3 BİTTİ (184 test; büyüme Δlogit 0; doğrulayıcı tuzağı yakalıyor; brain chat çalışıyor; A100 defteri hazır, bildirildi). Bulgu: bellek FTS5 Türkçe ek sorunu → bilis v0.4 İŞ 0.
 - **ANA KOD CLAUDE'DA (sahip):** mimari (claude) → model+train (ileride growth, ana beyin). guvenlik (antigravity) → data+tokenizer+notebooks. bilis (antigravity) → cli+eval (model+train'den durduruldu; değişiklik yapmamıştı). egitim/veri (codex) → 18:56 sonrası yalnız çevre işi yedek.
 - Ortak sözleşme main'de: pyproject, src/nyxzos/common/{config,interfaces}.py, configs/, tests/common (5 test geçiyor), tests/fixtures/tiny_corpus.txt. Ortak venv: /Users/lonly/Developer/nyxzos/.venv (torch 2.16, MPS).
 - 2026-12-18 ~16:30: mimari (model+train) ve bilis (cli+eval) main'de. pytest 60/60. scripts/smoke_e2e.sh [ÖLÇÜLDÜ, M5 CPU]: val loss 5,63→0,20 (300 adım, fixture çok tekrarlı → ezber; anlamlı kalite ölçümü değil), SIGKILL@100 → devam 300'e, generate+chat çalışıyor. calistir.sh hazır. Bekleyen: guvenlik (data+tokenizer). Codex incele 18:56 sonrası (mimari, bilis, guvenlik).
