@@ -143,7 +143,7 @@ def stage_files_to_local(
             continue
 
         fsize = int(entry.get("size_bytes", src.stat().st_size))
-        if max_total_bytes is not None and total_bytes > 0 and (total_bytes + fsize) > max_total_bytes:
+        if max_total_bytes is not None and (total_bytes + fsize) > max_total_bytes:
             skipped_budget += 1
             continue
 
@@ -210,6 +210,27 @@ def _read_sample_docs(paths: Sequence[Path], max_docs: int | None = None) -> lis
     return docs
 
 
+def _vocab_cache_key(
+    tr_paths: Sequence[Path],
+    va_paths: Sequence[Path],
+    *,
+    vocab_size: int,
+    min_frequency: int,
+    max_train_docs: int | None,
+    max_val_docs: int | None,
+) -> str:
+    payload = {
+        "train": [(str(p.resolve()), _sha256_file(p)) for p in tr_paths],
+        "val": [(str(p.resolve()), _sha256_file(p)) for p in va_paths],
+        "vocab_size": int(vocab_size),
+        "min_frequency": int(min_frequency),
+        "max_train_docs": max_train_docs,
+        "max_val_docs": max_val_docs,
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
 def compare_bpe_vocabs(
     train_paths: Sequence[str | Path],
     val_paths: Sequence[str | Path],
@@ -233,10 +254,18 @@ def compare_bpe_vocabs(
     for v in vocab_sizes:
         v_dir = root / f"bpe_{v}"
         meas_path = root / f"measure_{v}.json"
+        expected_cache_key = _vocab_cache_key(
+            tr_paths,
+            va_paths,
+            vocab_size=int(v),
+            min_frequency=min_frequency,
+            max_train_docs=max_train_docs,
+            max_val_docs=max_val_docs,
+        )
         if (v_dir / "tokenizer.json").is_file() and meas_path.is_file():
             tok = load_bpe(v_dir)
             meas = json.loads(meas_path.read_text(encoding="utf-8"))
-            if meas.get("tokenizer_hash") == tok.hash:
+            if meas.get("tokenizer_hash") == tok.hash and meas.get("cache_key") == expected_cache_key:
                 results.append({"requested_vocab": int(v), "tok_dir": str(v_dir), "resumed": True, **meas})
                 continue
 
@@ -246,7 +275,7 @@ def compare_bpe_vocabs(
             val_docs = _read_sample_docs(va_paths, max_docs=max_val_docs)
 
         tok = train_bpe(train_docs, vocab_size=int(v), out_dir=v_dir, min_frequency=min_frequency)
-        meas = measure_tokenizer(tok, val_docs)
+        meas = {**measure_tokenizer(tok, val_docs), "cache_key": expected_cache_key}
         _atomic_write_json(meas_path, meas)
         results.append({"requested_vocab": int(v), "tok_dir": str(v_dir), "resumed": False, **meas})
 

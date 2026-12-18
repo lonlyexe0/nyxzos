@@ -17,11 +17,21 @@ _INVISIBLE_CHARS = frozenset(
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 
-# IBAN: TR 26 hane veya gruplu/bitişik uluslararası IBAN (sonrasındaki küçük harfli kelimeleri yutmaz)
+# Ülke koduna göre resmi ISO 13616 IBAN uzunlukları (yaygın Avrupa/TR kodları)
+_IBAN_COUNTRY_LENGTHS: dict[str, int] = {
+    "AL": 28, "AD": 24, "AT": 20, "AZ": 28, "BE": 16, "BA": 20, "BG": 22, "CH": 21,
+    "CY": 28, "CZ": 24, "DE": 22, "DK": 18, "EE": 20, "ES": 24, "FI": 18, "FR": 27,
+    "GB": 22, "GE": 22, "GR": 27, "HR": 21, "HU": 28, "IE": 22, "IL": 23, "IS": 26,
+    "IT": 27, "LI": 21, "LT": 20, "LU": 20, "LV": 21, "MC": 27, "MD": 24, "ME": 22,
+    "MK": 19, "MT": 31, "NL": 18, "NO": 15, "PL": 28, "PT": 25, "RO": 24, "RS": 22,
+    "SA": 24, "SE": 24, "SI": 19, "SK": 24, "SM": 27, "TR": 26, "UA": 29,
+}
+
+# IBAN aday deseni: sonundaki geçerli önek `_sub_iban` içinde mod-97 + ülke uzunluğuyla kesilir.
 _IBAN_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:"
     r"[Tt][Rr]\d{2}(?:[\s-]?\d{4}){5}[\s-]?\d{2}"
-    r"|[A-Za-z]{2}\d{2}(?:[\s-][A-Z0-9]{2,4}){3,8}"
+    r"|[A-Za-z]{2}\d{2}(?:[\s-][A-Z0-9]{1,4}){3,9}"
     r"|[A-Za-z]{2}\d{2}[A-Za-z0-9]{11,30}"
     r")(?![A-Za-z0-9])"
 )
@@ -79,13 +89,14 @@ def is_valid_tckn(candidate: str) -> bool:
 
 
 def is_valid_iban(candidate: str) -> bool:
-    """ISO 13616 mod-97 IBAN doğrulama algoritması (TR için 26 karakter uzunluk kuralı dahil)."""
+    """ISO 13616 mod-97 IBAN doğrulama algoritması (bilinen ülke uzunlukları dahil)."""
     compact = re.sub(r"[\s-]+", "", candidate).upper()
     if len(compact) < 15 or len(compact) > 34:
         return False
     if not (compact[:2].isalpha() and compact[2:4].isdigit() and compact[4:].isalnum()):
         return False
-    if compact.startswith("TR") and len(compact) != 26:
+    expected_len = _IBAN_COUNTRY_LENGTHS.get(compact[:2])
+    if expected_len is not None and len(compact) != expected_len:
         return False
     rearranged = compact[4:] + compact[:4]
     expanded_parts: list[str] = []
@@ -95,6 +106,19 @@ def is_valid_iban(candidate: str) -> bool:
         else:
             expanded_parts.append(str(ord(ch) - ord("A") + 10))
     return int("".join(expanded_parts)) % 97 == 1
+
+
+def _find_valid_iban_prefix_end(raw: str) -> int | None:
+    """Adayın tam metnini veya boşluk/tire sınırındaki en uzun geçerli IBAN önekini bulur."""
+    if is_valid_iban(raw):
+        return len(raw)
+    # Boşluk/tire ile ayrılmış grupların sonundaki fazla kelimeleri (ör. ' TL') geriye doğru soy
+    boundaries = [m.start() for m in re.finditer(r"[\s-]+", raw)]
+    for pos in reversed(boundaries):
+        prefix = raw[:pos]
+        if is_valid_iban(prefix):
+            return pos
+    return None
 
 
 def mask_pii(text: str) -> tuple[str, dict[str, int]]:
@@ -108,9 +132,10 @@ def mask_pii(text: str) -> tuple[str, dict[str, int]]:
 
     def _sub_iban(m: re.Match[str]) -> str:
         raw = m.group(0)
-        if is_valid_iban(raw):
+        end_pos = _find_valid_iban_prefix_end(raw)
+        if end_pos is not None:
             counts["iban"] += 1
-            return "<IBAN>"
+            return "<IBAN>" + raw[end_pos:]
         return raw
 
     text = _IBAN_RE.sub(_sub_iban, text)

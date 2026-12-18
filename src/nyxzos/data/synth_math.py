@@ -107,15 +107,12 @@ def _gen_mul(rng: random.Random, max_digits: int) -> dict[str, Any]:
 
 
 def _gen_div(rng: random.Random, max_digits: int) -> dict[str, Any]:
-    """Tam bölünen bölme problemi: a = b * q, kalan 0."""
+    """Tam bölünen bölme problemi: a = b * q, kalan 0; tüm sayılar <= 10^max_digits - 1."""
     max_val = (10**max_digits) - 1
     b_max_digits = min(max_digits, 2)
     b = max(1, _rand_int_digits(rng, b_max_digits))
-    if max_digits == 1:
-        q_val = rng.randint(1, 9)
-    else:
-        q_hi = max(1, max_val // b)
-        q_val = rng.randint(1, min(q_hi, (10**max_digits) - 1))
+    q_hi = max(1, max_val // b)
+    q_val = rng.randint(1, min(q_hi, max_val))
     a = b * q_val
     ans = Fraction(a, b)
     tmpl_idx = rng.randrange(3)
@@ -160,25 +157,29 @@ def _gen_word_tr(rng: random.Random, max_digits: int) -> dict[str, Any]:
         q = f"{a} kutunun her birinde {b} {unit} vardır. Toplam kaç {unit} vardır?"
         struct = f"d{_ndigits(a)}_d{_ndigits(b)}"
     elif tmpl_idx == 3:
-        b = rng.randint(2, min(20, (10**max_digits) - 1)) if max_digits >= 2 else rng.randint(2, 9)
-        q_val = _rand_int_digits(rng, min(max_digits, 2))
+        max_val = (10**max_digits) - 1
+        b = rng.randint(2, min(20, max_val))
+        q_hi = max(1, min(max_val // b, (10 ** min(max_digits, 2)) - 1))
+        q_val = rng.randint(1, q_hi)
         a = b * q_val
         ans = Fraction(a, b)
         q = f"{a} {unit} eşit olarak {b} kişiye paylaştırılırsa kişi başına kaç {unit} düşer?"
         struct = f"d{_ndigits(a)}_d{_ndigits(b)}"
     elif tmpl_idx == 4:
         unit = "km"
+        max_val = (10**max_digits) - 1
         a = _rand_int_digits(rng, min(max_digits, 2))
-        b = rng.randint(2, 12)
+        b = rng.randint(2, min(12, max_val))
         ans = Fraction(a) * Fraction(b)
         q = f"Bir araç saatte {a} km hızla {b} saat giderse toplam kaç km yol alır?"
         struct = f"d{_ndigits(a)}_d{_ndigits(b)}"
     else:
         unit = "TL"
+        max_val = (10**max_digits) - 1
         a = _rand_int_digits(rng, min(max_digits, 2))
-        b = rng.randint(2, 12)
+        b = rng.randint(2, min(12, max_val))
         prod = a * b
-        c = rng.randint(1, max(1, prod // 2))
+        c = rng.randint(1, max(1, min(max_val, prod // 2)))
         ans = Fraction(prod) - Fraction(c)
         q = f"Tanesi {a} TL olan defterden {b} tane alıp {c} TL indirim kazanan kişi kaç TL öder?"
         struct = f"d{_ndigits(a)}_d{_ndigits(b)}_d{_ndigits(c)}"
@@ -217,16 +218,19 @@ def _gen_word_en(rng: random.Random, max_digits: int) -> dict[str, Any]:
         q = f"There are {a} shelves with {b} {unit} on each shelf. How many {unit} are there in total?"
         struct = f"d{_ndigits(a)}_d{_ndigits(b)}"
     elif tmpl_idx == 3:
-        b = rng.randint(2, min(20, (10**max_digits) - 1)) if max_digits >= 2 else rng.randint(2, 9)
-        q_val = _rand_int_digits(rng, min(max_digits, 2))
+        max_val = (10**max_digits) - 1
+        b = rng.randint(2, min(20, max_val))
+        q_hi = max(1, min(max_val // b, (10 ** min(max_digits, 2)) - 1))
+        q_val = rng.randint(1, q_hi)
         a = b * q_val
         ans = Fraction(a, b)
         q = f"{a} {unit} are shared equally among {b} students. How many {unit} does each student get?"
         struct = f"d{_ndigits(a)}_d{_ndigits(b)}"
     else:
         unit = "km"
+        max_val = (10**max_digits) - 1
         a = _rand_int_digits(rng, min(max_digits, 2))
-        b = rng.randint(2, 12)
+        b = rng.randint(2, min(12, max_val))
         ans = Fraction(a) * Fraction(b)
         q = f"A train travels at {a} km per hour for {b} hours. How many km does it travel?"
         struct = f"d{_ndigits(a)}_d{_ndigits(b)}"
@@ -242,15 +246,33 @@ def _gen_word_en(rng: random.Random, max_digits: int) -> dict[str, Any]:
 
 
 def _gen_linear(rng: random.Random, max_digits: int) -> dict[str, Any]:
-    """Doğrusal denklem: ax + b = c veya ax - b = c; çözüm tam `Fraction` ile hesaplanır."""
-    a_hi = min(25, (10**max_digits) - 1)
+    """Doğrusal denklem: ax + b = c veya ax - b = c; tüm sabitler <= 10^max_digits - 1."""
+    max_val = (10**max_digits) - 1
+    a_hi = min(25, max_val)
     a = rng.randint(1, max(1, a_hi))
     b = _rand_int_digits(rng, max_digits)
     is_minus = rng.random() < 0.35
 
-    # %75 tam sayı çözüm, %25 indirgenmiş kesir çözüm
+    # %75 tam sayı çözüm (|c| <= max_val garanti), %25 indirgenmiş kesir çözüm
     if rng.random() < 0.75:
-        x_val = rng.randint(-20, 50)
+        if is_minus:
+            # -max_val <= a*x - b <= max_val
+            lo_num = -max_val + b
+            hi_num = max_val + b
+        else:
+            # -max_val <= a*x + b <= max_val
+            lo_num = -max_val - b
+            hi_num = max_val - b
+        x_lo = (lo_num + a - 1) // a
+        x_hi = hi_num // a
+        clamped_lo = max(-20, x_lo)
+        clamped_hi = min(50, x_hi)
+        if clamped_lo <= clamped_hi:
+            x_val = rng.randint(clamped_lo, clamped_hi)
+        elif x_lo <= x_hi:
+            x_val = rng.randint(x_lo, x_hi)
+        else:
+            x_val = 0
         c = a * x_val - b if is_minus else a * x_val + b
         ans = Fraction(c + b, a) if is_minus else Fraction(c - b, a)
         sol_type = "int"
@@ -349,12 +371,32 @@ def split_problems_by_family(
         else:
             fam_to_split[fid] = "train"
 
-    # Küçük örneklemde val_ratio > 0 istendiğinde ve ≥2 aile varsa val boş kalmasın
+    # Küçük örneklemde val_ratio > 0 istendiğinde ve ≥2 aile varsa train ve val için farklı aileler seç
     if val_ratio > 0 and len(families) >= 2:
-        if not any(sp == "val" for sp in fam_to_split.values()):
-            fam_to_split[families[0]] = "val"
-        if not any(sp == "train" for sp in fam_to_split.values()):
-            fam_to_split[families[-1]] = "train"
+        val_fams = [f for f in families if fam_to_split[f] == "val"]
+        train_fams = [f for f in families if fam_to_split[f] == "train"]
+        test_fams = [f for f in families if fam_to_split[f] == "test"]
+
+        if not val_fams:
+            if test_fams:
+                donor = test_fams.pop(0)
+            elif len(train_fams) >= 2:
+                donor = train_fams.pop(0)
+            else:
+                donor = families[0]
+                if donor in train_fams:
+                    train_fams.remove(donor)
+            fam_to_split[donor] = "val"
+            val_fams.append(donor)
+
+        if not train_fams:
+            if test_fams:
+                donor = test_fams.pop()
+            else:
+                non_val = [f for f in families if f not in val_fams]
+                donor = non_val[-1] if non_val else val_fams.pop()
+            fam_to_split[donor] = "train"
+            train_fams.append(donor)
 
     splits: dict[str, list[dict[str, Any]]] = {"train": [], "val": [], "test": []}
     for p in problems:
