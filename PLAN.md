@@ -79,12 +79,14 @@ Toplam: spec'in istediği 20 belge + NOVAV2_ANALYSIS + MATH_REASONING + CRITIQUE
 `pyproject.toml` · `configs/` · `src/nyxzos/{common,model,train,data,tokenizer,eval,cli}` · `tests/<aynı adlar>` · `notebooks/` · `scripts/` · `calistir.sh`
 
 ### Görev dağılımı (branch adları v0.1'den kalır)
+**Sahip kuralı: ANA KOD Claude'da** (model, train; ileride growth ve ana beyin/orchestrator). Antigravity/Codex yalnız çevre işler: veri hattı, tokenizer, CLI, eval, Colab defterleri.
+
 | Görev (branch) | Ajan | Klasörler | İş |
 |---|---|---|---|
-| `bilis` | antigravity | `src/nyxzos/model/`, `src/nyxzos/train/`, `tests/model/`, `tests/train/` | Transformer + generate; WSD, eğitim döngüsü, atomik checkpoint/resume, `python -m nyxzos.train` |
+| `mimari` | **claude** | `src/nyxzos/model/`, `src/nyxzos/train/`, `tests/model/`, `tests/train/` (ileride `growth/`, `orchestrator/`) | Transformer + generate; WSD, eğitim döngüsü, atomik checkpoint/resume, `python -m nyxzos.train` |
 | `guvenlik` | antigravity | `src/nyxzos/data/`, `src/nyxzos/tokenizer/`, `tests/data/`, `tests/tokenizer/`, `notebooks/` | veri hattı + shard/stream; BPE eğitimi + ölçüm; Colab defterleri |
-| `egitim` | codex (18:56 sonrası) | `src/nyxzos/cli/`, `src/nyxzos/eval/`, `tests/cli/`, `tests/eval/` | generate/chat CLI, lm_loss, parse_answer |
-| `mimari`, `veri` | — | — | v0.2'de iş yok (Claude kotası / Codex kotası) |
+| `bilis` | antigravity | `src/nyxzos/cli/`, `src/nyxzos/eval/`, `tests/cli/`, `tests/eval/` | generate/chat CLI, lm_loss, parse_answer |
+| `egitim`, `veri` | codex | — | 18:56 sonrası çevre işler için yedek (kota) |
 | lider | — | `src/nyxzos/common/`, `configs/`, `scripts/`, `calistir.sh`, `tests/common/`, `tests/test_e2e.py` | sözleşme, entegrasyon, uçtan uca test |
 
 ### Arayüzler

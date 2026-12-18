@@ -2,9 +2,10 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| model+train | antigravity | bilis | başladı | src/nyxzos/{model,train} |
+| model+train | claude | mimari | başladı | src/nyxzos/{model,train} — ANA KOD Claude'da |
 | data+tokenizer | antigravity | guvenlik | başladı | src/nyxzos/{data,tokenizer} + notebooks/ |
-| cli+eval | codex | egitim | 18:56 sonrası | src/nyxzos/{cli,eval} |
+| cli+eval | antigravity | bilis | başladı | src/nyxzos/{cli,eval} |
+| (yedek) | codex | egitim, veri | 18:56 sonrası | çevre işler |
 
 v0.1 (belgeler): 5 görev bitti — docs/{architecture,data,training,cognition,governance}.
 
