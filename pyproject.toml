@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "nyxzos"
 version = "0.2.0"
 requires-python = ">=3.11"
-dependencies = ["torch>=2.4", "numpy", "safetensors", "tokenizers", "pyyaml", "sympy"]
+dependencies = ["torch>=2.4", "numpy>=1.26", "safetensors>=0.4", "tokenizers>=0.20", "pyyaml>=6.0", "sympy>=1.12"]
 
 [project.optional-dependencies]
 dev = ["pytest"]

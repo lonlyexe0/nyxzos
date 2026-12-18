@@ -211,7 +211,7 @@ def test_eval_loss_token_weighted():
     v = _evaluate(m, s, {"n": 0}, 2, "cpu", __import__("contextlib").nullcontext())
     s.load_state_dict({"n": 1})
     x, y = s.next_batch()
-    ref = float(m(x, y)[1])
+    ref = float(m(x, y)[1].detach())
     assert v == pytest.approx(ref, rel=1e-5)
 
 
