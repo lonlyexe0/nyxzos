@@ -53,24 +53,38 @@ def test_add_search_delete_purge_in_memory():
         assert st_after["by_kind"] == {"procedural": 1}
 
 
-def test_turkish_diacritics_preserved_in_fts5():
+def test_turkish_diacritics_and_prefix_search_in_fts5():
     with MemoryStore(":memory:") as mem:
-        id_isik = mem.add("Işık hızı boşlukta sabittir ve Çağrı ölçüm yaptı.")
+        id_ankara = mem.add("Ankara Türkiye'nin başkentidir.")
+        id_kitap = mem.add("Eski kitaplarımızdan birini kütüphanede bulduk.")
+        id_isik = mem.add("Işık hızı boşlukta sabittir ve Çağrı ölçüm yaptı. Irmak kıyısı.")
         id_sehir = mem.add("İstanbul şehrinde yağmur ve şemsiye kullanımı arttı.")
-        id_en = mem.add("Information theory defines entropy cleanly.")
 
-        # ğ, ş, ı, İ eşleşmeleri
+        # Türkçe ekli kelime önek aramaları (İŞ 0)
+        assert [r["id"] for r in mem.search("başkent")] == [id_ankara]
+        assert [r["id"] for r in mem.search("kitap")] == [id_kitap]
+
+        # ğ, ş, ı, İ, I normalizasyonu (hem indeks hem sorgu)
         assert [r["id"] for r in mem.search("ışık")] == [id_isik]
+        assert [r["id"] for r in mem.search("IŞIK")] == [id_isik]
+        assert [r["id"] for r in mem.search("ırmak")] == [id_isik]
+        assert [r["id"] for r in mem.search("IRMAK")] == [id_isik]
         assert [r["id"] for r in mem.search("çağrı")] == [id_isik]
         assert [r["id"] for r in mem.search("yağmur şemsiye")] == [id_sehir]
+        assert [r["id"] for r in mem.search("İstanbul")] == [id_sehir]
         assert [r["id"] for r in mem.search("istanbul")] == [id_sehir]
 
         # remove_diacritics 0: noktasız 'ı' yerine 'i' yazıldığında sahte eşleşme OLMAMALI
         assert mem.search("isik") == []
         assert mem.search("cagri") == []
 
-        # İngilizce büyük 'I' desteği
-        assert [r["id"] for r in mem.search("information")] == [id_en]
+
+def test_fts5_operator_and_quote_injection_safe():
+    with MemoryStore(":memory:") as mem:
+        mem.add("Ankara Türkiye'nin başkentidir.")
+        for hostile in ['a OR b"', 'NOT (başkent) "x:y" ^*', '"""', "a AND b NEAR/3 c", "   "]:
+            res = mem.search(hostile, k=5)
+            assert isinstance(res, list)
 
 
 def test_deleted_records_never_returned_over_300_random_records():

@@ -1,0 +1,146 @@
+"""Matematik değerlendirme paketi ve Wilson %95 güven aralığı (v0.4)."""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+from nyxzos.eval.math_verify import DEFAULT_TIMEOUT_SEC, verify
+
+_Z_95 = 1.959963984540054
+VALID_TOOL_MODES = frozenset({"arac", "aracsiz"})
+
+
+def wilson_ci(k: int, n: int, z: float = _Z_95) -> tuple[float, float]:
+    """Binom oranı `k / n` için Wilson %95 güven aralığını `[0.0, 1.0]` aralığında döner."""
+    if n < 0 or k < 0 or k > n:
+        raise ValueError(f"geçersiz Wilson girdisi: k={k}, n={n}")
+    if n == 0:
+        return (0.0, 1.0)
+    p = k / n
+    z2 = z * z
+    denom = 1.0 + z2 / n
+    center = (p + z2 / (2.0 * n)) / denom
+    half = (z / denom) * math.sqrt((p * (1.0 - p)) / n + z2 / (4.0 * n * n))
+    return (max(0.0, center - half), min(1.0, center + half))
+
+
+def rate_with_wilson(k: int, n: int) -> dict[str, Any]:
+    """Oran, yüzde ve Wilson %95 güven aralığını tek sözlükte döndürür."""
+    rate = (k / n) if n > 0 else 0.0
+    lo, hi = wilson_ci(k, n)
+    return {
+        "count": k,
+        "total": n,
+        "rate": rate,
+        "pct": rate * 100.0,
+        "wilson_95": [lo, hi],
+        "wilson_95_pct": [lo * 100.0, hi * 100.0],
+    }
+
+
+def load_jsonl(path: str | Path) -> list[dict[str, Any]]:
+    """UTF-8 JSONL dosyasını sözlük listesi olarak okur (boş satırları atlar)."""
+    items: list[dict[str, Any]] = []
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            s = line.strip()
+            if s:
+                items.append(json.loads(s))
+    return items
+
+
+def run_math_eval(
+    answer_fn: Callable[[str], Any],
+    items: Sequence[dict[str, Any]],
+    tool_mode: str = "aracsiz",
+    *,
+    max_errors: int = 10,
+    timeout: float = DEFAULT_TIMEOUT_SEC,
+) -> dict[str, Any]:
+    """Matematik soru listesini `answer_fn` ile çalıştırıp `verify` üzerinden puanlar.
+
+    Her `item` biçimi: `{"question": str, "answer": str, "unit": str | None}`
+    (isteğe bağlı `"family"` alanı varsa aile bazında da kırılım verilir).
+    """
+    if tool_mode not in VALID_TOOL_MODES:
+        raise ValueError(f"tool_mode {sorted(VALID_TOOL_MODES)} içinde olmalı, verilen: {tool_mode!r}")
+
+    total = len(items)
+    correct = 0
+    wrong = 0
+    uncertain = 0
+    sample_errors: list[dict[str, Any]] = []
+    family_counts: dict[str, list[int]] = {}  # family -> [correct, total]
+
+    for idx, item in enumerate(items):
+        q = str(item["question"])
+        expected = str(item["answer"])
+        unit = item.get("unit")
+        family = item.get("family")
+
+        try:
+            raw_out = answer_fn(q)
+            out_text = str(raw_out.get("answer", "")) if isinstance(raw_out, dict) else str(raw_out)
+            ver = verify(out_text, expected, unit=unit, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001 - tek sorudaki hata değerlendirmeyi kesmez
+            out_text = ""
+            ver = {
+                "ok": False,
+                "pred": None,
+                "unit_ok": (False if unit is not None else None),
+                "reason": f"exception:{type(exc).__name__}:{exc}",
+            }
+
+        ok = ver.get("ok")
+        if ok is True:
+            correct += 1
+        elif ok is None:
+            uncertain += 1
+        else:
+            wrong += 1
+
+        if family is not None:
+            fam_key = str(family)
+            c_tot = family_counts.setdefault(fam_key, [0, 0])
+            c_tot[1] += 1
+            if ok is True:
+                c_tot[0] += 1
+
+        if ok is not True and len(sample_errors) < max_errors:
+            sample_errors.append(
+                {
+                    "index": idx,
+                    "question": q,
+                    "expected": expected,
+                    "unit": unit,
+                    "output": out_text,
+                    "pred": ver.get("pred"),
+                    "ok": ok,
+                    "unit_ok": ver.get("unit_ok"),
+                    "reason": ver.get("reason", ""),
+                }
+            )
+
+    acc_stats = rate_with_wilson(correct, total)
+    unc_stats = rate_with_wilson(uncertain, total)
+    by_family = {fam: rate_with_wilson(c, t) for fam, (c, t) in sorted(family_counts.items())}
+
+    return {
+        "tool_mode": tool_mode,
+        "correct": correct,
+        "wrong": wrong,
+        "uncertain": uncertain,
+        "total": total,
+        "accuracy": acc_stats["rate"],
+        "accuracy_pct": acc_stats["pct"],
+        "wilson_95": acc_stats["wilson_95"],
+        "wilson_95_pct": acc_stats["wilson_95_pct"],
+        "uncertain_rate": unc_stats["rate"],
+        "uncertain_pct": unc_stats["pct"],
+        "uncertain_wilson_95": unc_stats["wilson_95"],
+        "uncertain_wilson_95_pct": unc_stats["wilson_95_pct"],
+        "by_family": by_family,
+        "sample_errors": sample_errors,
+    }
