@@ -64,6 +64,43 @@ def test_settings_validation(tmp_path):
     app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
 
+def test_settings_are_forwarded_to_brain_and_applied_to_runtime(tmp_path):
+    from types import SimpleNamespace
+    seen=[]
+    class ConfigurableBrain:
+        tool_mode="arac"
+        router="rules"
+        learned_router=None
+        memory=object()
+        curiosity=object()
+        budget_factory=staticmethod(lambda: SimpleNamespace(max_tokens=1024))
+        def answer(self,text,**kwargs):
+            budget=self.budget_factory()
+            seen.append((kwargs,budget.max_tokens,self.tool_mode,self.router,self.memory,self.curiosity))
+            return {"answer":"ok","speaker":"Nyx","speaker_key":"brain","route":[],"verified":None}
+    app,thread,base=start(tmp_path,ConfigurableBrain)
+    cid=json.loads(request(base+"/api/chats","POST",{})[2])["id"]
+    selected={"temperature":0.4,"max_new":37,"tool_mode":"aracsiz","memory":False,"curiosity":False,"router":"rules"}
+    assert request(base+"/api/settings","PUT",selected)[0]==200
+    request(base+f"/api/chats/{cid}/messages","POST",{"content":"ayar testi"})
+    kwargs,budget,tool_mode,router,memory,curiosity=seen[-1]
+    assert kwargs==selected
+    assert budget==37 and tool_mode=="aracsiz" and router=="rules"
+    assert memory is None and curiosity is None
+    app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_learned_router_rejected_when_unavailable(tmp_path):
+    app,thread,base=start(tmp_path)
+    status,_,body=request(base+"/api/settings","PUT",{"router":"learned"})
+    assert status==400
+    assert "learned router yapılandırılmamış" in json.loads(body)["error"]
+    assert json.loads(request(base+"/api/settings")[2])["router"]=="rules"
+    status,_,body=request(base+"/api/settings","PUT",{"memory":True})
+    assert status==400 and "memory_db yolu gerekli" in json.loads(body)["error"]
+    app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
 def test_real_brain_not_yet_answer_fields_are_forwarded(tmp_path):
     class AddressedBrain:
         def answer(self, text):

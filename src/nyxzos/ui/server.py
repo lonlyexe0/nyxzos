@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import inspect
 import mimetypes
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,7 +14,8 @@ from nyxzos.ui.store import Store
 
 
 def create_app(db_path, brain_factory, static_dir, *, port=8765):
-    store = Store(db_path, initial_settings=getattr(brain_factory, "ui_settings", None))
+    initial_settings = {"router": "rules"} | (getattr(brain_factory, "ui_settings", None) or {})
+    store = Store(db_path, initial_settings=initial_settings)
     memory_path=getattr(brain_factory,"memory_db_path",None)
     static_root = Path(static_dir).resolve()
     class Handler(BaseHTTPRequestHandler):
@@ -37,7 +39,9 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
             if path.startswith("/static/"):
                 return self._static(path[len("/static/"):])
             if path == "/api/chats": return self._json(200, store.chats())
-            if path == "/api/settings": return self._json(200, store.settings())
+            if path == "/api/settings":
+                settings = store.settings(); settings.setdefault("router", "rules")
+                return self._json(200, settings)
             if path == "/api/stats":
                 stats = store.stats()
                 stats.setdefault("mnemosyne_records", self._memory_stats())
@@ -92,10 +96,16 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
             if urlsplit(self.path).path!="/api/settings": return self._json(404,{"error":"Bulunamadı"})
             try: data=self._body()
             except ValueError as e: return self._json(400,{"error":str(e)})
-            valid={"tool_mode":{"arac","aracsiz"},"temperature":None,"max_new":None,"memory":None,"curiosity":None}
+            valid={"tool_mode":{"arac","aracsiz"},"temperature":None,"max_new":None,
+                   "memory":None,"curiosity":None,"router":{"rules","learned"}}
             for k,v in data.items():
                 if k not in valid: return self._json(400,{"error":f"Bilinmeyen ayar: {k}"})
                 if k=="tool_mode" and v not in valid[k]: return self._json(400,{"error":"tool_mode geçersiz"})
+                if k=="router" and v not in valid[k]: return self._json(400,{"error":"router 'rules' veya 'learned' olmalı"})
+                if k=="router" and v=="learned" and not getattr(brain_factory,"learned_router_available",False):
+                    return self._json(400,{"error":"learned router yapılandırılmamış; kullanılabilir bir learned_router yükleyin"})
+                if k=="memory" and v is True and memory_path is None:
+                    return self._json(400,{"error":"Bellek açılamadı: brain config içinde memory_db yolu gerekli"})
                 if k=="temperature" and (not isinstance(v,(int,float)) or not 0<=v<=2): return self._json(400,{"error":"temperature 0–2 olmalı"})
                 if k=="max_new" and (not isinstance(v,int) or isinstance(v,bool) or not 1<=v<=8192): return self._json(400,{"error":"max_new 1–8192 olmalı"})
                 if k in ("memory","curiosity") and not isinstance(v,bool): return self._json(400,{"error":f"{k} boolean olmalı"})
@@ -119,12 +129,12 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                     emit("done",{"message_id":mid,"tok_s":tok_s,"elapsed_s":elapsed})
                     return
                 brain=brain_factory()
-                if hasattr(brain, "tool_mode"):
-                    brain.tool_mode=store.settings()["tool_mode"]
+                settings=store.settings(); settings.setdefault("router", "rules")
+                self._apply_settings(brain, settings)
                 if callable(getattr(brain, "answer_stream", None)):
-                    self._stream_brain(cid, content, brain, emit, start)
+                    self._stream_brain(cid, content, brain, emit, start, settings)
                     return
-                result=brain.answer(content)
+                result=self._invoke(brain.answer, content, settings)
                 answer=str(result.get("answer",""))
                 route=result.get("route",[])
                 key=result.get("speaker_key") or (route[-1] if route else "brain")
@@ -141,8 +151,54 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
             except Exception as e:
                 try: emit("error",{"message":str(e)})
                 except Exception: pass
-        def _stream_brain(self, cid, content, brain, emit, start):
-            events = brain.answer_stream(content)
+        def _invoke(self, function, content, settings):
+            """Ayarları yalnız API imzasının kabul ettiği Brain parametrelerine ilet."""
+            kwargs={key:settings[key] for key in ("temperature","max_new","tool_mode","memory","curiosity","router") if key in settings}
+            try:
+                params=inspect.signature(function).parameters.values()
+                accepts_kwargs=any(p.kind==p.VAR_KEYWORD for p in params)
+                accepted={p.name for p in params}
+            except (TypeError,ValueError):
+                accepts_kwargs=False; accepted=set()
+            if not accepts_kwargs:
+                kwargs={k:v for k,v in kwargs.items() if k in accepted}
+            return function(content, **kwargs)
+
+        def _apply_settings(self, brain, settings):
+            """Brain'in mevcut yapılandırılabilir yüzeyine istek kapsamındaki seçimleri uygula."""
+            for key in ("tool_mode","router"):
+                if hasattr(brain,key): setattr(brain,key,settings[key])
+            if settings["router"]=="learned" and getattr(brain,"learned_router",None) is None:
+                raise ValueError("learned router yapılandırılmamış; rules seçin veya learned_router yükleyin")
+            if hasattr(brain,"memory"):
+                if settings["memory"] and brain.memory is None and memory_path is not None:
+                    from nyxzos.memory import MemoryStore
+                    brain.memory=MemoryStore(memory_path)
+                elif not settings["memory"]:
+                    old_memory=brain.memory
+                    brain.memory=None
+                    close=getattr(old_memory,"close",None)
+                    if callable(close): close()
+            if hasattr(brain,"curiosity"):
+                if settings["curiosity"] and brain.curiosity is None:
+                    from nyxzos.curiosity import CuriosityQueue
+                    brain.curiosity=CuriosityQueue(budget_steps=100)
+                elif not settings["curiosity"]:
+                    brain.curiosity=None
+            # Brain'in toplam üretim bütçesini UI'daki max_new ile sınırla.
+            if hasattr(brain,"budget_factory"):
+                previous=brain.budget_factory; limit=settings["max_new"]
+                def budget_factory():
+                    budget=previous()
+                    budget.max_tokens=min(budget.max_tokens,limit)
+                    return budget
+                brain.budget_factory=budget_factory
+            # Brain.answer/answer_stream currently accept only text; temperature reaches
+            # richer/fake APIs through _invoke, but the real expert generator needs the API
+            # extension recorded in TASKS.md before this value can change generation.
+
+        def _stream_brain(self, cid, content, brain, emit, start, settings):
+            events = self._invoke(brain.answer_stream, content, settings)
             visible = ""
             initial_meta = False
             final_meta = {}
