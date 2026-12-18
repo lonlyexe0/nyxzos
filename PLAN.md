@@ -132,3 +132,8 @@ Liste `docs/governance/ROADMAP.md` "Sahip kararları" tablosunda; v0.2'de her bi
 | `mimari` | **claude** | `src/nyxzos/{growth,orchestrator,model,train}/`, `tests/...` | train `--sft`/`--data-kind`; growth/experiment.py mini eşit-FLOP deneyi; Brain araçlı mod (tool_mode) |
 | `guvenlik` | antigravity | `src/nyxzos/{data,tokenizer}/`, `tests/...`, `notebooks/` | data/sft.py + SftStream, data/synth_math.py, fixture sohbetler |
 | `bilis` | antigravity | `src/nyxzos/{memory,eval,cli}/`, `tests/...` | eval/suite.py, forgetting.py, routing_eval.py, eval/run.py; bellek Türkçe önek araması |
+
+### v0.4 sonuçları [ÖLÇÜLDÜ, M5] (2026-12-18)
+- pytest 218/218.
+- Mini eşit-FLOP büyüme (≈1M, bayt, 2 tohum, C=1,695e13): K-küçük 1,3895 ± 0,0138 · K-büyük 1,4250 ± 0,0058 · büyüyen 1,4182 ± 0,0038 nat/bayt; büyüme anı Δlogit 0. Bu bütçede büyüme küçük sabit modeli geçmedi; genellenemez.
+- Mat duman (2,7M, bayt, 1500 adım, 2 basamaklı toplama, val = farklı yapılı aileler): araçsız 143/1625 = %8,8 [7,5–10,3], araçlı 1625/1625; yönlendirme 67/67.
