@@ -161,3 +161,13 @@ def test_turkish_and_emoji_round_trip(ui):
     messages = json.loads(_request(base, f"/api/chats/{chat['id']}/messages")[2])
     assert messages[0]["content"] == prompt
     assert messages[1]["content"] == f"Yanıt: {prompt} 🌟"
+
+
+def test_stats_reports_available_experts_and_configured_model_summary(ui):
+    _, base = ui
+    status, _, raw = _request(base, "/api/stats")
+    stats=json.loads(raw)
+    states={item["key"]:item["status"] for item in stats["experts"]}
+    assert states["dil"]=="hazir"
+    assert states["mat"]=="hazir"
+    assert states["fizik"]=="henuz_egitilmedi"

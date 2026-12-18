@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from nyxzos.common.names import DISPLAY_NAMES
+from nyxzos.common.names import AVAILABLE, DISPLAY_NAMES
 from nyxzos.ui.store import Store
 
 
@@ -39,11 +39,14 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
             if path == "/api/settings": return self._json(200, store.settings())
             if path == "/api/stats":
                 stats = store.stats()
-                try:
-                    stats.update(brain_factory.stats() if hasattr(brain_factory, "stats") else {})
-                except Exception: pass
-                stats.setdefault("mnemosyne_records", 0); stats.setdefault("model", "yerel")
-                stats.setdefault("tok_s_last", 0); stats.setdefault("experts", [{"key":k,"name":v,"status":"henuz_egitilmedi"} for k,v in DISPLAY_NAMES.items()])
+                stats.setdefault("mnemosyne_records", 0)
+                stats.setdefault("model", brain_factory.model_summary() if hasattr(brain_factory, "model_summary") else "yerel")
+                stats.setdefault("tok_s_last", 0)
+                stats.setdefault("experts", [
+                    {"key": k, "name": v,
+                     "status": "hazir" if k in AVAILABLE else "henuz_egitilmedi"}
+                    for k, v in DISPLAY_NAMES.items()
+                ])
                 return self._json(200, stats)
             parts = path.strip("/").split("/")
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "chats" and parts[3] == "messages":
@@ -103,7 +106,6 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                 def emit(name,data):
                     self.wfile.write(f"event: {name}\ndata: {json.dumps(data,ensure_ascii=False)}\n\n".encode()); self.wfile.flush()
                 store.add_message(cid,"user",content)
-                chat=store.get_chat(cid)
                 brain=brain_factory()
                 if hasattr(brain, "tool_mode"):
                     brain.tool_mode=store.settings()["tool_mode"]

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -10,14 +11,23 @@ from typing import Any
 DEFAULT_SETTINGS = {"tool_mode": "aracsiz", "temperature": 0.7, "max_new": 128, "memory": False, "curiosity": False}
 
 
+def _serialized(method):
+    def wrapped(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapped
+
+
 class Store:
     def __init__(self, db_path: str | Path):
+        self._lock = threading.RLock()
         self.db_path = str(db_path)
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(self.db_path, check_same_thread=False)
+        self.db = sqlite3.connect(self.db_path, check_same_thread=False, timeout=10.0)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.execute("PRAGMA busy_timeout=10000")
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS chats(
@@ -34,34 +44,41 @@ class Store:
             self.db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (key, json.dumps(value)))
         self.db.commit()
 
+    @_serialized
     def _chat(self, row: sqlite3.Row) -> dict[str, Any]:
         item = dict(row)
         item["n_messages"] = self.db.execute("SELECT count(*) FROM messages WHERE chat_id=?", (item["id"],)).fetchone()[0]
         return item
 
+    @_serialized
     def chats(self) -> list[dict[str, Any]]:
         return [self._chat(r) for r in self.db.execute("SELECT * FROM chats ORDER BY updated_at DESC,id")]
 
+    @_serialized
     def create_chat(self, title: str = "Yeni sohbet") -> dict[str, Any]:
         cid = str(uuid.uuid4())
         self.db.execute("INSERT INTO chats(id,title) VALUES(?,?)", (cid, title.strip() or "Yeni sohbet"))
         self.db.commit()
         return self.get_chat(cid)
 
+    @_serialized
     def get_chat(self, chat_id: str) -> dict[str, Any] | None:
         row = self.db.execute("SELECT * FROM chats WHERE id=?", (chat_id,)).fetchone()
         return self._chat(row) if row else None
 
+    @_serialized
     def rename_chat(self, chat_id: str, title: str) -> dict[str, Any] | None:
         cur = self.db.execute("UPDATE chats SET title=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", (title.strip(), chat_id))
         self.db.commit()
         return self.get_chat(chat_id) if cur.rowcount else None
 
+    @_serialized
     def delete_chat(self, chat_id: str) -> bool:
         cur = self.db.execute("DELETE FROM chats WHERE id=?", (chat_id,))
         self.db.commit()
         return cur.rowcount > 0
 
+    @_serialized
     def messages(self, chat_id: str) -> list[dict[str, Any]]:
         rows = self.db.execute("SELECT * FROM messages WHERE chat_id=? ORDER BY created_at,rowid", (chat_id,))
         out = []
@@ -72,6 +89,7 @@ class Store:
             out.append(item)
         return out
 
+    @_serialized
     def add_message(self, chat_id: str, role: str, content: str, *, speaker=None, speaker_key=None, verified=None, route=None) -> str:
         mid = str(uuid.uuid4())
         self.db.execute("INSERT INTO messages(id,chat_id,role,content,speaker,speaker_key,verified,route) VALUES(?,?,?,?,?,?,?,?)",
@@ -84,13 +102,16 @@ class Store:
         self.db.commit()
         return mid
 
+    @_serialized
     def stats(self) -> dict[str, int]:
         return {"chats": self.db.execute("SELECT count(*) FROM chats").fetchone()[0],
                 "messages": self.db.execute("SELECT count(*) FROM messages").fetchone()[0]}
 
+    @_serialized
     def settings(self) -> dict[str, Any]:
         return {r["key"]: json.loads(r["value"]) for r in self.db.execute("SELECT key,value FROM settings")}
 
+    @_serialized
     def update_settings(self, values: dict[str, Any]) -> dict[str, Any]:
         merged = self.settings()
         merged.update(values)
@@ -99,5 +120,6 @@ class Store:
         self.db.commit()
         return merged
 
+    @_serialized
     def close(self) -> None:
         self.db.close()
