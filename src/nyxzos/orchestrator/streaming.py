@@ -87,11 +87,12 @@ class StreamingExpert:
     def __init__(self, stream_fn: Callable[..., Iterable[str]]):
         self._stream_fn = stream_fn
 
-    def stream(self, prompt: str, max_new_tokens: int | None = None) -> Iterator[str]:
-        yield from self._stream_fn(prompt, max_new_tokens)
+    def stream(self, prompt: str, max_new_tokens: int | None = None, **gen) -> Iterator[str]:
+        """gen: istek kapsamlı max_new / temperature / top_k (stream_fn kabul ediyorsa iletilir)."""
+        yield from self._stream_fn(prompt, max_new_tokens, **filter_kwargs(self._stream_fn, gen))
 
-    def __call__(self, prompt: str, max_new_tokens: int | None = None) -> str:
-        return "".join(self.stream(prompt, max_new_tokens))
+    def __call__(self, prompt: str, max_new_tokens: int | None = None, **gen) -> str:
+        return "".join(self.stream(prompt, max_new_tokens, **gen))
 
 
 def model_expert(model, tokenizer, *, device="cpu", max_new_tokens: int = 128, temperature: float = 0.0,
@@ -104,16 +105,24 @@ def model_expert(model, tokenizer, *, device="cpu", max_new_tokens: int = 128, t
     from nyxzos.common.interfaces import BOS_ID
     from nyxzos.model import generate_stream
 
+    default_temperature, default_top_k = temperature, top_k
     bos = BOS_ID if bos_id is None else bos_id
     stops = tuple(stop_ids)
     eos = stops[0] if stops else None
 
-    def _stream(prompt: str, limit: int | None):
+    def _stream(prompt: str, limit: int | None, max_new: int | None = None, temperature: float | None = None,
+                top_k: int | None = None):
+        """limit: Brain'in kalan token bütçesi (üst sınır); max_new/temperature/top_k: istek kapsamlı
+        değerler (None → yapıcıdaki varsayılan = eski davranış)."""
         ids = [bos] + tokenizer.encode(prompt)
         ids = ids[-model.cfg.max_seq_len:]
-        n = max_new_tokens if limit is None else max(0, min(max_new_tokens, int(limit)))
+        n = max_new_tokens if max_new is None else int(max_new)
+        if limit is not None:
+            n = max(0, min(n, int(limit)))
+        temp = default_temperature if temperature is None else float(temperature)
+        k = default_top_k if top_k is None else (int(top_k) if int(top_k) > 0 else None)
         x = torch.tensor([ids], dtype=torch.long, device=device)
-        gen = generate_stream(model, x, n, temperature=temperature, top_k=top_k, eos_id=eos, generator=generator)
+        gen = generate_stream(model, x, n, temperature=temp, top_k=k, eos_id=eos, generator=generator)
         yield from safe_text_deltas(tokenizer, gen, stops)
 
     return StreamingExpert(_stream)
@@ -121,11 +130,20 @@ def model_expert(model, tokenizer, *, device="cpu", max_new_tokens: int = 128, t
 
 # ------------------------------------------------------------------ Brain.answer_stream
 def _accepts_max_new(fn) -> bool:
+    return accepts(fn, "max_new_tokens")
+
+
+def accepts(fn, name: str) -> bool:
     try:
         ps = inspect.signature(fn).parameters
     except (TypeError, ValueError):
         return False
-    return "max_new_tokens" in ps or any(p.kind is p.VAR_KEYWORD for p in ps.values())
+    return name in ps or any(p.kind is p.VAR_KEYWORD for p in ps.values())
+
+
+def filter_kwargs(fn, kw: dict) -> dict:
+    """Yalnız uzmanın kabul ettiği (ve None olmayan) üretim parametreleri iletilir — eski uzmanlar bozulmaz."""
+    return {k: v for k, v in kw.items() if v is not None and accepts(fn, k)}
 
 
 def status_of(res: dict) -> str | None:
@@ -134,7 +152,8 @@ def status_of(res: dict) -> str | None:
     return res.get("status")
 
 
-def answer_stream(brain, text: str) -> Iterator[dict[str, Any]]:
+def answer_stream(brain, text: str, *, temperature: float | None = None, max_new: int | None = None,
+                  top_k: int | None = None) -> Iterator[dict[str, Any]]:
     """Brain.answer ile AYNI mantık (aynı cevap sözlüğü), uzman metni üretilirken olay olarak akıtılır.
     Uzmanlar bir çalışan iş parçacığında çağrılır; olaylar bu üreticiden sırayla alınır."""
     from nyxzos.common.names import display
@@ -149,7 +168,7 @@ def answer_stream(brain, text: str) -> Iterator[dict[str, Any]]:
     state = {"shown": "", "calls": {}}
 
     def wrap(key: str, fn: Callable) -> Callable:
-        def call(prompt: str, max_new_tokens: int | None = None) -> str:
+        def call(prompt: str, max_new_tokens: int | None = None, **gen) -> str:
             n = state["calls"].get(key, 0) + 1
             state["calls"][key] = n
             if state["shown"]:
@@ -157,10 +176,10 @@ def answer_stream(brain, text: str) -> Iterator[dict[str, Any]]:
                 state["shown"] = ""
             q.put({"type": "meta", "final": False, "expert": key, "speaker": display(key),
                    "call": "main" if n == 1 else "correction"})
-            kw = {"max_new_tokens": max_new_tokens} if max_new_tokens is not None else {}
+            kw = {"max_new_tokens": max_new_tokens, **gen}
             stream = getattr(fn, "stream", None)
             if stream is None:  # akışsız uzman: tek token olayı
-                out = fn(prompt, **kw) if (kw and _accepts_max_new(fn)) else fn(prompt)
+                out = fn(prompt, **filter_kwargs(fn, kw))
                 out = out if isinstance(out, str) else str(out)
                 if out:
                     q.put({"type": "token", "text": out, "expert": key})
@@ -168,7 +187,7 @@ def answer_stream(brain, text: str) -> Iterator[dict[str, Any]]:
                 return out
             parts: list[str] = []
             muted = False
-            for piece in (stream(prompt, **kw) if (kw and _accepts_max_new(stream)) else stream(prompt)):
+            for piece in stream(prompt, **filter_kwargs(stream, kw)):
                 parts.append(piece)
                 if muted:
                     continue
@@ -195,7 +214,7 @@ def answer_stream(brain, text: str) -> Iterator[dict[str, Any]]:
 
     def worker():
         try:
-            result["res"] = shadow.answer(text)
+            result["res"] = shadow.answer(text, temperature=temperature, max_new=max_new, top_k=top_k)
         except BaseException as e:  # noqa: BLE001 - üretici tarafında yeniden yükseltilir
             result["err"] = e
         finally:
