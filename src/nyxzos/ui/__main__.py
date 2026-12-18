@@ -41,10 +41,20 @@ def build_parser():
 
 
 def make_brain_factory(config_path):
+    config_text=Path(config_path).read_text(encoding="utf-8")
+    settings={}
+    for key in ("tool_mode","memory_db","curiosity"):
+        match=re.search(rf"^\s*{key}:\s*(.*?)\s*(?:#.*)?$",config_text,re.M)
+        if not match: continue
+        value=match.group(1).strip().strip("\"'")
+        if key=="curiosity": settings["curiosity"]=value.lower() in {"true","yes","1"}
+        elif key=="memory_db": settings["memory"]=bool(value and value.lower() not in {"null","none","false"})
+        else: settings["tool_mode"]=value
     def brain_factory():
         from nyxzos.orchestrator import Brain
         return Brain.from_config(config_path)
     brain_factory.model_summary=lambda: _model_summary(config_path)
+    brain_factory.ui_settings=settings
     return brain_factory
 
 

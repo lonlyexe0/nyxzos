@@ -19,7 +19,7 @@ def _serialized(method):
 
 
 class Store:
-    def __init__(self, db_path: str | Path):
+    def __init__(self, db_path: str | Path, initial_settings: dict[str, Any] | None = None):
         self._lock = threading.RLock()
         self.db_path = str(db_path)
         if self.db_path != ":memory:":
@@ -40,7 +40,8 @@ class Store:
         CREATE INDEX IF NOT EXISTS messages_chat_idx ON messages(chat_id, created_at);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
-        for key, value in DEFAULT_SETTINGS.items():
+        defaults = DEFAULT_SETTINGS | (initial_settings or {})
+        for key, value in defaults.items():
             self.db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (key, json.dumps(value)))
         self.db.commit()
 

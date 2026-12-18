@@ -13,7 +13,7 @@ from nyxzos.ui.store import Store
 
 
 def create_app(db_path, brain_factory, static_dir, *, port=8765):
-    store = Store(db_path)
+    store = Store(db_path, initial_settings=getattr(brain_factory, "ui_settings", None))
     static_root = Path(static_dir).resolve()
     class Handler(BaseHTTPRequestHandler):
         def _json(self, status, value):
