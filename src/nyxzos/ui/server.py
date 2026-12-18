@@ -121,16 +121,19 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                 brain=brain_factory()
                 if hasattr(brain, "tool_mode"):
                     brain.tool_mode=store.settings()["tool_mode"]
+                if callable(getattr(brain, "answer_stream", None)):
+                    self._stream_brain(cid, content, brain, emit, start)
+                    return
                 result=brain.answer(content)
                 answer=str(result.get("answer",""))
                 route=result.get("route",[])
                 key=result.get("speaker_key") or (route[-1] if route else "brain")
                 speaker=result.get("speaker") or DISPLAY_NAMES.get(key,key)
-                emit("meta",{"speaker":speaker,"speaker_key":key,"route":route,"verified":result.get("verified"),"tool_mode":store.settings()["tool_mode"],"status":self._status(result)})
+                status=self._status(result)
+                emit("meta",{"speaker":speaker,"speaker_key":key,"route":route,"verified":result.get("verified"),"tool_mode":store.settings()["tool_mode"],"status":status})
                 for i in range(0,len(answer),24): emit("token",{"text":answer[i:i+24]})
                 elapsed=time.monotonic()-start
                 tok_s=len(answer.split())/elapsed if elapsed else 0
-                status=self._status(result)
                 mid=store.add_message(cid,"assistant",answer,speaker=speaker,speaker_key=key,verified=result.get("verified"),route=route,status=status,tok_s=tok_s)
                 emit("done",{"message_id":mid,"tok_s":tok_s,"elapsed_s":elapsed})
             except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):
@@ -138,8 +141,69 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
             except Exception as e:
                 try: emit("error",{"message":str(e)})
                 except Exception: pass
+        def _stream_brain(self, cid, content, brain, emit, start):
+            events = brain.answer_stream(content)
+            visible = ""
+            initial_meta = False
+            final_meta = {}
+            final_answer = {}
+            try:
+                for event in events:
+                    kind = event.get("type")
+                    if kind == "meta":
+                        if event.get("final"):
+                            final_meta = event
+                            emit("final", self._stream_meta(event))
+                        else:
+                            initial_meta = True
+                            emit("meta", self._stream_meta(event))
+                    elif kind == "token":
+                        piece = str(event.get("text", ""))
+                        visible += piece
+                        emit("token", {"text": piece})
+                    elif kind == "replace":
+                        visible = str(event.get("text", ""))
+                        emit("replace", {"text": visible})
+                    elif kind == "final":
+                        final_meta = event
+                        emit("final", self._stream_meta(event))
+                    elif kind == "done":
+                        final_answer = event.get("answer") or {}
+                        if isinstance(final_answer, dict):
+                            visible = str(final_answer.get("answer", visible))
+                        break
+                result = final_answer
+                status = self._status(result) if result else self._status(final_meta)
+                route = result.get("route", final_meta.get("route", []))
+                key = result.get("speaker_key") or final_meta.get("speaker_key") or (route[-1] if route else "brain")
+                speaker = result.get("speaker") or final_meta.get("speaker") or DISPLAY_NAMES.get(key, key)
+                verified = result.get("verified", final_meta.get("verified"))
+                elapsed = time.monotonic() - start
+                token_count = int((result.get("budget") or {}).get("tokens", 0))
+                if not token_count:
+                    token_count = len([e for e in []])
+                tok_s = token_count / elapsed if elapsed else 0.0
+                mid = store.add_message(cid, "assistant", visible, speaker=speaker, speaker_key=key,
+                                        verified=verified, route=route, status=status, tok_s=tok_s)
+                emit("done", {"message_id": mid, "tok_s": tok_s, "elapsed_s": elapsed})
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                close = getattr(events, "close", None)
+                if close:
+                    close()
+                raise
+
+        def _stream_meta(self, event):
+            key = event.get("speaker_key") or "brain"
+            return {"speaker": event.get("speaker") or DISPLAY_NAMES.get(key, key),
+                    "speaker_key": key, "route": event.get("route", []),
+                    "verified": event.get("verified"), "tool_mode": store.settings()["tool_mode"],
+                    "status": self._status(event)}
+
         def _status(self,result):
-            if "status" in result: return result["status"]
+            if "status" in result:
+                return {"verified":"dogrulandi", "tool":"aracla_hesaplandi",
+                        "unverified":"dogrulanamadi", "unsure":"dogrulanamadi",
+                        "ok":None}.get(result["status"], result["status"])
             if result.get("answer_source")=="tool": return "aracla_hesaplandi"
             if result.get("verified") is True: return "dogrulandi"
             if result.get("verified") is False or result.get("fallback") or result.get("intent")=="not_yet": return "dogrulanamadi" if result.get("intent")!="not_yet" else "henuz_egitilmedi"
