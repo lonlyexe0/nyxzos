@@ -23,7 +23,8 @@ def summarize(res: dict) -> dict:
             e["status"] = m.get("status")
             e["value"] = (m.get("result") or {}).get("value")
         trace.append(e)
-    keys = ("answer", "route", "intent", "verified", "tool_mode", "answer_source", "value", "unit",
+    keys = ("answer", "speaker", "speaker_key", "addressed", "route", "intent", "verified", "tool_mode",
+            "answer_source", "value", "unit",
             "curiosity", "memory", "fallback", "budget")
     return {k: res[k] for k in keys if k in res} | {"trace": trace}
 

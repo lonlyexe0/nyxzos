@@ -23,6 +23,7 @@ import time
 from fractions import Fraction
 from typing import Callable
 
+from nyxzos.common.names import display, not_yet_message
 from nyxzos.eval import parse_answer
 from nyxzos.orchestrator.arith import ArithError, evaluate, fmt
 from nyxzos.orchestrator.budget import Budget, BudgetExceeded
@@ -204,7 +205,8 @@ class Brain:
         except Exception as e:  # noqa: BLE001 - bellek hatası cevabı engellemez
             res["memory_error"] = f"{type(e).__name__}: {e}"
             return text, []
-        res["memory"] = [{"id": h["id"], "source": h.get("source"), "score": h.get("score")} for h in hits]
+        res["memory"] = [{"id": h["id"], "source": h.get("source"), "score": h.get("score"),
+                          "text": h.get("text")} for h in hits]
         if not hits:
             return text, []
         info = " | ".join(" ".join(str(h["text"]).split()) for h in hits)
@@ -236,10 +238,19 @@ class Brain:
         trace: list[Message] = []
         budget = self.budget_factory()
         dec = route(text)
+        if dec.query is not None:  # doğrudan seslenme: uzmana isim çıkarılmış metin gider
+            text = dec.query
         res = {"answer": "", "route": list(dec.experts), "intent": dec.intent, "reason": dec.reason,
-               "verified": None, "trace": trace, "task_id": task_id, "tool_mode": self.tool_mode}
+               "verified": None, "trace": trace, "task_id": task_id, "tool_mode": self.tool_mode,
+               "addressed": dec.addressed}
         try:
-            if dec.intent == "clarify":
+            if dec.intent == "not_yet":
+                res["answer"] = not_yet_message(dec.addressed)
+            elif dec.intent == "memory_search":
+                self._memory_answer(text, res)
+            elif dec.intent == "curiosity_summary":
+                self._curiosity_answer(res)
+            elif dec.intent == "clarify":
                 res["answer"] = dec.clarify_question
             elif dec.intent == "out_of_scope":
                 res["answer"] = OUT_OF_SCOPE
@@ -247,6 +258,7 @@ class Brain:
                 prompt, mem_ids = self._with_memory(text, res)
                 out = self._call(task_id, "dil", prompt, trace, budget, memory_ids=mem_ids)
                 res["answer"] = out if out is not None else "Şu an yanıt üretemedim."
+                res["_speaker"] = "dil" if out is not None else "brain"
             else:
                 self._math(text, dec, task_id, trace, budget, res)
         except BudgetExceeded as e:
@@ -254,7 +266,47 @@ class Brain:
             res["fallback"] = f"budget: {e}"
         res["budget"] = budget.summary()
         self._maybe_curious(text, res)
+        key = self._speaker_key(res)
+        res.pop("_speaker", None)
+        res["speaker_key"], res["speaker"] = key, display(key)
         return res
+
+    @staticmethod
+    def _speaker_key(res: dict) -> str:
+        """Cevabı son veren uzman; yedek / emin değilim / şablon dışı sistem cevaplarında Nyx (brain)."""
+        if res.get("answer") in (UNSURE, OUT_OF_SCOPE) or str(res.get("fallback", "")).startswith("budget"):
+            return "brain"
+        if "_speaker" in res:
+            return res["_speaker"]
+        if res.get("intent", "").startswith("math"):
+            if res.get("answer_source") == "tool":
+                return "brain"
+            return "dil" if res.get("story_used") else "mat"
+        return "brain"
+
+    def _memory_answer(self, query: str, res: dict) -> None:
+        if self.memory is None:
+            res["answer"] = f"{display('bellek')} (bellek) bu oturumda açık değil."
+            return
+        self._with_memory(query, res)
+        hits = res.get("memory") or []
+        if not hits:
+            res["answer"] = f"Bellekte '{query}' ile ilgili kayıt bulamadım."
+        else:
+            lines = [f"{i}) {' '.join(str(h.get('text') or '').split())} [{h['id']}]" for i, h in enumerate(hits, 1)]
+            res["answer"] = "Bellekte bulduklarım:\n" + "\n".join(lines)
+        res["_speaker"] = "bellek"
+
+    def _curiosity_answer(self, res: dict) -> None:
+        if self.curiosity is None:
+            res["answer"] = f"{display('merak')} (merak) bu oturumda açık değil."
+            return
+        st = self.curiosity.stats()
+        top = self.curiosity.next()
+        res["curiosity_stats"] = st
+        res["answer"] = (f"Merak kuyruğu: {st['total_items']} konu, kalan bütçe {st['budget_remaining']} adım."
+                         + (f" Sıradaki: {top['topic']} ({top['research_id']})." if top else " Sırada konu yok."))
+        res["_speaker"] = "merak"
 
     def _maybe_curious(self, text: str, res: dict) -> None:
         """Doğrulanamayan matematik, 'emin değilim' yedeği veya kapsam dışı istek → merak kuyruğuna
@@ -335,6 +387,7 @@ class Brain:
         # (birim dönüşümü yapılmaz; farklı birim = uyuşmazlık → Mat şablonu).
         if _num_eq(v2, value) and _unit_eq(u2, unit):
             res["answer"] = story
+            res["story_used"] = True
         else:
             res["answer"] = final
             res["anlat_mismatch"] = True

@@ -26,6 +26,8 @@ class RouteDecision:
     expression: str | None = None          # math_expr için ayıklanan ifade
     clarify_question: str | None = None
     numbers: list[str] = field(default_factory=list)
+    addressed: str | None = None           # doğrudan seslenilen uzmanın iç anahtarı (common.names)
+    query: str | None = None               # seslenme varsa isim çıkarılmış metin
 
 
 def lower_tr(text: str) -> str:
@@ -134,7 +136,68 @@ def extract_expression(text: str) -> str | None:
     return best
 
 
+_ADDR_SUFFIX = re.compile(r"^['’](?:y?[ae]|[dt][ae]n)(?![^\W\d_])(?:\s+sor(?:ar\s+m[iı]s[iı]n)?(?![^\W\d_]))?\s*[:,]?")
+
+
+def parse_address(text: str) -> tuple[str | None, str]:
+    """Cümle BAŞINDAKİ hitap kalıbı → (iç anahtar, isim çıkarılmış metin); yoksa (None, metin).
+    Kalıplar: 'Urania, …' · 'Urania: …' · '@Urania …' · 'Urania'ya (sor) …' · 'Kalliope'den …' ·
+    'Nyx'e …' (kesme ' veya ’; yönelme -a/-e/-ya/-ye, ayrılma -dan/-den/-tan/-ten). Cümle ortasında
+    geçen veya hitap ekisiz isim ('Urania kimdir?', 'Urania'nın …') seslenme SAYILMAZ."""
+    from nyxzos.common.names import NAME_TO_KEY
+
+    stripped = text.lstrip()
+    # Türkçe küçültme (İ→i, I→ı) sonrası ı→i katlanır: 'URANIA' ve 'KALLİOPE' ikisi de eşleşir (uzunluk korunur)
+    low = lower_tr(stripped).replace("ı", "i")
+    names = "|".join(sorted((re.escape(n) for n in NAME_TO_KEY), key=len, reverse=True))
+    m = re.match(rf"^(@)?({names})", low)
+    if not m:
+        return None, text
+    key = NAME_TO_KEY[m.group(2)]
+    tail_i = m.end()
+    tail = low[tail_i:]
+    if tail[:1] in (":", ","):
+        rest_i = tail_i + 1
+    else:
+        sm = _ADDR_SUFFIX.match(tail)
+        if sm:
+            rest_i = tail_i + sm.end()
+        elif m.group(1) and tail[:1].isspace():
+            rest_i = tail_i
+        else:
+            return None, text
+    return key, stripped[rest_i:].strip()
+
+
 def route(text: str) -> RouteDecision:
+    """Önce doğrudan seslenme (parse_address), yoksa parametresiz kurallar."""
+    key, rest = parse_address(text)
+    if key is None:
+        return _route_plain(text)
+    from nyxzos.common.names import NOT_YET, display
+
+    who = display(key)
+    if key in NOT_YET:
+        return RouteDecision([], f"{who} henüz eğitilmedi", "not_yet", addressed=key, query=rest)
+    if key == "bellek":
+        return RouteDecision([], f"{who}'ye seslenme: bellek araması", "memory_search", addressed=key, query=rest)
+    if key == "merak":
+        return RouteDecision([], f"{who}'ya seslenme: merak kuyruğu özeti", "curiosity_summary",
+                             addressed=key, query=rest)
+    plain = _route_plain(rest)
+    if key == "mat":
+        if plain.intent == "math_expr":  # saf ifade: araç/doğrulayıcı yine çalışır
+            plain.reason = f"{who}'ya doğrudan seslenme (saf ifade)"
+        else:
+            plain = RouteDecision(["mat"], f"{who}'ya doğrudan seslenme", "math_word", numbers=plain.numbers)
+    elif key == "dil":
+        plain = RouteDecision(["dil"], f"{who}'ye doğrudan seslenme", "chat")
+    # key == "brain" (Nyx): normal yönlendirme
+    plain.addressed, plain.query = key, rest
+    return plain
+
+
+def _route_plain(text: str) -> RouteDecision:
     norm = lower_tr(text.strip())
     if not norm:
         return RouteDecision(["dil"], "boş istek", "chat")

@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| ana kod denetim düzeltmeleri | claude | mimari | başladı | v0.6; sırada: Codex denetim bulguları (ana kod) |
+| ana kod denetim düzeltmeleri + uzman isimleri | claude | mimari | bitti | denetim (26 bulgu) + doğrudan seslenme (Urania, Kalliope, Nyx, Mnemosyne, Pandora; Atlas/Hephaistos/Gaia henüz değil) + speaker; pytest 402 passed |
 | memory-score+facts-eval | antigravity | bilis | bitti (v1_smoke) | eval/v1_smoke.py (8 adımlı uçtan uca orkestratör, --quick <15 sn; pytest 330/330) |
 | nb06+tok-vocab-tarama | antigravity | guvenlik | bitti | notebooks/06_buyume_deneyi.ipynb (E-MIM-10, 4 sa) + tokenizer.measure --vocabs tarama + testler |
 | data denetimi+düzeltme | codex | veri | başladı | data/ |
