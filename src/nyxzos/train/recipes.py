@@ -223,9 +223,117 @@ def render(res: dict) -> str:
     return "\n".join(L) + "\n"
 
 
+# ------------------------------------------------------------------ dil_sft_smoke
+CHAT_TINY = Path(__file__).resolve().parents[3] / "tests/data/fixtures/chat_tiny.jsonl"
+_ROLE_TEXT = ("kullanıcı:", "user:", "sistem:", "system:", "<user>", "<system>")
+
+
+def _plain(conv: list[dict]) -> str:
+    """Ön eğitim için düz metin (web diyaloğu gibi): 'Kullanıcı: ...\nAsistan: ...'."""
+    names = {"user": "Kullanıcı", "assistant": "Asistan", "system": "Sistem"}
+    return "\n".join(f"{names.get(m['role'], m['role'])}: {m['content']}" for m in conv)
+
+
+def role_imitation_rate(model, tok, convs: list[list[dict]], device: str, max_new: int = 64,
+                        seed: int = 0) -> dict:
+    """Asistan üretiminde rol taklidi: üretilen kimliklerde <user>/<system> veya metinde
+    'Kullanıcı:'/'User:'/'Sistem:' kalıbı (ilk <end_turn>/<eos>'a kadar). İstem = sohbet şablonu:
+    <bos> (<user> c <end_turn> <assistant> c <end_turn>)* <user> son_soru <end_turn> <assistant>."""
+    from nyxzos.common.interfaces import ASSISTANT_ID, END_TURN_ID, SYSTEM_ID, USER_ID
+    from nyxzos.model import generate
+
+    gen = torch.Generator().manual_seed(seed)
+    hits, samples = 0, []
+    model.eval()
+    for conv in convs:
+        last_user = max(i for i, m in enumerate(conv) if m["role"] == "user")
+        ids = [BOS_ID]
+        for m in conv[:last_user + 1]:
+            rid = {"user": USER_ID, "assistant": ASSISTANT_ID, "system": SYSTEM_ID}[m["role"]]
+            ids += [rid] + tok.encode(m["content"]) + [END_TURN_ID]
+        ids.append(ASSISTANT_ID)
+        ids = ids[-model.cfg.max_seq_len + max_new:]
+        x = torch.tensor([ids], device=device)
+        out = generate(model, x, max_new, temperature=0.7, top_k=40, eos_id=END_TURN_ID, generator=gen)
+        new = out[0, len(ids):].tolist()
+        cut = [t for t in new]
+        for j, t in enumerate(new):
+            if t in (END_TURN_ID, EOS_ID):
+                cut = new[:j]
+                break
+        text = tok.decode(cut)
+        bad = any(t in (USER_ID, SYSTEM_ID) for t in cut) or any(k in text.lower() for k in _ROLE_TEXT)
+        hits += bad
+        if len(samples) < 4:
+            samples.append({"soru": conv[last_user]["content"], "cevap": text[:120], "rol_taklidi": bool(bad)})
+    from nyxzos.eval.suite import wilson_ci
+
+    lo, hi = wilson_ci(hits, len(convs))
+    return {"rol_taklidi": hits, "n": len(convs), "oran_pct": 100 * hits / len(convs),
+            "wilson_95_pct": [100 * lo, 100 * hi], "ornekler": samples}
+
+
+def dil_sft_smoke(out: Path, tok_kinds: list[str], pre_steps: int = 600, sft_steps: int = 300,
+                  device: str = "auto", seed: int = 7, n_eval: int = 16, bpe_vocab: int = 512) -> dict:
+    """chat_tiny: son n_eval konuşma değerlendirme (eğitime girmez), kalanlar ön eğitim (düz metin)
+    + SFT (şablon, kayıp yalnız asistan). Rol taklidi SFT öncesi/sonrası aynı istemlerle ölçülür."""
+    from nyxzos.common.interfaces import ListTokenStream
+    from nyxzos.data import SftStream, write_sft_shards
+    from nyxzos.model import Transformer
+    from nyxzos.train.checkpoint import latest_checkpoint, load_checkpoint
+
+    out = Path(out)
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    t0 = time.perf_counter()
+    convs = [json.loads(line)["messages"] for line in CHAT_TINY.read_text(encoding="utf-8").splitlines() if line.strip()]
+    train_c, eval_c = convs[:-n_eval], convs[-n_eval:]
+    dev = pick_device(device)
+    res: dict[str, Any] = {"recipe": "dil_sft_smoke", "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı",
+                           "device": dev, "konusma": {"egitim": len(train_c), "degerlendirme": len(eval_c)},
+                           "runs": {}}
+    for kind in tok_kinds:
+        rd = out / kind
+        rd.mkdir(parents=True)
+        if kind == "byte":
+            tok = ByteTokenizer()
+        else:
+            from nyxzos.tokenizer import train_bpe
+
+            tok = train_bpe([_plain(c) for c in train_c], bpe_vocab, rd / "bpe_tok")
+        mcfg = ModelConfig(vocab_size=tok.vocab_size, d_model=192, n_layers=6, n_heads=6, d_ff=512, max_seq_len=256)
+        ids: list[int] = []
+        for c in train_c:
+            ids += tok.encode(_plain(c)) + [EOS_ID]
+        pre_cfg = TrainConfig(seq_len=128, micro_batch=16, total_steps=pre_steps, peak_lr=2e-3, warmup_frac=0.05,
+                              decay_frac=0.2, eval_every=0, ckpt_every=pre_steps, keep_last=1, device=dev,
+                              log_every=max(1, pre_steps // 10), seed=seed)
+        tok.save(rd / "pre" / "tokenizer")
+        pre = train(mcfg, pre_cfg, ListTokenStream(ids, 16, 128, seed=seed), rd / "pre", tokenizer_hash=tok.hash)
+        sft_dir = rd / "sft_data"
+        write_sft_shards(train_c, tok, sft_dir, split="train")
+        sft_cfg = TrainConfig(seq_len=128, micro_batch=16, total_steps=sft_steps, peak_lr=1e-3, warmup_frac=0.05,
+                              decay_frac=0.2, eval_every=0, ckpt_every=sft_steps, keep_last=1, device=dev,
+                              log_every=max(1, sft_steps // 10), seed=seed + 1)
+        sft = train(mcfg, sft_cfg, SftStream(sft_dir, 16, 128, split="train", seed=seed), rd / "sft",
+                    tokenizer_hash=tok.hash, init_from=rd / "pre")
+        rates = {}
+        for name in ("pre", "sft"):
+            m = Transformer(mcfg).to(dev)
+            load_checkpoint(latest_checkpoint(rd / name), m)
+            rates[name] = role_imitation_rate(m, tok, eval_c, dev, seed=seed)
+        res["runs"][kind] = {"params": param_count(mcfg), "vocab": tok.vocab_size, "pre_loss": pre["train_loss"],
+                             "sft_loss": sft["train_loss"], "rol_taklidi_oncesi": rates["pre"],
+                             "rol_taklidi_sonrasi": rates["sft"]}
+    res["toplam_saniye"] = time.perf_counter() - t0
+    (out / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+    return res
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m nyxzos.train.recipes")
-    ap.add_argument("recipe", choices=["mat_smoke"])
+    ap.add_argument("recipe", choices=["mat_smoke", "dil_sft_smoke"])
     ap.add_argument("--out", type=Path, default=Path("runs/mat_recipe"))
     ap.add_argument("--tok", choices=["byte", "bpe", "both"], default="both")
     ap.add_argument("--steps", type=int, default=1500)
@@ -234,8 +342,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--n-per-stage", type=int, default=20000)
     ap.add_argument("--device", default="auto")
     ap.add_argument("--val-limit", type=int, default=None, help="test için val alt kümesi")
+    ap.add_argument("--pre-steps", type=int, default=600)
+    ap.add_argument("--sft-steps", type=int, default=300)
     a = ap.parse_args(argv)
     kinds = ["byte", "bpe"] if a.tok == "both" else [a.tok]
+    if a.recipe == "dil_sft_smoke":
+        out = a.out if a.out != Path("runs/mat_recipe") else Path("runs/dil_sft")
+        r = dil_sft_smoke(out, kinds, a.pre_steps, a.sft_steps, a.device)
+        print(json.dumps({k: {"oncesi_pct": v["rol_taklidi_oncesi"]["oran_pct"],
+                              "sonrasi_pct": v["rol_taklidi_sonrasi"]["oran_pct"], "n": v["rol_taklidi_sonrasi"]["n"]}
+                          for k, v in r["runs"].items()} | {"saniye": round(r["toplam_saniye"])}, ensure_ascii=False))
+        return 0
     res = mat_smoke(a.out, kinds, a.steps, a.batch, a.seq_len, a.n_per_stage, a.device, val_limit=a.val_limit)
     print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"]} for k, v in res["runs"].items()}
                      | {"baseline_majority": res["baseline_majority"]["accuracy_pct"], "v04": 8.8,

@@ -163,12 +163,51 @@ Liste `docs/governance/ROADMAP.md` "Sahip kararları" tablosunda; v0.2'de her bi
 - Teşhis ağacı D0–D7, bellekli ana beyin (/hatirla, /unut, /bellek), merak v0 (parametresiz) çalışıyor.
 
 ---
+> **SAHİP KURALI (18.12, kalıcı):** Ekip eğitim/deney/uzun değerlendirme KOŞMAZ. Kontrol = pytest + <1 dk duman testi. Her sürüm sonunda PLAN.md'ye "Nasıl denenir" komutları yazılır; ölçümleri sahibi koşar.
+
 ## v0.6 — Meraklı ana beyin, Dil SFT tarifi, A100 büyüme deneyi defteri, sağlamlaştırma
 
 ### Bitti kriterleri
 1. `pytest` temiz; 18:56 sonrası Codex `ekip incele` bulgularının P1'leri kapatılmış.
 2. Brain: doğrulanamayan/“emin değilim” cevaplarında CuriosityQueue'ya konu önerir (0 GPU), trace'te görünür; kapalıyken davranış aynı.
-3. Dil SFT tarifi (M5, ≤5M): chat_tiny ile ön eğitim → SFT; rol taklidi (asistanın <user> üretmesi) oranı SFT öncesi/sonrası [ÖLÇÜLDÜ].
+3. Dil SFT tarifi kodu (`python -m nyxzos.train.recipes dil_sft_smoke`): ön eğitim → SFT → rol taklidi oranı raporu. Koşu SAHİBİNDE; ekip yalnız duman testi yapar.
 4. `notebooks/06_buyume_deneyi.ipynb`: E-MIM-10 (G-M 23,6M → FFN genişletme, 3 kol × 3 tohum, eşit FLOP) A100 defteri, bütçe ≈4 saat tavanlı — sahibi çalıştırır.
 5. Bellek arama skoru anlamlı (BM25 değeri 0,00 görünmüyor), CLI çıktısı.
-6. Veri/tokenizer ölçüm raporu: docs/ derlemi üzerinde V ∈ {512,1024,2048} bayt/token, rakam kuralı, round-trip — `python -m nyxzos.tokenizer.measure` JSON.
+6. Tokenizer ölçüm komutları belgelenmiş (koşu sahibinde).
+
+---
+## v1.0 — Kilometre taşı (sahip tanımı, 2026-12-18)
+**Tanım:** Yerelde yapılabilen tüm çekirdek kod tamam ve testler temiz:
+- Dil + Mat uzmanları (model, eğitim, SFT, tarifler), ana beyin v0 (yönlendirici + doğrulayıcı + araçlı/araçsız), bellek v0, merak v0, büyüme (operatörler + teşhis + eşit-FLOP deney), eval paketi, A100 defterleri 03–06.
+- Codex tam kod denetimi bulgularının P1'leri kapalı, P2'leri kapalı veya gerekçeli.
+- `pytest` temiz; `./calistir.sh test` temiz.
+**v1.0'a ulaşınca (istisna):** lider kendisi M5'te kısa/küçük uçtan uca dener (`./calistir.sh`, sohbet, ana beyin, büyüme, eval) ve `docs/SURUM_1.md` sade Türkçe raporunu yazar (yapılanlar, nasıl çalışır, denenenler + sonuçlar [ÖLÇÜLDÜ, M5], eksik/zayıf yanlar, sahip nasıl dener), sonra `ekip bildir`. v1.0'a kadar "deneme koşma" kuralı sürer.
+
+## Nasıl denenir (sahip için; ekip bu koşuları YAPMAZ)
+Hepsi repo kökünden, `P=.venv/bin/python`. Süreler M5 için kaba tahmindir [TAHMİN].
+```bash
+# 0) Testler ve uçtan uca duman (kesinti/devam dahil, ~30 sn)
+./calistir.sh test
+# 1) Duman modeli eğit + ana beyinle sohbet (~10 sn eğitim)
+./calistir.sh egit && ./calistir.sh            # çıkış: /cikis ; bellek: --memory için aşağıya bak
+# 2) BPE tokenizer + veri hattı + shard'dan eğitim
+$P -m nyxzos.tokenizer.train   --input tests/fixtures/tiny_corpus.txt --vocab 1024 --out runs/tok
+$P -m nyxzos.tokenizer.measure --tok runs/tok --input tests/fixtures/tiny_corpus.txt
+$P -m nyxzos.data.prepare --input tests/fixtures/tiny_corpus.txt --tok runs/tok --out runs/shard [--benchmark sinav.txt]
+#    configs/model/smoke.yaml'ı kopyalayıp vocab_size: 0 yapın (tokenizer'dan alınır)
+$P -m nyxzos.train --model <kopya.yaml> --train configs/train/smoke.yaml --data runs/shard --out runs/bpe
+$P -m nyxzos.cli.generate --run runs/bpe --prompt "Merhaba" --max-new 40 --temperature 0
+# 3) Matematik tarifi (v0.5: araçsız %63,3 ölçülmüştü) + değerlendirme (~4 dk)
+$P -m nyxzos.train.recipes mat_smoke --out runs/mat_recipe --tok both
+$P -m nyxzos.data.synth_math --n 20000 --seed 1 --kinds add --max-digits 2 --out runs/mat/add.jsonl --val-ratio 0.05 --test-ratio 0
+$P -m nyxzos.eval.run --brain --dil-run runs/demo --mat-run <mat run> --math runs/mat/add.val.jsonl --tool-mode ikisi \
+   --routing tests/orchestrator/fixtures/routing.jsonl --out runs/rapor.json
+# 4) Sohbet SFT tarifi (rol taklidi öncesi/sonrası, ~1 dk)
+$P -m nyxzos.train.recipes dil_sft_smoke
+# 5) Büyüme: mini eşit-FLOP deneyi (~2 dk) ve kapasite teşhisi
+$P -m nyxzos.growth.experiment --out runs/growth_mini && cat runs/growth_mini/rapor.md
+$P -m nyxzos.growth.diagnose --run runs/<run>
+# 6) Bellekli ana beyin
+$P -m nyxzos.cli.chat --brain --dil-run runs/demo --mat-run runs/demo --memory runs/mem.db   # /hatirla, /bellek, /unut
+```
+Colab (A100) defterleri — sahibi çalıştırır, sırayla: `notebooks/03_a100_olcum` (T0 hız/MFU, ≤20 dk) → `04_faz1_veri` (Drive verisi → shard) → `05_t0_t1_egitim` (bütçe tavanı 5 A100-saat) → `06_buyume_deneyi` (E-MIM-10, ≤4 saat; v0.6'da hazırlanıyor).
