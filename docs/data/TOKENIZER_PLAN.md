@@ -34,9 +34,13 @@ NovaV2 brain/nova_brain/tokenizer.py [SPEC] 16.384 girişli byte-level BPE ve me
 Önce her adayı orta sözlükte aynı ön bölümleme ile dene. SentencePiece boşluk işareti ile gerçek ▁ karakterinin çakışmasını da sına. Kayıpsız kaçış yoksa adayı ele. Bayt dizisini bütün olarak çöz, tek token yarım UTF-8 karakteri olabilir. Geçersiz giriş baytı sessizce değiştirilmez. Ortak hedef, kabul edilen metinlerde sıfır unk çıktısıdır.
 
 - **Türkçe.** [Toraman vd.](https://arxiv.org/abs/2204.08832) Türkçe RoBERTa görevlerinde morfolojik parçalamayı karşılaştırıyor. NYXZOS için zorunlu analizör sonucunu çıkarmıyoruz. İlk koşuda büyük/küçük harf ve kesme korunur. İkinci kolda yalnız güvenilir kök-ek sınırlarında birleşimi engelle. Belirsiz çözümde temel bölmeye dön. Görülmemiş ek zincirleri, özel isimler, ses değişimi ve İngilizce karışımında token maliyetini ayrı ölç. Ekleri atma veya köke indirgeme yok.
-- **Sayı.** [TAHMİN] İlk kol her ondalık rakamı bağımsız tutar. İkinci kol tamsayıyı sağdan en çok 3 haneli gruplara, kesri soldan gruplara ayırır. Grup tek token olmak zorunda değil. İşaret, ayracı ve birimi ayrı sınırla koru. Örneğin 001234,50 için gruplar 001 / 234 / , / 50. Tarih, bilimsel gösterim, sürüm ve Türkçe binlik ayraçlarını sayıya dönüştürme. [Aritmetik araştırması](https://arxiv.org/abs/2402.14903) yön etkisini incelemeye gerekçe sağlar. Daha kısa gösterim daha doğru işlem garantisi vermez.
+- **Sayı.** [SPEC] [ASSUMPTIONS §6](../ASSUMPTIONS.md) gereği 0–9 rakamlarının her biri tek ve bağımsız bir tokendir. Öğrenim ve kodlamada her rakamın iki yanına birleşme sınırı koy. Rakamı komşu rakam, boşluk, işaret, harf veya ayraçla birleştiren parçayı reddet. Tüm adaylarda rakam kimliklerini V içinde ayır. Örneğin `001234,50` dizisi `0 / 0 / 1 / 2 / 3 / 4 / , / 5 / 0` olur. Tarih, sürüm, bilimsel gösterim ve baştaki sıfırlar korunur. Bu karar basamak hizalamasını sıkıştırmadan önde tutar. [Aritmetik çalışması](https://arxiv.org/abs/2402.14903) gösterimin etkisini araştırır, bu model için doğruluk kazancı ölçülmedi.
 - **Matematik ve LaTeX.** Ters eğik çizgiyle komut adını aynı ön parçada öğrenmeye izin ver. Parantez, süslü ayraç, alt/üst indis, eşitsizlik, − ve - ayrı kalır. π, √, ≤, ×, ∫ ve birimlerin bayt geri dönüş sıklığını raporla. TeX derlenmez.
 - **Kod.** Satır sonu, tab, ardışık boşluk ve sondaki boşluklar birebir kalır. Girinti bloklarında birleşime izin ver. Yorum ve dizge içeriği dahil kırpma ve otomatik boşluk ekleme kapalı. Düzyazı NFC işlemi [hatta](DATA_PIPELINE.md) yapılır. Tokenizer kendisine gelen metni aynen döndürür.
+
+**Sıkıştırma etkisi.** [TAHMİN] R rakam, B toplam UTF-8 baytı ve K diğer token için D = K + R, bayt/token = B/(K + R). Yalnız maliyet hesabı için varsayımsal bir referansta rakam başına ortalama 0,5 token olsaydı D₀ = K + 0,5R olurdu. K=900, R=200 örneğinde D₀=1.000, D=1.100, token yükü +%10 ve aynı baytta bayt/token değişimi 1.000/1.100 − 1 ≈ −%9,1. Referans bir tokenizer adayı değildir. Gerçek etkiyi her dilimde rakam payı, toplam token ve bağlam taşmasıyla raporla.
+
+[SPEC] [E-EGT-71](../training/MATH_REASONING.md) yalnız yazım biçimini (boşluk, ters sonuç, elde satırı) değiştirir. Sözlük ve rakam kuralı sabit kalır. Mat son satırı `Cevap: <değer> [birim]` için önek, sayı ve birim round-trip testine alınır.
 
 ### Özel kimlikler ve sohbet
 
@@ -53,8 +57,8 @@ Tüm deney sayıları [TAHMİN]. Train aileleri kaynak ve alan bazında sabit to
 Bu kota yalnız sözlük öğrenimi içindir. Ayrılmış örnekler uzman ağırlıklarının eğitim listesine otomatik eklenmez. Fizik yörüngeleri dışarıda kalır. [Uzman iletişimi](../architecture/MODULE_COMMUNICATION.md) açık JSON kullanır. Ortak sözlük gizli vektör paylaşımı gerektirmez.
 
 1. Aynı manifest, tohum, ön bölümleme ve tek rakam kuralıyla V=24.576 için üç adayı karşılaştır. Aynı adayı yeniden oluşturup token-ID haritasını doğrula. Süre, RAM, model dosyası boyutu ve CPU MB/s kaydet.
-2. Kayıpsız en iyi adayda V ∈ {16.384, 24.576, 32.768} ve iki sayı kuralını çaprazla. Aynı orta koşuyu tekrar kullan. Seçilen konfigürasyonda morfoloji ve doğal dil oranını ayrı ayrı değiştir. Matematik ve kod payı sabitken dil kontrolü %50 TR / %50 EN. Sözlük gerçek boyutu hedefe ulaşmazsa eksik koşu olarak bildir.
-3. Val ailelerinden her dilim için en az 200 bağımsız aile hedefle. Azsa belirsizlik işareti koy, testten tamamlama. Aynı aileleri eşleştirerek bootstrap ile %95 aralık ver. Tokenizer seçimini kilitlemeden iç test açma.
+2. Kayıpsız en iyi adayda V ∈ {16.384, 24.576, 32.768} değerlerini sabit tek rakam kuralıyla karşılaştır. Aynı orta koşuyu tekrar kullan. Seçilen konfigürasyonda morfoloji ve doğal dil oranını ayrı ayrı değiştir. Matematik ve kod payı sabitken dil kontrolü %50 TR / %50 EN. Sözlük gerçek boyutu hedefe ulaşmazsa eksik koşu olarak bildir.
+3. Val ailelerinden her dilim için en az 300 bağımsız aile hedefle. Azsa belirsizlik işareti koy, testten tamamlama. Aynı aileleri eşleştirerek bootstrap ile %95 aralık ver. Tokenizer seçimini kilitlemeden iç test açma.
 
 |Dilim|Ölçülecek metrikler|Özel alt test|
 |---|---|---|
@@ -95,13 +99,14 @@ Her satırda bayt/token = toplam UTF-8 baytı / içerik tokenı, token/kelime = 
 Dondurma paketine sıralı sözlük, birleşimler veya Unigram puanları, normalizer, ön bölümleme, özel ID'ler, sohbet şablonu, kütüphane sürümü, train manifest hash'i ve örnekleme tohumu girer. Kanonik paket SHA-256 değeri her shard, checkpoint ve uzman arabiriminde saklanır. Aynı V ile ID değişmesi bile yüklemeyi durdurur. Varsayılan geçiş yeni sürüm, yeniden tokenizasyon ve yeni eğitimdir. Eski snapshot geri dönüş için korunur. Gömme satırı ve optimizer taşıma ayrı onaylı deney gerektirir.
 
 ## Kabul kriterleri
-Önerilen kapılar [TAHMİN], seçim raporunda ham pay ve paydalarla gösterilir.
+[SPEC] Her örneklem tabanlı sıfır hata kapısı için sınıf başına en az 300 bağımsız vaka gerekir. Daha küçük duman testlerinde Wilson %95 aralığını ve ham sayıları bildir. Şema, ID ve paket bütünlüğü tüm çıktılarda denetlenir. Diğer önerilen eşikler [TAHMİN].
 
 - AC-P1-218: Tüm val ve uç örneklerde UTF-8 round-trip %100, unk çıktısı 0.
 - AC-P1-219: Beş dilimin tamamında üç V için bayt/token ve token/kelime raporu eksiksiz, tokenizer train ile val/test ortak ailesi 0.
 - AC-P1-220: Sahte rol girdilerinde içerikten çıkan kontrol kimliği 0, eğitim ve üretim öneki eşitliği %100.
 - AC-P1-221: Değiştirilmiş sözlük, rol sırası ve şablon testlerinin %100'ünde shard/checkpoint yüklemesi ilk batch öncesi reddedilir.
 - AC-P1-224: Her V adayının raporunda Mat gömme payı, aynı metnin token sayısı ve 6ND hesabı dolu. Sözlük kapsamı kotasında mükerrer sayılan bayt ve uzman eğitimine otomatik eklenen kayıt sayısı 0.
+- AC-P1-226: Her V ve algoritmada en az 300 bağımsız sayı bağlamında rakam tokenı / ASCII rakam = 1. Komşuyla birleşen rakam sayısı 0, baştaki sıfırlar korunur.
 
 ## Riskler
 - R-VER-08: Ek zincirleri bağlamı tüketir — yüksek/orta — TR tabakası — görülmemiş ek testi — p95 ve taşma oranı.
@@ -110,7 +115,7 @@ Dondurma paketine sıralı sözlük, birleşimler veya Unigram puanları, normal
 
 ## Deneyler
 - E-VER-06: Byte-level BPE küçük V ile yeterli kalır · kontrol orta V Unicode BPE · değişken algoritma sonra V · metrik alan kaybı ve V·d · [TAHMİN] CPU, 0 GPU-saat · ilk kayıpsızlık hatasında kolu ele.
-- E-VER-07: Gruplama sayı maliyetini düşürür · kontrol tek rakam · değişken sağdan gruplama · metrik token/rakam ve taşma · [TAHMİN] CPU, 0 GPU-saat · ilk basamak kaybında dur.
+- E-VER-07: Sabit rakam sınırlarında yoğun sayısal metnin token maliyeti artar · kontrol eşit bayt uzunluğunda düşük rakam paylı aynı alan metni · değişken rakam yoğunluğu · metrik rakam başına rakam tokenı, bayt/token ve taşma · [TAHMİN] CPU, 0 GPU-saat · tek rakam sözleşmesine aykırı adayı reddet.
 - E-VER-08: Ek sınırları uzun kuyruğu kısaltır · kontrol seçilen tokenizer · değişken morfolojik sınır · metrik TR p95 ve EN kaybı · [TAHMİN] CPU, 0 GPU-saat · EN kaybı %10'u aşarsa ele.
 - E-VER-09: TR ağırlığı sıkıştırmayı iyileştirir · kontrol dengeli dil · değişken TR payı · metrik TR/EN token/kelime · [TAHMİN] CPU, 0 GPU-saat · benzersiz örnek yetmezse dur.
 - E-VER-10: Erken kapsam kotası parçalanmayı azaltır · kontrol özel kota yok · değişken [TAHMİN] %5 ve %10 toplam kota, sabit V ve toplam bayt, kod ve LaTeX/birim eşit paylı · metrik token/satır, token/komut, token/birim ve TR/Mat kaybı · CPU, 0 GPU-saat · TR veya Mat sınırını aşan kolu ele.

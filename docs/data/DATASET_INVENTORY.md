@@ -87,13 +87,39 @@ Boyutta — dosya bazlı [BEYAN] yok. Bağlantılar [SPEC] depo kartı veya dizi
 |Optimizasyon ve sayısal analiz, adlar belirsiz|Mat|—|?|?|?|ikili karantina|?|incele, tablo ve metni ayır|
 |Fizik dizini|Fizik|273,08 GB [BEYAN]|?|?|?|ikili karantina|yörünge|dışla, ayrı simülasyon hattı|
 |[MarulAI/Marul-SFT-TR](https://huggingface.co/datasets/MarulAI/Marul-SFT-TR)|TR|—|JSON|Apache-2.0|M|araç ve rol taklidi|şablon|incele, yalnız öğretmen kolu|
-|[3nesdeniz/turkish-daily-dialogues-5k](https://huggingface.co/datasets/3nesdeniz/turkish-daily-dialogues-5k)|TR|—|Parquet|CC BY 4.0|Ü|PII|senaryo|incele, sentetik gündelik konuşma|
+|[3nesdeniz/turkish-daily-dialogues-5k](https://huggingface.co/datasets/3nesdeniz/turkish-daily-dialogues-5k)|TR|—|Parquet|CC BY 4.0|M|PII|senaryo|incele, yalnız onaylı öğretmen kolu|
 |[google-deepmind/mathematics_dataset](https://github.com/google-deepmind/mathematics_dataset)|Mat|—|üreteç|Apache-2.0 kod|Ü|indirilen kod çalıştırılmaz|şablon|incele, özgün TR kalıpları için yöntem|
 |[DevHunterAI/turkish-math-data](https://huggingface.co/datasets/DevHunterAI/turkish-math-data)|TR/Mat|—|metin alanı, ham biçim ?|CC BY 4.0|Ü|işlemi güvenli ayrıştır|şablon|incele, aritmetiği yeniden hesapla, yalnız sentetik deney|
 |[ezfiez/turkish_math](https://huggingface.co/datasets/ezfiez/turkish_math/tree/main)|TR/Mat|—|JSONL|CC BY 4.0|?|ifade çalıştırma yok|şablon|incele, kökeni doğrula ve kökleri denklemde yerine koy|
 |[BEG19/GSM8K-TR-Math-SFT](https://huggingface.co/datasets/BEG19/GSM8K-TR-Math-SFT)|TR/Mat|—|Parquet|MIT kartı, üst kaynak ?|Ç/M|yanlış ara adım|G yüksek|dışla, öğretmen ve sınav akrabalığı|
 
-Sohbet için ilk tercih açık katkı izniyle özgün insan diyalogları. [TAHMİN] En az iki kullanıcı ve iki asistan dönüşü, tutarlı referans ve düzeltme içeren konuşmaları say. Sentetik adaylar insan açığını kapatmış sayılmaz. Matematikte üreteç İngilizce, hazır Türkçe derlem sunmuyor. Türkçe birim ve ekleri insan denetimli şablonlara bağla, tam rasyonel çözümü bağımsız hesapla, şablon ailesini koru. Kural üretimini de sentetik say.
+Sohbet için ilk tercih açık katkı izniyle özgün insan diyalogları. Matematikte üreteç İngilizce, hazır Türkçe derlem sunmuyor. Türkçe birim ve ekleri insan denetimli şablonlara bağla, tam rasyonel çözümü bağımsız hesapla, şablon ailesini koru. [SPEC] [Ortak köken kuralı](../ASSUMPTIONS.md) gereği kendi kurallı üretimimiz `programatik` etiketiyle serbest ve ayrı raporlanır. Dış sentetik kaynakları bu sınıfa otomatik taşıma. Temel eğitimde LLM payı %0. Yalnız sahibin onaylı, etiketli ablasyon kolunda ≤%10 ve sonrasında yardımsız takip sınavı.
+
+### Faz 1 ilk hafta — ek Türkçe kökü
+
+[BEYAN] Eski listedeki doğrudan “kullan” önerili TR dosyası sayısı 0. `NYXZOS-300GB-Ham/Turkce` için 77,54 GB beyanı doğrulanmadı. [CRITIQUE madde 10](../governance/CRITIQUE.md) uyarınca ilk haftanın çıkış koşulu tam manifest ve E-VER-02 sayımıdır. Aşağıdaki takvim [TAHMİN] olup bu sürümde veri indirilmedi.
+
+|Gün|Bulutta yapılacak iş|Teslim ve durdurma koşulu|
+|---|---|---|
+|1–2|Yalnız izinli TR kökünü alttaki defter tasarımıyla listele. Aktarım günlükleriyle dosya sayısı, sürüm, boyut, imza ve SHA-256 uzlaştır.|Fiziksel bayt / 10⁹ − 77,54 GB farkı, benzersiz bayt, okunamayanlar ve yinelenenler. Eksik erişimde denetim kısmi kalır.|
+|3–4|Lisans kanıtını, kökeni ve güvenli biçimi doğrula. Uygun metne [temizleme ve aile ayırma](DATA_PIPELINE.md) uygula. Dil, PII, tekrar, LLM ve sınav retlerini ayrı say.|Kaynak başına uygun train baytı, dil dağılımı ve ret nedenleri. Türkçe düz metin için geçici token aralığı = uygun bayt / 3,5 ile uygun bayt / 3. Dondurulan sözlükle tekrar say.|
+|5–6|E-VER-02 ile tüm izinli train konuşmalarını tara. Kullanıcı ve asistanın en az ikişer dönüşü, geçerli sıra, Türkçe bağlam ve insan kökeni ara. Ağaçtan türeyen aynı aileyi bir kez say. Takip ve düzeltmeyi ilgili kategoride insan denetimine al.|Ham diyalog, geçerli zincir, benzersiz onaylı aile, uzun sohbet ve konu dağılımı ayrı. Soru çiftleri, çeviri kopyaları, LLM yanıtları ve programatik örnekler insan sayımına girmez.|
+|7|[Eğitim planına](../training/TRAINING_PLAN.md) göre metin ve sohbet açığını ayrı raporla. Kaynak sürümü, izin kaydı, açıklar ve önerilen kürasyon sırasını teslim et.|Çözülmemiş kaynaklar hacim hesabına girmez. Eksik manifest veya eksik sayımda ilk hafta kapısı geçilmez.|
+
+[BEYAN] Hedef 5.000 izinli sohbet, bunların en az 1.250'sinde ≥5 kullanıcı turu. [TAHMİN] Uygun aile sayısı C, uzun aile sayısı U ise açıklar max(0, 5.000 − C) ve max(0, 1.250 − U). İlk açık ≥2.500 ise aynı hafta insan katkısı ve editör incelemesi planını başlat. Az temsil edilen uzun takip ve düzeltme konuşmalarına öncelik ver. Daha küçük pozitif açıkta hedefli tamamlama yap. Her iki hedef ve kategori kotaları karşılanana kadar sohbet SFT'sini beklet. Metin pilotu için [BEYAN] 50M TR token yeterliliğini bağımsız denetle.
+
+### Türkçe kaynak seçenekleri
+
+Lisanslar [SPEC] bağlantılı kart veya politika beyanıdır. Erişim, yeniden kullanım ve eğitim izni ayrı denetlenir. Adaylar mevcut Drive toplamına dahil edilmedi.
+
+|Aday ve amaç|Lisans ve erişim|İlk karar|
+|---|---|---|
+|[Türkçe Wikipedia dökümü](https://dumps.wikimedia.org/trwiki/) · ansiklopedik TR|[Wikimedia kullanım koşulları](https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use) kapsamında metin için CC BY-SA 4.0 yolunu seç. İçe aktarılmış içerik ve istisnaları ayrıca denetle.|Öncelikli incele. Madde, sürüm, atıf bağlantısı ve değişiklik kaydını koru. Medyayı ayır. Wiki türevleriyle tekilleştir.|
+|[HuggingFaceFW/fineweb-2, tur_Latn](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2) · web metni|ODC-By veri tabanı lisansı. Sayfa bazlı içerik izni doğrulanmadı.|Yalnız köken ve hakları izlenebilen sayfaları incele.|
+|[oscar-corpus/OSCAR-2301, tr](https://huggingface.co/datasets/oscar-corpus/OSCAR-2301) · web metni|CC0-1.0 yalnız üstveri ve açıklama etiketleri için. Taranmış metinlerin genel lisansı doğrulanmadı. Kartta erişim askıda.|Erişim ve haklar netleşene kadar dışla.|
+|[uonlp/CulturaX, tr](https://huggingface.co/datasets/uonlp/CulturaX) · web metni|Kart mC4 ve OSCAR koşullarını devralıyor. Tüm Türkçe metin için tek açık lisans doğrulanmadı.|Pilot dışında tut. Kaynak düzeyinde izin ve OSCAR tekrarları çözülmeli.|
+|Özgün insan sohbetleri · gönüllü yazar ve bağımsız editör|Önerilen [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Katkı izni henüz doğrulanmadı.|İlk tercih. Kurgusal senaryolar, açık katkı izni, atıf tercihi ve kişisel veri taraması gerekir. Özel konuşmaları toplama.|
+|[MarulAI/Marul-SFT-TR](https://huggingface.co/datasets/MarulAI/Marul-SFT-TR) ve [3nesdeniz/turkish-daily-dialogues-5k](https://huggingface.co/datasets/3nesdeniz/turkish-daily-dialogues-5k) · çok turlu TR|Sırasıyla Apache-2.0 ve CC BY 4.0. Sentetik veya YZ destekli.|Yalnız ayrı öğretmen deneyine aday. İnsan sohbeti açığını kapatmaz.|
 
 ### Colab envanter defteri tasarımı
 
@@ -110,15 +136,16 @@ Sohbet için ilk tercih açık katkı izniyle özgün insan diyalogları. [TAHM�
 |schema_version, snapshot_id, object_id, revision, file_name, source, source_revision, category, scanned_at|dizge, özel ad ve kaynak zinciri, UTC tarih|
 |size_bytes, sha256, format, data_type, language, language_scores|tamsayı, hex, imza biçimi, tür, dil kodu, dil→oran haritası|
 |license, license_evidence, attribution, eligibility, reason|dizge, kanıt sürümü ve izin kapsamı, atıf, kullan/incele/dışla ve gerekçe|
-|synthetic, teacher, security_status, benchmark_overlap|köken enum, model bilgisi, durum, tarama sürümü ve eşleşme sayıları nesnesi|
+|origin, synthetic, teacher, security_status, benchmark_overlap|köken enum, üretim bayrağı, model bilgisi, durum, tarama sürümü ve eşleşme sayıları nesnesi|
 |token_count, tokenizer_hash, quality_score, duplicate_rate, missing_reason|tamsayı, hex, ortalama kalite, elenen tekrar/kabul öncesi aday, eksik alan→neden haritası|
 
 ## Kabul kriterleri
-Önerilen eşikler [TAHMİN], kontrol özel snapshot üzerinde yapılır.
+[TAHMİN] Kabul kontrolleri özel snapshot'ın tamamında yapılır. [SPEC] Örneklemde sıfır hata kapısı ancak N ≥ 300 için kullanılır. Daha küçük örneklemde Wilson %95 aralığını raporla. Dosya başına biçim örneği tek başına kabul sağlamaz.
 
 - AC-P1-211: İzinli köklerin bağımsız nesne listesi ile manifest farkı 0, raporlanmamış okuma hatası 0.
 - AC-P1-212: Eğitim adayı dosyaların %100'ünde boyut, SHA-256, kaynak sürümü ve izin kanıtı dolu, şema doğrulamasıyla say.
 - AC-P1-213: Eğitim listesinde NC, pickle, belirsiz izin ve sınav nesnesi sayısı 0, ret örnekleriyle filtreyi sına.
+- AC-P1-227: Faz 1 ilk hafta sonunda ek TR kökünün tamamı manifestle uzlaştırılmış, E-VER-02 için C, U ve iki açık raporlanmış olmalı. Açık ≥2.500 sohbetse erken kürasyon planı kayıtlı olmalı.
 
 ## Riskler
 - R-VER-01: Kökler arası çift sayım — yüksek/yüksek — özetle grupla — yeniden adlandırılmış kopya ekle — mükerrer bayt.
@@ -127,7 +154,7 @@ Sohbet için ilk tercih açık katkı izniyle özgün insan diyalogları. [TAHM�
 
 ## Deneyler
 - E-VER-01: Hash, ad eşlemenin kaçırdığı kopyayı bulur · kontrol ad ve boyut · değişken içerik özeti · metrik bilinen kopya geri çağırma ve MB/s · [TAHMİN] CPU, 0 GPU-saat · ilk yanlış birleşmede dur.
-- E-VER-02: Çok tur filtresi tek soru çiftlerini ayırır · kontrol ham kayıt · değişken rol zinciri · metrik insan onaylı konuşma oranı · [TAHMİN] CPU, 0 GPU-saat · kişisel veri görülürse karantinaya al ve dur.
+- E-VER-02: Çok tur filtresi tek soru çiftlerini ayırır · kontrol ham kayıt · değişken rol zinciri ve aile tekilleştirme · metrik C, U, kategori açığı ve insan onay oranı · [TAHMİN] ilk hafta CPU, 0 GPU-saat · kişisel verili kaydı karantinaya al, kalanları say, sayım eksikse yayını durdur.
 
 ## Açık sorular
 - **[KARAR GEREKLİ]** Ticari kullanım hedefi ve paylaşım kapsamı nedir? Öneri, NC ve belirsiz hakları kapalı tutmak.
