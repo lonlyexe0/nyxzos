@@ -47,7 +47,6 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
-## Sıradaki adım (21:05)
-- Arayüz gerçek Brain ile çalışıyor (484 test). Lider curl testi: isimler/speaker/Atlas not_yet/Mnemosyne/SQLite kalıcı OK.
-- Açık: egitim → settings tool_mode config'i eziyor; mimari → '×' tanınmıyor + verified=None yanlış cevap sessizce gidiyor (KRİTİK).
-- Sonra: merge → pytest → tarayıcı görünümü (lider, kısa: python -m nyxzos.ui --open, ekran görüntüsü yok, sadece HTML/JS hata kontrolü) → v1.0 kriterleri → eval.v1_smoke kısa → docs/SURUM_1.md → bildir.
+## Sıradaki adım
+- v1.0 TAMAM (21:30): 517 test, v1_smoke 8/8 (63 sn), gerçek UI entegrasyonu OK, docs/SURUM_1.md yazıldı, bildirildi. PUSH YOK.
+- Sonraki (otonom, kural: koşu yok): sahibin A100 sonuçlarını bekleme; yerel iş adayları: gerçek token akışı (generate streaming → SSE), öğrenilmiş yönlendirici deney kodu (E-MIM-21), bellek 6b (kendi gömmeleri) kodu, dünya modeli 8a (2D fizik) iskeleti, Türkçe sohbet veri toplama aracı. Claude kotası: az kullan.

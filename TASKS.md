@@ -1,14 +1,14 @@
-# TASKS — v0.6 → v1.0
+# TASKS — v1.0 TAMAM (2026-12-18)
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| ana kod denetim düzeltmeleri + uzman isimleri | claude | mimari | bitti | denetim (26 bulgu) + doğrudan seslenme (Urania, Kalliope, Nyx, Mnemosyne, Pandora; Atlas/Hephaistos/Gaia henüz değil) + speaker; pytest 402 passed |
-| memory-score+facts-eval | antigravity | bilis | bitti (Codex 19/19) | cli/, curiosity/, memory/, eval/ — 5 P1 + 10 P2 + 4 P3 TDD ile kapatıldı; pytest 426/426 |
-| nb06+tok-vocab-tarama | antigravity | guvenlik | bitti | notebooks/06_buyume_deneyi.ipynb (E-MIM-10, 4 sa) + tokenizer.measure --vocabs tarama + testler |
-| data denetimi+düzeltme | codex | veri | başladı | data/ |
-| cli+curiosity denetimi | codex | egitim | başladı | cli/, curiosity/ |
+| ana kod (model, train, growth, orchestrator) | claude | mimari | bitti | denetim P1'leri kapalı |
+| memory, eval, cli, ui/static | antigravity | bilis | bitti | |
+| data, tokenizer, notebooks, README, calistir.sh | antigravity | guvenlik | bitti | |
+| ui sunucusu | codex | egitim | bitti | |
+| ui uçtan uca testleri | codex | veri | bitti | |
 
-v0.1–v0.5 bitti.
+Rapor: docs/SURUM_1.md. 517 test.
 
 ## İstekler (ortak sözleşme değişikliği)
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->

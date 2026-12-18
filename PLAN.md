@@ -1,7 +1,7 @@
 # NYXZOS — Ekip planı
 
 ## Hedef
-> **Güncel sürüm: v0.6 (meraklı ana beyin + Dil SFT tarifi + A100 büyüme deneyi defteri + sağlamlaştırma)** — v0.5 BİTTİ. OTONOM MOD.
+> **v1.0 TAMAM (2026-12-18)** — rapor: docs/SURUM_1.md. OTONOM MOD; kural: ekip eğitim/deney koşmaz.
 
 **v0.1 = Phase 0 (araştırma + mimari + dokümantasyon).** `docs/SPEC.md`'deki ana spesifikasyonu teknik olarak incele, eksik/hatalı fikirleri kanıtla belirle ve 20 planlama belgesini + NovaV2 analizini + bağımsız eleştiriyi üret.
 Bu sürümde **kod yazılmaz, model eğitilmez, veri indirilmez, ücretli hiçbir şey başlatılmaz.** Kodlama (Phase 1–2) proje sahibinin onayından sonra v0.2'de başlar.
