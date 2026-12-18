@@ -1,0 +1,35 @@
+Merhaba dünya! Bugün Ankara'dan İstanbul'a trenle yolculuk yaptık ve çok güzel manzaralar gördük.
+
+Merhaba dünya! Bugün Ankara'dan İstanbul'a trenle yolculuk yaptık ve çok güzel manzaralar gördük.
+
+Merhaba dünya! Bugün Ankara'dan İstanbul'a otobüsle yolculuk yaptık ve çok güzel manzaralar gördük.
+
+İletişim için ornek.kullanici@example.org adresine yazın veya +90 532 555 01 99 numarasını arayın.
+
+Ödeme bilgisi: IBAN TR33 0006 1005 1978 6457 8413 26 ve TC kimlik 10000000146 kaydedildi.
+
+Soru: Bir çiftlikte 12 koyun ve 30 tavuk vardır. Toplam ayak sayısı kaçtır?
+Cevap: 108
+
+Soru: 001234,50 + 5678,50 işleminin sonucu kaçtır?
+Cevap: 6913
+
+def topla(a, b):
+    # Basit Python fonksiyonu
+    return a + b
+
+Bu belge bir deney sınav sorusu içerir: Ali pazara gidip her biri on iki lira olan beş kilo elma ve üç kilo armut satın aldı toplam kaç lira ödedi?
+
+Bu belge gizli izleyici içerir: 5ce678a9-ae2a-4d04-b94e-deb3572b457d hemen engellenmeli.
+
+Türkçe eklemeli bir dildir: evlerimizden, gözlüksüzlerden, çekoslovakyalılaştıramadıklarımızdan mısınız?
+
+Matematik formülü: \frac{a_1}{b^2} + \sqrt{16} = 4 ve sıcaklık −3 °C olarak ölçüldü.
+
+Kısa temiz belge bir: güneş doğudan doğar ve batıdan batar, mevsimler dünyanın eğikliğiyle oluşur.
+
+Kısa temiz belge iki: kitap okumak kelime dağarcığını geliştirir ve eleştirel düşünmeyi destekler.
+
+Kısa temiz belge üç: bilgisayar bilimleri algoritmalar, veri yapıları ve hesaplama kuramı üzerine kuruludur.
+
+Kısa temiz belge dört: astronomi yıldızları, gezegenleri, galaksileri ve evrenin büyük ölçekli yapısını inceler.

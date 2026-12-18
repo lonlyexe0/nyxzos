@@ -6,11 +6,8 @@ Arayüz:
     python -m nyxzos.tokenizer.train --input a.txt b.txt --vocab 24576 --out runs/tok
     python -m nyxzos.tokenizer.measure --tok runs/tok --input val.txt   # bayt/token, token/kelime, rakam kuralı, round-trip
 """
+from __future__ import annotations
 
+from nyxzos.tokenizer.bpe import BPETokenizer, load, train_bpe
 
-def train_bpe(texts, vocab_size, out_dir):
-    raise NotImplementedError("tokenizer görevi")
-
-
-def load(directory):
-    raise NotImplementedError("tokenizer görevi")
+__all__ = ["BPETokenizer", "train_bpe", "load"]

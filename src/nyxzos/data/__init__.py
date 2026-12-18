@@ -8,16 +8,10 @@
     Alt modüller: clean (normalizasyon, PII maskesi), dedup (exact + MinHash near), leakage (benchmark n-gram/canary), manifest, shards, stream.
     python -m nyxzos.data.prepare --input <metin dosyaları> --tok <tokenizer dir> --out <shard dir>  # temizle→dedup→sızıntı→split→shard
 """
+from __future__ import annotations
 
+from nyxzos.data.manifest import build_manifest
+from nyxzos.data.shards import write_shards
+from nyxzos.data.stream import ShardStream
 
-def build_manifest(roots, out_jsonl):
-    raise NotImplementedError("data görevi")
-
-
-def write_shards(texts, tokenizer, out_dir, shard_tokens=1_000_000, split="train"):
-    raise NotImplementedError("data görevi")
-
-
-class ShardStream:
-    def __init__(self, shard_dir, batch_size, seq_len, split="train", seed=0):
-        raise NotImplementedError("data görevi")
+__all__ = ["build_manifest", "write_shards", "ShardStream"]
