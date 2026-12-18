@@ -4,7 +4,7 @@
 |---|---|---|---|---|
 | brain-curiosity+dil-sft | claude | mimari | başladı | orchestrator/, train/recipes.py (kota düşük: kısa) |
 | memory-score+eval | antigravity | bilis | başladı | memory/, eval/, cli/ |
-| nb06+tok-raporu | antigravity | guvenlik | başladı | notebooks/06, tokenizer/ |
+| nb06+tok-raporu | antigravity | guvenlik | bitti | notebooks/06_buyume_deneyi.ipynb (E-MIM-10 4 sa tavanlı) + docs/**/*.md BPE V∈{512,1024,2048} ölçümü [ÖLÇÜLDÜ] |
 | inceleme | codex | egitim/veri | 18:56 sonrası | ekip incele |
 
 v0.1–v0.5 bitti.
@@ -29,3 +29,6 @@ v0.1–v0.5 bitti.
 
 ### v0.3 — istekler
 - [guvenlik] `src/nyxzos/train/` (mimari): `notebooks/03_a100_olcum.ipynb` şu an `nyxzos.train.train()` + `log.jsonl` üzerinden 50 adımlık BF16 `tok/s`/MFU ölçüyor; ileride CUDA event zamanlamalı ve veri-bekleme yüzdeli (`AC-P2-352`) bir `nyxzos.train.measure_throughput(...)` yardımcısı eklenirse defter ona bağlanabilir.
+
+### v0.6 — istekler
+- [guvenlik] `src/nyxzos/growth/experiment.py` (mimari): `run_experiment()` şu an `d128/L4/f256→512` + `ByteTokenizer` + `ListTokenStream` + `fp32` + `grad_accum=1` sabit kodlu ve başlangıçta `out` dizinini siliyor (`shutil.rmtree`). E-MIM-10 A100 koşusu için `small_cfg`, `big_cfg`, `shard_dir` (`ShardStream`), `dtype` (`bfloat16`), `grad_accum`, `max_gpu_hours` ve kol bazlı kesintiden devam desteği eklenirse `notebooks/06_buyume_deneyi.ipynb` doğrudan tek çağrıyla `run_experiment()` kullanacaktır (defter her iki imzayı otomatik algılar).
