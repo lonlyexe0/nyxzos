@@ -4,7 +4,7 @@
 |---|---|---|---|---|
 | mimari | claude | mimari | bitti | docs/architecture/ — 6 belge (check_docs temiz; 2. turda PROJECT_OVERVIEW güncellenecek) |
 | veri | codex | veri | başladı | docs/data/ — 3 belge |
-| egitim | codex | egitim | başladı | docs/training/ — 5 belge |
+| egitim | codex | egitim | bitti | docs/training/ — 5 belge |
 | bilis | antigravity | bilis | başladı | docs/cognition/ — 4 belge |
 | guvenlik | antigravity | guvenlik | başladı | docs/governance/ — 5 belge (2. turda diğerlerini eleştirir) |
 
