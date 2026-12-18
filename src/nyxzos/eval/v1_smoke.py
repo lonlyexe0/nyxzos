@@ -129,6 +129,15 @@ def _tail(text: str, limit: int = 400) -> str:
     return s[-limit:] if len(s) > limit else s
 
 
+def _safe_preview(text: str, limit: int = 60) -> str:
+    """Markdown tablosu için güvenli, tek satırlı, bozuk bayt içermeyen önizleme."""
+    cleaned = "".join(ch if (ch.isprintable() and ch != "\ufffd") else " " for ch in text)
+    compact = " ".join(cleaned.split())
+    if not compact:
+        return "(ham bayt/boş)"
+    return compact[:limit]
+
+
 def _parse_last_json(stdout: str) -> dict[str, Any] | None:
     s = stdout.strip()
     if not s:
@@ -486,8 +495,11 @@ def run_v1_smoke(
     sigkill_runner: SigkillRunner = _default_sigkill_interrupt,
 ) -> dict[str, Any]:
     """8 adımlı v1.0 uçtan uca duman akışını çalıştırır; `<out>/ozet.json` ve `ozet.md` yazar."""
-    out_dir = Path(cfg.out_dir)
+    out_dir = Path(cfg.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    corpus_path = Path(cfg.corpus).resolve()
+    routing_path = Path(cfg.routing_fixture).resolve()
+    facts_path = Path(cfg.facts_fixture).resolve()
 
     budget_sec = max(0.0, float(cfg.max_minutes) * 60.0)
     t_start = time.monotonic()
@@ -601,7 +613,7 @@ def run_v1_smoke(
     def _step1():
         cmd_train = [
             py, "-m", "nyxzos.tokenizer.train",
-            "--input", str(cfg.corpus),
+            "--input", str(corpus_path),
             "--vocab", str(cfg.bpe_vocab),
             "--out", str(tok_dir),
         ]
@@ -618,7 +630,7 @@ def run_v1_smoke(
         cmd_meas = [
             py, "-m", "nyxzos.tokenizer.measure",
             "--tok", str(tok_dir),
-            "--input", str(cfg.corpus),
+            "--input", str(corpus_path),
             "--out", str(tok_measure_json),
         ]
         r2 = runner(cmd_meas, rem, env)
@@ -647,7 +659,7 @@ def run_v1_smoke(
         tok_arg = str(tok_dir) if (tok_dir / "tokenizer.json").is_file() else "byte"
         cmd = [
             py, "-m", "nyxzos.data.prepare",
-            "--input", str(cfg.corpus),
+            "--input", str(corpus_path),
             "--tok", tok_arg,
             "--out", str(shard_dir),
             "--val-ratio", "0.2",
@@ -677,7 +689,7 @@ def run_v1_smoke(
     # ------------------------------------------------------------ 3. train + SIGKILL + resume
     def _step3():
         model_yaml, train_yaml, final_gen = _write_smoke_configs(cfg, out_dir / "configs")
-        data_arg = str(shard_dir) if (shard_dir / "index.json").is_file() else str(cfg.corpus)
+        data_arg = str(shard_dir) if (shard_dir / "index.json").is_file() else str(corpus_path)
         cmd = [
             py, "-m", "nyxzos.train",
             "--model", str(model_yaml),
@@ -779,9 +791,9 @@ def run_v1_smoke(
         chat_txt = r2.stdout.strip()
         metrics = {
             "generate_chars": len(gen_txt),
-            "generate_preview": gen_txt[:60],
+            "generate_preview": _safe_preview(gen_txt),
             "chat_once_chars": len(chat_txt),
-            "chat_once_preview": chat_txt[:60],
+            "chat_once_preview": _safe_preview(chat_txt),
         }
         return "ok", 0, cmds, metrics, None, _tail(r2.stdout), _tail(r2.stderr)
 
@@ -844,8 +856,8 @@ def run_v1_smoke(
             "--mat-run", str(mat_run_for_eval),
             "--math", str(eval_math_jsonl),
             "--tool-mode", "ikisi",
-            "--routing", str(cfg.routing_fixture),
-            "--memory-eval", str(cfg.facts_fixture),
+            "--routing", str(routing_path),
+            "--memory-eval", str(facts_path),
             "--max-new", str(cfg.max_new_tokens),
             "--device", cfg.device,
             "--out", str(eval_report_json),
@@ -889,7 +901,7 @@ def run_v1_smoke(
             "--device", cfg.device,
         ]
         if cfg.quick:
-            cmd_exp.extend(["--data", str(cfg.corpus)])
+            cmd_exp.extend(["--data", str(corpus_path)])
 
         r1 = runner(cmd_exp, _budget_left(deadline), env)
         if r1.timed_out:
@@ -975,7 +987,7 @@ def run_v1_smoke(
 
         probe_data = _parse_last_json(r2.stdout) or {}
         metrics = {
-            "remember_reply": r1.stdout.strip()[:60],
+            "remember_reply": _safe_preview(r1.stdout),
             **{
                 k: probe_data[k]
                 for k in (

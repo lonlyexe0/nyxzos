@@ -24,6 +24,7 @@ from nyxzos.common.interfaces import (
     Tokenizer,
     USER_ID,
 )
+from nyxzos.common.names import AVAILABLE, DISPLAY_NAMES, NOT_YET, display
 from nyxzos.eval.math_verify import verify
 from nyxzos.memory import MemoryStore
 
@@ -211,19 +212,51 @@ def handle_memory_command(msg: str, memory: MemoryStore | None) -> str | None:
         return f"Silindi: {arg}" if ok else f"Kayıt bulunamadı: {arg}"
 
     if cmd == "/bellek":
+        mem_tag = display("bellek")
         if memory is None:
-            return "Bellek kapalı (--memory <sqlite_yolu> ile açın)."
+            return f"[{mem_tag}] Bellek kapalı (--memory <sqlite_yolu> ile açın)."
         if not arg:
             st = memory.stats()
-            return f"Bellek durumu: aktif={st['active']}, silinmeyi_bekleyen={st['pending_purge']}"
+            return f"[{mem_tag}] Bellek durumu: aktif={st['active']}, silinmeyi_bekleyen={st['pending_purge']}"
         hits = memory.search(arg, k=5)
         if not hits:
-            return "Eşleşen kayıt yok."
+            return f"[{mem_tag}] Eşleşen kayıt yok."
         return "\n".join(
-            f"[{h['id']}] ({h['kind']}, skor={h['score']:.2f}) {h['text']}" for h in hits
+            f"[{mem_tag}] [{h['id']}] ({h['kind']}, skor={h['score']:.3f}) {h['text']}" for h in hits
         )
 
     return None
+
+
+def format_speaker_reply(speaker: str | None, text: str) -> str:
+    """Ana beyin yanıtını `[<speaker>] <metin>` biçiminde yazar (alan yoksa `[Nyx]`)."""
+    raw = speaker.strip() if isinstance(speaker, str) else ""
+    spk = display(raw) if raw in DISPLAY_NAMES else (raw or display("brain"))
+    return f"[{spk}] {text}" if text else f"[{spk}]"
+
+
+def format_brain_greeting(*, memory_enabled: bool = False, curiosity_enabled: bool = False) -> str:
+    """`--brain` etkileşimli başlangıç karşılaması: tüm uzmanların görünen adı ve durumu."""
+    nyx = display("brain")
+    lines = [
+        f"[{nyx}] NYXZOS sohbetine hoş geldin (/cikis ile çık).",
+        "Uzmanlar:",
+    ]
+    for key, name in DISPLAY_NAMES.items():
+        if key in NOT_YET:
+            status = "henüz eğitilmedi"
+        elif key == "brain":
+            status = "aktif"
+        elif key == "bellek":
+            status = "açık" if memory_enabled else "kapalı (--memory ile açılır)"
+        elif key == "merak":
+            status = "açık" if curiosity_enabled else "kapalı"
+        elif key in AVAILABLE:
+            status = "hazır"
+        else:
+            status = "hazır"
+        lines.append(f"  - {name} ({key}): {status}")
+    return "\n".join(lines)
 
 
 class BrainChatSession:
@@ -234,13 +267,17 @@ class BrainChatSession:
         self.memory = memory
         self.history: list[tuple[str, str]] = []
         self.last_result: dict[str, Any] | None = None
+        self.last_speaker: str | None = None
 
     def reply(self, user_msg: str) -> str:
         res = self.brain.answer(user_msg)
         self.last_result = res
-        answer = str(res.get("answer", ""))
+        answer = str(res.get("answer", "")) if isinstance(res, dict) else str(res)
+        raw_speaker = res.get("speaker") if isinstance(res, dict) else None
+        formatted = format_speaker_reply(raw_speaker, answer)
+        self.last_speaker = formatted.split("]", 1)[0].lstrip("[")
         self.history.append((user_msg, answer))
-        return answer
+        return formatted
 
 
 def build_brain_session(
@@ -321,6 +358,17 @@ def run_repl(
     is_tty = interactive if interactive is not None else bool(getattr(in_stream, "isatty", lambda: False)())
     mem = memory if memory is not None else getattr(session, "memory", None)
 
+    if is_tty and isinstance(session, BrainChatSession):
+        curiosity_enabled = getattr(session.brain, "curiosity", None) is not None
+        out_stream.write(
+            format_brain_greeting(
+                memory_enabled=mem is not None,
+                curiosity_enabled=curiosity_enabled,
+            )
+            + "\n"
+        )
+        out_stream.flush()
+
     while True:
         if is_tty:
             out_stream.write("Sen: ")
@@ -339,7 +387,7 @@ def run_repl(
             out_stream.flush()
             continue
         response = session.reply(msg)
-        if is_tty:
+        if is_tty and not isinstance(session, BrainChatSession):
             out_stream.write(f"NYXZOS: {response}\n")
         else:
             out_stream.write(f"{response}\n")

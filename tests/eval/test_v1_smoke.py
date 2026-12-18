@@ -236,6 +236,24 @@ def test_v1_smoke_enforces_total_budget_cap(tmp_path: Path):
     assert (out_dir / "ozet.json").is_file() and (out_dir / "ozet.md").is_file()
 
 
+def test_v1_smoke_resolves_relative_out_dir_for_subprocesses(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    rel_out = Path("runs/rel_v1")
+    cfg = V1SmokeConfig.for_quick(rel_out)
+    runner, sigkill, seen = _make_fake_runners(tmp_path / rel_out)
+
+    summary = run_v1_smoke(cfg, runner=runner, sigkill_runner=sigkill)
+    assert summary["all_ok"] is True
+    expected_abs = str((tmp_path / rel_out).resolve())
+    assert summary["config"]["out_dir"] == expected_abs
+    # Alt süreçlere geçirilen --out / --train / --model yolları hep mutlak olmalı
+    for cmd in seen:
+        for flag in ("--out", "--train", "--model", "--run", "--memory"):
+            if flag in cmd:
+                val = cmd[cmd.index(flag) + 1]
+                assert Path(val).is_absolute(), f"{flag}={val} mutlak değil"
+
+
 def test_v1_smoke_real_quick_end_to_end_under_60s(tmp_path: Path, capsys):
     """Gerçek 8 adımlı alt-süreç akışı (--quick çok küçük adım sayıları, <60 sn)."""
     out_dir = tmp_path / "v1_real_quick"
