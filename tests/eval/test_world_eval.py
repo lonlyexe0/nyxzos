@@ -405,14 +405,36 @@ def test_cli_module_baseline_and_model_loader(tmp_path: Path):
     assert parsed["model"] == "constant_velocity"
     assert parsed["rollout"]["overall"]["1"]["pos_ratio_vs_constant_velocity"] == pytest.approx(1.0)
 
-    # Model yükleyici hata ve JSON meta testi
+    # Model yükleyici hata ve CLI çıkış kodu 2 testi
     with pytest.raises(FileNotFoundError):
         load_predictor(tmp_path / "missing_dir")
 
     empty_dir = tmp_path / "empty_model_dir"
     empty_dir.mkdir()
-    with pytest.raises(ValueError):
+    with pytest.raises(FileNotFoundError, match="checkpoint"):
         load_predictor(empty_dir)
+
+    rc_empty = world_eval_cli_main(["--data", str(data_path), "--model", str(empty_dir)])
+    assert rc_empty == 2
+
+    cp_empty = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "nyxzos.eval.world",
+            "--data",
+            str(data_path),
+            "--model",
+            str(empty_dir),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert cp_empty.returncode == 2
+    assert "Hata:" in cp_empty.stderr
+    assert "checkpoint" in cp_empty.stderr.lower()
 
     meta_dir = tmp_path / "meta_model_dir"
     meta_dir.mkdir()

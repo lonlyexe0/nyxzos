@@ -1,9 +1,11 @@
 """nyxzos.memory.MemoryStore testleri: WAL, FTS5 Türkçe, 300 kayıt tombstone, çökme kurtarma."""
 from __future__ import annotations
 
+import gc
 import random
 import sqlite3
 import uuid
+import warnings
 from pathlib import Path
 
 from nyxzos.memory import MemoryStore
@@ -136,18 +138,18 @@ def test_crash_simulation_before_purge_wal_persistence(tmp_path: Path):
     db_path = tmp_path / "subdir" / "memory.db"
 
     # 1. Oturum: ekle ve sil, ama purge() çağırmadan bağlantıyı kapat (ani kesinti benzetimi)
-    mem1 = MemoryStore(db_path)
-    raw_conn = sqlite3.connect(db_path)
-    try:
-        mode = raw_conn.execute("PRAGMA journal_mode;").fetchone()[0]
-    finally:
-        raw_conn.close()
-    assert str(mode).lower() == "wal"
+    with MemoryStore(db_path) as mem1:
+        raw_conn = sqlite3.connect(db_path)
+        try:
+            mode = raw_conn.execute("PRAGMA journal_mode;").fetchone()[0]
+        finally:
+            raw_conn.close()
+        assert str(mode).lower() == "wal"
 
-    kept_id = mem1.add("Kalıcı doğrulanmış fizik formülü serbest düşüş", kind="semantic")
-    del_id = mem1.add("Silinecek kişisel not özel adres bilgisi", kind="note")
-    assert mem1.delete(del_id) is True
-    mem1.close()  # purge öncesi kesinti!
+        kept_id = mem1.add("Kalıcı doğrulanmış fizik formülü serbest düşüş", kind="semantic")
+        del_id = mem1.add("Silinecek kişisel not özel adres bilgisi", kind="note")
+        assert mem1.delete(del_id) is True
+    # purge öncesi kesinti tamamlandı (with bloğu mem1.close() çağırdı)
 
     # 2. Oturum: yeniden aç; silinen kayıt aramada ASLA dönmemeli, kuyruk korunmalı
     with MemoryStore(db_path) as mem2:
@@ -217,3 +219,25 @@ def test_combining_dot_after_python_lower_matches_turkish_i():
         hits = mem.search("İstanbul".lower(), k=3)
         assert [h["id"] for h in hits] == [rid]
         assert hits[0]["score"] > 0.01
+
+
+def test_memory_store_close_idempotent_context_manager_and_no_resource_warning(tmp_path: Path):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+
+        # 1) Bağlam yöneticisi + idempotent çift close()
+        with MemoryStore(tmp_path / "ctx.db") as mem:
+            mem.add("bağlam yöneticisi kapatma testi")
+            mem.close()
+            mem.close()
+
+        # 2) Açık bırakılıp GC'ye düşen örnek de finalizer ile temiz kapanmalı
+        def _allocate_without_explicit_close() -> None:
+            m = MemoryStore(":memory:")
+            m.add("otomatik finalizer testi")
+
+        _allocate_without_explicit_close()
+        gc.collect()
+
+    db_warnings = [w for w in caught if issubclass(w.category, ResourceWarning) and "unclosed database" in str(w.message)]
+    assert db_warnings == [], f"Beklenmeyen ResourceWarning: {[str(w.message) for w in db_warnings]}"
