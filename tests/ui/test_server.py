@@ -129,6 +129,14 @@ def test_brain_factory_reads_ui_settings_without_constructing_brain(tmp_path, mo
     assert factory.ui_settings=={"tool_mode":"arac","memory":True,"curiosity":True}
 
 
+def _streamed_text(raw):
+    return "".join(
+        json.loads(block.split("\n", 1)[1].removeprefix("data: "))["text"]
+        for block in raw.decode().split("\n\n")
+        if block.startswith("event: token\n")
+    )
+
+
 def test_slash_commands_share_brain_memory_and_stats(tmp_path):
     from nyxzos.memory import MemoryStore
     memory_path=tmp_path/"brain-memory.db"
@@ -147,9 +155,9 @@ def test_slash_commands_share_brain_memory_and_stats(tmp_path):
     _,_,raw=request(base+f"/api/chats/{cid}/messages","POST",{"content":"/hatirla Ankara Türkiye'nin başkentidir."})
     assert '"speaker": "Mnemosyne"' in raw.decode()
     _,_,raw=request(base+f"/api/chats/{cid}/messages","POST",{"content":"/bellek Ankara"})
-    assert "Ankara Türkiye'nin başkentidir." in raw.decode()
+    assert "Ankara Türkiye'nin başkentidir." in _streamed_text(raw)
     _,_,raw=request(base+f"/api/chats/{cid}/messages","POST",{"content":"@Mnemosyne Ankara"})
-    assert seen and "Ankara Türkiye'nin başkentidir." in raw.decode()
+    assert seen and "Ankara Türkiye'nin başkentidir." in _streamed_text(raw)
     stats=json.loads(request(base+"/api/stats")[2])
     assert stats["mnemosyne_records"]==1
     history=json.loads(request(base+f"/api/chats/{cid}/messages")[2])
