@@ -26,6 +26,7 @@
 - Tur 3: CRITIQUE bulgularını sahip görevlere dağıt.
 
 ## Kararlar
+- 2026-12-18 15:10: KARAR DEĞİŞTİ — sahibi "lider Codex'in bıraktığı işleri bitirsin" dedi. 18:56'yı BEKLEME. veri ve egitim worktree'lerindeki yarım tur 3 değişikliklerini incele, kalan tur 3 maddelerini lider kendisi tamamlasın, check_docs temiz → o branch'lere commit → main'e merge → guvenlik tur 4. Kota açılınca Codex'e tur 3'ü tekrar gönderme.
 - 2026-12-18 15:05: veri+egitim (Codex) tur 3 ortasında KOTA bitti (sıfırlanma 18:56). Sahibi "18:56'yı bekle" dedi → devretme YOK, yarım işi commit etme/merge etme. 18:56'dan sonra `ekip mesaj veri` ve `ekip mesaj egitim` ile "Kota açıldı, tur 3'e kaldığın yerden devam et" gönder. O zamana kadar guvenlik tur 4'ü başlatma.
 - 2026-12-18 tur 2: ASSUMPTIONS §6 — WSD (2405.18392), fp32 1e-5, unutma ≤1/1-5/>5, LLM-sentetik %0 + programatik serbest, rakam tek token, atomik checkpoint dizini, Mat cevap biçimi, merak 0 GPU, N≥300 kuralı, veri bekleme ≤%5.
 - 2026-12-18: Sahibi push sorusuna "Hayır, önce bakarım" dedi → v0.1 bitince de PUSH ETME; sahibi belgeleri yerelde inceleyecek.
