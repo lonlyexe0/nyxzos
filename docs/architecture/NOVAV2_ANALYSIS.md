@@ -78,7 +78,7 @@ Notasyon: `d` eski `d_model`, `d'` yeni; `f` eski FFN ara boyutu, `f'` yeni; res
 - Dikkat: `wq/wk/wv` yeni sütunları (yeni akış boyutlarından girdi) rastgele ama girdi 0 → eski başlar değişmez ✅. `wo[d:, :] = 0` (akışın yeni boyutlarına yazma yok, L116) ve `wo[:, inner:] = 0` (yeni başların çıkışı etkisiz, L117) ✅.
 - FFN: `w2[d:, :] = 0` (L123) ✅.
 - Gradyan: final norm sonrası yeni boyutlar 0 ve gömmenin yeni sütunları 0 olduğundan logit'ler yeni boyutlara ilk anda duyarsız; fakat ara bloklarda `wq/wk/wv/w1/w3`'ün yeni sütunları rastgele olduğu için `∂L/∂x_new ≠ 0` → `wo[d:, :]` ve gömmenin yeni sütunları gradyan alır. Test L82 bunu doğruluyor ✅.
-- Riskler: (1) `eps` her genişlemede küçülür (`1e-5 → 1e-5·d/d'`); taze eğitilmiş aynı boyutlu modelden farklı bir model ailesi oluşur (kayda geçiyor, `cfg.norm_eps`). (2) LayerNorm (ortalama çıkarma) olsaydı bu hile çalışmazdı; yalnız RMSNorm'a özgü. (3) bf16'da `√(d/d')` çarpımı yuvarlama hatası getirir; NovaV2 bf16 kullanmadığı için test edilmemiş. (4) `widen` gömmeye `V·64` parametre ekler (16K sözlükte ≈1,05M), bu parametreler çok az FLOP getirir → kapasite/parametre verimi düşük. (5) `inner = d` zorunluluğu (model.py L40) baş eklemeyi `d_model` büyütmeye bağlar; daha ucuz "yalnız baş ekle" (inner > d) yolu kapalı.
+- Riskler: (1) `eps` her genişlemede küçülür (`1e-5 → 1e-5·d/d'`); taze eğitilmiş aynı boyutlu modelden farklı bir model ailesi oluşur (kayda geçiyor, `cfg.norm_eps`). (2) LayerNorm (ortalama çıkarma) olsaydı bu hile çalışmazdı; yalnız RMSNorm'a özgü. (3) bf16'da `√(d/d')` çarpımı yuvarlama hatası getirir; NovaV2 bf16 kullanmadığı için test edilmemiş. (4) `widen` gömmeye `V·64` parametre ekler (16K sözlükte 1.048.576). Bağlı çıkış başı (`logits = h·Eᵀ`, growth.py L104-105) yüzünden bunlar FLOP açısından bedava değildir: ileri geçişte `2·V·Δd = 2·16.384·64 ≈ 2,10M` FLOP/token, eğitimde ≈ `6·V·Δd ≈ 6,29M` FLOP/token ek maliyet. Verimsizlik kapasitededir: bu parametreler gömme-dışı kapasiteye katkı vermez (Kaplan vd. 2001.08361), aynı FLOP FFN'e harcansa gömme-dışı kapasite eklerdi. (5) `inner = d` zorunluluğu (model.py L40) baş eklemeyi `d_model` büyütmeye bağlar; daha ucuz "yalnız baş ekle" (inner > d) yolu kapalı.
 
 **3.4 Tekrarlı/karışık büyüme** — `test_growth.py` L61-70 dört karışık büyümeden sonra hem tam ileri geçişin hem KV-cache yolunun logit'leri koruduğunu test ediyor ✅.
 
@@ -107,7 +107,7 @@ Notasyon: `d` eski `d_model`, `d'` yeni; `f` eski FFN ara boyutu, `f'` yeni; res
 | B7 | `tokens_seen` tekrarlı veride de artar; Chinchilla koruması tekrarlı veride anlamını yitirir | trainer.py L297-302 | Ezber dedektörüne bağımlılık |
 | B8 | Büyüme öncesi checkpoint yok; `model.pt`/`growth.json` ayrı yazılır | brain.py L420-423 | Geri alınamaz büyüme, tutarsız kayıt |
 | B9 | `dim = n_heads·head_dim` kısıtı | model.py L40 | Ucuz baş ekleme imkânsız |
-| B10 | Genişleme `eps`'yi küçültür, gömmeye V·Δd ekler | growth.py L97, L100 | Parametre verimsiz büyüme |
+| B10 | Genişleme `eps`'yi küçültür, gömmeye V·Δd ekler (bağlı çıkış başı yüzünden eğitimde ≈6·V·Δd FLOP/token) | growth.py L97, L100-105 | FLOP ödenir ama gömme-dışı kapasite artmaz |
 | B11 | Politika sabit sıra (FF→blok→genişlik), teşhise değil sıraya dayalı | growth.py L142-155 | Hangi boyutun büyüyeceği veriye bakmadan seçilir |
 | B12 | Ezber dedektörü ilk sürümde yanlış alarm verdi (knowledge 0,03 epoch'ta) | LIDER.md "Açık sorunlar" 1 [BEYAN] | Sonra düzeltildi; NYXZOS'ta yeniden doğrulanmalı |
 

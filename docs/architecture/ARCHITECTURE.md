@@ -47,7 +47,7 @@ Puan: ●●● iyi · ●● orta · ● zayıf (NYXZOS kısıtlarına göre: t
 | Dil 30M / Mat 15M başlangıç (spec §6) | 🧪 | Pilot için makul, 5 turlu Türkçe sohbet hedefi için büyük olasılıkla küçük; Drive 103,8M/37,5M v0 hedefi (§Öneri-2) |
 | 1M→5M→15M→55M→100M→250M→500M→1B merdiveni (spec §6) | ✅ (kısmen) | Merdiven fikri doğru (ölçekleme eğrisi çıkarmak için) ama her basamakta tam eğitim gereksiz; 4–37M arası 4 basamak büyüme/ölçekleme deneyleri için yeterli, büyük basamaklar ölçüme göre |
 | Toplam ve aktif parametrenin ayrı tutulması (spec §6) | ✅ | Ayrı uzmanlarda doğal: aktif = o istekte çalışan uzmanlar (§Öneri-5) |
-| Fizik/Kodlama/Merak uzmanları (spec §6 uzun vade) | 🧪 | Dil+Mat prototipi kabul edilmeden eklenmez; Fizik verisinin büyük kısmı metin değil (ASSUMPTIONS §3) → "fizik dil modeli" mi "dünya modeli" mi sorusu [WORLD_MODEL.md](../cognition/WORLD_MODEL.md) |
+| Fizik/Kodlama/Merak uzmanları (spec §6 uzun vade) | 🧪 | Merak v0 25M ağ değil, parametresiz puanlama motoru ([CURIOSITY_ENGINE.md](../cognition/CURIOSITY_ENGINE.md)); fizik önce Phase 8a 2D/MuJoCo öncülü ve 2M–4M'lik durum-vektörü dünya modeli ([WORLD_MODEL.md](../cognition/WORLD_MODEL.md)). Dil+Mat prototipi kabul edilmeden yeni dil-uzmanı eklenmez; Fizik verisinin büyük kısmı metin değil (ASSUMPTIONS §3) → "fizik dil modeli" mi "dünya modeli" mi sorusu [WORLD_MODEL.md](../cognition/WORLD_MODEL.md) |
 | Spec §20 klasör yapısı (25+ klasör) | ❌ (v0.2 için) | Phase 6–8 modülleri (memory, curiosity, world_model, simulation) için boş klasörler bakım yükü; alternatif sadeleştirilmiş yapı §Öneri-7 |
 | RoPE / RMSNorm / SwiGLU / SDPA (spec §16, §21) | ✅ | Yerleşik (LLaMA 2302.13971 ailesi); NovaV2'de çalıştı |
 | Mimarinin farklı donanımlara taşınabilmesi (spec §3) | ✅ | Saf PyTorch + SDPA; MPS/CUDA; FlashAttention yalnız arka uç seçimi |
@@ -63,7 +63,7 @@ ORKESTRATÖR v0 (Python, parametresiz): Anla → Seç → Çöz → Anlat
      ├──► DİL uzmanı (≈103,8M, TR/EN)  — anlama yedeği, yanıt üretimi
      └──► MAT uzmanı (≈37,5M)          — çözüm adımları + son cevap
 Ortak: tokenizer (tek sözlük) · görev durumu JSON şeması · checkpoint biçimi
-Sonra (Phase 6+): bellek (SQLite+FTS5, FAISS), merak kuyruğu — ağırlık dışı modüller
+Sonra: bellek 6a SQLite+FTS5 (BM25), 6b kendi Dil uzmanından gömme + FAISS; merak v0 parametresiz Python puanlama + devre kesici; fizik 8a 2D/Box2D-MuJoCo öncülü, 8b Unity — hepsi ağırlık dışı modüller (ASSUMPTIONS §4)
 ```
 Uzmanlar birbirini doğrudan çağırmaz; tüm iletişim orkestratör üzerinden yapılandırılmış mesajla ([MODULE_COMMUNICATION.md](MODULE_COMMUNICATION.md)).
 
@@ -81,7 +81,7 @@ Formül (bağlı gömme, bias yok): `N = V·d + L·(4d² + 3·d·f + 2d) + d` �
 | Dil v0, f=3.072 | Drive'daki büyüme örneği | 24.576 | 768 | 12 | 12 | 3.072 | 132.139.776 | 113.264.640 | %14,3 |
 
 Kontrol: Dil v0 = 24.576·768 (18.874.368) + 12·(4·768² + 3·768·2.048 + 2·768) (= 12·7.079.424 = 84.953.088) + 768 = **103.828.224** → Drive'daki sayıyla birebir. Mat v0 = 12.582.912 + 8·3.113.984 + 512 = **37.495.296** ✅.
-Sözlük duyarlılığı: Dil v0 16K → 97,5M, 32K → 110,1M; Mat v0 16K → 33,3M, 32K → 41,7M. Mat'ta gömme payı %25–40 → küçük uzmanlarda sözlük boyutu kapasiteyi doğrudan yer; bu TOKENIZER_PLAN'a girdi.
+Sözlük 32K seçilirse M0 = 32.768·128 + 852.992 + 128 = 5.047.424 parametreye çıkar (M5'in ≤5M duman sınırının hemen üstü; [TOKENIZER_PLAN.md](../data/TOKENIZER_PLAN.md) bunu işaretliyor) → o durumda M0 L=3 ile 4.834.176. Sözlük duyarlılığı: Dil v0 16K → 97,5M, 32K → 110,1M; Mat v0 16K → 33,3M, 32K → 41,7M. Mat'ta gömme payı %25–40 → küçük uzmanlarda sözlük boyutu kapasiteyi doğrudan yer; bu TOKENIZER_PLAN'a girdi.
 
 | Modül | Spec §6 başlangıç | Drive | **Öneri v0** | Spec ikinci aşama | Öneri ikinci aşama |
 |---|---:|---:|---:|---:|---|
@@ -94,16 +94,19 @@ Sözlük duyarlılığı: Dil v0 16K → 97,5M, 32K → 110,1M; Mat v0 16K → 3
 - Ayrı modellerde her uzmanın gizli uzayı farklıdır (farklı d, farklı eğitim); aralarında doğrudan vektör taşımak anlamsızdır. Ortak uzay ancak (a) ortak gövde (seçenek B), (b) ortak tohumdan dallanma (BTM), ya da (c) öğrenilmiş köprü (CALM çapraz-dikkat) ile oluşur; üçü de bağımsızlık veya maliyet bedeli öder.
 - **Ortak tokenizer yeterli mi?** v0 için evet: uzmanlar arası bilgi metin/sayı/JSON olarak taşınır ve aynı token dizisine çevrilir; tokenizer ortak olmasa da çalışırdı (metin her iki tarafta yeniden kodlanır), ama ortak sözlük (1) dallanma/BTX gibi gelecekteki birleştirmeleri mümkün kılar, (2) Mat uzmanının Türkçe problem metnini Dil ile aynı biçimde görmesini sağlar, (3) veri boru hattını tek tutar.
 - **Gerekli mi?** Ölçülecek: E-MIM-03 (bağımsız uzmanlar vs tek karışık model, eşit FLOP) bize "paylaşılan temsilin olmaması ne kadar kaybettiriyor" sorusunun ilk cevabını verir. Kayıp büyükse Phase 9'da ortak tohumdan dallanma (BTM) düşünülür.
-- **Pratik risk**: Sıfırdan yalnız matematik verisiyle eğitilen 37,5M Mat uzmanı Türkçe sözel problemi anlamayabilir. Seçenekler: (A) Mat eğitim karışımına %20–30 genel TR/EN metin eklemek (ucuz, bağımsızlığı korur), (B) Mat'ı Dil-P'den dallandırmak (BTM tarzı; aynı şekil gerekir). E-MIM-05 karşılaştırır; varsayılan A. **[KARAR GEREKLİ]**
+- **Pratik risk**: Sıfırdan yalnız matematik verisiyle eğitilen 37,5M Mat uzmanı Türkçe sözel problemi anlamayabilir. Seçenekler: (A) Mat eğitim karışımına %20–30 genel TR/EN metin eklemek (ucuz, bağımsızlığı korur), (B) Mat'ı genel metinle önceden eğitilmiş, **Mat ile aynı şekilli** bir dil modelinden dallandırmak (BTM tarzı). Dallanma ağırlıkları olduğu gibi devralır, bu yüzden kaynak ve hedef **aynı (d, L, f, V)** olmalıdır: Dil-P (d384/L10/f1024) ve Dil v0 (d768/L12/f2048) Mat v0 (d512/L8/f1344) ile şekil uyumsuzdur, onlardan doğrudan dallanma **mümkün değildir**. B seçilirse kaynak ya (i) Mat şekilli bir dil pilotu "Dil-M" (37,5M, ≈0,5–0,8 A100-saat 20× token ile; aşağıdaki Mat v0 satırıyla aynı maliyet) ya da (ii) ayrı bir deneyle doğrulanmış ağırlık dönüşümü (ör. Dil-P'den boyut değiştiren projeksiyon; fonksiyon-koruyan değildir, varsayılmaz) olur. E-MIM-05 iki kolu **aynı şekilde** (G-S) karşılaştırır; varsayılan A. **[KARAR GEREKLİ]**
 
 ### 4. Hesap ve bellek tahmini [TAHMİN]
-Token başına eğitim FLOP ≈ `6·N + 6·L·T·d` (Kaplan 2001.08361; ikinci terim dikkat, T=1.024).
-| Model | Token | 6N/token | dikkat/token | Toplam FLOP | A100 %30 MFU (93,6 TF/s) | A100 %45 MFU |
-|---|---:|---:|---:|---:|---:|---:|
-| Dil v0 (20×) | 2,08e9 | 6,23e8 | 5,66e7 | 1,41e18 | 4,2 sa | 2,8 sa |
-| Dil v0 Drive T2 (birikimli) | 2,5e9 | 6,23e8 | 5,66e7 | 1,70e18 | 5,0 sa | 3,4 sa |
-| Mat v0 (20×) | 7,5e8 | 2,25e8 | 2,52e7 | 1,88e17 | %20 MFU: 0,84 sa | %35 MFU: 0,48 sa |
-| Dil-P (20×) | 5,4e8 | 1,63e8 | 2,36e7 | 1,01e17 | %20: 0,45 sa | %35: 0,26 sa |
+Ana sütun ASSUMPTIONS §2'ye göre `6ND`; dikkat düzeltmeli toplam `(6N + 6·L·T·d)·D` ayrı sütunda (Kaplan 2001.08361, T=1.024). Süreler dikkat düzeltmeli FLOP ile; planlama MFU'su (Dil %30–45, <100M modeller %20–35) ve ASSUMPTIONS §2'nin **kötümser %5–10 senaryosu** birlikte verilir.
+| Model | Token | 6ND | (6N+6LTd)·D | Planlama MFU | Kötümser %10 / %5 |
+|---|---:|---:|---:|---:|---:|
+| Dil v0 **T1** (COST_ANALYSIS'in ilk adayı) | 1,0e9 | 6,23e17 | 6,80e17 | %30: 2,0 sa · %45: 1,35 sa | 6,1 / 12,1 sa |
+| Dil v0 (20×) | 2,08e9 | 1,29e18 | 1,41e18 | %30: 4,2 sa · %45: 2,8 sa | 12,6 / 25,1 sa |
+| Dil v0 Drive T2 (birikimli) | 2,5e9 | 1,56e18 | 1,70e18 | %30: 5,0 sa · %45: 3,4 sa | 15,1 / 30,3 sa |
+| Mat v0 (20×) (= Dil-M dallanma kaynağı) | 7,5e8 | 1,69e17 | 1,88e17 | %20: 0,84 sa · %35: 0,48 sa | 1,7 / 3,4 sa |
+| Dil-P (20×) | 5,43e8 | 8,84e16 | 1,01e17 | %20: 0,45 sa · %35: 0,26 sa | 0,9 / 1,8 sa |
+
+Tutarlılık: [COST_ANALYSIS.md](../training/COST_ANALYSIS.md) T1 için 6ND/%35 ile ≈1,59 saat veriyor; aynı formülle buradaki 6,23e17 / (312e12·0,35) = 1,58 saat — uyumlu (fark yalnız dikkat sütunu ve MFU seçimi). Bu tablo yalnız tekil uzman modelleri içindir; uzman toplamı Σ 6·Nᵢ·Dᵢ'dir (ASSUMPTIONS §2), tekil 1B örneğiyle karıştırılmamalı. Faz bütçelerinin sahibi [ROADMAP.md](../governance/ROADMAP.md) ve COST_ANALYSIS.
 
 - Drive'daki 25.000 tok/s varsayımı Dil v0 için `25e3 · 6,80e8 / 312e12 ≈ %5,4 MFU` demektir; ASSUMPTIONS §2'nin %30–45 aralığı ise ≈138K–207K tok/s verir. Aradaki 5–8× fark **ilk A100 ölçümüyle** kapanacak (AC-P2-105). Maliyet tablosunun sahibi [COST_ANALYSIS.md](../training/COST_ANALYSIS.md).
 - Bellek: AdamW + fp32 ana ağırlık ≈ 16 bayt/param → Dil v0 ≈1,7 GB. Aktivasyon (FlashAttention ile, Korthikanti vd. 2205.05198 formülünün `34·s·b·h` terimi) ≈ 12·1.024·768·34 B ≈ 0,32 GB/dizi + logit tamponu `T·V·6 B` ≈ 0,15 GB/dizi → mikro-batch 32 ≈ 15 GB. 40 GB A100'e gradient checkpointing olmadan sığar.
@@ -168,13 +171,13 @@ Ertelenenler (ilgili faza kadar klasör açılmaz): `memory/` (Phase 6), `curios
 - R-MIM-09: Uzmanlar farklı şekilde olduğu için ileride BTX/MoE birleştirme yolu kapanır — olasılık yüksek / etki düşük (v0'da gerekmez) — önlem: karar Phase 9'a ertelenir, belgelenir.
 
 ## Deneyler
-- E-MIM-03: hipotez: eşit toplam FLOP'ta iki bağımsız uzman (G-M Dil-tipi 23,6M + G-S Mat-tipi 11,1M) ile tek karışık model (≈34,7M, aynı veri karışımı) arasında alan dev kaybında fark ≤ 0,05 nat · kontrol: tek karışık model · değişken: modülerlik · metrik: TR dev kaybı, Mat dev doğruluğu, çıkarım FLOP/istek · bütçe: ≈2 A100-saat [TAHMİN: 6·35e6·7e8 ≈ 1,5e17 FLOP/koşu, %25 MFU ≈ 0,5 sa; 3 tohum × 2 kol ≈ 3 sa üst sınır] · durdurma: 3 tohum tamamlanınca veya ilk tohumda fark > 0,3 nat.
+- E-MIM-03: hipotez: eşit toplam FLOP'ta iki bağımsız uzman ile tek karışık model arasında alan dev kaybında fark ≤ 0,05 nat · kollar: **modüler** = Dil-tipi G-M (N_dil = 23.599.488) `D_dil = 20·N_dil ≈ 472M` dil token'ı + Mat-tipi G-S (N_mat = 11.111.680) `D_mat = 20·N_mat ≈ 222M` matematik token'ı; **tek karışık** = d512/L7/f1344 (N_top = 34.381.312 ≈ N_dil + N_mat), aynı iki veri akışından 472:222 oranında karışım · eşit hesap: `6·(N_dil·D_dil + N_mat·D_mat) = 6·N_top·D_top` → 6ND ile C = 8,17e16 FLOP ve `D_top ≈ 396M` token; dikkat düzeltmeli (`+6LTd`: G-M 1,89e7, G-S 9,4e6, karışık 2,20e7 FLOP/token) C = 9,27e16 ve `D_top ≈ 406M` (karışık model daha az token görür; bu eşit hesabın doğal bedelidir ve raporlanır) · kontrol: tek karışık model · değişken: modülerlik · metrik: TR dev kaybı, Mat dev doğruluğu, çıkarım FLOP/istek · bütçe [TAHMİN]: tohum başına iki kol 2 × 9,27e16 = 1,85e17 FLOP; 3 tohum 5,56e17 → %25 MFU (78 TF/s) ≈ 1,98 saat, değerlendirme payı (%15) ile **≈ 2,3 A100-saat**; kötümser %10 / %5 MFU ≈ 5 / 10 saat · durdurma: 3 tohum tamamlanınca veya ilk tohumda fark > 0,3 nat.
 - E-MIM-04: hipotez: bağlam 2.048, 1.024'e göre ≤ %20 ek token maliyetiyle uzun diyalog dev setinde kaybı ≥ 0,03 nat düşürür · kontrol: 1.024 · değişken: bağlam · metrik: tok/s, uzun-diyalog dev kaybı · bütçe: ≈1 A100-saat (G-M ölçeği) · durdurma: tok/s düşüşü > %35.
-- E-MIM-05: hipotez: Mat uzmanını genel metin karışımıyla sıfırdan eğitmek (A), Dil-P'den dallandırmaya (B) göre Türkçe sözel dev setinde en fazla 3 puan geride kalır · kontrol: A · değişken: başlangıç (sıfır vs dallanma) · metrik: sözel problem doğruluğu (araçsız), aritmetik doğruluk · bütçe: ≈1,5 A100-saat · durdurma: fark > 10 puan ise B önerilir.
+- E-MIM-05: hipotez: Mat uzmanını genel metin karışımıyla sıfırdan eğitmek (A), aynı şekilli bir dil modelinden dallandırmaya (B) göre Türkçe sözel dev setinde en fazla 3 puan geride kalır · şekil: iki kol da **G-S (d256/L6/f704)**, dolayısıyla dallanma birebir ağırlık devri; A = 300M token (%75 matematik + %25 TR/EN genel metin) sıfırdan; B = aynı G-S önce 150M genel TR/EN token, sonra 150M token matematik (+%10 genel metin replay); eşit FLOP (aynı N, aynı toplam token) — B'nin kaynak ön eğitimi hesaba dahildir · kontrol: A · değişken: başlangıç (sıfır vs dallanma) · metrik: sözel problem doğruluğu (araçsız), aritmetik doğruluk · bütçe [TAHMİN]: kol başına 7,61e7·3e8 = 2,28e16 FLOP; 2 kol × 3 tohum = 1,37e17 → %25 MFU ≈ 0,5 A100-saat (kötümser %5 ≈ 2,4 saat) · durdurma: fark > 10 puan ise B önerilir ve Mat v0 için "Dil-M" kaynağı (§Öneri-3) sahibin onayına sunulur.
 
 ## Açık sorular
 - **[KARAR GEREKLİ]** Dil v0 boyutu: Drive'daki 103,8M (önerim) mi, yoksa önce spec'teki 27M Dil-P pilotu mu? Önerim: Dil-P ≈0,3–0,5 A100-saatlik boru hattı testi olarak koşulsun, sonra Dil v0.
-- **[KARAR GEREKLİ]** Mat uzmanının başlangıcı: sıfırdan + genel metin karışımı (önerim, bağımsızlık) mı, Dil'den dallanma mı? E-MIM-05 sonucu bağlayıcı olsun mu?
+- **[KARAR GEREKLİ]** Mat uzmanının başlangıcı: sıfırdan + genel metin karışımı (önerim, bağımsızlık) mı, aynı şekilli "Dil-M" (37,5M) kaynağından dallanma mı? (Dil-P ve Dil v0'dan doğrudan dallanma şekil uyumsuzluğu yüzünden mümkün değil.) E-MIM-05 sonucu bağlayıcı olsun mu?
 - **[KARAR GEREKLİ]** MoE/BTX birleştirme ileride hedeflenecekse uzmanların aynı şekilde (d, L) tutulması gerekir; bu, Mat uzmanını gereksiz büyütür. Önerim: v0'da farklı şekil, MoE yolu Phase 9'da yeniden değerlendirilsin.
 - Sözlük boyutu (16K/24,5K/32K) Mat'ın gömme payını %25–40 arasında değiştirir; TOKENIZER_PLAN ölçümü bu belgedeki tabloyu günceller.
 - Bağlam 2.048'e geçiş E-MIM-04'e bağlı.
