@@ -3,7 +3,7 @@
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
 | growth+orchestrator | claude | mimari | başladı | src/nyxzos/{growth,orchestrator} |
-| memory+verify+cli | antigravity | bilis | başladı | src/nyxzos/{memory,eval,cli} |
+| memory+verify+cli | antigravity | bilis | bitti | src/nyxzos/{memory,eval,cli} + tests/{memory,eval,cli} (pytest: 82/82; toplam 132/132) |
 | a100 defteri | antigravity | guvenlik | başladı | notebooks/03_a100_olcum.ipynb |
 
 v0.2 bitti (model/train, data/tokenizer, cli/eval). v0.1 bitti (belgeler).

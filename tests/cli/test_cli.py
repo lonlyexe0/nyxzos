@@ -14,10 +14,20 @@ from safetensors.torch import load_file, save_file
 from torch import nn
 
 import nyxzos.model as nyx_model
+import nyxzos.orchestrator as nyx_orch
 import nyxzos.train as nyx_train
-from nyxzos.cli.chat import ChatSession, build_chat_prompt, main as chat_main, run_repl, truncate_at_stop
+from nyxzos.cli.chat import (
+    BrainChatSession,
+    ChatSession,
+    build_brain_session,
+    build_chat_prompt,
+    main as chat_main,
+    run_repl,
+    truncate_at_stop,
+)
 from nyxzos.cli.common import load_run, resolve_device
 from nyxzos.cli.generate import generate_text, main as gen_main
+from nyxzos.eval.math_verify import verify as math_verify
 from nyxzos.common.config import ModelConfig, to_dict
 from nyxzos.common.interfaces import (
     ASSISTANT_ID,
@@ -286,3 +296,103 @@ def test_chat_repl_pipe_and_once_flag(
     rc_once = chat_main(["--run", str(run_dir), "--once", "Merhaba", "--device", "cpu"])
     assert rc_once == 0
     assert capsys.readouterr().out.strip() == "tek yanit"
+
+
+def test_chat_brain_missing_orchestrator_raises_clear_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    cfg = ModelConfig(vocab_size=ByteTokenizer.vocab_size, d_model=16, n_layers=1, n_heads=2, d_ff=32, max_seq_len=64)
+    run_dir, _, _ = _make_fake_run(tmp_path, cfg)
+    monkeypatch.delattr(nyx_orch, "Brain", raising=False)
+
+    with pytest.raises(RuntimeError, match="Brain"):
+        build_brain_session(run_dir, run_dir, device="cpu")
+
+
+def test_chat_brain_same_and_distinct_runs_with_fake_brain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    cfg = ModelConfig(vocab_size=ByteTokenizer.vocab_size, d_model=16, n_layers=1, n_heads=2, d_ff=32, max_seq_len=64)
+    run_a, _, _ = _make_fake_run(tmp_path / "a", cfg) if (tmp_path / "a").mkdir() is None else (None, None, None)
+    run_b, _, _ = _make_fake_run(tmp_path / "b", cfg) if (tmp_path / "b").mkdir() is None else (None, None, None)
+    tok = ByteTokenizer()
+
+    def _fixed_gen(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None):
+        add = torch.tensor([tok.encode("yanit") + [END_TURN_ID]], dtype=torch.long, device=idx.device)
+        return torch.cat([idx, add], dim=1)
+
+    _patch_model_and_train(monkeypatch, generate_fn=_fixed_gen)
+
+    load_calls: list[Path] = []
+    import nyxzos.cli.chat as chat_mod
+
+    orig_load_run = chat_mod.load_run
+
+    def _spy_load_run(run_dir, ckpt=None, device="auto"):
+        load_calls.append(Path(run_dir))
+        return orig_load_run(run_dir, ckpt=ckpt, device=device)
+
+    monkeypatch.setattr(chat_mod, "load_run", _spy_load_run)
+
+    created_brains: list[Any] = []
+
+    class _FakeBrain:
+        def __init__(self, experts, verifier=None):
+            self.experts = experts
+            self.verifier = verifier
+            created_brains.append(self)
+
+        def answer(self, text: str) -> dict[str, Any]:
+            if any(ch.isdigit() for ch in text):
+                out = self.experts["mat"](text)
+                return {"answer": f"mat:{out}", "route": ["mat"], "verified": True, "trace": []}
+            out = self.experts["dil"](text)
+            return {"answer": f"dil:{out}", "route": ["dil"], "verified": None, "trace": []}
+
+    monkeypatch.setattr(nyx_orch, "Brain", _FakeBrain, raising=False)
+
+    # Aynı dizin: model yalnızca 1 kez yüklenmeli
+    rc = chat_main(
+        ["--brain", "--dil-run", str(run_a), "--mat-run", str(run_a), "--once", "merhaba", "--device", "cpu"]
+    )
+    assert rc == 0
+    assert capsys.readouterr().out.strip() == "dil:yanit"
+    assert len(load_calls) == 1
+    assert set(created_brains[-1].experts.keys()) == {"dil", "mat"}
+    assert created_brains[-1].verifier is math_verify
+
+    # İki farklı dizin: ikisi de ayrı yüklenmeli ve REPL pipe çalışmalı
+    load_calls.clear()
+    session = build_brain_session(run_a, run_b, device="cpu")
+    assert isinstance(session, BrainChatSession)
+    assert len(load_calls) == 2
+
+    fake_in = io.StringIO("selam\n2 + 2\n/cikis\n")
+    fake_out = io.StringIO()
+    assert run_repl(session, stdin=fake_in, stdout=fake_out, interactive=False) == 0
+    assert fake_out.getvalue().splitlines() == ["dil:yanit", "mat:yanit"]
+
+
+def test_real_transformer_and_checkpoint_roundtrip_via_cli(tmp_path: Path):
+    """Gerçek nyxzos.model.Transformer ve nyxzos.train.save_checkpoint ile uçtan uca CLI yükleme."""
+    cfg = ModelConfig(vocab_size=ByteTokenizer.vocab_size, d_model=32, n_layers=1, n_heads=2, d_ff=64, max_seq_len=64)
+    run_dir = tmp_path / "real_run"
+    run_dir.mkdir()
+    ByteTokenizer().save(run_dir / "tokenizer")
+
+    model = nyx_model.Transformer(cfg)
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    nyx_train.save_checkpoint(
+        run_dir,
+        model,
+        opt,
+        {
+            "step": 1,
+            "model_config": to_dict(cfg),
+            "tokenizer_hash": ByteTokenizer().hash,
+            "growth_history": [],
+        },
+    )
+
+    loaded = load_run(run_dir, device="cpu")
+    txt = generate_text(loaded.model, loaded.tokenizer, "Test", max_new_tokens=6, temperature=0.0, device=loaded.device)
+    assert txt.startswith("Test")
+
