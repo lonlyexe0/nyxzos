@@ -66,7 +66,7 @@
 1. **Ölçüm**: sabit dev seti (uzman başına), her `eval_every` adımda; aynı pencereler, aynı tohum.
 2. **Teşhis** (§2) → sonuç etiketi: `bug | lr | data_quantity | overfit | data_quality | routing | capacity | belirsiz`.
 3. Yalnız `capacity` ise **büyüme önerisi** yazılır (hangi operatör, hedef boyut, bütçe) → sahip onayı.
-4. **Zorunlu checkpoint** (atomik, SHA-256, büyüme geçmişi dahil) → `pre_growth/<id>`.
+4. **Zorunlu checkpoint** → `pre_growth/<id>/`: ASSUMPTIONS §6 atomik nesil dizini (`model.safetensors`, `optimizer.safetensors` + parametre başına `step` ve param grupları, `state.json` içinde büyüme geçmişi ve büyüme parametre eşlemesi, `manifest.sha256`, en son `COMPLETE`); pickle'lı tek `.pt` kullanılmaz.
 5. **Kontrollü genişletme** + fonksiyon-koruma testi (logit farkı ≤ 1e-5 fp32; bf16 raporlanır).
 6. **Eşit-hesap protokolü** (§6): büyüyen kol + 2 kontrol kol, 3 tohum.
 7. **Eski ve yeni yeteneklerin ölçümü**: dev kaybı, görev doğruluğu, eski kabul sınavları, unutma metrikleri.
@@ -83,10 +83,12 @@ Mantık: **D0 bir giriş kapısıdır ve POZİTİF olmalıdır** (gerçek bir pl
 | D4 | Aşırı uyum | (dev − train) farkının bazal G0'a göre artışı + dev'in yükselip train'in düşmesi (NovaV2 dedektörü) | fark artışı > 0,1 nat ve trend 3 değerlendirme | `overfit` → veri/düzenlileştirme |
 | D5 | Veri kalitesi | Kaynak başına dev kaybı ve iyileşme hızı; kaynak başına tekrar oranı; dil-tespit uyumsuzluğu | Aşırı kaybın > %50'si tek kaynaktan veya kaynak tekrar oranı > %10 | `data_quality` → [DATA_PIPELINE.md](../data/DATA_PIPELINE.md) |
 | D6 | Yanlış modül | Görev düzeyi hata ise: yönlendirme günlüğünde doğru uzman çağrılmış mı (etiketli set) | Hataların > %30'unda yanlış uzman | `routing` → [MODULE_COMMUNICATION.md](MODULE_COMMUNICATION.md) |
-| D7 | Kapasite | (a) **D0 pozitif ve D1–D6'nın hepsi negatif**; (b) D2 cooldown sondası sonrası train kaybı da düz ve (dev − train) ≈ G0 (eksik uyum, aşırı uyum değil); (c) **ölçekleme sondası** (aşağıdaki ayrı bütçe): aynı veri sırası ve aynı token sayısıyla, her biri kendi kısa WSD+cooldown'u ile eğitilmiş 3 boyuttan `L(N) = E + A·N_ne^(−α)` uydurulur; ×1,5 N_ne için öngörülen kazanç ≥ max(0,03 nat, 2σ_seed) **veya** ×1,5 vekil model aynı token'da bu kadar iyi | (a) ve (b) ve (c) | `capacity` → büyüme önerisi |
+| D7 | Kapasite | (a) **D0 pozitif ve D1–D6'nın hepsi negatif**; (b) D2 cooldown sondası sonrası train kaybı da düz ve (dev − train) ≈ G0 (eksik uyum, aşırı uyum değil); (c) **doğrudan ×1,5 vekil ölçümü** (tek karar kuralı; aşağıdaki ayrı bütçe): mevcut şekil ile gömme-dışı N'si ×1,5 olan vekil, aynı veri sırası ve aynı token sayısıyla, her biri kendi kısa WSD+cooldown'u ile 3 tohumda eğitilir; `Δ = L_dev(mevcut) − L_dev(×1,5)` ortalaması ≥ max(0,03 nat, 2σ_seed) | (a) ve (b) ve (c) | `capacity` → büyüme önerisi |
 | — | D0 pozitif ama D1–D7 hiçbiri net değil | — | — | `belirsiz` → büyüme yok, daha fazla ölçüm |
 
-**Ölçekleme sondasının bütçesi (D7c) — eşit-FLOP kontrollerinden AYRI.** E-MIM-10/11'in kolları eşit **FLOP** ile koşar, dolayısıyla farklı token sayılarında biter ve ara checkpoint'leri cooldown'suz (sabit LR evresinde) olduğu için D7(c)'nin istediği "aynı token, cooldown sonrası" karşılaştırmasını vermez; bu yüzden onların checkpoint'leri D7(c)'de **kullanılmaz** (yalnız "anytime" eğrisi için kullanılır). Sonda ayrı koşulur: 3 boyut (ör. G-S 11,1M, G-M 23,6M, G-M FFN×1,5 28,3M) × 1 tohum × D_probe = 200M token, aynı veri sırası, her biri %20 cooldown'lu kendi WSD'si. FLOP [TAHMİN, `(6N+6LTd)·D`]: G-S 7,61e7·2e8 = 1,52e16; G-M 1,605e8·2e8 = 3,21e16; G-M-f1536 1,888e8·2e8 = 3,78e16 → toplam ≈ 8,5e16 → %25 MFU (78 TF/s) ≈ 0,30 A100-saat; kötümser %5–10 MFU ≈ 0,76–1,5 saat. Sonda σ_seed'i E-MIM-10'un tohum varyansından ödünç alır. Dil v0 ölçeğinde sonda, merdivenden ekstrapolasyonla yapılır (100M'lik ek kontrol koşusu gerektirmez). Teşhis ağacının kendisi E-MIM-13'te bilinen nedenler enjekte edilerek doğrulanır (doğru teşhis oranı ≥ %80 hedef).
+**Neden güç yasası uydurması karar kuralı değil.** Önceki sürümde 3 boyuttan `L(N) = E + A·N_ne^(−α)` uyduruluyordu; 3 bilinmeyenli bir eğriyi 3 noktaya uydurmak 0 serbestlik derecesi bırakır, tohum gürültüsünü (σ_seed ≈ 0,01–0,03 nat [TAHMİN]) birebir ezberler ve ekstrapolasyon keyfi olur ([CRITIQUE.md](../governance/CRITIQUE.md) §1 #6). Bu yüzden karar yalnız doğrudan ölçülen Δ'ya dayanır. Güç yasası yalnız **tanımlayıcı** amaçla, en az 4 boyut ve E sabitlenmiş (önceden ayrı bir koşudan veya en büyük modelin kaybından alt sınır olarak) 2 parametreli (A, α) hâlde raporlanabilir; karar kapısı değildir.
+
+**Ölçekleme sondasının bütçesi (D7c) — eşit-FLOP kontrollerinden AYRI.** E-MIM-10/11'in kolları eşit **FLOP** ile koşar, dolayısıyla farklı token sayılarında biter ve ara checkpoint'leri cooldown'suz (sabit LR evresinde) olduğu için D7(c)'nin istediği "aynı token, cooldown sonrası" karşılaştırmasını vermez; bu yüzden onların checkpoint'leri D7(c)'de **kullanılmaz** (yalnız "anytime" eğrisi için kullanılır). Sonda ayrı koşulur: 2 boyut (merdivende G-M 23,6M ve G-M FFN×1,5 28,3M) × 3 tohum × D_probe = 200M token, aynı veri sırası, her biri %20 cooldown'lu kendi WSD'si; σ_seed sondanın kendi 3 tohumundan hesaplanır. FLOP [TAHMİN, `(6N+6LTd)·D`]: tohum başına (1,605e8 + 1,888e8)·2e8 = 6,99e16; 3 tohum 2,10e17 → %25 MFU (78 TF/s) ≈ 0,75 A100-saat; kötümser %10 / %5 MFU ≈ 1,9 / 3,7 saat. Dil v0 ölçeğinde aynı kural ekstrapolasyon olmadan uygulanır: Dil v0 (c = 6,80e8 FLOP/token) ve FFN×1,5 vekili 132,1M (c ≈ 8,49e8) × 3 tohum × 200M token = 9,2e17 FLOP → %30 MFU ≈ 2,7 A100-saat (kötümser %10 ≈ 8,2 saat); bu maliyet Dil v0 büyüme önerisinin parçasıdır ve sahibin onayına tabidir. Teşhis ağacının kendisi E-MIM-13'te bilinen nedenler enjekte edilerek doğrulanır (doğru teşhis oranı ≥ %80 hedef).
 
 ### 3. Fonksiyon-koruyan genişletme matematiği
 Pre-norm blok: `x ← x + Attn(RMSNorm(x))`, `x ← x + FFN(RMSNorm(x))`, `FFN(u) = W2·(silu(W1 u) ⊙ W3 u)`, tied `logits = RMSNorm(x)·Eᵀ`.
@@ -108,7 +110,7 @@ Pre-norm blok: `x ← x + Attn(RMSNorm(x))`, `x ← x + FFN(RMSNorm(x))`, `FFN(u
 - Karşılaştırma kolları: (A) NovaV2: tüm optimizer sıfır + global rewarm, (B) dilim aktarımı + v=0, (C) dilim aktarımı + v=ortalama. Metrik: büyüme sonrası ilk 1.000 adımda kayıp sıçraması (tepe − büyüme öncesi), eşit-hesap sonu dev kaybı.
 
 ### 5. LR ve yeniden ısınma
-- Büyüme WSD'nin **sabit evresinde** yapılır; LR çizelgesi kaldığı yerden sürer (NovaV2'nin `lr_scale=1.0` sıfırlaması yok).
+- Büyüme WSD'nin **sabit evresinde** yapılır; LR çizelgesi kaldığı yerden sürer (NovaV2'nin `lr_scale=1.0` sıfırlaması yok). ASSUMPTIONS §6: sürdürülen eğitim (T1→T2, büyüme) azalma evresinden **önceki** sabit-LR checkpoint'inden başlar; azaltılmış (cooldown'lu) bir checkpoint büyütülmez. Değerlendirme/kabul için cooldown, dondurulmuş bir kopya üzerinde ayrı kol olarak yapılır.
 - Yeni parametre grubuna kısa ısınma (§4); genişlik büyümesinde gizli matrislerin LR'si `d/d'` ile ölçeklenir (SP).
 - Büyüme cooldown/azaltma evresinde yapılmaz; zorunluysa önce yeniden ısınma + yeni sabit evre (sürekli ön eğitim bulguları: yeniden ısıtma + yeniden azaltma + replay, Ibrahim vd. 2403.08763).
 - Tüm kollar aynı cooldown oranıyla biter (toplam adımların %20'si doğrusal → 0); karşılaştırma yalnız cooldown sonrası noktalarda yapılır (2307.06440 uyarısı).
@@ -129,13 +131,13 @@ Pre-norm blok: `x ← x + Attn(RMSNorm(x))`, `x ← x + FFN(RMSNorm(x))`, `FFN(u
 
 ### 7. Kabul ve geri alma kuralları
 Büyüme **kabul** edilir, ancak hepsi sağlanırsa:
-1. Fonksiyon koruma testi geçti (fp32 ≤ 1e-5).
+1. Fonksiyon koruma testi geçti: fp32'de tutulan dev girdilerinde maks. |Δlogit| ≤ 1e-5 (ASSUMPTIONS §6; bf16 farkı yalnız raporlanır).
 2. Büyüyen kol cooldown sonrası dev kaybında K-küçük'ü ≥ max(0,02 nat, 2σ_seed) geçiyor (3 tohumun ≥ 2'sinde, Drive kuralı).
 3. Büyüyen kol K-büyük'e göre ≤ +σ_seed (eşit veya daha iyi). Daha kötüyse sonuç "büyüme baştan büyük eğitmekten kötü" diye kaydedilir; büyüme yöntemi reddedilir ama boyut artışı (K-büyük) ayrıca değerlendirilebilir.
 4. Birincil görev metriğinde (uzmanın dev doğruluğu) ≥ 2 puan kazanç (Drive) veya kayıp kazancı + görev metriğinde gerileme yok.
-5. Eski kabul sınavlarının hiçbirinde > 1 puan gerileme (Drive'daki ">5 puan → beklet/geri yükle" sınırı üst alarm olarak kalır). Not: [ROADMAP.md](../governance/ROADMAP.md) Phase 4 unutma kriteri ve [SAFETY_AND_RECOVERY.md](../governance/SAFETY_AND_RECOVERY.md) "eski kabul sınavlarında kayıp = 0" diyor. Önerim ≤ 1 puan: birkaç yüz soruluk setlerde tek sorunun ±0,2–0,5 puan oynaması ölçüm gürültüsüdür ve "0" eşiği gürültü yüzünden iyi adayları reddeder. Eşik [BENCHMARK_PLAN.md](../training/BENCHMARK_PLAN.md)'deki eşli bootstrap aralığıyla birlikte uygulanır: kayıp ancak aralığın alt sınırı > 1 puansa reddedilir. Nihai eşik kararı governance/egitim alanında.
+5. Unutma (ASSUMPTIONS §6, yüzde puanı, aynı sınav ve istem): her eski kabul sınavında düşüş **≤ 1 puan → kabul edilebilir**; **1–5 puan → kabul YOK**, aday inceleme için `rejected/` altında bekletilir; **> 5 puan → otomatik geri alma**. Küçük setlerde düşüş Wilson/eşli bootstrap aralığıyla birlikte raporlanır ([BENCHMARK_PLAN.md](../training/BENCHMARK_PLAN.md)).
 6. VRAM ve gecikme sınırları içinde (§8).
-**Geri alma**: herhangi biri sağlanmazsa `pre_growth/<id>` checkpoint'i geri yüklenir; aday ağırlıklar `rejected/` altında 30 gün saklanır; günlükte neden kodu. **Soğuma**: kabulden sonra aynı uzmanda 4 değerlendirme bitmeden yeni büyüme önerilmez (Drive).
+**Geri alma**: herhangi biri sağlanmazsa `pre_growth/<id>/` nesil dizini geri yüklenir (`COMPLETE` ve `manifest.sha256` doğrulandıktan sonra); aday ağırlıklar `rejected/` altında 30 gün saklanır; günlükte neden kodu. **Soğuma**: kabulden sonra aynı uzmanda 4 değerlendirme bitmeden yeni büyüme önerilmez (Drive).
 
 ### 8. Büyüme bütçesi ve üst sınırlar
 | Sınır | Değer (öneri) | Gerekçe |
@@ -160,11 +162,11 @@ Büyüme **kabul** edilir, ancak hepsi sağlanırsa:
 - **Dürüst ölçüm:** §6 protokolü (3 kol, 3 tohum, eşit FLOP, eşit cooldown, sabit karışım) + iki ek eksen: (a) ara noktalar (her %10 hesapta) — "anytime" eğrisi, (b) yeni alan senaryosu (E-MIM-15). Sonuç ne olursa olsun yayımlanır; negatif sonuç da [RESEARCH_QUESTIONS.md](RESEARCH_QUESTIONS.md) RQ-01 için geçerli cevaptır.
 
 ## Kabul kriterleri
-- AC-P4-102: Her büyüme olayından önce atomik checkpoint alınır ve SHA-256'sı büyüme günlüğüne yazılır; 10 kasıtlı geri alma testinin 10'unda geri yüklenen model logit'leri büyüme öncesiyle birebir (fp32) aynı.
+- AC-P4-102: Her büyüme olayından önce ASSUMPTIONS §6 atomik nesil dizini (`pre_growth/<id>/`, `manifest.sha256` + `COMPLETE`) alınır ve manifest özeti büyüme günlüğüne yazılır; M0 ölçeğinde otomatik testte 300 kasıtlı geri alma (yarıda kesilmiş yazma dahil) → geri yüklenen model logit'leri büyüme öncesiyle birebir (fp32) aynı, 0 hata / 300 (ASSUMPTIONS §6 küçük örneklem kuralı: 0-hata kapısı N ≥ 300).
 - AC-P4-103: E-MIM-10 için 3 kol × 3 tohum tamamlanır; kolların toplam FLOP'ları birbirinden en fazla %1 sapar (günlükten hesaplanır).
 - AC-P4-104: Teşhis ağacı E-MIM-13'teki enjekte edilmiş 5 neden türünde (LR çok yüksek, LR azaltılmamış, veri tekrarı > 4 epoch, gürültülü kaynak, gerçekten küçük model) toplam vakaların ≥ %80'ini doğru sınıflar.
 - AC-P4-105: Optimizer dilim aktarımı (E-MIM-12 kol B veya C) büyüme sonrası ilk 1.000 adımdaki kayıp sıçramasını NovaV2 tarzı sıfırlamaya (kol A) göre ≥ %50 azaltır **veya** azaltmıyorsa sonuç raporlanıp basit yöntem (A) seçilir.
-- AC-P4-106: Kabul edilen her büyümede eski kabul sınavlarında gerileme ≤ 1 puan ve dev kaybı kazancı ≥ max(0,02 nat, 2σ_seed) (3 tohumun ≥2'sinde); aksi halde otomatik geri alma çalışmış olmalı.
+- AC-P4-106: Kabul edilen her büyümede her eski kabul sınavında gerileme ≤ 1 puan ve dev kaybı kazancı ≥ max(0,02 nat, 2σ_seed) (3 tohumun ≥2'sinde); 1–5 puan gerilemede aday kabul edilmemiş ve incelemeye alınmış, > 5 puanda otomatik geri alma çalışmış olmalı (ASSUMPTIONS §6).
 - AC-P4-107: Phase 4 sonunda RQ-01 için tek cümlelik cevap + sayılar (büyüyen − K-büyük ve büyüyen − K-küçük, ort ± std, cooldown sonrası) yayımlanır.
 
 ## Riskler

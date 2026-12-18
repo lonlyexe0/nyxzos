@@ -126,7 +126,7 @@ Tutarlılık: [COST_ANALYSIS.md](../training/COST_ANALYSIS.md) T1 için 6ND/%35 
 | Başlar | `inner_dim` `d_model`'den ayrı tutulabilir (varsayılan eşit) | NovaV2 B9 dersi: "yalnız baş ekleme" büyümesini mümkün kılar |
 | Gömme | Bağlı (tied) giriş/çıkış | 1608.05859; Dil'de 18,9M, Mat'ta 12,6M tasarruf |
 | Bias | Yok | LLaMA ailesi; büyüme operatörlerini sadeleştirir |
-| Bağlam | 1.024 (2.048 yalnız E-MIM-04 sonrası) | TR ≈3–3,5 bayt/token [TAHMİN] → ≈3–3,5 KB metin, 5 turlu kısa sohbete yeter |
+| Bağlam | 1.024 (2.048 yalnız E-MIM-04 sonrası) | TR ≈3–3,5 bayt/token [TAHMİN] → ≈3–3,5 KB metin, 5 turlu kısa sohbete yeter. ASSUMPTIONS §6 gereği rakamlar tek tek tokenlendiği için sayı yoğun matematik metinlerinde token sayısı artar; Mat bağlam bütçesi [TOKENIZER_PLAN.md](../data/TOKENIZER_PLAN.md) ölçümüyle doğrulanır |
 | Init | N(0, 0,02); `wo` ve `w2` için `0,02/√(2L)` | GPT-2/NovaV2 usulü; kararlı |
 | Hassasiyet | bf16 autocast, fp32 ana ağırlık + AdamW, TF32 matmul | A100 bf16 tepe 312 TF [SPEC] |
 | Kararlılık ekleri | z-loss (1e-4) ve QK-norm isteğe bağlı, varsayılan kapalı | ST-MoE 2202.08906 / PaLM 2204.02311 z-loss; QK-norm (2302.05442); bu ölçekte genelde gereksiz — kayıp sıçraması görülürse açılır |
@@ -156,11 +156,11 @@ nyxzos/                       (repo kökü)
 Ertelenenler (ilgili faza kadar klasör açılmaz): `memory/` (Phase 6), `curiosity/`, `research/` (Phase 6–7), `world_model/`, `simulation/` (Phase 8), `distributed/` (Phase 9), `monitoring/` (TensorBoard yeterli), `safety/` → başlangıçta `orchestrator/budget.py` + izin politikası. Spec'teki `growth/{capacity,expansion,preservation,rollback}` dörtlüsü tek `growth/` paketinde 3 dosyaya iner; rollback = checkpoint geri yükleme (`train/checkpoint.py`).
 
 ## Kabul kriterleri
-- AC-P2-105: İlk A100 oturumunda Dil v0 ve Mat v0 için 100 ısınma + 500 ölçüm adımında tok/s, MFU (`6N+6LTd` formülüyle), tepe VRAM ve veri bekleme oranı ölçülür; MFU < %15 çıkarsa Phase 3 eğitimi başlamadan önce darboğaz raporu yazılır.
+- AC-P2-105: İlk A100 oturumunda Dil v0 ve Mat v0 için 100 ısınma + 500 ölçüm adımında tok/s, MFU (`6N+6LTd` formülüyle), tepe VRAM ve veri yükleyici bekleme payı ölçülür; MFU < %15 **veya** veri bekleme > %10 (ASSUMPTIONS §6 alarm eşiği; hedef ≤ %5) çıkarsa Phase 3 eğitimi başlamadan önce darboğaz raporu yazılır.
 - AC-P2-106: Kod içindeki parametre sayacı bu belgedeki tablo değerleriyle birebir eşleşir (Dil v0 = 103.828.224, Mat v0 = 37.495.296, V=24.576 için); birim testle doğrulanır.
 - AC-P2-107: A100'de SDPA'nın FlashAttention arka ucu kullanılır (`torch.backends.cuda` arka uç kontrolü + profil); M5'te aynı kod MPS'te duman testini (M0, 200 adım, kayıp düşüşü ≥ %20) geçer.
 - AC-P3-101: E-MIM-03 tamamlanır ve "bağımsız uzmanlar vs tek karışık model" farkı (TR dev kaybı ve Mat dev doğruluğu) 3 tohumla, ortalama ± std olarak raporlanır; v0 mimarisi ancak bağımsız uzmanlar hiçbir metrikte tek modelden 2σ'dan fazla kötü değilse ya da kötü olduğu metrikte maliyet/izolasyon kazancı yazılı gerekçelendirilirse onaylanır.
-- AC-P3-102: Her istek için `active_params` ve `total_params` orkestratör günlüğünde kayıtlıdır; 100 istekte günlük alanlarının eksiksizlik oranı %100.
+- AC-P3-102: Her istek için `active_params` ve `total_params` orkestratör günlüğünde kayıtlıdır; 300 istekte eksik günlük alanı 0 (ASSUMPTIONS §6: 0-hata kapısı N ≥ 300).
 - AC-P3-103: Bir uzmanın eğitimi/güncellemesi sırasında diğer uzmanın ağırlık dosyası SHA-256'sı değişmez (Drive sürüm sınavı kuralı); her eğitim işinden sonra otomatik kontrol.
 
 ## Riskler
