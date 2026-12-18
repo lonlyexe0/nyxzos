@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import inspect
 import json
 import os
 import re
@@ -168,3 +169,92 @@ def test_notebook_python_m_commands_and_flags_exist_in_help(nb_name: str):
                 f"{nb_name}: `python -m {mod_name}` komutu geçersiz argüman kullanıyor: "
                 f"{flag!r} (mevcut: {sorted(valid_flags)})"
             )
+
+
+@pytest.mark.parametrize("nb_name", NOTEBOOKS_03_06)
+def test_notebooks_03_06_colab_install_and_version_verify_cell(nb_name: str, monkeypatch):
+    """03–06 defterlerinde Colab uyumlu `--no-deps -e` kurulum ve kurulum sonrası sürüm doğrulama hücresi."""
+    cells = _code_cells(ROOT / "notebooks" / nb_name)
+
+    install_idx = next(
+        (i for i, c in enumerate(cells) if "'pip'" in c and "'-e'" in c and "LOCAL_REPO_DIR" in c),
+        None,
+    )
+    assert install_idx is not None, f"{nb_name}: pip install -e hücresi bulunamadı"
+    assert "'--no-deps'" in cells[install_idx], f"{nb_name}: Colab hazır paketlerini korumak için '--no-deps' gerekli"
+
+    assert install_idx + 1 < len(cells), f"{nb_name}: kurulum sonrası sürüm doğrulama hücresi eksik"
+    verify_cell = cells[install_idx + 1]
+    assert "# 3b." in verify_cell and "MIN_VERSIONS" in verify_cell and "RuntimeError" in verify_cell
+
+    # GPU/nvidia-smi satırları hariç sürüm kontrol gövdesini gerçek ortamda + 0.23 ve uyumsuz sürümlerle yürüt
+    marker = "print('Ortam ve paket sürümleri NYXZOS ile uyumlu.')"
+    assert marker in verify_cell
+    verify_head = verify_cell.split(marker, 1)[0] + marker
+
+    # 1. Güncel ortam → geçmeli
+    exec(compile(verify_head, f"{nb_name}#3b-ok", "exec"), {})
+
+    # 2. Colab tokenizers 0.23 → geçmeli
+    import tokenizers
+    import torch
+
+    monkeypatch.setattr(tokenizers, "__version__", "0.23.0")
+    exec(compile(verify_head, f"{nb_name}#3b-023", "exec"), {})
+
+    # 3. Eski uyumsuz tokenizers 0.15 → anlaşılır RuntimeError vermeli
+    monkeypatch.setattr(tokenizers, "__version__", "0.15.0")
+    with pytest.raises(RuntimeError, match="tokenizers.*0.15.0|Sürüm uyumsuz.*tokenizers"):
+        exec(compile(verify_head, f"{nb_name}#3b-bad-tok", "exec"), {})
+
+    # 4. Eski uyumsuz torch 2.1 → anlaşılır RuntimeError vermeli
+    monkeypatch.setattr(tokenizers, "__version__", "0.23.0")
+    monkeypatch.setattr(torch, "__version__", "2.1.0+cu121")
+    with pytest.raises(RuntimeError, match="torch.*2.1.0|Sürüm uyumsuz.*torch"):
+        exec(compile(verify_head, f"{nb_name}#3b-bad-torch", "exec"), {})
+
+
+@pytest.mark.parametrize(
+    "nb_name",
+    ("01_envanter.ipynb", "02_hazirla.ipynb", *NOTEBOOKS_03_06),
+)
+def test_notebook_nyxzos_api_kwargs_and_repo_paths_exist(nb_name: str):
+    """Defterlerdeki doğrudan `nyxzos.*` Python çağrılarının anahtar argümanları ve repo yolları güncel olmalı."""
+    full_code = "\n\n".join(_code_cells(ROOT / "notebooks" / nb_name))
+    tree = ast.parse(full_code)
+
+    imported_callables: dict[str, tuple[str, object]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("nyxzos"):
+            mod = importlib.import_module(node.module)
+            for alias in node.names:
+                local_name = alias.asname or alias.name
+                obj = getattr(mod, alias.name)
+                if callable(obj):
+                    imported_callables[local_name] = (f"{node.module}.{alias.name}", obj)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in imported_callables:
+            qualname, fn = imported_callables[node.func.id]
+            # 06_buyume_deneyi içinde `inspect.signature(run_experiment)` ile korunan çağrıyı atla
+            if qualname == "nyxzos.growth.experiment.run_experiment" and "inspect.signature(run_experiment)" in full_code:
+                continue
+            sig = inspect.signature(fn)
+            has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            if has_var_kw:
+                continue
+            valid_params = set(sig.parameters)
+            for kw in node.keywords:
+                if kw.arg is not None:
+                    assert kw.arg in valid_params, (
+                        f"{nb_name}: `{qualname}` çağrısında geçersiz argüman `{kw.arg}` "
+                        f"(mevcut: {sorted(valid_params)})"
+                    )
+
+        # Depo-içi configs/*.yaml ve tests/**/*.jsonl yolları gerçekten var olmalı
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            val = node.value
+            if (val.startswith("configs/") and val.endswith(".yaml")) or (
+                val.startswith("tests/") and val.endswith(".jsonl")
+            ):
+                assert (ROOT / val).is_file(), f"{nb_name}: referans verilen depo dosyası eksik: {val}"

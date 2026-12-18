@@ -9,7 +9,7 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 import tokenizers
 from tokenizers import Tokenizer as HFTokenizer
@@ -94,7 +94,7 @@ def _build_hf_tokenizer(vocab: dict[str, int], merges: list[tuple[str, str]]) ->
     return hf_tok
 
 
-def _compile_plain_encoder(hf_tok: HFTokenizer) -> tokenizers.CompiledTokenizer:
+def _compile_plain_encoder(hf_tok: HFTokenizer) -> Any:
     """`added_tokens` olmadan derlenmiş kodlayıcı: `<user>` gibi diziler düz metin kodlanır."""
     cfg = json.loads(hf_tok.to_str(pretty=False))
     cfg["added_tokens"] = []
@@ -102,7 +102,7 @@ def _compile_plain_encoder(hf_tok: HFTokenizer) -> tokenizers.CompiledTokenizer:
     return plain.compile() if hasattr(plain, "compile") else plain
 
 
-def _validate_special_tokens(hf_tok: HFTokenizer, compiled: tokenizers.CompiledTokenizer) -> None:
+def _validate_special_tokens(hf_tok: HFTokenizer, compiled: Any) -> None:
     """Özel kimliklerin 0–8 aralığında SPECIAL_TOKENS sırasıyla ve `special=True` bulunduğunu doğrular."""
     cfg = json.loads(hf_tok.to_str(pretty=False))
     added_raw = cfg.get("added_tokens")

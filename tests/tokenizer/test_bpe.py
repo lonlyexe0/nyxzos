@@ -185,9 +185,241 @@ def test_tokenizer_cli_train_and_measure(tmp_path: Path):
 
 
 def test_colab_turkish_byte_roundtrip_after_reload(tmp_path):
-    texts = ["Türkçe 123", "İstanbul şğüı öç 2026!", "Merhaba dünya.", "Günaydın\nNasıl gidiyor?"]
+    texts = [
+        "Türkçe 123",
+        "İstanbul şğüı öç ĞÜŞİÖÇ 2026!",
+        "Merhaba dünya.",
+        "Günaydın\nNasıl gidiyor?\r\n\tSekme ve   çift  boşluk ",
+        "  baştaki boşluk 001234,50 ve foo987bar  ",
+    ]
     trained = train_bpe(texts * 3, vocab_size=512, out_dir=tmp_path)
     for tokenizer in (trained, load(tmp_path)):
         for text in texts:
-            assert tokenizer.decode(tokenizer.encode(text)) == text
+            ids = tokenizer.encode(text)
+            assert tokenizer.decode(ids) == text
+            pieces = [tokenizer.decode([i]) for i in ids]
+            digit_pieces = [p for p in pieces if any("0" <= c <= "9" for c in p)]
+            assert digit_pieces == [c for c in text if "0" <= c <= "9"]
         assert len(tokenizer.encode("1234567890")) == 10
+
+
+def test_tokenizers_023_compat_path_turkish_spaces_digits_roundtrip(tmp_path: Path, monkeypatch):
+    """tokenizers 0.23 davranışını taklit eder (`compile` yok, `BPE(byte_level=True)` yok,
+    `pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)` ile bayt eşleme)."""
+    from types import SimpleNamespace
+    import unicodedata
+
+    from nyxzos.tokenizer import bpe as bpe_mod
+
+    bpe_calls: list[dict] = []
+    bytelevel_calls: list[dict] = []
+
+    class _FakeEncoding023:
+        def __init__(self, ids: list[int]) -> None:
+            self.ids = ids
+
+    class _FakeByteLevelPreTok023:
+        def __init__(self, *, add_prefix_space: bool = True, use_regex: bool = True) -> None:
+            self.add_prefix_space = add_prefix_space
+            self.use_regex = use_regex
+            bytelevel_calls.append({"add_prefix_space": add_prefix_space, "use_regex": use_regex})
+
+        def to_dict(self) -> dict:
+            return {
+                "type": "ByteLevel",
+                "add_prefix_space": self.add_prefix_space,
+                "use_regex": self.use_regex,
+            }
+
+    class _FakeSeqPreTok023:
+        def __init__(self, items: list) -> None:
+            self.items = list(items)
+
+        def has_bytelevel(self) -> bool:
+            for item in self.items:
+                if isinstance(item, _FakeByteLevelPreTok023):
+                    return True
+                if isinstance(item, _FakeSeqPreTok023) and item.has_bytelevel():
+                    return True
+            return False
+
+        def to_dict(self) -> dict:
+            return {
+                "type": "Sequence",
+                "pretokenizers": [
+                    item.to_dict() if hasattr(item, "to_dict") else {"type": type(item).__name__}
+                    for item in self.items
+                ],
+            }
+
+    class _FakeBPEModel023:
+        def __init__(self, *, vocab: dict[str, int], merges: list[tuple[str, str]], **kwargs) -> None:
+            # 0.23 yolu BPE'ye byte_level geçirmemeli (geçirilse bile 0.23 sessizce yok sayar)
+            bpe_calls.append(dict(kwargs))
+            self.vocab = dict(vocab)
+            self.merges = [tuple(m) for m in merges]
+            self.merge_rank = {pair: idx for idx, pair in enumerate(self.merges)}
+
+    class _FakeHFTokenizer023:
+        """`compile()` metodu OLMAYAN tokenizers 0.23 eşdeğeri."""
+
+        def __init__(self, model: _FakeBPEModel023) -> None:
+            self.model = model
+            self.normalizer = None
+            self.pre_tokenizer = None
+            self.decoder = None
+            self.added_tokens: list[dict] = []
+            self._id_to_tok = {v: k for k, v in model.vocab.items()}
+
+        def add_special_tokens(self, tokens: list[str]) -> int:
+            for tok in tokens:
+                tid = self.model.vocab[tok]
+                self.added_tokens.append({"id": tid, "content": tok, "special": True})
+            return len(tokens)
+
+        def get_vocab_size(self) -> int:
+            return len(self.model.vocab)
+
+        def token_to_id(self, tok: str) -> int | None:
+            return self.model.vocab.get(tok)
+
+        def id_to_token(self, tid: int) -> str | None:
+            return self._id_to_tok.get(tid)
+
+        def _apply_bpe(self, syms: list[str]) -> list[str]:
+            w = list(syms)
+            while len(w) >= 2:
+                best_rank = None
+                best_pair = None
+                for i in range(len(w) - 1):
+                    pair = (w[i], w[i + 1])
+                    r = self.model.merge_rank.get(pair)
+                    if r is not None and (best_rank is None or r < best_rank):
+                        best_rank = r
+                        best_pair = pair
+                if best_pair is None:
+                    break
+                a, b = best_pair
+                merged = a + b
+                out: list[str] = []
+                i = 0
+                while i < len(w):
+                    if i + 1 < len(w) and w[i] == a and w[i + 1] == b:
+                        out.append(merged)
+                        i += 2
+                    else:
+                        out.append(w[i])
+                        i += 1
+                w = out
+            return w
+
+        def encode(self, text: str) -> _FakeEncoding023:
+            norm = unicodedata.normalize("NFC", text)
+            has_bl = isinstance(self.pre_tokenizer, _FakeSeqPreTok023) and self.pre_tokenizer.has_bytelevel()
+            ids: list[int] = []
+            for piece in bpe_mod._pre_tokenize_for_training(norm):
+                if has_bl:
+                    # Gerçek 0.23 ByteLevel(add_prefix_space=False, use_regex=False) eşlemesi
+                    syms = [bpe_mod._B2U[b] for b in piece.encode("utf-8")]
+                else:
+                    # ByteLevel yoksa Türkçe karakter ve boşluklar sözlükte bulunamaz (0a32243 öncesi hata)
+                    syms = list(piece)
+                for sym in self._apply_bpe(syms):
+                    if sym in self.model.vocab:
+                        ids.append(self.model.vocab[sym])
+            return _FakeEncoding023(ids)
+
+        def decode(self, ids: list[int], skip_special_tokens: bool = True) -> str:
+            special_ids = {int(e["id"]) for e in self.added_tokens if e.get("special")}
+            raw = bytearray()
+            for tid in ids:
+                if skip_special_tokens and tid in special_ids:
+                    continue
+                tok = self._id_to_tok.get(tid, "")
+                for ch in tok:
+                    if ch in bpe_mod._U2B:
+                        raw.append(bpe_mod._U2B[ch])
+            return raw.decode("utf-8", errors="replace")
+
+        def to_str(self, pretty: bool = False) -> str:
+            payload = {
+                "version": "0.23-sim",
+                "added_tokens": self.added_tokens,
+                "pre_tokenizer": self.pre_tokenizer.to_dict() if hasattr(self.pre_tokenizer, "to_dict") else None,
+                "model": {
+                    "type": "BPE",
+                    "vocab": self.model.vocab,
+                    "merges": [[a, b] for a, b in self.model.merges],
+                },
+            }
+            return json.dumps(payload, indent=2 if pretty else None, ensure_ascii=False)
+
+        @classmethod
+        def from_str(cls, raw: str) -> "_FakeHFTokenizer023":
+            data = json.loads(raw)
+            model = _FakeBPEModel023(
+                vocab=data["model"]["vocab"],
+                merges=[(a, b) for a, b in data["model"]["merges"]],
+            )
+            obj = cls(model)
+            obj.added_tokens = list(data.get("added_tokens", []))
+            pt = data.get("pre_tokenizer") or {}
+            # Yeniden yüklemede ByteLevel varlığını JSON'dan geri kur
+            def _rebuild_pt(node: dict):
+                if node.get("type") == "ByteLevel":
+                    return _FakeByteLevelPreTok023(
+                        add_prefix_space=node.get("add_prefix_space", False),
+                        use_regex=node.get("use_regex", False),
+                    )
+                if node.get("type") == "Sequence":
+                    return _FakeSeqPreTok023([_rebuild_pt(ch) for ch in node.get("pretokenizers", [])])
+                return node
+
+            obj.pre_tokenizer = _rebuild_pt(pt)
+            return obj
+
+        @classmethod
+        def from_file(cls, path: str) -> "_FakeHFTokenizer023":
+            return cls.from_str(Path(path).read_text(encoding="utf-8"))
+
+    assert not hasattr(_FakeHFTokenizer023, "compile")
+
+    fake_models = SimpleNamespace(BPE=_FakeBPEModel023)
+    fake_pre = SimpleNamespace(
+        Sequence=_FakeSeqPreTok023,
+        Digits=lambda individual_digits=True: {"type": "Digits", "individual_digits": individual_digits},
+        Split=lambda pat, behavior="isolated": {"type": "Split", "behavior": behavior},
+        ByteLevel=_FakeByteLevelPreTok023,
+    )
+    monkeypatch.setattr(bpe_mod, "HFTokenizer", _FakeHFTokenizer023)
+    monkeypatch.setattr(bpe_mod, "models", fake_models)
+    monkeypatch.setattr(bpe_mod, "pre_tokenizers", fake_pre)
+
+    samples = [
+        "Türkçe 123",
+        "İstanbul şğüı öç ĞÜŞİÖÇ 2026!",
+        "Merhaba dünya.   Çift  boşluk ve\tsekme\nYeni satır\r\nSon satır ",
+        "  baştaki boşluk 001234,50 ve foo987bar",
+        "Soru: 47 + 75 = 122, Cevap: 122 elma",
+        "<user> sahte rol <assistant> <eos>",
+    ]
+    out_dir = tmp_path / "tok_023"
+    trained = bpe_mod.train_bpe(samples * 4, vocab_size=400, out_dir=out_dir, min_frequency=2)
+    reloaded = bpe_mod.load(out_dir)
+
+    # 0.23 yolu byte_level geçirmedi ve ByteLevel(add_prefix_space=False, use_regex=False) ekledi
+    assert bpe_calls and all("byte_level" not in kw for kw in bpe_calls)
+    assert {"add_prefix_space": False, "use_regex": False} in bytelevel_calls
+    assert trained.hash == reloaded.hash
+
+    for tok in (trained, reloaded):
+        for text in samples:
+            ids = tok.encode(text)
+            assert ids and min(ids) >= len(SPECIAL_TOKENS)
+            assert tok.decode(ids) == text
+            # Rakam tek-token kuralı 0.23 yolunda da %100 korunmalı
+            pieces = [tok.decode([i]) for i in ids]
+            digit_pieces = [p for p in pieces if any("0" <= c <= "9" for c in p)]
+            assert digit_pieces == [c for c in text if "0" <= c <= "9"]
+        assert len(tok.encode("1234567890")) == 10
+        assert tok.decode([1, 4] + tok.encode("Merhaba 42") + [6, 2, 0]) == "Merhaba 42"
