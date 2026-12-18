@@ -31,6 +31,7 @@ from nyxzos.train.checkpoint import (
     verify_generation,
 )
 from nyxzos.train.schedule import lr_at
+from nyxzos.train.timing import StepTimer, mfu_fields
 
 
 def _archive_stale_log(log_path: Path, step: int) -> None:
@@ -144,7 +145,7 @@ def accumulate_step(model, batches, device: str, autocast) -> tuple[float | None
 
 def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_stream=None,
           tokenizer_hash: str = "", resume: bool = True, stop_after: int | None = None,
-          init_from=None) -> dict:
+          init_from=None, peak_tflops: float = 312.0, timing_warmup: int = 3) -> dict:
     """init_from: ince ayar için ebeveyn run dizini veya gen-* nesli. Yalnız `out_dir`'de devam
     edilecek checkpoint YOKSA kullanılır: ağırlıklar (ve mimari) ebeveynden, optimizer/adım/veri
     imleci sıfırdan; state.json'a "parent" kaydı ve ebeveynin growth_history'si yazılır."""
@@ -248,6 +249,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     model.train()
     done_here = 0
     tok_count, t_mark = 0, time.perf_counter()
+    timer = StepTimer(device, warmup=timing_warmup)  # CUDA event / perf_counter; ısınma adımları sayılmaz
     last_saved = -1
     skipped, skipped_run = 0, 0
     try:
@@ -255,8 +257,10 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             lr = lr_at(step, train_cfg)
             for g in optimizer.param_groups:
                 g["lr"] = lr
+            timer.start()
             batches = [stream.next_batch() for _ in range(train_cfg.grad_accum)]
-            tok_count += sum(x.numel() for x, _ in batches)
+            step_tokens = sum(x.numel() for x, _ in batches)
+            tok_count += step_tokens
             loss_val, n_valid = accumulate_step(model, batches, device, autocast)
             if n_valid == 0:
                 # tamamen maskeli adım: optimizer (momentum/weight decay) ve adım sayacı ilerlemez
@@ -271,6 +275,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 torch.nn.utils.clip_grad_norm_(model.parameters(), train_cfg.grad_clip)
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
+            timer.stop(step_tokens)
             step += 1
             done_here += 1
             last_loss = loss_val
@@ -279,7 +284,14 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
 
             if train_cfg.log_every and step % train_cfg.log_every == 0:
                 now = time.perf_counter()
-                log({"step": step, "loss": last_loss, "lr": lr, "tok_s": tok_count / max(now - t_mark, 1e-9)})
+                rec = {"step": step, "loss": last_loss, "lr": lr, "tok_s": tok_count / max(now - t_mark, 1e-9),
+                       "step_time_ms": None}
+                tm = timer.flush()  # yalnız sayılan (ısınma sonrası) adımlar; değerlendirme süresi dahil değil
+                if tm is not None:
+                    rec.update(step_time_ms=tm["step_time_ms"], tok_s=tm["tok_s"], timed_steps=tm["n_steps"])
+                rec.update(mfu_fields(rec["tok_s"] if tm is not None else None, model_cfg, train_cfg.seq_len,
+                                      device, peak_tflops))
+                log(rec)
                 tok_count, t_mark = 0, now
             if val_stream is not None and (
                 (train_cfg.eval_every and step % train_cfg.eval_every == 0) or step == train_cfg.total_steps
