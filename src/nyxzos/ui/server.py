@@ -46,9 +46,9 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                 stats.setdefault("tok_s_last", 0); stats.setdefault("experts", [{"key":k,"name":v,"status":"henuz_egitilmedi"} for k,v in DISPLAY_NAMES.items()])
                 return self._json(200, stats)
             parts = path.strip("/").split("/")
-            if len(parts) == 3 and parts[0:1] == ["api"] and parts[2] == "messages":
-                if not store.get_chat(parts[1]): return self._json(404, {"error":"Sohbet bulunamadı"})
-                return self._json(200, store.messages(parts[1]))
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "chats" and parts[3] == "messages":
+                if not store.get_chat(parts[2]): return self._json(404, {"error":"Sohbet bulunamadı"})
+                return self._json(200, store.messages(parts[2]))
             return self._json(404, {"error":"Bulunamadı"})
         def _static(self, relative):
             target = (static_root / relative).resolve()
@@ -65,8 +65,8 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                 if "title" in data and not isinstance(data["title"],str): return self._json(400,{"error":"title metin olmalı"})
                 return self._json(201,store.create_chat(data.get("title","Yeni sohbet")))
             parts=path.strip("/").split("/")
-            if len(parts)==4 and parts[0]=="api" and parts[2]=="messages":
-                cid=parts[1]
+            if len(parts)==4 and parts[0]=="api" and parts[1]=="chats" and parts[3]=="messages":
+                cid=parts[2]
                 if not store.get_chat(cid): return self._json(404,{"error":"Sohbet bulunamadı"})
                 content=data.get("content")
                 if not isinstance(content,str) or not content.strip(): return self._json(400,{"error":"content metin olmalı"})
@@ -98,7 +98,7 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
             return self._json(200,store.update_settings(data))
         def _stream(self,cid,content):
             try:
-                self.send_response(200); self.send_header("Content-Type","text/event-stream; charset=utf-8"); self.send_header("Cache-Control","no-cache"); self.send_header("Connection","keep-alive"); self.end_headers()
+                self.send_response(200); self.send_header("Content-Type","text/event-stream; charset=utf-8"); self.send_header("Cache-Control","no-cache"); self.send_header("Connection","close"); self.close_connection=True; self.end_headers()
                 start=time.monotonic()
                 def emit(name,data):
                     self.wfile.write(f"event: {name}\ndata: {json.dumps(data,ensure_ascii=False)}\n\n".encode()); self.wfile.flush()
