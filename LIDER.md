@@ -1,14 +1,13 @@
 # LİDER hafızası
 
 ## Durum
-- Sürüm: v0.1 · Tur: 4 gönderildi (guvenlik son birleştirme). Tur 3: mimari+bilis kendileri, veri+egitim Codex başladı/lider tamamladı (sahip kararı) → hepsi main'de, check_docs 0 hata.
-- Tur 1, 2: bitti ve main'e merge (check_docs 0 hata). Tur 2'de guvenlik CRITIQUE'e 14 belge-bazlı çelişki ekledi, 94 risk / 75 deney birleştirdi.
-- ASSUMPTIONS §6 eklendi (ortak eşikler) — tur 3'te mimari/veri/egitim/bilis bunlara uyuyor + CRITIQUE maddeleri.
-- guvenlik tur 3'te BEKLİYOR: diğerleri bitince tur 4'te son birleştirme (ID'ler, ROADMAP, CRITIQUE'te çözülenleri işaretle).
-- Codex kotası düşük (%14, 18:56'da sıfırlanır) → tur 2'de `ekip incele` atlandı. Codex ajanı limit verirse işi antigravity'ye ver.
-- Codex worktree'leri `git merge main` yapamıyor → lider merge edip commit ediyor.
+- **Sürüm: v0.2 (kodlama)** · Tur 1 gönderildi (2026-12-18 ~15:40). v0.1 belgeleri BİTTİ (main, check_docs 0 hata, `ekip bildir` gönderildi).
+- bilis (antigravity) → model+train · guvenlik (antigravity) → data+tokenizer+notebooks · egitim (codex) → cli+eval **18:56 sonrası mesaj at** (mesaj taslağı: PLAN v0.2 + src/nyxzos/{cli,eval}/__init__.py arayüzü) · mimari (claude) ve veri: iş YOK (kota).
+- Ortak sözleşme main'de: pyproject, src/nyxzos/common/{config,interfaces}.py, configs/, tests/common (5 test geçiyor), tests/fixtures/tiny_corpus.txt. Ortak venv: /Users/lonly/Developer/nyxzos/.venv (torch 2.16, MPS).
+- Lider sırada: calistir.sh + tests/test_e2e.py (görevler gelince).
 
 ## PROJE SAHİBİNİN KURALLARI (skill varsayılanlarını EZER)
+- v0.1 KAPANDI. Sahip v0.2'yi onayladı (kodlama). Claude kotası az: lider kısa çalışır, mimari'ye iş yok.
 - **PUSH YOK**: Spec §26 "GitHub'a otomatik olarak yayınlama". Repo PUBLIC. Push yalnız proje sahibi sohbette açıkça onaylayınca. Döngüde push adımlarını ATLA, sadece main'e commit et.
 - **Co-Authored-By / "Generated with Claude Code" satırı YOK** (commit ve PR). `.git/hooks/commit-msg` bu satırları siler, yine de ekleme.
 - v0.1 bitince **DUR**: v0.2'ye (kodlama) otomatik geçme. `ekip bildir "nyxzos: v0.1 belgeleri hazır"` ve sahibine özet + [KARAR GEREKLİ] listesi.
@@ -26,6 +25,7 @@
 - Tur 3: CRITIQUE bulgularını sahip görevlere dağıt.
 
 ## Kararlar
+- 2026-12-18 15:30: SAHİP: "Ana kodu kesinlikle Claude yazsın." → çekirdek (src/nyxzos/model/, src/nyxzos/train/ + testleri: Transformer, eğitim döngüsü, checkpoint/resume, ileride growth/ve ana beyin) `mimari` (claude) görevine. Antigravity/Codex yalnız çevre işler (veri hattı, tokenizer, CLI, eval, defterler).
 - 2026-12-18 15:25: SAHİP: "belgeleri bırakın hemen koda geçin" + Claude kotası azaldı. Tur 4'ü KAPAT (guvenlik'in mevcut değişikliklerini olduğu gibi commit+merge, yeni belge turu YOK). Hemen v0.2 kodlamaya geç. Claude kotasını koru: kodu Antigravity'ye (18:56'dan sonra Codex'e de) ver, mimari(claude) görevine iş verme, kendi incelemelerini kısa tut.
 - 2026-12-18 15:20: SAHİP ONAYI — v0.1 biter bitmez v0.2'ye (kodlama) DURMADAN geç. Kapsam: Phase 1 veri altyapısı kodu + tokenizer + Phase 2 küçük Transformer, eğitim döngüsü, checkpoint/resume, metin üretme ve sohbet CLI; M5'te duman testleri (1–5M model, küçük fixture veri). Yasaklar sürüyor: push yok, ücretli GPU yok, Colab'ı kendin başlatma (sahibi çalıştırır; defterleri hazırla), MacBook'a toplu veri indirme yok, büyük eğitim yok. [KARAR GEREKLİ] maddelerinde belgelerdeki önerilen varsayılanı kullan ve listele. v0.1 bitince sahibine kısa özet bildir (ekip bildir) ama bekleme.
 - 2026-12-18 15:10: KARAR DEĞİŞTİ — sahibi "lider Codex'in bıraktığı işleri bitirsin" dedi. 18:56'yı BEKLEME. veri ve egitim worktree'lerindeki yarım tur 3 değişikliklerini incele, kalan tur 3 maddelerini lider kendisi tamamlasın, check_docs temiz → o branch'lere commit → main'e merge → guvenlik tur 4. Kota açılınca Codex'e tur 3'ü tekrar gönderme.
@@ -40,4 +40,4 @@
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
 ## Sıradaki adım
-- `ekip bekle 9` → guvenlik tur 4 merge → son tutarlılık kontrolü (PLAN 'bitti' 1–9) → v0.1 bitti: TASKS güncelle, commit (PUSH YOK), `ekip bildir "nyxzos: v0.1 belgeleri hazır"`, sahibine özet + Sahip kararları listesi. v0.2'ye GEÇME.
+- `ekip bekle 9` → bilis/guvenlik topla (incele: Codex 18:56 sonrası) → merge → pytest + smoke e2e. 18:56'da egitim'e cli+eval mesajı. Claude'u kısa kullan.
