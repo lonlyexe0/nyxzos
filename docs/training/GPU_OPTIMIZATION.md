@@ -37,6 +37,27 @@ PyTorch BF16 autocast ile kalıcı FP32 parametre 4N + FP32 gradyan 4N + AdamW i
 
 [TAHMİN] Her kartta B=1 ile başla, tam optimizer adımı ve ilk moment tahsisinden sonra tepe allocated/reserved ve cihaz kullanımını al. İkiye katlayıp ilk sınırda ara değerleri tara. OOM sonrası temiz süreçten son güvenli kayda dön. En hızlı güvenli böleni seç, gerekirse blok checkpointing açıp yeniden tara. Global 64 diziyi aşan değerler yalnız kapasite testidir.
 
+### Ortak hız ve dikkat hesabı [TAHMİN]
+
+Ana hesap F = 6ND, h = F/(3600 × P × m), P yoğun FLOP/s, m MFU. [Ortak sözleşme §2](../ASSUMPTIONS.md) uyarınca nedensel dikkat duyarlılığı F′ = (6N + 6LTd)D = F × (1 + LTd/N). T = S = 1.024, L blok sayısı, d gizli genişlik. [Kaplan vd.](https://arxiv.org/abs/2001.08361) yaklaşımını ortak N tanımıyla kullanıyoruz. Aynı sayısal MFU varsayımında saat ve oransal TL de aynı çarpanla değişir. Ölçülen q token/s varsa doğrudan D/(3600q) kullan, dikkat maliyetini ikinci kez ekleme. Aynı hızda düzeltilmiş MFU = (6N + 6LTd)q/P, kart başına tek GPU varsayılır.
+
+Dil v0 tabloda 104M. 12 × 1.024 × 768 / 104M ≈ %9,07. A100 için 25.000 tok/s × 6 × 104M / 312e12 = %5, dikkat dahil yaklaşık %5,45. %10 temel MFU 50.000 tok/s eder. Bu hızları başka boyut ya da karta sabitleme.
+
+A100 hücreleri **saat / TL** (60 TL/saat örnek tarife). Plan sütununda Dil %35, Mat %25. Kötümser sütunlarda tüm bileşenler aynı MFU'da. Son sütun yalnız plan MFU'sunda dikkat dahil süreyi gösterir. Toplamlarda her bileşenin düzeltmesi ayrı uygulanır.
+
+| Koşu | 6ND plan | %10 | %5 | Dikkat ek FLOP | Dikkat dahil plan (saat) |
+|---|---|---|---|---|---|
+| Dil T0 | 0.07937 / 4.762 | 0.2778 / 16.67 | 0.5556 / 33.33 | +%9.07 | 0.08657 |
+| Dil T1 | 1.587 / 95.24 | 5.556 / 333.3 | 11.11 / 666.7 | +%9.07 | 1.731 |
+| Dil T2 | 3.968 / 238.1 | 13.89 / 833.3 | 27.78 / 1667 | +%9.07 | 4.328 |
+| Dil T3 | 15.87 / 952.4 | 55.56 / 3333 | 111.1 / 6667 | +%9.07 | 17.31 |
+| Dil SFT | 0.004063 / 0.2438 | 0.01422 / 0.8533 | 0.02844 / 1.707 | +%9.07 | 0.004432 |
+| Mat pilot | 0.01006 / 0.6038 | 0.02516 / 1.51 | 0.05032 / 3.019 | +%11.18 | 0.01119 |
+| T1 + SFT + Mat | 1.601 / 96.09 | 5.595 / 335.7 | 11.19 / 671.4 | +%9.08 | 1.747 |
+| T2 + iki SFT + Mat | 3.986 / 239.2 | 13.94 / 836.5 | 27.88 / 1673 | +%9.08 | 4.348 |
+
+[TAHMİN] T1 ve T2 toplamlarına sırasıyla 1 ve 2 adet 2,56M tokenlık sohbet uyarlaması ve 12,56M tokenlık Mat pilotu girer. [Tam matris](COST_ANALYSIS.md) diğer kartları ve boyutları da kapsar. %10 MFU'da bile ilk aday 5 saatlik tavanı aşar. Hız ve kalan kota T0 içinde kontrol edilir.
+
 ### Hız ve darboğaz ayrımı
 
 - [BEYAN] Her uzmanda 100 ısınma + 500 ölçüm adımı. [TAHMİN] Karşılaştırma birimi mikro adım, biriktirme sayısı kayıtlı. Tam güncellemeler için ölçüm penceresini ilk tam döngüye uzat. Derleme ve ısınma sürelerini ayrı yaz. Eğitim kopyasını ölç, ölçüm sonrası asıl kayda dön.
@@ -71,9 +92,9 @@ PyTorch BF16 autocast ile kalıcı FP32 parametre 4N + FP32 gradyan 4N + AdamW i
 
 ## Kabul kriterleri
 [TAHMİN] Önerilen geçiş eşikleri.
-- AC-P2-51: Her uzmanda ≥500 ölçüm mikro adımında 0 OOM, en yüksek cihaz kullanımı ≤%80.
-- AC-P2-52: Yerel veri bekleme süresi toplamın ≤%10'u, hazır token/s ≥1,2 × tüketim hızı olmalı.
-- AC-P9-51: B200 oturumunda 9 temel gösterge (q, MFU, utilization, VRAM, loader, kayıt, eğitim TL, büyüme TL, TL/1B) eksiksiz ve süre ≤150 dakika olmalı.
+- AC-P2-351: Her uzmanda ≥500 ölçüm mikro adımında 0 OOM, en yüksek cihaz kullanımı ≤%80.
+- AC-P2-352: Yerel veri bekleme süresi toplamın ≤%10'u, hazır token/s ≥1,2 × tüketim hızı olmalı.
+- AC-P9-351: B200 oturumunda 9 temel gösterge (q, MFU, utilization, VRAM, loader, kayıt, eğitim TL, büyüme TL, TL/1B) eksiksiz ve süre ≤150 dakika olmalı.
 
 ## Riskler
 - R-EGT-51: SDPA math yoluna düşer — orta/yüksek — şekli ve maskeyi düzelt — çekirdek izini incele — tepe GB.
