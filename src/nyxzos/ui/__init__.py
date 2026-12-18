@@ -13,12 +13,17 @@ HTTP API (JSON, UTF-8):
   DELETE /api/chats/<id>                → {"ok": true}
   GET    /api/chats/<id>/messages       → [{"id","role":"user"|"assistant","content","speaker","speaker_key","verified","route","created_at"}]
   POST   /api/chats/<id>/messages {"content"} → text/event-stream (SSE):
-         event: meta   data: {"speaker","speaker_key","route","verified","tool_mode"}
+         event: meta   data: {"speaker","speaker_key","route","verified","tool_mode","status"}
+                       status: "dogrulandi" (uzman cevabı doğrulandı) | "aracla_hesaplandi" (uzman yanlış/doğrulanamadı, araç sonucu verildi)
+                               | "dogrulanamadi" | "henuz_egitilmedi" | null (sohbet, doğrulama yok)
+                       speaker: cevabın İÇERİĞİNİN sahibi uzman (araçla hesaplansa da mat sorusunda "Urania"); Nyx yalnız yedek/not_yet yolunda.
+         Mesaj "/" ile başlıyorsa Brain'e GİTMEZ, sunucu komutu işler (CLI ile aynı): /hatirla <metin> · /unut <id> · /bellek <sorgu>
+           → meta.speaker "Mnemosyne", token ile sonuç metni; kayıtlar Brain config'indeki memory_db'ye yazılır. Bilinmeyen komut → yardım metni.
          event: token  data: {"text"}            (cevap parça parça; Brain akış vermiyorsa kelime/parça bölünerek gönderilir)
          event: done   data: {"message_id","tok_s","elapsed_s"}
          event: error  data: {"message"}
          Kullanıcı mesajı ve tamamlanan asistan cevabı SQLite'a yazılır; ilk mesajda başlık otomatik (ilk 40 karakter).
-  GET    /api/stats                     → {"chats","messages","mnemosyne_records","model","tok_s_last",
+  GET    /api/stats                     → {"chats","messages","mnemosyne_records" (Brain memory_db kayıt sayısı),"model" (kısa: "Kalliope 2,7M · Urania 2,7M"),"tok_s_last",
                                            "experts":[{"key","name","status":"hazir"|"henuz_egitilmedi"}]}
   GET    /api/settings · PUT /api/settings {"tool_mode":"arac"|"aracsiz","temperature","max_new","memory":bool,"curiosity":bool}
 Uzman görünen adları: nyxzos.common.names.
