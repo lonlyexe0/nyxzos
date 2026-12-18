@@ -72,15 +72,25 @@ Lee vd. küçük Transformer'larda ters sonuç yazımını araştırır. Nye vd.
 
 ### Sayı makinesi
 
-[TAHMİN] Adaylar sonlu tam katsayılı doğrusal ve ikinci derece kurallar. Aynı fonksiyonu veren ifadeleri birleştir. Örneğin 1→4 ve 2→7 için 3x+1 ve x²+3 uyumludur. x=3 için 10 ve 12 tahminlerini **gözlemden önce** zaman damgasıyla kilitle. Uyumlu adayları olası çıktılara göre bölen, en büyük grubu en küçük yapan sorguyu seç. Sonucu görüp uymayanları ele. Sorgulanmamış bir x için son tahmini kaydet. Kural tekilleşmediyse belirsizliği bildir.
+İki farklı girdide uyuşan iki farklı en çok ikinci derece polinomun farkı zaten iki köke sahiptir. Üçüncü farklı girdide ayrılmaları zorunludur. Bu aile tek başına sorgu seçimini ölçemez.
 
-[BEYAN] 20 yeni makine ve makine başına en çok 3 ek sorgu. Aynı gizli kural, girdiler ve sorgu hakkıyla rastgele seçim kontrolü. [TAHMİN] Modelin önerdiği sorgu ile yukarıdaki programatik stratejiyi ayrı kollar olarak raporla. Programatik seçicinin kazancını modele yazma. Hedefi sorgulamak yasak. Son doğruluk, ilk ayırıcı sorguya kadar adım ve kalan aday sayısını ölç.
+[TAHMİN] E-EGT-72 için doğrusal, ikinci derece, modüler ve parçalı kurallardan sonlu aday havuzu kur. İki başlangıç gözlemiyle tutarsız adayları ele, tüm deney alanında aynı çıktıyı verenleri birleştir. Her makinede hem çakışma hem ayrışma içeren sorgular bulunmalı. Örnek havuzda b(x)=3x+1, rakipler b(x), beşin katlarında b(x)+1 veren parçalı kural ve beşin katlarında b(x)+2 veren kuraldır. Diğer girdilerde üçü de b(x) verir.
+
+| Aşama [TAHMİN] | Örnek | Deney açısından anlamı |
+|---|---|---|
+| Başlangıç | 1→4, 2→7 | Üç aday da uyumlu |
+| Sorgu havuzu | 3–12 arası tamsayılar | 3'te tümü 10, 5'te 16/17/18, 10'da 31/32/33 |
+| Saklı hedefler | 15 ve 20 | İki çıktı da kurala göre değişir. Sorgulanamaz. |
+
+[TAHMİN] En büyük çıktı grubunu en aza indiren minimax seçicisi örnekte 5 veya 10'u seçer. Yerine koymadan rastgele üç sorgunun hem 5 hem 10 girdisini kaçırma olasılığı C(8,3)/C(10,3)=56/120 ≈ %46,7. Bu, yanıtın kesin yanlış olma olasılığı değildir. Kalan adaylar arasından tahminle doğru yanıt çıkabilir. Saklı blokta modül, kalan, eşik ve katsayıları değiştir, gizli kuralı adaylar arasında dengeli seç. Hedefler ve anahtar sorgu seçicisine kapalıdır.
+
+[BEYAN] 20 yeni makine, her birinde ≤3 ek sorgu. [TAHMİN] Aynı makinelerde model, programatik minimax ve tekrarsız eş olasılıklı rastgele seçim kolları çalışır. Sorgu politikasını ayırmak için ortak adaylar, eleme, eşitlik bozma ve son tahmin yöntemi kullan. Her sorgudan önce girdi ve aday tahminlerini zaman damgasıyla kilitle. Sonunda iki saklı yanıtı birlikte kilitle, ikisi de doğruysa makineyi başarılı say. Kalan aday sayısını ve ilk ayırıcı sorguyu da raporla. Modelin bağımsız kural üretimini ayrı değerlendir. [Merak motorunun](../cognition/CURIOSITY_ENGINE.md) entropi ve gürültü testlerini ana skora katma.
 
 ## Kabul kriterleri
-- AC-P3-71: [BEYAN] Saklı 200 yeni problemde ≥150 doğru sonuç ve birim, iki araç koşulu ayrı, temel geçiş araçsız.
-- AC-P3-72: [BEYAN] 40 eksik soruda ≥32 doğru eksik koşul tespiti.
-- AC-P3-73: [BEYAN] 20 makinede ≤3 sorguyla ≥16 doğru son tahmin ve eşit bütçeli rastgele kontrol raporu.
-- AC-P3-74: [TAHMİN] 100 kasıtlı yanlış dönüşümde yanlış kabul 0, zaman aşımına uğrayanların tamamı belirsiz işaretli.
+- AC-P3-371: [BEYAN] Saklı 200 yeni problemde ≥150 doğru sonuç ve birim, iki araç koşulu ayrı, temel geçiş araçsız.
+- AC-P3-372: [BEYAN] 40 eksik soruda ≥32 doğru eksik koşul tespiti.
+- AC-P3-373: [BEYAN] 20 makinede ≤3 sorguyla ≥16 doğru son tahmin ve eşit bütçeli rastgele kontrol raporu. [TAHMİN] [H5a](../architecture/RESEARCH_QUESTIONS.md) için ayrıca modelin rastgeleye göre ≥4 ek makine çözmesi gerekir.
+- AC-P3-374: [TAHMİN] 100 kasıtlı yanlış dönüşümde yanlış kabul 0, zaman aşımına uğrayanların tamamı belirsiz işaretli.
 
 ## Riskler
 - R-EGT-71: Şablon ezberi — yüksek/yüksek — aile ayrımı — uzunluk dışı test — aileler arası puan farkı.
@@ -89,7 +99,7 @@ Lee vd. küçük Transformer'larda ters sonuç yazımını araştırır. Nye vd.
 
 ## Deneyler
 - E-EGT-71: [TAHMİN] Rakam ayrımı ve ters çıktı elde başarısını artırır · normal yazım · dört gösterim · uzunluk dışı tam doğruluk · 4 × 0,1 A100 saat · biçim kaybı >%5 ise kolu durdur.
-- E-EGT-72: [TAHMİN] Ayırıcı sorgu rastgeleyi geçer · rastgele kontrol · seçim politikası · son tahmin ve sorgu sayısı · ≤0,25 A100 saat · hedef sızıntısında iptal.
+- E-EGT-72: [TAHMİN] Ayırıcı sorgu rastgeleyi geçer · rastgele kontrol · seçim politikası · son tahmin ve sorgu sayısı · ≤0,25 A100 saat · hedef sızıntısında veya tüm sorgular aynı ayrımı veriyorsa iptal.
 - E-EGT-73: [TAHMİN] Denetlenmiş öğretmen açıklaması aktarımı artırır · %0 kontrol · %10 yardım · yeni aile puanı · 2 × 0,25 A100 saat · doğrulanmamış tek kayıtta dur.
 
 ## Açık sorular

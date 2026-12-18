@@ -23,7 +23,7 @@ Büyüme öncesi temiz bir geri dönüş noktası ve aynı bütçede sabit kontr
 ## Öneri
 ### Fazlar ve veri sözleşmesi
 
-[SPEC] [Mimari hipotez](../architecture/ARCHITECTURE.md) onaylanana kadar pre-norm RMSNorm, RoPE, SwiGLU, bağlı giriş/çıkış, bağlam 1.024 ve ortak 24.576 sözlük varsayılır. Dil 12 blok, d=768, 12 baş, FFN 2.048, yaklaşık 103,8M. Mat 8 blok, d=512, 8 baş, FFN 1.344, yaklaşık 37,5M. §6 toplamlarını eşzamanlı aktif sayma. [Tokenizer](../data/TOKENIZER_PLAN.md) değişirse parametre, bellek ve token bütçesini yenile.
+[SPEC] [Mimari hipotez](../architecture/ARCHITECTURE.md) uyarınca pre-norm RMSNorm, RoPE, SwiGLU, bağlı giriş/çıkış, bağlam 1.024 ve ortak 24.576 sözlük varsayılır. Dil 12 blok, d=768, 12 baş, FFN 2.048, yaklaşık 103,8M. Mat 8 blok, d=512, 8 baş, FFN 1.344, yaklaşık 37,5M. §6 toplamlarını eşzamanlı aktif sayma. [Tokenizer](../data/TOKENIZER_PLAN.md) değişirse parametre, bellek ve token bütçesini yenile.
 
 | Sıra | Girdi ve işlem | İlerleme koşulu |
 |---|---|---|
@@ -35,7 +35,9 @@ Büyüme öncesi temiz bir geri dönüş noktası ve aynı bütçede sabit kontr
 | P3 Mat | [BEYAN] Dil adayı seçildikten sonra ayrı rastgele başlangıç, 10M açıklama tokenı ve [10.000 problem](MATH_REASONING.md) | Matematik ve eksik bilgi eşikleri |
 | Sonraki seçenek | [BEYAN] T3 birikimli 8B TR + 2B EN | Ek bütçe ve veri kalite onayı olmadan açılmaz |
 
-[TAHMİN] 1M dumanda 24.576 × 64 gömme tek başına 1,57M eder. Yalnız duman için 2.048 sembol ve d=128, FFN 352, 4 blok yaklaşık 2.048×128 + 4×(4×128² + 3×128×352) ≈ 1,07M. Ortak sözlükle aynı genişlik ve 8 blok yaklaşık 4,75M. İlk kaydı gerçek uzmana aktarma.
+[SPEC] [Ortak merdiven](../ASSUMPTIONS.md) M0 (d=128, L=4, FFN=384, 3.998.848 parametre) ile başlar. Duman ve LR taraması bu modeli kullanır. Büyüme karşılaştırmaları G-S 11,1M, G-M 23,6M ve G-L 37,5M ölçeklerindedir. [KARAR GEREKLİ] Dil-P 27,1M isteğe bağlı ön pilot olarak ayrı bütçelenir.
+
+[TAHMİN] T1 bilinçli bir erken kontrol noktasıdır. 1B / 103,8M ≈ 9,63 token/parametre, 20N ≈ 2,08B referansının %48'i. Önce düşük maliyetle sohbet verisini ve düzeltme takibini sına. T1'de yetersiz sonuç kapasite sınırı sayılmaz. Dev kaybı hâlâ düşüyorsa, veri ve LR denetimi geçerse büyümeden önce T2'yi (≈24,1 token/parametre) değerlendir. T1 eşikleri geçerse kalan bütçeyi koru. [Maliyet karşılaştırması](COST_ANALYSIS.md) T0 sonundaki hızla yenilenir.
 
 [BEYAN] Sohbet için 5.000 izinli konuşma hedefi gündelik 1.500, takip 1.000, düzeltme 750, talimat 750, eksik koşul 500 ve yazım hatası 500. En az 1.250 konuşmada ≥5 kullanıcı turu. Bu havuzun varlığı doğrulanmadı. Eksikse sohbet aşamasını beklet. Yalnız asistan yanıtları kayba girer. SFT kopyasını temel eğitime geri besleme.
 
@@ -46,9 +48,9 @@ Büyüme öncesi temiz bir geri dönüş noktası ve aynı bütçede sabit kontr
 3. Kart başına 4 dizi × 1.024 × 16 biriktirme = 65.536 konum/güncelleme. Mikro kayıp toplamlarını tüm pencerenin geçerli hedef sayısına böl. DDP gradyan ortaladığı için yerel toplamı dünya boyutu/global hedef sayısı ile ölçekle. Son mikro adıma kadar senkronizasyonu ertele. Son kısa pencereyi gerçek payda ile işle.
 4. Birikim sonunda sonluluk kontrolü, global norm clipping 1,0, AdamW adımı, LR sayacı ve veri imlecini birlikte ilerlet, gradyanları temizle. NaN/Inf varsa güncellemeyi iptal et ve girdiyi karantinaya al. AdamW β=(0,9, 0,95), ε=1e−8, decay 0,1, norm ve bias'ta 0, dropout 0. Bağlı ağırlık yalnız bir kez güncellenir.
 5. Tepe LR Dil 3e−4, Mat 5e−4, SFT 3e−5. Planlı işlenen tokenların ilk %2'sinde doğrusal warmup, kalanda ilerleme u ∈ [0,1] için LR = tepe × [0,1 + 0,45(1 + cos(πu))]. T0 T1'in ilk parçası, yeniden ısınma yok. T2 uzatması T1 son LR'sinden başlar ve yarısına iner. SFT ve Mat bağımsız takvim kullanır.
-6. TensorBoard yerel günlükte NYX kimliği, seed, adım, işlenen/denetlenen token, örnek, loss, LR, norm, clipping oranı, tok/s, VRAM ve CU farkı tutulur. Her 100 güncellemede ve faz sonunda sabit dev kaybı al. Harici günlük varsayılan kapalı. Blok bazlı non-reentrant activation checkpointing yalnız bellek baskısında. torch.compile yalnız eager eşdeğerliği ve [hız testi](GPU_OPTIMIZATION.md) sonrası.
+6. TensorBoard yerel günlükte NYX kimliği, seed, adım, işlenen/denetlenen token, örnek, loss, LR, norm, clipping oranı, tok/s, VRAM ve CU farkı tutulur. LR taraması dışında her 100 güncellemede ve faz sonunda sabit dev kaybı al. Harici günlük varsayılan kapalı. Blok bazlı non-reentrant activation checkpointing yalnız bellek baskısında. torch.compile yalnız eager eşdeğerliği ve [hız testi](GPU_OPTIMIZATION.md) sonrası.
 
-[TAHMİN] LR taraması 5M ortak sözlüklü modelde aynı başlangıç, sıra, etkin batch ve 5M token/kol ile 1e−4, 3e−4, 1e−3. Son üç eşit aralıklı dev NLL ortalaması en küçük kararlı kolu seç. %1 içinde düşük LR'yi tercih et. Büyük boyutta seçimi T0 dev eğrisiyle doğrula, final sınavlarını hiçbir seçimde kullanma.
+[TAHMİN] E-EGT-31 için M0 ile A100 üzerinde 1.024 bağlamla aynı başlangıç, sıra ve 5M işlenen token/kol ile 1e−4, 3e−4, 1e−3 tara. Tam dolu 65.536 konumda 76 tam güncelleme + 19.264 konumluk son pencere = 77 güncelleme. Adım 0'da ve her 10 güncellemede aynı dev kümesinde NLL al. Ardışık üç artış dört nokta gerektirir, ilk durdurma adımı 30'dur. Erken duran kol seçilemez. Tamamlayanlarda 50, 60 ve 70. adımların ortalamasını karşılaştır. Adım 77 son denetimdir, eşit aralıklı ortalamaya girmez. %1 içinde düşük LR'yi tercih et. Tüm kollar durursa seçim yapma. Büyük boyutta T0 dev eğrisiyle yeniden doğrula, final sınavlarını kullanma.
 
 ### Kalıcı kayıt ve geri alma
 
@@ -74,10 +76,10 @@ Büyüme öncesi temiz bir geri dönüş noktası ve aynı bütçede sabit kontr
 [TAHMİN] [Büyüme tasarımı](../architecture/DYNAMIC_GROWTH.md) için NovaV2'nin optimizer yeniden kurulumunu kontrol olarak koru. Değişmeyen dilimlere moment taşı, yeni momentleri sıfırla, ortak adımın bias düzeltmesi etkisini kaydet. Çıkışı sıfır başlayan FFN ekini veya residual bloğu önce FP32 logit farkıyla sına. Derlenmiş grafiği ve dağıtık sarmalayıcıyı yeniden kur. [Eşit bütçeli değerlendirme](BENCHMARK_PLAN.md) başarısızsa eski mimariyle tam geri dön.
 
 ## Kabul kriterleri
-- AC-P2-31: [TAHMİN] Sabit batch'te 200 güncellemede kayıp ≥%50 azalmalı ve en az 1 geçerli token üretilmeli.
-- AC-P2-32: [BEYAN] Kesinti defterinde atlanan ve çift işlenen örnek sayısı 0. [TAHMİN] Bozuk nesillerin %100'ü reddedilmeli.
-- AC-P2-33: [TAHMİN] T0 sonunda 50M işlenen TR token, 0 sonlu olmayan güncelleme ve başlangıçtan düşük dev NLL.
-- AC-P4-31: [TAHMİN] Genişletme öncesi/sonrası sabit FP32 girdilerde maksimum mutlak logit farkı ≤1e−4, geri dönüşte değişen diğer uzman hash sayısı 0.
+- AC-P2-331: [TAHMİN] Sabit batch'te 200 güncellemede kayıp ≥%50 azalmalı ve en az 1 geçerli token üretilmeli.
+- AC-P2-332: [BEYAN] Kesinti defterinde atlanan ve çift işlenen örnek sayısı 0. [TAHMİN] 5 kesintinin 5'inde devam ve 5 bozuk neslin 5'inde ret sağlanmalı.
+- AC-P2-333: [TAHMİN] T0 sonunda 50M işlenen TR token, 0 sonlu olmayan güncelleme ve başlangıçtan düşük dev NLL.
+- AC-P4-331: [TAHMİN] Genişletme öncesi/sonrası sabit FP32 girdilerde maksimum mutlak logit farkı ≤1e−5, geri dönüşte değişen diğer uzman hash sayısı 0.
 
 ## Riskler
 - R-EGT-31: Prefetch imleci öne taşır — yüksek/yüksek — tüketim defteri — kasıtlı kesinti — kayıp/çift örnek sayısı.
@@ -89,7 +91,7 @@ Büyüme öncesi temiz bir geri dönüş noktası ve aynı bütçede sabit kontr
 - E-EGT-33: [TAHMİN] Moment aktarımı kayıp sıçramasını azaltır · sıfırlama · optimizer durumu · ilk 50 adım tepe kaybı · ≤0,5 ek A100 saat · sonlu olmayan değerde geri al.
 
 ## Açık sorular
-- **[KARAR GEREKLİ]** §6 yerine ortak Dil ve Mat boyutları ile devam edilecek mi?
+- **[KARAR GEREKLİ]** Dil v0 öncesinde isteğe bağlı Dil-P pilotuna bütçe ayrılacak mı?
 - **[KARAR GEREKLİ]** Sohbet havuzu yetersizse T2 öncesi veri hazırlığına öncelik verilecek mi?
 
 ## Kaynaklar
