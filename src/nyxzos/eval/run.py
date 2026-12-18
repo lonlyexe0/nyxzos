@@ -1,0 +1,258 @@
+"""Değerlendirme çalıştırıcı CLI: `python -m nyxzos.eval.run`.
+
+Örnekler:
+    python -m nyxzos.eval.run --brain --dil-run R --mat-run R --math val.jsonl --tool-mode ikisi --out rapor.json
+    python -m nyxzos.eval.run --routing tests/orchestrator/fixtures/routing.jsonl --out routing_rapor.json
+"""
+from __future__ import annotations
+
+import argparse
+import inspect
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+from nyxzos.cli.chat import make_expert_callable
+from nyxzos.cli.common import load_run
+from nyxzos.eval.forgetting import forgetting_decision
+from nyxzos.eval.math_verify import verify
+from nyxzos.eval.routing_eval import evaluate_router
+from nyxzos.eval.suite import load_jsonl, run_math_eval
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _build_brain_answer_fn(
+    dil_run: str | Path,
+    mat_run: str | Path,
+    tool_mode: str,
+    *,
+    dil_ckpt: str | Path | None = None,
+    mat_ckpt: str | Path | None = None,
+    device: str = "auto",
+    max_new_tokens: int = 64,
+    temperature: float = 0.0,
+    top_k: int | None = None,
+    seed: int | None = 0,
+    loaded_cache: dict[tuple[Path, str | None], Any] | None = None,
+) -> Callable[[str], str]:
+    import nyxzos.orchestrator as nyx_orch
+
+    brain_cls = getattr(nyx_orch, "Brain", None)
+    if brain_cls is None:
+        raise RuntimeError("nyxzos.orchestrator.Brain bulunamadı.")
+
+    cache = loaded_cache if loaded_cache is not None else {}
+
+    def _get(run_p: Path, ckpt: str | Path | None):
+        key = (run_p.resolve(), str(ckpt) if ckpt is not None else None)
+        if key not in cache:
+            cache[key] = load_run(run_p, ckpt=ckpt, device=device)
+        return cache[key]
+
+    dil_loaded = _get(Path(dil_run), dil_ckpt)
+    mat_loaded = _get(Path(mat_run), mat_ckpt)
+
+    experts = {
+        "dil": make_expert_callable(
+            dil_loaded,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            seed=seed,
+        ),
+        "mat": make_expert_callable(
+            mat_loaded,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            seed=None if seed is None else seed + 1,
+        ),
+    }
+
+    init_params = inspect.signature(brain_cls.__init__).parameters
+    kwargs: dict[str, Any] = {"experts": experts}
+    if "tool_mode" in init_params:
+        kwargs["tool_mode"] = tool_mode
+        kwargs["verifier"] = verify if tool_mode == "arac" else None
+    else:
+        # v0.3 Brain uyumluluğu: araçsız modda doğrulayıcı kapalı, araçlı modda açık.
+        kwargs["verifier"] = verify if tool_mode == "arac" else None
+
+    brain = brain_cls(**kwargs)
+    ans_params = inspect.signature(brain.answer).parameters
+
+    def _answer(question: str) -> str:
+        if "tool_mode" in ans_params:
+            res = brain.answer(question, tool_mode=tool_mode)
+        else:
+            res = brain.answer(question)
+        return str(res.get("answer", "")) if isinstance(res, dict) else str(res)
+
+    return _answer
+
+
+def _build_single_answer_fn(
+    run_dir: str | Path,
+    *,
+    ckpt: str | Path | None = None,
+    device: str = "auto",
+    max_new_tokens: int = 64,
+    temperature: float = 0.0,
+    top_k: int | None = None,
+    seed: int | None = 0,
+) -> Callable[[str], str]:
+    loaded = load_run(run_dir, ckpt=ckpt, device=device)
+    return make_expert_callable(
+        loaded,
+        max_new_tokens=max_new_tokens,
+        temperature=temperature,
+        top_k=top_k,
+        seed=seed,
+    )
+
+
+def _scores_from_report(report: dict[str, Any]) -> dict[str, float]:
+    """Önceki/yeni rapor JSON'undan görev → yüzde puanı haritası çıkarır."""
+    scores: dict[str, float] = {}
+    math_sec = report.get("math")
+    if isinstance(math_sec, dict):
+        for mode, mdata in math_sec.items():
+            if isinstance(mdata, dict) and "accuracy_pct" in mdata:
+                scores[f"math_{mode}"] = float(mdata["accuracy_pct"])
+    routing_sec = report.get("routing")
+    if isinstance(routing_sec, dict) and "accuracy_pct" in routing_sec:
+        scores["routing"] = float(routing_sec["accuracy_pct"])
+    return scores
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="python -m nyxzos.eval.run",
+        description="NYXZOS matematik (araçsız/araçlı) ve yönlendirme değerlendirme çalıştırıcısı.",
+    )
+    p.add_argument("--brain", action="store_true", help="Ana beyin (dil + mat uzmanları) ile değerlendir")
+    p.add_argument("--run", default=None, help="Tek-model run dizini (veya --brain için ortak varsayılan)")
+    p.add_argument("--ckpt", default=None, help="İsteğe bağlı checkpoint adı/yolu")
+    p.add_argument("--dil-run", default=None, help="--brain için dil uzmanı run dizini")
+    p.add_argument("--mat-run", default=None, help="--brain için matematik uzmanı run dizini")
+    p.add_argument("--dil-ckpt", default=None, help="--brain dil uzmanı checkpoint")
+    p.add_argument("--mat-ckpt", default=None, help="--brain mat uzmanı checkpoint")
+    p.add_argument("--math", default=None, help="Matematik soruları JSONL dosyası")
+    p.add_argument(
+        "--tool-mode",
+        choices=("arac", "aracsiz", "ikisi"),
+        default="ikisi",
+        help="Matematik değerlendirme modu (varsayılan: ikisi — ayrı raporlanır)",
+    )
+    p.add_argument("--routing", default=None, help="Etiketli yönlendirme JSONL dosyası")
+    p.add_argument("--compare-old", default=None, help="Unutma kararı için önceki rapor JSON yolu")
+    p.add_argument("--out", required=True, help="Çıktı JSON rapor yolu")
+    p.add_argument("--max-new", type=int, default=64, help="Soru başına en fazla yeni token")
+    p.add_argument("--temperature", type=float, default=0.0, help="Örnekleme sıcaklığı (0 = greedy)")
+    p.add_argument("--top-k", type=int, default=0, help="Top-k süzgeci (≤0 ise kapalı)")
+    p.add_argument("--seed", type=int, default=0, help="Deterministik tohum")
+    p.add_argument("--device", default="auto", help="Cihaz: auto | cpu | mps | cuda")
+    return p
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if not args.math and not args.routing:
+        parser.error("En az biri gereklidir: --math <jsonl> veya --routing <jsonl>.")
+
+    report: dict[str, Any] = {
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "mode": "brain" if args.brain else ("single" if args.run else "router_only"),
+        "tool_mode_requested": args.tool_mode,
+    }
+
+    if args.math:
+        items = load_jsonl(args.math)
+        modes = ["aracsiz", "arac"] if args.tool_mode == "ikisi" else [args.tool_mode]
+        math_results: dict[str, Any] = {}
+        loaded_cache: dict[tuple[Path, str | None], Any] = {}
+
+        if args.brain:
+            dil_run = args.dil_run or args.run
+            mat_run = args.mat_run or args.run
+            if not dil_run or not mat_run:
+                parser.error("--brain --math için --dil-run ve --mat-run (veya --run) gereklidir.")
+            for m in modes:
+                fn = _build_brain_answer_fn(
+                    dil_run,
+                    mat_run,
+                    m,
+                    dil_ckpt=args.dil_ckpt or args.ckpt,
+                    mat_ckpt=args.mat_ckpt or args.ckpt,
+                    device=args.device,
+                    max_new_tokens=args.max_new,
+                    temperature=args.temperature,
+                    top_k=args.top_k,
+                    seed=args.seed,
+                    loaded_cache=loaded_cache,
+                )
+                math_results[m] = run_math_eval(fn, items, tool_mode=m)
+        else:
+            if not args.run:
+                parser.error("--math için --brain (--dil-run/--mat-run) veya --run gereklidir.")
+            fn = _build_single_answer_fn(
+                args.run,
+                ckpt=args.ckpt,
+                device=args.device,
+                max_new_tokens=args.max_new,
+                temperature=args.temperature,
+                top_k=args.top_k,
+                seed=args.seed,
+            )
+            for m in modes:
+                math_results[m] = run_math_eval(fn, items, tool_mode=m)
+
+        report["math"] = math_results
+
+    if args.routing:
+        from nyxzos.orchestrator import route
+
+        report["routing"] = evaluate_router(route, args.routing)
+
+    if args.compare_old:
+        old_report = json.loads(Path(args.compare_old).read_text(encoding="utf-8"))
+        old_scores = _scores_from_report(old_report)
+        new_scores = _scores_from_report(report)
+        common_old = {k: v for k, v in old_scores.items() if k in new_scores}
+        report["forgetting"] = forgetting_decision(common_old, new_scores)
+
+    out_path = Path(args.out)
+    _atomic_write_json(out_path, report)
+
+    summary_parts: list[str] = [f"rapor={out_path}"]
+    if "math" in report:
+        for m, r in report["math"].items():
+            lo, hi = r["wilson_95_pct"]
+            summary_parts.append(
+                f"math[{m}]={r['correct']}/{r['total']} ({r['accuracy_pct']:.1f}% [{lo:.1f},{hi:.1f}])"
+            )
+    if "routing" in report:
+        rr = report["routing"]
+        lo, hi = rr["wilson_95_pct"]
+        summary_parts.append(
+            f"routing={rr['correct']}/{rr['total']} ({rr['accuracy_pct']:.1f}% [{lo:.1f},{hi:.1f}])"
+        )
+    if "forgetting" in report:
+        fg = report["forgetting"]
+        summary_parts.append(f"forgetting={fg['decision']} (worst_drop={fg['worst_drop']:.2f}p)")
+    print(" | ".join(summary_parts))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

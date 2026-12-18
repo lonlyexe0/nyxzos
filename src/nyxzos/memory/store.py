@@ -26,7 +26,6 @@ _UUID7_LOCK = threading.Lock()
 _LAST_MS = 0
 _LAST_SEQ = 0
 
-_TR_CHARS = frozenset("çğıöşüÇĞİŞÖÜ")
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
 
@@ -56,27 +55,23 @@ def uuid7() -> str:
 
 
 def _normalize_for_fts(text: str) -> str:
-    """FTS5 `unicode61 remove_diacritics 0` için Türkçe İ/I uyumlu normalleştirme."""
+    """FTS5 `unicode61 remove_diacritics 0` için Türkçe küçük harf (İ→i, I→ı) normalleştirme."""
     nfc = unicodedata.normalize("NFC", text)
-    # 'İ' yalnız Türkçede vardır → 'i'.
-    nfc = nfc.replace("İ", "i")
-    # Kelime Türkçe diyaktirik içeriyorsa büyük 'I' → 'ı' (ör. "Işık" → "ışık");
-    # saf İngilizce kelimelerde (ör. "Information") ASCII 'I' → 'i' korunur.
-    def _fold_word(match: re.Match[str]) -> str:
-        w = match.group(0)
-        if "I" in w and any(ch in _TR_CHARS for ch in w):
-            w = w.replace("I", "ı")
-        return w.lower()
-
-    return _WORD_RE.sub(_fold_word, nfc)
+    return nfc.replace("İ", "i").replace("I", "ı").lower()
 
 
 def _build_fts_query(query: str) -> str:
+    """Kullanıcı sorgusunu güvenli FTS5 önek sorgusuna (`"terim"*`) çevirir.
+
+    Tırnak, noktalama ve FTS5 operatörleri (AND/OR/NOT/NEAR) ham belirteç olarak
+    tırnaklanır; enjeksiyon ve FTS5 sözdizimi hatası oluşmaz.
+    """
     norm = _normalize_for_fts(query)
     terms = _WORD_RE.findall(norm)
     if not terms:
         return ""
-    return " ".join(f'"{t}"' for t in terms)
+    safe_terms = [t.replace('"', '""') for t in terms]
+    return " ".join(f'"{t}"*' for t in safe_terms)
 
 
 class MemoryStore:
