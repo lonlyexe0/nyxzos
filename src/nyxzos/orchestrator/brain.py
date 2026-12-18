@@ -115,9 +115,20 @@ def _lang(text: str) -> str:
 class Brain:
     def __init__(self, experts: dict[str, Callable[[str], str]], verifier=_DEFAULT,
                  budget_factory: Callable[[], Budget] = Budget, tool_mode: str = "arac", memory=None,
-                 curiosity=None, token_counter=None):
+                 curiosity=None, token_counter=None, router: str = "rules", learned_router=None):
         if tool_mode not in TOOL_MODES:
             raise ValueError(f"tool_mode {TOOL_MODES} olmalı")
+        if router not in ("rules", "learned"):
+            raise ValueError("router 'rules' veya 'learned' olmalı")
+        if router == "learned":
+            if learned_router is None:
+                raise ValueError("router='learned' için learned_router (LearnedRouter veya model dizini) gerekli")
+            if not hasattr(learned_router, "predict_one"):
+                from nyxzos.orchestrator.learned_router import LearnedRouter
+
+                learned_router = LearnedRouter.load(learned_router)
+        self.router = router  # varsayılan kural tabanlı (E-MIM-21 kararı verilene kadar)
+        self.learned_router = learned_router
         self.tool_mode = tool_mode
         self.experts = experts
         self.verifier = _default_verifier() if verifier is _DEFAULT else verifier
@@ -127,6 +138,13 @@ class Brain:
         # Üretilen token sayacı: callable(text) veya {uzman: callable}; yoksa UTF-8 bayt (bayt tokenizer
         # için tam, BPE için üst sınır). from_config gerçek tokenizer'ları verir.
         self.token_counter = token_counter
+
+    def _route(self, text: str):
+        if self.router == "learned":
+            from nyxzos.orchestrator.learned_router import learned_route
+
+            return learned_route(self.learned_router, text)
+        return route(text)
 
     def answer_stream(self, text: str):
         """Olay iterator'ı (meta → token… → [replace] → final meta → done); done içindeki sözlük
@@ -245,7 +263,7 @@ class Brain:
         task_id = new_task_id()
         trace: list[Message] = []
         budget = self.budget_factory()
-        dec = route(text)
+        dec = self._route(text)
         if dec.query is not None:  # doğrudan seslenme: uzmana isim çıkarılmış metin gider
             text = dec.query
         res = {"answer": "", "route": list(dec.experts), "intent": dec.intent, "reason": dec.reason,

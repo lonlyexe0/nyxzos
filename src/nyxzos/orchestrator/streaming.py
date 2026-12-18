@@ -140,7 +140,7 @@ def answer_stream(brain, text: str) -> Iterator[dict[str, Any]]:
     from nyxzos.common.names import display
     from nyxzos.orchestrator.router import route
 
-    dec = route(text)
+    dec = brain._route(text) if hasattr(brain, "_route") else route(text)
     first = dec.experts[0] if dec.experts else (dec.addressed or "brain")  # ilk tahmin; kesin değer final'de
     yield {"type": "meta", "final": False, "route": list(dec.experts), "intent": dec.intent,
            "addressed": dec.addressed, "speaker": display(first), "speaker_key": first, "status": "running"}

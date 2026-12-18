@@ -22,6 +22,10 @@
         model_expert(loaded.model, loaded.tokenizer, device=..., max_new_tokens=64, temperature=0.0,
                      stop_ids=(END_TURN_ID, EOS_ID))   # generate_stream + güvenli UTF-8 çözme
     `.stream` olmayan uzmanlar tek "token" olayıyla çalışır (geri uyum).
+
+    Öğrenilmiş yönlendirici (E-MIM-21, deney kodu; varsayılan KAPALI):
+    Brain(experts, router="rules"|"learned", learned_router=LearnedRouter | model_dizini)
+    python -m nyxzos.orchestrator.learned_router fit|eval --data etiketli.jsonl ...   (bkz. learned_router.py)
 """
 from nyxzos.orchestrator.brain import Brain  # noqa: E402,F401
 from nyxzos.orchestrator.protocol import Message, validate_message  # noqa: E402,F401
