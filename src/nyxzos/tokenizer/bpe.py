@@ -132,10 +132,13 @@ class BPETokenizer:
         return list(self._enc.encode(text).ids)
 
     def decode(self, ids: list[int]) -> str:
-        """Özel kimlikleri (0–8) atlar; geçersiz UTF-8 baytları U+FFFD ile değiştirir."""
+        """Özel kimlikleri (0–8) ve sözlük dışı/negatif kimlikleri atlar; geçersiz UTF-8 baytları U+FFFD ile değiştirir."""
         if not ids:
             return ""
-        return self._dec.decode(list(ids), skip_special_tokens=True)
+        valid_ids = [int(i) for i in ids if 0 <= int(i) < self.vocab_size]
+        if not valid_ids:
+            return ""
+        return self._dec.decode(valid_ids, skip_special_tokens=True)
 
     def id_to_token(self, token_id: int) -> str | None:
         return self._dec.id_to_token(token_id)
@@ -304,9 +307,9 @@ def train_bpe(
             continue
         doc_count += 1
         for piece in _pre_tokenize_for_training(text):
-            if len(piece) == 1 and piece.isdigit():
-                # Tek rakamlar zaten tek bayt; hiçbir zaman birleştirilmez.
-                continue
+            # Tek baytlık parçalar (tüm ASCII 0–9 rakamları dahil) len(byte_syms) == 1 olduğundan
+            # hiçbir çift üretmez; çok baytlık tek Unicode rakamları (０-９, ٠-٩) kendi baytlarını
+            # tek rakam tokenında toplayabilir fakat Digits(individual_digits=True) ile komşuyla asla birleşmez.
             byte_syms = tuple(_B2U[b] for b in piece.encode("utf-8"))
             if len(byte_syms) >= 2:
                 word_freqs[byte_syms] += 1
@@ -337,19 +340,31 @@ def load(directory: str | Path) -> BPETokenizer:
     meta_path = d / "tokenizer.json"
     if not meta_path.is_file():
         raise FileNotFoundError(f"tokenizer.json bulunamadı: {meta_path}")
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"tokenizer.json geçersiz JSON: {exc}") from exc
+    if not isinstance(meta, dict):
+        raise ValueError(f"tokenizer.json nesne (dict) olmalı, bulunan: {type(meta).__name__}")
     if meta.get("kind") != "bpe":
         raise ValueError(f"Desteklenmeyen tokenizer türü: {meta.get('kind')!r} (beklenen 'bpe')")
     hf_name = meta.get("hf_file", "hf_tokenizer.json")
+    if not isinstance(hf_name, str) or not hf_name.strip():
+        raise ValueError(f"Geçersiz hf_file alanı: {hf_name!r}")
     hf_path = (d / hf_name).resolve()
     if not hf_path.is_relative_to(d.resolve()):
         raise ValueError(f"Güvensiz hf_file yolu: {hf_name!r}")
     if not hf_path.is_file():
         raise FileNotFoundError(f"HF tokenizer dosyası bulunamadı: {hf_path}")
 
-    hf_tok = HFTokenizer.from_file(str(hf_path))
+    try:
+        hf_tok = HFTokenizer.from_file(str(hf_path))
+    except Exception as exc:
+        raise ValueError(f"HF tokenizer dosyası bozuk veya okunamadı ({hf_path}): {exc}") from exc
     tok = BPETokenizer(hf_tok)
     expected_specials = meta.get("special_tokens")
-    if expected_specials is not None and list(expected_specials) != list(SPECIAL_TOKENS):
+    if expected_specials is not None and (
+        not isinstance(expected_specials, list) or list(expected_specials) != list(SPECIAL_TOKENS)
+    ):
         raise ValueError("tokenizer.json içindeki special_tokens listesi SPECIAL_TOKENS ile uyuşmuyor")
     return tok
