@@ -19,7 +19,9 @@ HTTP API (JSON, UTF-8):
                        speaker: cevabın İÇERİĞİNİN sahibi uzman (araçla hesaplansa da mat sorusunda "Urania"); Nyx yalnız yedek/not_yet yolunda.
          Mesaj "/" ile başlıyorsa Brain'e GİTMEZ, sunucu komutu işler (CLI ile aynı): /hatirla <metin> · /unut <id> · /bellek <sorgu>
            → meta.speaker "Mnemosyne", token ile sonuç metni; kayıtlar Brain config'indeki memory_db'ye yazılır. Bilinmeyen komut → yardım metni.
-         event: token  data: {"text"}            (cevap parça parça; Brain akış vermiyorsa kelime/parça bölünerek gönderilir)
+         event: token  data: {"text"}            (Brain.answer_stream varsa GERÇEK token akışı; yoksa parça bölme)
+         event: replace data: {"text"}           (doğrulama sonrası cevap değiştiyse balon metni bununla DEĞİŞTİRİLİR)
+         event: final  data: {"speaker","speaker_key","route","verified","tool_mode","status"}  (kesin meta; ön yüz başlık/etiketi günceller)
          event: done   data: {"message_id","tok_s","elapsed_s"}
          event: error  data: {"message"}
          Kullanıcı mesajı ve tamamlanan asistan cevabı SQLite'a yazılır; ilk mesajda başlık otomatik (ilk 40 karakter).
