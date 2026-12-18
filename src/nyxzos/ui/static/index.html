@@ -1,40 +1,30 @@
 <!DOCTYPE html>
-<html lang="tr"><head><meta charset="utf-8"><title>NYXZOS — ASCII arayüz taslağı (sahibi onayladı)</title>
-<style>
-:root{--font-mono:ui-monospace,"SF Mono",Menlo,monospace;--text-primary:#e8e6e3;--text-secondary:#8a8a8a;--text-muted:#6f6f6f;--text-accent:#7fb2ff;--text-success:#7ad37a;--surface-1:#111;--fill-ghost-selected:rgba(255,255,255,.12)}
-body{background:var(--surface-1);margin:2rem}
-#nx{font-family:var(--font-mono);font-size:13px;line-height:1.3;color:var(--text-primary);overflow-x:auto}
-#nx pre{margin:0;font:inherit;white-space:pre}
-#nx .f{color:var(--text-secondary)} #nx .b{cursor:pointer} #nx .b:hover{background:var(--text-primary);color:var(--surface-1)}
-#nx .n{color:var(--text-accent)} #nx .ok{color:var(--text-success)} #nx .m{color:var(--text-muted)} #nx .sel{background:var(--fill-ghost-selected)}
-#nx .row{display:flex;align-items:center;white-space:pre}
-#nx input{font:inherit;height:22px;border:none;background:transparent;color:var(--text-primary);outline:none;padding:0;width:58ch}
-</style></head><body>
-<!-- TASLAK: veriler sahte. Gerçek uygulamada genişlik pencereye göre hesaplanır (W = floor(pencere/karakter genişliği)), mesajlar SSE ile akar, sohbetler SQLite'ta. -->
-<div id="nx"><pre id="scr"></pre>
-<div class="row"><span class="f">| </span><span>&gt; </span><input id="inp" placeholder="mesajini yaz..."><span class="f">  </span><span class="b" id="send">[ Gonder &gt;&gt; ]</span><span class="f">     |</span></div>
-<pre id="foot"></pre></div>
-<script>
-const W=84,L=22,R=W-L-3;
-const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-const pad=(s,n)=>s.length>=n?s.slice(0,n):s+' '.repeat(n-s.length);
-const chats=['Matematik','Defter denemesi','Selam','Pandora soruyor'];let cur=0;
-const msgs=[{w:'sen',t:'Urania, 12x7 kac?'},{w:'Urania',r:'matematik',t:'84',ok:'SymPy ile dogrulandi'},{w:'sen',t:'Defterim mavi.'},{w:'Kalliope',r:'dil',t:'Not ettim: defterin mavi.'},{w:'sen',t:'Pardon, yesildi.'},{w:'Mnemosyne',r:'bellek',t:'Guncelledim: defter yesil (eski kayit: mavi).'}];
-function F(s){return '<span class="f">'+esc(s)+'</span>'}function B(s,id){return '<span class="b" data-a="'+id+'">'+esc(s)+'</span>'}
-function leftCol(){const o=[];o.push([B('[ + Yeni sohbet ]','new'),17]);o.push(['',0]);o.push([F('sohbetler'),9]);o.push([F('~~~~~~~~~'),9]);
-chats.forEach((c,i)=>{const t=(i===cur?'> ':'  ')+pad(c,15);o.push(['<span class="b'+(i===cur?' sel':'')+'" data-a="c'+i+'">'+esc(t)+'</span>'+(i===cur?' '+B('[x]','del'):''),i===cur?21:17])});return o}
-function rightCol(){const o=[],bw=R-6;msgs.forEach(m=>{if(m.w==='sen'){o.push([' '+F('sen '+'.'.repeat(bw-10)+' 20:41'),bw+1])}else{const h='['+m.w+'] ~ '+m.r;const tail=m.ok?' '+m.ok:'';const dots=Math.max(2,bw-h.length-tail.length-1);
-o.push([' <span class="n">['+esc(m.w)+']</span>'+F(' ~ '+m.r+' '+'.'.repeat(dots))+(m.ok?' <span class="ok">'+esc(m.ok)+'</span>':''),1+h.length+1+dots+tail.length])}
-o.push([' '+F('.'+'-'.repeat(bw)+'.'),bw+3]);o.push([' '+F('| ')+esc(pad(m.t,bw-2))+F(' |'),bw+3]);o.push([' '+F("'"+'-'.repeat(bw)+"'"),bw+3])});return o}
-function draw(){const lc=leftCol(),rc=rightCol(),H=Math.max(lc.length,rc.length);let s='';
-s+=F(' _  _ __  __ __  __ ____  ___  ____')+'\n';s+=F('| \\| |\\ \\/ / \\ \\/ /|_  / / _ \\/ ___|')+'   '+F('deneme surumu v1.0')+'\n';s+=F('| .` | \\  /   >  <  / / | (_) \\___ \\')+'\n';s+=F('|_|\\_| /_/   /_/\\_\\/___| \\___/|____/')+'\n';
-s+=F('+'+'='.repeat(W-2)+'+')+'\n';const top='  nyx :: ana beyin hazir';const btns=['[ Istatistik ]','[ Ayarlar ]','[ ? ]'];const bl=btns.join('  ');
-s+=F('|')+'<span class="m">'+esc(top)+'</span>'+' '.repeat(W-2-top.length-bl.length-2)+B(btns[0],'st')+'  '+B(btns[1],'ay')+'  '+B(btns[2],'hp')+'  '+F('|')+'\n';
-s+=F('+'+'='.repeat(L)+'+'+'='.repeat(R)+'+')+'\n';for(let i=0;i<H;i++){const a=lc[i]||['',0],b=rc[i]||['',0];s+=F('| ')+a[0]+' '.repeat(Math.max(0,L-2-a[1]))+F(' |')+b[0]+' '.repeat(Math.max(0,R-b[1]))+F('|')+'\n'}
-s+=F('+'+'-'.repeat(L)+'+'+'-'.repeat(R)+'+');document.getElementById('scr').innerHTML=s;
-const bar=p=>'['+'#'.repeat(Math.round(p/10))+'-'.repeat(10-Math.round(p/10))+'] '+p+'%';const st='| aktif <span class="n">[Urania]</span> | Mnemosyne 12 kayit | model: demo | GPU '+bar(41)+' |';const plain='| aktif [Urania] | Mnemosyne 12 kayit | model: demo | GPU '+bar(41)+' |';
-document.getElementById('foot').innerHTML=F('+'+'='.repeat(W-2)+'+')+'\n'+st.replace(/\|/g,'<span class="f">|</span>')+' '.repeat(Math.max(0,W-plain.length))+'\n'+F('+'+'='.repeat(W-2)+'+')}
-document.getElementById('nx').addEventListener('click',e=>{const a=e.target.dataset&&e.target.dataset.a;if(!a)return;if(a[0]==='c'){cur=+a.slice(1);draw()}else if(a==='new'){chats.unshift('Yeni sohbet');cur=0;draw()}else if(a==='del'&&chats.length>1){chats.splice(cur,1);cur=0;draw()}});
-function send(){const i=document.getElementById('inp');const v=i.value.trim();if(!v)return;i.value='';msgs.push({w:'sen',t:v});const m=v.match(/^@?(Urania|Kalliope|Mnemosyne|Pandora)/i);const who=m?m[1][0].toUpperCase()+m[1].slice(1).toLowerCase():'Kalliope';msgs.push({w:who,r:{Urania:'matematik',Kalliope:'dil',Mnemosyne:'bellek',Pandora:'merak'}[who],t:'(taslak: gercek cevap modelden gelir)'});if(msgs.length>12)msgs.splice(0,2);draw()}
-document.getElementById('send').onclick=send;document.getElementById('inp').addEventListener('keydown',e=>{if(e.key==='Enter')send()});draw();
-</script></body></html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NYXZOS — deneme sürümü v1.0</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main id="nx" aria-label="NYXZOS ASCII Sohbet Arayüzü">
+    <span id="char-probe" aria-hidden="true">MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM</span>
+
+    <header id="head-frame" class="ascii-block" role="banner"></header>
+
+    <section id="panel-slot" class="ascii-block" aria-live="polite" hidden></section>
+
+    <section id="body-frame" class="ascii-block" aria-label="Sohbetler ve mesajlar"></section>
+
+    <div id="mid-sep" class="ascii-block" aria-hidden="true"></div>
+
+    <form id="input-form" class="row" autocomplete="off">
+      <span class="f">| </span><span>&gt; </span><label for="inp" class="sr-only">Mesaj yaz</label><input id="inp" class="ascii-input" type="text" placeholder="mesajini yaz... (Enter gonderir)" aria-label="Mesaj yaz"><span id="inp-gap" class="f">  </span><button id="send" type="submit" class="b">[ Gonder &gt;&gt; ]</button><span id="inp-tail" class="f"> |</span>
+    </form>
+
+    <footer id="foot-frame" class="ascii-block" role="status" aria-live="polite"></footer>
+  </main>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
