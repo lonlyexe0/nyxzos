@@ -1,0 +1,134 @@
+"""v1.0 ASCII ön yüz statik sözleşme, CSS/ASCII kuralları ve erişilebilirlik testleri."""
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import threading
+import urllib.request
+from pathlib import Path
+
+from nyxzos.common.names import DISPLAY_NAMES
+from nyxzos.ui.server import create_app
+
+ROOT = Path(__file__).resolve().parents[2]
+STATIC_DIR = ROOT / "src" / "nyxzos" / "ui" / "static"
+UI_INIT = ROOT / "src" / "nyxzos" / "ui" / "__init__.py"
+INDEX_HTML = STATIC_DIR / "index.html"
+STYLE_CSS = STATIC_DIR / "style.css"
+APP_JS = STATIC_DIR / "app.js"
+
+
+def test_index_loads_style_and_app_relatively_and_server_serves_them(tmp_path: Path):
+    html = INDEX_HTML.read_text(encoding="utf-8")
+
+    css_links = re.findall(r'<link[^>]+href=["\']([^"\']+)["\']', html, re.IGNORECASE)
+    js_srcs = re.findall(r'<script[^>]+src=["\']([^"\']+)["\']', html, re.IGNORECASE)
+
+    assert css_links and any(h.endswith("style.css") for h in css_links)
+    assert js_srcs and any(s.endswith("app.js") for s in js_srcs)
+
+    for rel in css_links + js_srcs:
+        assert not rel.startswith("/"), f"Göreli yol olmalı (başta '/' yok): {rel!r}"
+        assert not re.match(r"^(?:https?:)?//", rel, re.IGNORECASE), f"Dış URL yasak: {rel!r}"
+
+    # Gerçek UI sunucusu '/' üzerinden göreli yolları 200 ile sunabilmeli
+    class _StubBrain:
+        def answer(self, text: str):
+            return {"answer": "ok", "speaker": "Kalliope", "speaker_key": "dil", "route": ["dil"], "verified": None}
+
+    app = create_app(tmp_path / "ui.db", _StubBrain, STATIC_DIR, port=0)
+    th = threading.Thread(target=app.serve_forever, daemon=True)
+    th.start()
+    try:
+        base = f"http://127.0.0.1:{app.server_port}/"
+        for rel in ["", *css_links, *js_srcs]:
+            with urllib.request.urlopen(base + rel) as resp:
+                assert resp.status == 200
+                assert len(resp.read()) > 0
+    finally:
+        app.shutdown()
+        th.join(timeout=5.0)
+        app.server_close()
+        app.store.close()
+
+
+def test_css_has_no_border_or_outline_lines_and_inverts_hover():
+    css = STYLE_CSS.read_text(encoding="utf-8")
+    css_clean = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+
+    for prop in ("border", "outline"):
+        decls = re.findall(rf"\b{prop}(?:-[a-z]+)?\s*:\s*([^;}}{{]+)", css_clean, re.IGNORECASE)
+        for val in decls:
+            norm = val.strip().lower()
+            assert norm in ("none", "0"), f"ASCII kuralı ihlali: {prop}: {val!r}"
+
+    assert "monospace" in css_clean
+    assert "button.b:hover" in css_clean
+    assert "background: var(--text-primary)" in css_clean
+    assert "color: var(--surface-1)" in css_clean
+
+
+def test_no_external_urls_cdn_or_mascot_graphics():
+    for path in (INDEX_HTML, STYLE_CSS, APP_JS):
+        text = path.read_text(encoding="utf-8")
+        assert not re.search(r"https?://", text, re.IGNORECASE), f"Dış URL bulundu ({path.name})"
+        assert not re.search(r"//(?:cdn|unpkg|jsdelivr|cdnjs|fonts\.)", text, re.IGNORECASE)
+
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert not re.search(r"<(?:img|svg|canvas|picture|video)\b", html, re.IGNORECASE)
+
+
+def test_all_clickables_are_real_buttons():
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    js = APP_JS.read_text(encoding="utf-8")
+
+    # Tıklanabilir span/div/a veya satır içi onclick yok
+    for content in (html, js):
+        assert not re.search(r"<(span|div|a)[^>]*class=[\"'][^\"']*\bb\b", content, re.IGNORECASE)
+        assert not re.search(r"\bonclick\s*=", content, re.IGNORECASE)
+        assert not re.search(r'role\s*=\s*["\']button["\']', content, re.IGNORECASE)
+
+    assert re.search(r'<button[^>]+id=["\']send["\']', html)
+    assert '<button type="button" class="b"' in js
+
+
+def test_logo_version_and_expert_names_present():
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    js = APP_JS.read_text(encoding="utf-8")
+
+    assert "deneme sürümü v1.0" in html
+    assert "deneme sürümü v1.0" in js
+    # NYXZOS ASCII logosunun belirgin satırları (JS dize kaçışlı)
+    assert "_  _ __  __ __  __ ____  ___  ____" in js
+    assert r"|_|\\_| /_/   /_/\\_\\/___| \\___/|____/" in js
+
+    for display_name in DISPLAY_NAMES.values():
+        assert display_name in js, f"Uzman görünen adı eksik: {display_name}"
+
+
+def test_app_js_api_routes_and_sse_events_match_ui_contract():
+    contract = UI_INIT.read_text(encoding="utf-8")
+    js = APP_JS.read_text(encoding="utf-8")
+
+    # Sözleşmedeki ana API yolları hem ui/__init__.py'de hem app.js'de mevcut olmalı
+    for route_re in (r"/api/chats", r"/api/stats", r"/api/settings", r"text/event-stream"):
+        assert re.search(route_re, contract), f"Sözleşmede eksik: {route_re}"
+        assert re.search(route_re, js), f"app.js içinde eksik: {route_re}"
+
+    assert re.search(r"/api/chats/\s*\"\s*\+\s*encodeURIComponent\([^)]+\)\s*\+\s*\"/messages", js)
+    assert re.search(r"getReader\s*\(", js)
+    assert re.search(r"TextDecoder", js)
+
+    # SSE olay türleri: meta, token, done, error
+    for ev in ("meta", "token", "done", "error"):
+        assert re.search(rf"event:\s*{ev}\b", contract), f"Sözleşmede SSE olayı eksik: {ev}"
+        assert re.search(rf'evName\s*===\s*["\']{ev}["\']', js), f"app.js SSE olayı eksik: {ev}"
+
+
+def test_js_syntax_valid_with_node_if_available():
+    node = shutil.which("node")
+    if node is None:
+        return
+    cp = subprocess.run([node, "--check", str(APP_JS)], capture_output=True, text=True, check=False)
+    assert cp.returncode == 0, f"JS sözdizimi hatası:\n{cp.stderr}"
