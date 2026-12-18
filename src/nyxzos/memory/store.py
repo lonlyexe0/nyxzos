@@ -108,6 +108,8 @@ class MemoryStore:
             isolation_level=None,
         )
         self._conn.row_factory = sqlite3.Row
+        self.last_purge_info: dict[str, Any] | None = None
+        self._wal_cleanup_pending: bool = False
         self._init_db()
 
     def _init_db(self) -> None:
@@ -228,14 +230,14 @@ class MemoryStore:
             return []
         fts_query = " ".join(_fts_prefix_expr(t) for t in terms)
 
-        cand_limit = max(k * 2, 32)
         params: list[Any] = [fts_query]
         kind_clause = ""
         if kind is not None:
             kind_clause = "AND r.kind = ?"
             params.append(kind)
-        params.append(cand_limit)
 
+        # Eşleşen tüm aktif kayıtları çekip nihai BM25 skoruyla sıraladıktan sonra k uygula
+        # (erken SQL LIMIT, SQLite'ın kırpılmış IDF'si yüzünden en iyi kaydı eleyebilir).
         rows = self._conn.execute(
             f"""
             SELECT r.id, r.text, f.content AS fts_content, bm25(records_fts) AS bm25_rank,
@@ -249,7 +251,6 @@ class MemoryStore:
               AND o.outbox_id IS NULL
               {kind_clause}
             ORDER BY bm25_rank ASC, r.created_at DESC
-            LIMIT ?
             """,
             params,
         ).fetchall()
@@ -274,7 +275,7 @@ class MemoryStore:
         unique_terms = list(dict.fromkeys(terms))
         idf_map: dict[str, float] = {}
         for term in unique_terms:
-            if len(unique_terms) == 1 and kind is None and len(rows) < cand_limit:
+            if len(unique_terms) == 1 and kind is None:
                 df_raw = len(rows)
             else:
                 df_raw = int(
@@ -394,12 +395,36 @@ class MemoryStore:
                 """
             )
 
+            # FTS5 dizinini yeniden kur: silinen normalleştirilmiş sözcüklerin records_fts_data
+            # bloklarında kalmasını fiziksel olarak engeller.
+            self._conn.execute("INSERT INTO records_fts(records_fts) VALUES('rebuild');")
+
         # Commit SONRASI, transaction dışında fiziksel temizlik:
         # Önce VACUUM veritabanını yeniden yazar, ardından wal_checkpoint(TRUNCATE)
         # temizlenen sayfaları ana .db dosyasına işleyip -wal dosyasını 0 bayta kısaltır.
         self._conn.execute("VACUUM;")
+        wal_busy = False
+        wal_log_frames = 0
+        wal_checkpointed = 0
         if not self._is_memory:
-            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            # Açık başka okuyucu varsa 10 sn bloklamadan kısa sürede busy durumunu tespit et.
+            self._conn.execute("PRAGMA busy_timeout = 200;")
+            try:
+                chk = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchone()
+            finally:
+                self._conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS};")
+            if chk is not None:
+                wal_busy = bool(int(chk[0]))
+                wal_log_frames = int(chk[1])
+                wal_checkpointed = int(chk[2])
+        self._wal_cleanup_pending = wal_busy
+        self.last_purge_info = {
+            "purged": len(ids),
+            "wal_busy": wal_busy,
+            "wal_log_frames": wal_log_frames,
+            "wal_checkpointed_frames": wal_checkpointed,
+            "wal_clean": not wal_busy,
+        }
         return len(ids)
 
     def stats(self) -> dict[str, Any]:
@@ -440,5 +465,6 @@ class MemoryStore:
             "tombstoned": tombstoned,
             "pending_purge": pending_purge,
             "fts_rows": fts_rows,
+            "wal_cleanup_pending": self._wal_cleanup_pending,
             "by_kind": by_kind,
         }

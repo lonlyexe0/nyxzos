@@ -37,6 +37,7 @@ def evaluate_router(
 
     intent_total = 0
     intent_correct = 0
+    intent_missing = 0
 
     pure_chat_total = 0
     unnecessary_mat_calls = 0
@@ -75,12 +76,17 @@ def evaluate_router(
                 }
             )
 
-        if exp_intent is not None and pred_intent is not None:
+        if exp_intent is not None:
             intent_total += 1
-            if pred_intent == exp_intent:
-                intent_correct += 1
+            if pred_intent is None:
+                intent_missing += 1
+                pred_intent_lbl = "<missing>"
+            else:
+                pred_intent_lbl = str(pred_intent)
+                if pred_intent == exp_intent:
+                    intent_correct += 1
             irow = intent_confusion.setdefault(str(exp_intent), {})
-            irow[str(pred_intent)] = irow.get(str(pred_intent), 0) + 1
+            irow[pred_intent_lbl] = irow.get(pred_intent_lbl, 0) + 1
 
         is_pure_chat = (exp_intent == "chat") if exp_intent is not None else (exp_experts == ["dil"])
         if is_pure_chat:
@@ -119,6 +125,9 @@ def evaluate_router(
         "missed_mat_wilson_95": missed["wilson_95"],
         "missed_mat_wilson_95_pct": missed["wilson_95_pct"],
         "intent_accuracy": intent_acc,
+        "intent_predicted_count": intent_total - intent_missing,
+        "intent_missing_count": intent_missing,
+        "intent_coverage_pct": (100.0 * (intent_total - intent_missing) / intent_total) if intent_total > 0 else None,
         "intent_confusion_matrix": intent_confusion,
         "sample_errors": sample_errors,
     }

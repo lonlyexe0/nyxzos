@@ -742,10 +742,31 @@ def run_v1_smoke(
             "killed_at_gen": kill_info.get("killed_at_gen"),
             "kill_returncode": kill_info.get("returncode"),
             "resumed_to_gen": latest_after,
+            "expected_final_gen": final_gen,
         }
         for k in ("step", "train_loss", "val_loss_first", "val_loss_last", "data_kind"):
             if k in summ:
                 metrics[k] = summ[k]
+        if not metrics["sigkill_sent"] or not metrics["killed_at_gen"] or metrics["killed_at_gen"] == final_gen:
+            return (
+                "failed",
+                1,
+                cmds,
+                metrics,
+                "SIGKILL kesintisi doğrulanan bir ara checkpoint üzerinde gerçekleşmedi",
+                _tail(r_res.stdout),
+                _tail(r_res.stderr),
+            )
+        if latest_after != final_gen:
+            return (
+                "failed",
+                1,
+                cmds,
+                metrics,
+                f"resume beklenen son nesle ({final_gen}) ulaşmadı (bulunan: {latest_after!r})",
+                _tail(r_res.stdout),
+                _tail(r_res.stderr),
+            )
         return "ok", 0, cmds, metrics, None, _tail(r_res.stdout), _tail(r_res.stderr)
 
     _run_step(3, "train_sigkill_resume", "Duman eğitimi, SIGKILL kesinti ve resume", _step3)
@@ -1001,6 +1022,18 @@ def run_v1_smoke(
                 if k in probe_data
             },
         }
+        mem_ok = int(probe_data.get("memory_hits_count") or 0) >= 1 and float(probe_data.get("memory_top_score") or 0.0) > 0.0
+        cur_ok = bool(probe_data.get("curiosity_triggered")) and bool(probe_data.get("curiosity_log_valid"))
+        if not (mem_ok and cur_ok):
+            return (
+                "failed",
+                1,
+                cmds,
+                metrics,
+                "Brain bellek isabeti veya geçerli merak günlüğü doğrulanamadı",
+                _tail(r2.stdout),
+                _tail(r2.stderr),
+            )
         return "ok", 0, cmds, metrics, None, _tail(r2.stdout), _tail(r2.stderr)
 
     _run_step(8, "brain_memory_curiosity", "Bellek ve merak ile Brain (--once)", _step8)

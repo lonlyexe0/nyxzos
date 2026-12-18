@@ -21,6 +21,7 @@ from nyxzos.common.interfaces import (
     BOS_ID,
     END_TURN_ID,
     EOS_ID,
+    SYSTEM_ID,
     Tokenizer,
     USER_ID,
 )
@@ -151,6 +152,71 @@ class ChatSession:
         answer = self.tokenizer.decode(clean_ids)
         self.history.append((user_msg, answer))
         return answer
+
+
+def encode_dil_expert_prompt(tokenizer: Tokenizer, prompt: str, max_seq_len: int) -> list[int]:
+    """`Brain` dil uzmanı istemini rol kimlikleriyle (`<bos>[<system>...<end_turn>]<user>...<end_turn><assistant>`) kodlar."""
+    if max_seq_len <= 0:
+        raise ValueError("max_seq_len pozitif olmalı")
+
+    sys_text: str | None = None
+    user_text = prompt
+    if prompt.startswith("<system>"):
+        first_line, sep, rest = prompt.partition("\n")
+        sys_text = first_line[len("<system>") :].strip()
+        user_text = rest if sep else ""
+
+    ids: list[int] = [BOS_ID]
+    if sys_text:
+        ids.append(SYSTEM_ID)
+        ids.extend(tokenizer.encode(sys_text))
+        ids.append(END_TURN_ID)
+    ids.append(USER_ID)
+    ids.extend(tokenizer.encode(user_text))
+    ids.append(END_TURN_ID)
+    ids.append(ASSISTANT_ID)
+
+    if len(ids) > max_seq_len:
+        if max_seq_len >= 4:
+            user_tokens = tokenizer.encode(user_text)
+            avail = max_seq_len - 4
+            tail = user_tokens[-avail:] if avail > 0 else []
+            ids = [BOS_ID, USER_ID, *tail, END_TURN_ID, ASSISTANT_ID]
+        else:
+            ids = ids[-max_seq_len:]
+    return ids
+
+
+def make_dil_expert_callable(
+    loaded: LoadedRun,
+    *,
+    max_new_tokens: int = 128,
+    temperature: float = 0.7,
+    top_k: int | None = 50,
+    seed: int | None = None,
+) -> Callable[[str], str]:
+    """`Brain` dil uzmanı için rol kimliklerini (`SYSTEM`/`USER`/`END_TURN`/`ASSISTANT`) kullanan sarmalayıcı."""
+    eff_top_k = top_k if (top_k is not None and top_k > 0) else None
+    gen = make_generator(seed, loaded.device)
+
+    def _call(prompt: str) -> str:
+        import nyxzos.model as nyx_model
+
+        prompt_ids = encode_dil_expert_prompt(loaded.tokenizer, prompt, loaded.model_config.max_seq_len)
+        idx = torch.tensor([prompt_ids], dtype=torch.long, device=loaded.device)
+        out = nyx_model.generate(
+            loaded.model,
+            idx,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=eff_top_k,
+            eos_id=END_TURN_ID,
+            generator=gen,
+        )
+        new_ids = out[0, idx.size(1) :].tolist()
+        return loaded.tokenizer.decode(truncate_at_stop(new_ids, STOP_IDS))
+
+    return _call
 
 
 def make_expert_callable(
@@ -314,7 +380,7 @@ def build_brain_session(
     mat_loaded = dil_loaded if same_run else load_run(mat_path, ckpt=mat_ckpt, device=device)
 
     experts = {
-        "dil": make_expert_callable(
+        "dil": make_dil_expert_callable(
             dil_loaded,
             max_new_tokens=max_new_tokens,
             temperature=temperature,

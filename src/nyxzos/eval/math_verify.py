@@ -115,8 +115,11 @@ def _units_match(pred_unit: str | None, expected_unit: str | None) -> bool | Non
     return pred_norm == exp_norm
 
 
-def _parse_fraction(raw: str) -> Fraction | None:
-    """Tam sayı, ondalık (virgül/nokta), kesir veya negatif sayıdan `Fraction` üretir."""
+def _parse_canonical_fraction(raw: str) -> Fraction | None:
+    """`parse_answer()` ile zaten kanonikleştirilmiş sayı/kesirden `Fraction` üretir.
+
+    Ondalık nokta burada ASLA yeniden binlik ayraç olarak yorumlanmaz (ör. '1.234' → 1234/1000).
+    """
     s = _MINUS_RE.sub("-", raw).strip()
     if not s or len(s) > 64:
         return None
@@ -134,6 +137,21 @@ def _parse_fraction(raw: str) -> Fraction | None:
         if den == 0:
             return None
         return Fraction(int(num_s), den)
+    if not re.fullmatch(r"-?(?:\d+(?:\.\d+)?|\.\d+)", s):
+        return None
+    return Fraction(s)
+
+
+def _parse_fraction(raw: str) -> Fraction | None:
+    """Ham/yerel biçimli tam sayı, ondalık (virgül/nokta), binlik ayraç, kesir veya negatiften `Fraction` üretir."""
+    s = _MINUS_RE.sub("-", raw).strip()
+    if not s or len(s) > 64:
+        return None
+    s = re.sub(r"\s+", "", s)
+    if s.startswith("+"):
+        s = s[1:]
+    if "/" in s:
+        return _parse_canonical_fraction(s)
 
     if "." in s and "," in s:
         if s.rfind(",") > s.rfind("."):
@@ -145,9 +163,7 @@ def _parse_fraction(raw: str) -> Fraction | None:
     elif s.count(".") > 1 or _TR_THOUSANDS_RE.fullmatch(s):
         s = s.replace(".", "")
 
-    if not re.fullmatch(r"-?(?:\d+(?:\.\d+)?|\.\d+)", s):
-        return None
-    return Fraction(s)
+    return _parse_canonical_fraction(s)
 
 
 def _strip_percentage(raw: str) -> tuple[str, bool]:
@@ -276,6 +292,7 @@ class _SafeParser:
             right = self._term()
             self._bump()
             left = sp.Add(left, right) if op == "+" else sp.Add(left, sp.Mul(sp.Integer(-1), right))
+            self._check_numeric_size(left)
         return left
 
     def _term(self) -> sp.Expr:
@@ -286,6 +303,7 @@ class _SafeParser:
                 right = self._unary()
                 self._bump()
                 left = sp.Mul(left, right)
+                self._check_numeric_size(left)
             elif tok[0] == "/":
                 self._eat("/")
                 right = self._unary()
@@ -293,11 +311,13 @@ class _SafeParser:
                     raise SafeParseError("sıfıra bölme")
                 self._bump()
                 left = sp.Mul(left, sp.Pow(right, sp.Integer(-1)))
+                self._check_numeric_size(left)
             elif tok[0] in ("VAR", "FUNC", "("):
                 # Örtük çarpma: 2x, 2(x+1), (x+1)(x-1), 2sqrt(3)
                 right = self._unary()
                 self._bump()
                 left = sp.Mul(left, right)
+                self._check_numeric_size(left)
             else:
                 break
         return left
@@ -508,13 +528,28 @@ def _extract_candidate_line(text: str) -> str:
     return last
 
 
+_SCALAR_PROSE_NOTE_RE = re.compile(
+    r"^[+-]?(?:%\s*)?\d+(?:[.,]\d+)*(?:\s*/\s*\d+)?\s*\((?!.*sqrt)[^()]*[a-zA-ZçğıöşüÇĞİÖŞÜ]{2,}[^()]*\)$",
+    re.IGNORECASE,
+)
+
+
 def _looks_like_symbolic_expr(s: str) -> bool:
     clean = _MINUS_RE.sub("-", s).strip().strip(".,;:!?*`$")
     if not clean:
         return False
+    # Ör. "12 (araçla hesaplandı; uzman cevabı doğrulanamadı)" → skaler sayı + düzyazı notu
+    if _SCALAR_PROSE_NOTE_RE.fullmatch(clean):
+        return False
     if "sqrt" in clean.lower():
         return True
     if any(ch in clean for ch in ("(", ")", "^", "*", "+")):
+        return True
+    # Zincirli bölme (ör. "2/3/4")
+    if clean.count("/") >= 2:
+        return True
+    # İkili çıkarma (ör. "7-2", "7 - 2", "7 - * 2"; başta tek negatif "-7" veya "-3/4" DEĞİL)
+    if re.search(r"[\d\)a-zA-Z]\s*-\s*[\d\(a-zA-Z*+/]", clean):
         return True
     # Tek harfli çıplak değişken (ör. "x", "-x")
     if re.fullmatch(r"[+-]?[a-zA-Z]", clean):
@@ -526,7 +561,7 @@ def _looks_like_symbolic_expr(s: str) -> bool:
 
 
 def _extract_pred(answer_text: str, expected_unit: str | None) -> tuple[str | None, str | None, bool]:
-    """`(pred_str, pred_unit, is_symbolic)` döner."""
+    """`(pred_str, pred_unit, is_symbolic)` döner (SymPy çalıştırmaz; tüm ayrıştırma zaman aşımı içindedir)."""
     cand = _extract_candidate_line(answer_text)
     cand_clean = cand.strip().strip(".,;:!?*`$")
     val, p_unit = parse_answer(answer_text)
@@ -537,18 +572,10 @@ def _extract_pred(answer_text: str, expected_unit: str | None) -> tuple[str | No
         if norm_p in _UNIT_SYNONYMS or (expected_unit is not None and _units_match(p_unit, expected_unit)):
             return val, p_unit, False
 
-    # Bileşik/sembolik ifade (sqrt, parantez, üs, değişkenli terimler).
+    # Bileşik/sembolik ifadeler (çıkarma, zincirli bölme, sqrt, parantez, üs, değişken):
+    # doğrudan güvenli SymPy yoluna gönder; ayrıştırılamazsa ilk sayıya ASLA geri dönme.
     if cand_clean and _looks_like_symbolic_expr(cand_clean):
-        try:
-            parse_safe_sympy(cand_clean)
-            return cand_clean, None, True
-        except SafeParseError as exc:
-            # Güvenlik sınırı (üs / düğüm / derinlik / uzunluk) aşıldıysa düz sayı yakalamaya düşme.
-            if any(
-                k in str(exc)
-                for k in ("üs sınırı", "düğüm sınırı", "derinlik sınırı", "çok uzun", "sıfıra bölme")
-            ):
-                return cand_clean, None, True
+        return cand_clean, None, True
 
     return val, p_unit, False
 
@@ -591,7 +618,8 @@ def verify(
     unit_ok = _units_match(pred_unit, eff_unit)
 
     # 1. Tam rasyonel (Fraction) karşılaştırma (sayısal cevaplar için)
-    pred_frac = None if is_sym else _parse_fraction(pred_val)
+    # pred_val zaten parse_answer() tarafından kanonikleştirilmiştir; ikinci kez binlik ayraç uygulanmaz.
+    pred_frac = None if is_sym else _parse_canonical_fraction(pred_val)
     exp_frac = _parse_fraction(exp_clean)
 
     if pred_frac is not None and exp_frac is not None:

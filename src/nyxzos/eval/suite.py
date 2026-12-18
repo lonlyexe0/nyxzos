@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -33,12 +34,14 @@ def wilson_ci(k: int, n: int, z: float = _Z_95) -> tuple[float, float]:
 def rate_with_wilson(k: int, n: int) -> dict[str, Any]:
     """Oran, yüzde ve Wilson %95 güven aralığını tek sözlükte döndürür."""
     rate = (k / n) if n > 0 else 0.0
+    # Kesin ondalık yüzde: (7 / 100) * 100.0 → 7.000000000000001 kayan nokta taşmasını önler.
+    pct = float((Decimal(k) * Decimal(100)) / Decimal(n)) if n > 0 else 0.0
     lo, hi = wilson_ci(k, n)
     return {
         "count": k,
         "total": n,
         "rate": rate,
-        "pct": rate * 100.0,
+        "pct": pct,
         "wilson_95": [lo, hi],
         "wilson_95_pct": [lo * 100.0, hi * 100.0],
     }
