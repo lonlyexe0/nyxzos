@@ -1,13 +1,20 @@
-"""Çok turlu sohbet REPL CLI: `python -m nyxzos.cli.chat`."""
+"""Çok turlu sohbet REPL CLI: `python -m nyxzos.cli.chat`.
+
+İki çalışma modu:
+- Tek model (v0.2): `--run runs/X [--ckpt ...] [--once "soru"]`
+- Ana beyin (v0.3): `--brain --dil-run runs/A --mat-run runs/B [--once "soru"]`
+  (`--dil-run` ve `--mat-run` aynı dizin olabilir; bu durumda model tek kez yüklenir.)
+"""
 from __future__ import annotations
 
 import argparse
 import sys
-from typing import Sequence, TextIO
+from pathlib import Path
+from typing import Any, Callable, Sequence, TextIO
 
 import torch
 
-from nyxzos.cli.common import load_run, make_generator
+from nyxzos.cli.common import LoadedRun, load_run, make_generator
 from nyxzos.common.interfaces import (
     ASSISTANT_ID,
     BOS_ID,
@@ -16,6 +23,7 @@ from nyxzos.common.interfaces import (
     Tokenizer,
     USER_ID,
 )
+from nyxzos.eval.math_verify import verify
 
 EXIT_COMMANDS: frozenset[str] = frozenset({"/cikis", "/çıkış", "/exit", "/quit"})
 STOP_IDS: tuple[int, ...] = (END_TURN_ID, EOS_ID)
@@ -64,7 +72,6 @@ def build_chat_prompt(
         ids = encode_chat_turns(tokenizer, kept, user_msg)
 
     if len(ids) > max_seq_len:
-        # Geçmiş tamamen atıldı; tek kullanıcı mesajını çerçeve koruyarak kırp.
         if max_seq_len >= 4:
             user_tokens = tokenizer.encode(user_msg)
             avail = max_seq_len - 4  # BOS + USER + END_TURN + ASSISTANT
@@ -87,7 +94,7 @@ def truncate_at_stop(ids: Sequence[int], stop_ids: tuple[int, ...] = STOP_IDS) -
 
 
 class ChatSession:
-    """Çok turlu sohbet oturumu durumu."""
+    """Çok turlu tek-model sohbet oturumu durumu."""
 
     def __init__(
         self,
@@ -143,8 +150,116 @@ class ChatSession:
         return answer
 
 
+def make_expert_callable(
+    loaded: LoadedRun,
+    *,
+    max_new_tokens: int = 128,
+    temperature: float = 0.7,
+    top_k: int | None = 50,
+    seed: int | None = None,
+) -> Callable[[str], str]:
+    """Yüklenmiş bir run'ı `Brain` uzman arayüzüne (`Callable[[str], str]`) sarar."""
+    eff_top_k = top_k if (top_k is not None and top_k > 0) else None
+    gen = make_generator(seed, loaded.device)
+
+    def _call(prompt: str) -> str:
+        import nyxzos.model as nyx_model
+
+        prompt_ids = [BOS_ID] + loaded.tokenizer.encode(prompt)
+        if len(prompt_ids) > loaded.model_config.max_seq_len:
+            prompt_ids = prompt_ids[-loaded.model_config.max_seq_len :]
+        idx = torch.tensor([prompt_ids], dtype=torch.long, device=loaded.device)
+        out = nyx_model.generate(
+            loaded.model,
+            idx,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=eff_top_k,
+            eos_id=END_TURN_ID,
+            generator=gen,
+        )
+        new_ids = out[0, idx.size(1) :].tolist()
+        return loaded.tokenizer.decode(truncate_at_stop(new_ids, STOP_IDS))
+
+    return _call
+
+
+class BrainChatSession:
+    """`nyxzos.orchestrator.Brain` üzerinden dil+mat uzmanlı sohbet oturumu."""
+
+    def __init__(self, brain: Any) -> None:
+        self.brain = brain
+        self.history: list[tuple[str, str]] = []
+        self.last_result: dict[str, Any] | None = None
+
+    def reply(self, user_msg: str) -> str:
+        res = self.brain.answer(user_msg)
+        self.last_result = res
+        answer = str(res.get("answer", ""))
+        self.history.append((user_msg, answer))
+        return answer
+
+
+def build_brain_session(
+    dil_run: str | Path,
+    mat_run: str | Path,
+    *,
+    dil_ckpt: str | Path | None = None,
+    mat_ckpt: str | Path | None = None,
+    device: str = "auto",
+    max_new_tokens: int = 128,
+    temperature: float = 0.7,
+    top_k: int | None = 50,
+    seed: int | None = None,
+) -> BrainChatSession:
+    """`nyxzos.orchestrator.Brain` nesnesini dil + mat run dizinleriyle kurar."""
+    try:
+        import nyxzos.orchestrator as nyx_orch
+
+        brain_cls = getattr(nyx_orch, "Brain", None)
+    except Exception as exc:
+        raise RuntimeError(f"nyxzos.orchestrator yüklenemedi: {exc}") from exc
+
+    if brain_cls is None:
+        raise RuntimeError(
+            "nyxzos.orchestrator.Brain bulunamadı; ana beyin modülü (mimari görevi) henüz hazır değil."
+        )
+
+    dil_path = Path(dil_run)
+    mat_path = Path(mat_run)
+    dil_loaded = load_run(dil_path, ckpt=dil_ckpt, device=device)
+
+    same_run = dil_path.resolve() == mat_path.resolve() and dil_ckpt == mat_ckpt
+    mat_loaded = dil_loaded if same_run else load_run(mat_path, ckpt=mat_ckpt, device=device)
+
+    experts = {
+        "dil": make_expert_callable(
+            dil_loaded,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            seed=seed,
+        ),
+        "mat": make_expert_callable(
+            mat_loaded,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            seed=None if seed is None else seed + 1,
+        ),
+    }
+    try:
+        brain = brain_cls(experts=experts, verifier=verify)
+    except NotImplementedError as exc:
+        raise RuntimeError(
+            "nyxzos.orchestrator.Brain henüz uygulanmadı (mimari görevi bekleniyor)."
+        ) from exc
+
+    return BrainChatSession(brain)
+
+
 def run_repl(
-    session: ChatSession,
+    session: ChatSession | BrainChatSession,
     *,
     stdin: TextIO | None = None,
     stdout: TextIO | None = None,
@@ -179,10 +294,15 @@ def run_repl(
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="python -m nyxzos.cli.chat",
-        description="Eğitilmiş NYXZOS run diziniyle çok turlu sohbet başlatır.",
+        description="Eğitilmiş NYXZOS run diziniyle (veya --brain ana beyinle) çok turlu sohbet başlatır.",
     )
-    p.add_argument("--run", required=True, help="Run dizini (ör. runs/smoke)")
+    p.add_argument("--run", default=None, help="Tek-model run dizini (ör. runs/smoke)")
     p.add_argument("--ckpt", default=None, help="İsteğe bağlı checkpoint adı veya yolu")
+    p.add_argument("--brain", action="store_true", help="Ana beyin (nyxzos.orchestrator.Brain) modunu aç")
+    p.add_argument("--dil-run", default=None, help="--brain için dil uzmanı run dizini")
+    p.add_argument("--mat-run", default=None, help="--brain için matematik uzmanı run dizini")
+    p.add_argument("--dil-ckpt", default=None, help="--brain dil uzmanı checkpoint adı/yolu")
+    p.add_argument("--mat-ckpt", default=None, help="--brain mat uzmanı checkpoint adı/yolu")
     p.add_argument("--once", default=None, help="Tek soru sorup yanıtı yazdır ve çık")
     p.add_argument("--max-new", type=int, default=128, help="Tur başına en fazla yeni token")
     p.add_argument("--temperature", type=float, default=0.7, help="Örnekleme sıcaklığı (0 = argmax)")
@@ -193,18 +313,41 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    loaded = load_run(args.run, ckpt=args.ckpt, device=args.device)
-    session = ChatSession(
-        loaded.model,
-        loaded.tokenizer,
-        loaded.model_config.max_seq_len,
-        device=loaded.device,
-        max_new_tokens=args.max_new,
-        temperature=args.temperature,
-        top_k=args.top_k,
-        seed=args.seed,
-    )
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    session: ChatSession | BrainChatSession
+    if args.brain:
+        dil_run = args.dil_run or args.run
+        mat_run = args.mat_run or args.run
+        if not dil_run or not mat_run:
+            parser.error("--brain kullanımı için --dil-run ve --mat-run (veya ortak --run) gereklidir.")
+        session = build_brain_session(
+            dil_run,
+            mat_run,
+            dil_ckpt=args.dil_ckpt or args.ckpt,
+            mat_ckpt=args.mat_ckpt or args.ckpt,
+            device=args.device,
+            max_new_tokens=args.max_new,
+            temperature=args.temperature,
+            top_k=args.top_k,
+            seed=args.seed,
+        )
+    else:
+        if not args.run:
+            parser.error("--run gereklidir (veya --brain --dil-run ... --mat-run ... kullanın).")
+        loaded = load_run(args.run, ckpt=args.ckpt, device=args.device)
+        session = ChatSession(
+            loaded.model,
+            loaded.tokenizer,
+            loaded.model_config.max_seq_len,
+            device=loaded.device,
+            max_new_tokens=args.max_new,
+            temperature=args.temperature,
+            top_k=args.top_k,
+            seed=args.seed,
+        )
+
     if args.once is not None:
         print(session.reply(args.once))
         return 0

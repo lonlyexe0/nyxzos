@@ -1,0 +1,153 @@
+"""nyxzos.memory.MemoryStore testleri: WAL, FTS5 Türkçe, 300 kayıt tombstone, çökme kurtarma."""
+from __future__ import annotations
+
+import random
+import sqlite3
+import uuid
+from pathlib import Path
+
+from nyxzos.memory import MemoryStore
+
+
+def test_add_search_delete_purge_in_memory():
+    with MemoryStore(":memory:") as mem:
+        rid1 = mem.add("Newton hareket yasaları kuvvet ve ivme", kind="semantic", source="fizik", meta={"k": 1})
+        rid2 = mem.add("Python listeleri sıralama algoritması", kind="procedural", source="kod")
+
+        # UUIDv7 biçimi ve monotonluk
+        u1, u2 = uuid.UUID(rid1), uuid.UUID(rid2)
+        assert u1.version == 7 and u2.version == 7
+        assert rid1 < rid2
+
+        hits = mem.search("kuvvet ivme", k=5)
+        assert len(hits) == 1
+        h = hits[0]
+        assert set(h.keys()) == {"id", "text", "score", "kind", "source", "created_at"}
+        assert h["id"] == rid1
+        assert h["kind"] == "semantic"
+        assert h["source"] == "fizik"
+        assert h["score"] >= 0.0
+
+        # kind filtresi
+        assert mem.search("kuvvet", k=5, kind="procedural") == []
+        assert len(mem.search("kuvvet", k=5, kind="semantic")) == 1
+
+        # Silme ve idempotent tekrar silme
+        assert mem.delete(rid1) is True
+        assert mem.delete(rid1) is False
+        assert mem.delete("olmayan-id") is False
+        assert mem.search("kuvvet", k=5) == []
+
+        st_before = mem.stats()
+        assert st_before["active"] == 1
+        assert st_before["tombstoned"] == 1
+        assert st_before["pending_purge"] == 1
+
+        purged = mem.purge()
+        assert purged == 1
+        st_after = mem.stats()
+        assert st_after["active"] == 1
+        assert st_after["tombstoned"] == 0
+        assert st_after["pending_purge"] == 0
+        assert st_after["fts_rows"] == 1
+        assert st_after["by_kind"] == {"procedural": 1}
+
+
+def test_turkish_diacritics_preserved_in_fts5():
+    with MemoryStore(":memory:") as mem:
+        id_isik = mem.add("Işık hızı boşlukta sabittir ve Çağrı ölçüm yaptı.")
+        id_sehir = mem.add("İstanbul şehrinde yağmur ve şemsiye kullanımı arttı.")
+        id_en = mem.add("Information theory defines entropy cleanly.")
+
+        # ğ, ş, ı, İ eşleşmeleri
+        assert [r["id"] for r in mem.search("ışık")] == [id_isik]
+        assert [r["id"] for r in mem.search("çağrı")] == [id_isik]
+        assert [r["id"] for r in mem.search("yağmur şemsiye")] == [id_sehir]
+        assert [r["id"] for r in mem.search("istanbul")] == [id_sehir]
+
+        # remove_diacritics 0: noktasız 'ı' yerine 'i' yazıldığında sahte eşleşme OLMAMALI
+        assert mem.search("isik") == []
+        assert mem.search("cagri") == []
+
+        # İngilizce büyük 'I' desteği
+        assert [r["id"] for r in mem.search("information")] == [id_en]
+
+
+def test_deleted_records_never_returned_over_300_random_records():
+    rng = random.Random(2026)
+    with MemoryStore(":memory:") as mem:
+        ids: list[tuple[str, str]] = []
+        for i in range(300):
+            tag = f"uniqtok{i:04d}"
+            rid = mem.add(f"ortakkonu belge {tag} sayısal deney kaydı", kind="episodic" if i % 2 == 0 else "note")
+            ids.append((rid, tag))
+
+        to_delete_idx = set(rng.sample(range(300), 150))
+        deleted_ids: set[str] = set()
+        for i in to_delete_idx:
+            rid, _ = ids[i]
+            assert mem.delete(rid) is True
+            deleted_ids.add(rid)
+
+        # Purge ÖNCESİ: silinen 150 kaydın hiçbiri aramada 1 kez bile dönmemeli
+        for i in to_delete_idx:
+            _, tag = ids[i]
+            assert mem.search(tag, k=5) == []
+
+        broad_before = mem.search("ortakkonu", k=300)
+        assert len(broad_before) == 150
+        assert all(r["id"] not in deleted_ids for r in broad_before)
+
+        # Aktif kayıtların tamamı erişilebilir kalmalı
+        for i in range(300):
+            if i not in to_delete_idx:
+                rid, tag = ids[i]
+                res = mem.search(tag, k=5)
+                assert len(res) == 1 and res[0]["id"] == rid
+
+        # Purge SONRASI: fiziksel temizlik ve tutarlılık
+        assert mem.purge() == 150
+        st = mem.stats()
+        assert st["active"] == 150
+        assert st["tombstoned"] == 0
+        assert st["pending_purge"] == 0
+        assert st["fts_rows"] == 150
+
+        broad_after = mem.search("ortakkonu", k=300)
+        assert len(broad_after) == 150
+        assert all(r["id"] not in deleted_ids for r in broad_after)
+
+
+def test_crash_simulation_before_purge_wal_persistence(tmp_path: Path):
+    db_path = tmp_path / "subdir" / "memory.db"
+
+    # 1. Oturum: ekle ve sil, ama purge() çağırmadan bağlantıyı kapat (ani kesinti benzetimi)
+    mem1 = MemoryStore(db_path)
+    mode = sqlite3.connect(db_path).execute("PRAGMA journal_mode;").fetchone()[0]
+    assert str(mode).lower() == "wal"
+
+    kept_id = mem1.add("Kalıcı doğrulanmış fizik formülü serbest düşüş", kind="semantic")
+    del_id = mem1.add("Silinecek kişisel not özel adres bilgisi", kind="note")
+    assert mem1.delete(del_id) is True
+    mem1.close()  # purge öncesi kesinti!
+
+    # 2. Oturum: yeniden aç; silinen kayıt aramada ASLA dönmemeli, kuyruk korunmalı
+    with MemoryStore(db_path) as mem2:
+        assert mem2.search("kişisel adres", k=5) == []
+        hits = mem2.search("serbest düşüş", k=5)
+        assert len(hits) == 1 and hits[0]["id"] == kept_id
+
+        st_pre = mem2.stats()
+        assert st_pre["active"] == 1
+        assert st_pre["tombstoned"] == 1
+        assert st_pre["pending_purge"] == 1
+
+        # Kurtarma sonrası purge + commit sonrası VACUUM temiz tamamlanmalı
+        assert mem2.purge() == 1
+        st_post = mem2.stats()
+        assert st_post["active"] == 1
+        assert st_post["tombstoned"] == 0
+        assert st_post["pending_purge"] == 0
+        assert st_post["fts_rows"] == 1
+        assert mem2.search("kişisel adres", k=5) == []
+        assert len(mem2.search("serbest düşüş", k=5)) == 1
