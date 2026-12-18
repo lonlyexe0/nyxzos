@@ -5,8 +5,26 @@
     Brain(experts: dict[str, Callable[[str], str]], verifier=nyxzos.eval.math_verify.verify).answer(text) -> dict
         # {"answer": str, "route": [...], "verified": bool|None, "trace": [Message...]}; uzman çağrısı sayısı bütçe ile sınırlı (budget.py)
     Uzmanlar test için sahte callable olabilir; gerçek uzman = cli.common ile yüklenen model + generate.
+
+    Gerçek token akışı (ui/server.py bunu bağlar):
+    for ev in Brain(...).answer_stream(text):          # olay sözlükleri, sırayla
+        {"type": "meta", "final": False, "route", "intent", "addressed", "speaker", "speaker_key", "status": "running"}
+        {"type": "meta", "final": False, "expert", "speaker", "call": "main"|"correction"}   # her uzman çağrısı
+        {"type": "token", "text": str, "expert"}       # artımlı metin; yarım UTF-8 karakter asla gelmez
+        {"type": "replace", "text": str, "reason"}     # ekrandaki metni bununla DEĞİŞTİR ("" = temizle):
+                                                       #  yeni uzman çağrısı başladı veya son cevap akandan farklı
+                                                       #  (doğrulama → araç sonucu, şablon, '[doğrulanamadı]' notu)
+        {"type": "meta", "final": True, "status": "verified"|"tool"|"unverified"|"unsure"|"ok",
+         "verified", "speaker", "speaker_key", "answer_source", "unverified"}
+        {"type": "done", "answer": dict}               # Brain.answer(text) ile aynı sözlük
+    Akışlı uzman: callable + `.stream(prompt, max_new_tokens=None)` → str parçaları. Hazır yapıcı:
+        from nyxzos.orchestrator.streaming import model_expert, safe_text_deltas, StreamingExpert
+        model_expert(loaded.model, loaded.tokenizer, device=..., max_new_tokens=64, temperature=0.0,
+                     stop_ids=(END_TURN_ID, EOS_ID))   # generate_stream + güvenli UTF-8 çözme
+    `.stream` olmayan uzmanlar tek "token" olayıyla çalışır (geri uyum).
 """
 from nyxzos.orchestrator.brain import Brain  # noqa: E402,F401
 from nyxzos.orchestrator.protocol import Message, validate_message  # noqa: E402,F401
 from nyxzos.orchestrator.router import RouteDecision, route  # noqa: E402,F401
 from nyxzos.orchestrator.budget import Budget, BudgetExceeded  # noqa: E402,F401
+from nyxzos.orchestrator.streaming import StreamingExpert, model_expert, safe_text_deltas  # noqa: E402,F401

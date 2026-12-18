@@ -142,31 +142,43 @@ class Transformer(nn.Module):
 
 
 @torch.no_grad()
-def generate(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None):
-    """idx [1, T] → [1, T+k]. Bağlam max_seq_len'i aşarsa model girdisi soldan kırpılır (çıktı
-    tam diziyi korur). temperature=0 → argmax. eos_id üretilince diziye eklenir ve durur.
-    `generator` verilirse örnekleme deterministiktir (örnekleme generator'ün cihazında yapılır)."""
+def generate_stream(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None):
+    """Token kimliği (int) üreten iterator; örnekleme ve determinizm `generate` ile birebir aynı.
+    idx [1, T]; bağlam max_seq_len'i aşarsa model girdisi soldan kırpılır. temperature=0 → argmax.
+    eos_id üretilince o kimlik de verilir ve akış biter. `generator` örneklemeyi deterministik yapar."""
     was_training = model.training
     model.eval()
     max_len = model.cfg.max_seq_len
-    out = idx
-    for _ in range(max_new_tokens):
-        logits, _ = model(out[:, -max_len:])
-        logits = logits[:, -1, :].float()
-        if temperature == 0:
-            nxt = logits.argmax(dim=-1, keepdim=True)
-        else:
-            logits = logits / temperature
-            if top_k is not None and 0 < top_k < logits.size(-1):
-                # eşit logitlerde bile tam k aday: topk indeksleri dışındaki her şey -inf
-                vals, idx = torch.topk(logits, top_k, dim=-1)
-                logits = torch.full_like(logits, float("-inf")).scatter(-1, idx, vals)
-            probs = torch.softmax(logits, dim=-1)
-            if generator is not None:  # örneklemeyi generator'ün cihazında yap
-                probs = probs.to(generator.device)
-            nxt = torch.multinomial(probs, 1, generator=generator).to(out.device)
-        out = torch.cat((out, nxt), dim=1)
-        if eos_id is not None and int(nxt.item()) == eos_id:
-            break
-    model.train(was_training)
-    return out
+    seq = idx
+    try:
+        for _ in range(max_new_tokens):
+            logits, _ = model(seq[:, -max_len:])
+            logits = logits[:, -1, :].float()
+            if temperature == 0:
+                nxt = logits.argmax(dim=-1, keepdim=True)
+            else:
+                logits = logits / temperature
+                if top_k is not None and 0 < top_k < logits.size(-1):
+                    # eşit logitlerde bile tam k aday: topk indeksleri dışındaki her şey -inf
+                    vals, ix = torch.topk(logits, top_k, dim=-1)
+                    logits = torch.full_like(logits, float("-inf")).scatter(-1, ix, vals)
+                probs = torch.softmax(logits, dim=-1)
+                if generator is not None:  # örneklemeyi generator'ün cihazında yap
+                    probs = probs.to(generator.device)
+                nxt = torch.multinomial(probs, 1, generator=generator).to(seq.device)
+            seq = torch.cat((seq, nxt), dim=1)
+            tok = int(nxt.item())
+            yield tok
+            if eos_id is not None and tok == eos_id:
+                break
+    finally:
+        model.train(was_training)
+
+
+@torch.no_grad()
+def generate(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None):
+    """idx [1, T] → [1, T+k]; generate_stream'in topladığı kimlikler (aynı örnekleme)."""
+    toks = list(generate_stream(model, idx, max_new_tokens, temperature, top_k, eos_id, generator))
+    if not toks:
+        return idx
+    return torch.cat((idx, torch.tensor([toks], dtype=idx.dtype, device=idx.device)), dim=1)
