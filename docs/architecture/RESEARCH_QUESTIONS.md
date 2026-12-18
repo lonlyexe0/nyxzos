@@ -46,7 +46,7 @@
 - Deneyler: E-MIM-10, E-MIM-11, E-MIM-12, E-MIM-13, E-MIM-14, E-MIM-02. Faz: Phase 4.
 
 ### RQ-02: Yeni bilgi öğrenirken eskiyi koruyabilir mi?
-- **H2**: Yeni alan/veri eğitiminde (a) %20 replay veya (b) dondurulmuş eski bloklar + sıfır-init yeni bloklar, eski kabul setindeki gerilemeyi düz ince ayara göre ≥ %50 azaltır ve gerileme ≤ 1 puan kalır.
+- **H2**: Yeni alan/veri eğitiminde (a) %20 replay veya (b) dondurulmuş eski bloklar + sıfır-init yeni bloklar, eski kabul setindeki gerilemeyi düz ince ayara göre ≥ %50 azaltır ve gerileme ≤ 1 puan kalır (ASSUMPTIONS §6: ≤ 1 kabul, 1–5 inceleme, > 5 otomatik geri alma).
 - Bağımlı: unutma = eski set skoru (önce) − (sonra); yeni alan kazancı. Kontrol: düz ince ayar. Ayrıca uzmanlar arası izolasyon: bir uzman eğitilirken diğerinin ağırlık hash'i değişmez (AC-P3-103).
 - Deneyler: E-MIM-15; bellek tarafı (RAG vs kalıcı öğrenme ayrımı) [MEMORY_SYSTEM.md](../cognition/MEMORY_SYSTEM.md) E-BIL-*. Faz: Phase 4 (ağırlık), Phase 6 (bellek).
 
@@ -57,7 +57,7 @@
 - Deney: E-MIM-30. Faz: Phase 3 (Mat/Dil dev setlerinde). Not: bu ölçekte H3b'nin tutmaması olası; negatif sonuç da raporlanır.
 
 ### RQ-04: Merak mekanizmasıyla bağımsız araştırma yapabilir mi?
-- **H4**: Öğrenme-ilerlemesi/bilgi kazancı tabanlı soru seçimi, aynı GPU/çağrı bütçesinde rastgele seçime göre birim hesap başına daha fazla doğrulanmış yeni bilgi (veya dev setinde daha fazla kazanç) üretir; gürültü tuzağında (öğrenilemeyen gürültü + öğrenilebilir kural) bütçenin ≤ %20'sini gürültüye harcar.
+- **H4**: Öğrenme-ilerlemesi/bilgi kazancı tabanlı soru seçimi, aynı CPU/çağrı bütçesinde (ASSUMPTIONS §6: arka plan merak v0 = 0 GPU-saat) rastgele seçime göre birim hesap başına daha fazla doğrulanmış yeni bilgi (veya dev setinde daha fazla kazanç) üretir; gürültü tuzağında (öğrenilemeyen gürültü + öğrenilebilir kural) bütçenin ≤ %20'sini gürültüye harcar.
 - Bağımlı: doğrulanmış kayıt / GPU-saat, gürültüye harcanan bütçe payı. Kontrol: rastgele seçim (Drive kuralı).
 - Deneyler: [CURIOSITY_ENGINE.md](../cognition/CURIOSITY_ENGINE.md) E-BIL-* (o görev tanımlar). Faz: Phase 6–7.
 - Dürüstlük: "bağımsız araştırma" sistem düzeyinde (orkestratör + araçlar + bellek) bir yetenektir; 100M modelin makale okuyup anlaması beklenmez.
@@ -85,7 +85,7 @@
 - Deneyler: [UNITY_INTEGRATION.md](../cognition/UNITY_INTEGRATION.md), [WORLD_MODEL.md](../cognition/WORLD_MODEL.md) E-BIL-*. Faz: Phase 8. Phase 0–5 kaynaklarıyla cevaplanamaz.
 
 ### RQ-09 (yeniden tanımlanmış): Üslup tercihleri deneyimle, şeffaf ve geri alınabilir biçimde uyarlanabilir mi?
-- **H9**: Kullanıcı açık geri bildirimi veya 3 ayrı oturumda tekrarlanan tercih sonrası üslup profili güncellenir; profil kullanıcıya görünür, düzenlenebilir, sıfırlanabilir; profil değişikliği sonuç/birim/belirsizlik beyanlarını **değiştirmez** (değişmezlik testi: 200 istekte sayısal cevaplar profil öncesi/sonrası birebir aynı).
+- **H9**: Kullanıcı açık geri bildirimi veya 3 ayrı oturumda tekrarlanan tercih sonrası üslup profili güncellenir; profil kullanıcıya görünür, düzenlenebilir, sıfırlanabilir; profil değişikliği sonuç/birim/belirsizlik beyanlarını **değiştirmez** (değişmezlik testi: 300 istekte (0-hata kapısı için N ≥ 300, ASSUMPTIONS §6) sayısal cevaplar profil öncesi/sonrası birebir aynı).
 - Bağımlı: kullanıcı tercih uyum oranı (kör A/B), değişmezlik ihlali sayısı (hedef 0). Faz: Phase 6+.
 - Dürüstlük: "kişilik geliştirme" iddiası kurulmayacak; yalnız ölçülen üslup parametreleri.
 

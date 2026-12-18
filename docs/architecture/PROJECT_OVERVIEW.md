@@ -35,7 +35,7 @@
 | 2–3 | Sıfırdan dil, yazılı Türkçe sohbet | Dil v0 dev kaybı + 5 turlu 20 sohbetin ≥ 16'sı (Drive sınavı) | 3 |
 | 4–5 | Basit soruları anlama, basit matematik | 200 yeni problemde ≥ 150 doğru sonuç+birim (araçlı/araçsız ayrı) | 3–5 |
 | 6 | Belirsizliğini ifade etme | Eksik bilgili 40 soruda ≥ 32 netleştirme; seçici doğruluk (RQ-03) | 3–5 |
-| 7 | Eskiyi koruma | Eski kabul setlerinde gerileme ≤ 1 puan | 4 |
+| 7 | Eskiyi koruma | Eski kabul setlerinde gerileme ≤ 1 puan kabul, 1–5 puan inceleme, > 5 puan otomatik geri alma (ASSUMPTIONS §6) | 4 |
 | 8–9 | Kontrollü büyüme, ölçülebilir artış | Eşit-hesap protokolünde kabul edilen ≥ 1 büyüme veya iyi belgelenmiş negatif sonuç | 4 |
 | 10 | Mantığı yeni probleme uygulama | Sayı makinesi: 20 yeni makinede ≥ 16 | 5–6 |
 
@@ -83,7 +83,6 @@ Sahibin vermesi gereken kararlar (öneri parantez içinde):
 - **[KARAR GEREKLİ]** Dil v0 = 103,8M; önce 27M Dil-P pilotu (öneri: pilot evet, ≈0,3–0,5 A100-saat).
 - **[KARAR GEREKLİ]** Mat uzmanı sıfırdan + genel metin karışımı mı, Dil'den dallanma mı (öneri: sıfırdan; E-MIM-05 bağlayıcı).
 - **[KARAR GEREKLİ]** Büyüme araştırması merdiven ölçeğinde ≈20 A100-saat; Dil v0'da ek doğrulama ≈10 A100-saat (öneri: önce merdiven). ROADMAP doğrudan 103,8M→132,1M ve 37,5M→75M çiftlerini planlıyor (45–70 A100-saat).
-- **[KARAR GEREKLİ]** Büyüme kabulünde eski sınavlar için eşik: "kayıp = 0" (ROADMAP Phase 4 unutma kriteri, SAFETY) mi, "≤ 1 puan, eşli bootstrap aralığıyla" (DYNAMIC_GROWTH §7) mi? (öneri: ≤ 1 puan; küçük setlerde 0 eşiği gürültüyü reddeder).
 - **[KARAR GEREKLİ]** Uzman başına param tavanı Phase 4–5: Dil 250M, Mat 120M (öneri: evet).
 - **[KARAR GEREKLİ]** 2.000 etiketli yönlendirme isteğinin üretimi (öneri: sahip 400 çekirdek örnek + şablon + insan onayı).
 - **[KARAR GEREKLİ]** "Kişilik" sorusunun "üslup tercihleri" olarak yeniden tanımı (öneri: evet).

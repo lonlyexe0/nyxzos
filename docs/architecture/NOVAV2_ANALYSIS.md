@@ -134,7 +134,7 @@ Notasyon: `d` eski `d_model`, `d'` yeni; `f` eski FFN ara boyutu, `f'` yeni; res
 | `grow_ff`, `add_block` matematiği | Taşınır (yeniden yazılarak) | Optimizer dilim aktarımı eklenir |
 | `widen` matematiği | Taşınır, yalnız deney arkasında | `inner ≠ d` ayrıştırılır; önce "yalnız baş ekleme" |
 | Fonksiyon-koruma testleri (perturbe norm, karışık büyüme, KV-cache) | Taşınır + bf16 varyantı | AC-P2-101 |
-| Config-in-checkpoint, atomik yazma, `weights_only=True` | Taşınır | Büyüme geçmişi aynı dosyaya (tek atomik kayıt) |
+| Config-in-checkpoint, atomik yazma, güvenli yükleme | Fikir taşınır, biçim değişir | NovaV2'nin tek `model.pt` + ayrı `growth.json` düzeni yerine ASSUMPTIONS §6 atomik nesil dizini: safetensors (pickle yok), büyüme geçmişi `state.json`'da, `manifest.sha256` + `COMPLETE` ile tek birim olarak geçerli (NovaV2 B8 tutarsızlığını giderir) |
 | `PlateauDetector` | Yalnız izleme sinyali olarak | Karar vermez, teşhis ağacını başlatır |
 | Otomatik büyüme tetiklemesi | Taşınmaz | İnsan onaylı + kontrol modelli büyüme |
 | Optimizer sıfırlama, `lr_scale=1.0` | Taşınmaz | E-MIM-12 ile alternatif ölçülür |
@@ -158,7 +158,7 @@ Notasyon: `d` eski `d_model`, `d'` yeni; `f` eski FFN ara boyutu, `f'` yeni; res
 
 ## Öneri
 1. Phase 2'de NovaV2'nin `grow_ff` ve `add_block` operatörleri **yeniden yazılarak** (kopyalanmadan) NYXZOS model koduna alınır; `widen` yalnız E-MIM-14 deneyinin arkasında, `inner_dim` `d_model`'den ayrıştırılmış olarak.
-2. NovaV2'nin fonksiyon-koruma test seti genişletilir: fp32 (atol 1e-5) + bf16 autocast (göreli logit farkı ölçülür ve raporlanır), KV-cache yolu, kaydet/yükle, optimizer dilim aktarımı.
+2. NovaV2'nin fonksiyon-koruma test seti genişletilir: fp32 (maks. |Δlogit| ≤ 1e-5, kapı) + bf16 autocast (yalnız rapor, kapı değil; ASSUMPTIONS §6), KV-cache yolu, atomik nesil dizinine kaydet/yükle, optimizer dilim aktarımı.
 3. Otomatik tetik kaldırılır; büyüme kararı [DYNAMIC_GROWTH.md](DYNAMIC_GROWTH.md) teşhis ağacıyla verilir. İlk zorunlu dal: **LR-cooldown sondası** — plato varsa önce checkpoint'ten kısa bir LR azaltma koşusu; kayıp anlamlı düşerse plato kapasite değil LR'dir.
 4. Büyüme deneylerinde karışım ağırlıkları sabit tutulur (B4), plato sinyali tek bir sabit dev setinde ölçülür.
 5. NovaV2'nin kendisinde ek deney yapmaya gerek yok: operatörler doğru, eksik olan karar/ölçüm katmanı; bu NYXZOS'ta sıfırdan tasarlanıyor. E-MIM-01 yalnız operatörlerin NYXZOS kodunda doğru yeniden üretildiğini ve E-MIM-02 NovaV2 tarzı tetiklemenin yanılgı oranını küçük ölçekte ölçer.
@@ -166,9 +166,9 @@ Notasyon: `d` eski `d_model`, `d'` yeni; `f` eski FFN ara boyutu, `f'` yeni; res
 Gereksiz karmaşıklığı azaltma: NovaV2'deki sürekli/arka plan eğitim thread'i, canlı besleme ve uyarlamalı karışım büyüme araştırmasından çıkarılır; büyüme deneyi = "checkpoint → işlem → sabit çizelgeyle eğitim → karşılaştırma" şeklinde toplu (batch) bir iştir.
 
 ## Kabul kriterleri
-- AC-P2-101: Yeniden yazılan `grow_ff`, `add_block` (ve deneysel `widen`) için fp32'de büyüme öncesi/sonrası logit maksimum mutlak farkı ≤ 1e-5 (perturbe norm'lu 3 rastgele model, 2 sözlük boyutu); `pytest` ile ölçülür.
-- AC-P2-102: bf16 autocast altında aynı test için logit göreli L2 farkı ≤ 1e-2 ve top-1 token uyuşması ≥ %99,9 (10.000 pozisyon); ölçülen değer belgeye yazılır.
-- AC-P2-103: Büyümüş model kaydet → yükle → logit farkı 0 (fp32) ve optimizer durumundaki her parametre için `step` sayacı korunur; büyüme geçmişi checkpoint ile **aynı atomik dosyada**.
+- AC-P2-101: Yeniden yazılan `grow_ff`, `add_block` (ve deneysel `widen`) için fp32'de büyüme öncesi/sonrası logit maksimum mutlak farkı ≤ 1e-5 (ASSUMPTIONS §6; perturbe norm'lu 3 rastgele model + eğitilmiş M0 checkpoint'i, 2 sözlük boyutu, tutulan dev girdilerinde); `pytest` ile ölçülür.
+- AC-P2-102: bf16 autocast altında aynı test için logit göreli L2 farkı ve top-1 token uyuşması (10.000 pozisyon) ölçülüp **yalnız raporlanır**; ASSUMPTIONS §6 gereği bf16 farkı kabul kapısı değildir. Rapor alanlarının doluluğu bu kriterin ölçütüdür (eksik alan = kriter başarısız).
+- AC-P2-103: Büyümüş model ASSUMPTIONS §6 **atomik nesil dizinine** kaydedilir (`model.safetensors`, `optimizer.safetensors` + parametre başına `step` ve param grupları, `state.json` içinde büyüme geçmişi ve büyüme parametre eşlemesi, `manifest.sha256`, en son `COMPLETE`; pickle'lı `.pt` yok) → yükle → logit farkı 0 (fp32), her parametrenin `step` sayacı ve param grubu korunur; `COMPLETE` olmayan dizin yüklenmez.
 - AC-P2-104: Büyüme sonrası ilk 1 eğitim adımında yeni parametrelerin en az bir alt kümesi sıfır olmayan gradyan alır (FFN: `w2` yeni sütunları; blok: `wo`, `w2`); 10 adım sonra `w1/w3/wq/wk/wv` yeni dilimleri de sıfır olmayan gradyan alır.
 - AC-P4-101: E-MIM-02 sonucunda, NovaV2 tarzı plato tetiğinin işaret ettiği durumların yüzde kaçında LR-cooldown sondasının val kaybını ≥0,02 nat düşürdüğü raporlanır (tek sayı + %95 güven aralığı).
 
