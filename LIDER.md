@@ -1,7 +1,7 @@
 # LİDER hafızası
 
 ## Durum
-- Sürüm: v0.1 · Tur: 3 — mimari+bilis bitti; veri+egitim KOTA BEKLİYOR (18:56)
+- Sürüm: v0.1 · Tur: 4 gönderildi (guvenlik son birleştirme). Tur 3: mimari+bilis kendileri, veri+egitim Codex başladı/lider tamamladı (sahip kararı) → hepsi main'de, check_docs 0 hata.
 - Tur 1, 2: bitti ve main'e merge (check_docs 0 hata). Tur 2'de guvenlik CRITIQUE'e 14 belge-bazlı çelişki ekledi, 94 risk / 75 deney birleştirdi.
 - ASSUMPTIONS §6 eklendi (ortak eşikler) — tur 3'te mimari/veri/egitim/bilis bunlara uyuyor + CRITIQUE maddeleri.
 - guvenlik tur 3'te BEKLİYOR: diğerleri bitince tur 4'te son birleştirme (ID'ler, ROADMAP, CRITIQUE'te çözülenleri işaretle).
@@ -38,5 +38,4 @@
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
 ## Sıradaki adım
-- 18:56 sonrası: veri+egitim e "kota açıldı, tur 3 e kaldığın yerden devam et" mesajı → bitince lider commit+merge → guvenlik tur 4 (son birleştirme).
-- Tur 3: guvenlik son birleştirme (diğerleri yeniden numaraladıktan sonra) + CRITIQUE bulgularını sahiplere dağıt.
+- `ekip bekle 9` → guvenlik tur 4 merge → son tutarlılık kontrolü (PLAN 'bitti' 1–9) → v0.1 bitti: TASKS güncelle, commit (PUSH YOK), `ekip bildir "nyxzos: v0.1 belgeleri hazır"`, sahibine özet + Sahip kararları listesi. v0.2'ye GEÇME.
