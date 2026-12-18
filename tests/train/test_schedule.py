@@ -1,0 +1,30 @@
+import pytest
+
+from nyxzos.common.config import TrainConfig
+from nyxzos.train import lr_at
+from nyxzos.train.schedule import phase_bounds
+
+
+def test_wsd_phases_and_bounds():
+    cfg = TrainConfig(total_steps=100, peak_lr=1e-3, warmup_frac=0.1, decay_frac=0.2, min_lr_frac=0.1)
+    w, s = phase_bounds(cfg)
+    assert (w, s) == (10, 80)
+    assert lr_at(0, cfg) == pytest.approx(1e-4)
+    assert lr_at(9, cfg) == pytest.approx(1e-3)
+    assert all(lr_at(i, cfg) == pytest.approx(1e-3) for i in range(10, 80))
+    decay = [lr_at(i, cfg) for i in range(80, 100)]
+    assert all(a > b for a, b in zip(decay, decay[1:]))
+    assert lr_at(99, cfg) == pytest.approx(1e-4)  # son adım tam taban
+    assert lr_at(500, cfg) == pytest.approx(1e-4)
+    assert all(0 < lr_at(i, cfg) <= 1e-3 for i in range(100))
+
+
+def test_wsd_zero_warmup_and_zero_floor():
+    cfg = TrainConfig(total_steps=50, peak_lr=2e-3, warmup_frac=0.0, decay_frac=0.2, min_lr_frac=0.0)
+    assert lr_at(0, cfg) == pytest.approx(2e-3)
+    assert lr_at(49, cfg) == pytest.approx(0.0)
+
+
+def test_negative_step_rejected():
+    with pytest.raises(ValueError):
+        lr_at(-1, TrainConfig())
