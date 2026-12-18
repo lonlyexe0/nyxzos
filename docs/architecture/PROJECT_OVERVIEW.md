@@ -1,12 +1,12 @@
 # PROJECT_OVERVIEW — NYXZOS yönetici özeti
-> Sahip: mimari · Roller: 1 · Durum: taslak (2. turda diğer belgelerle güncellenecek) · Son güncelleme: 2026-12-18
+> Sahip: mimari · Roller: 1 · Durum: gözden geçirildi (2. tur: veri, eğitim, biliş, yönetişim belgeleriyle hizalandı) · Son güncelleme: 2026-12-18
 
 ## Özet
 - **Amaç**: Sıfırdan eğitilen, ihtiyaç duyduğu alanda kapasitesini ölçülü biçimde artırabilen, eski bilgisini koruyan ve uzman modelleri bir orkestratör altında birlikte çalıştıran bir araştırma sistemi. AGI iddiası yok; her iddia bir metrikle bağlı.
 - **Ana araştırma sorusu** (spec §27, [RESEARCH_QUESTIONS.md](RESEARCH_QUESTIONS.md) RQ-00): Sınırlı hesapla başlayan bir sistem; kapasite ekleyerek, geçmişi koruyarak ve uzmanları koordine ederek, **eşit hesapla eğitilmiş statik bir modelden** daha yetenekli hâle gelebilir mi?
 - **Seçilen prototip** ([ARCHITECTURE.md](ARCHITECTURE.md)): iki bağımsız yoğun Transformer uzmanı — Dil ≈103,8M (TR/EN) ve Matematik ≈37,5M — ortak tokenizer, parametresiz kural tabanlı orkestratör (Anla→Seç→Çöz→Anlat) ve SymPy doğrulayıcı. MoE, 10M "ana beyin" ve gizli vektör paylaşımı ilk prototipte yok.
 - **Büyüme** ([DYNAMIC_GROWTH.md](DYNAMIC_GROWTH.md)): otomatik değil; teşhis ağacı → insan onayı → fonksiyon-koruyan genişletme → eşit hesaplı 3 kollu karşılaştırma → kabul/geri alma. NovaV2'nin büyüme operatörleri doğru, karar katmanı hatalı ([NOVAV2_ANALYSIS.md](NOVAV2_ANALYSIS.md)).
-- **Maliyet bu ölçekte darboğaz değil** [TAHMİN]: Phase 5 sonuna kadar toplam ≈ 40–50 A100-saat; darboğaz veri temizliği, değerlendirme setleri ve etiketli yönlendirme verisi.
+- **Maliyet bu ölçekte darboğaz değil** [TAHMİN]: ilk sohbet adayı Dil v0 T1 (1B token) ≈1,6 A100-saat saf eğitim, ilk deneme tavanı 5 A100-saat ([COST_ANALYSIS.md](../training/COST_ANALYSIS.md)). Phase 2–5 toplamı benim önerimle ≈ 40–60 A100-saat, [ROADMAP.md](../governance/ROADMAP.md)'in daha geniş planıyla ≈ 85–135 A100-saat (fark Phase 4 büyüme ölçeğinden). Kötümser %5–10 MFU senaryosunda süreler 3–9× uzar. Darboğaz veri temizliği, değerlendirme setleri ve etiketli yönlendirme verisi.
 
 ## Girdiler
 - `docs/SPEC.md` (tamamı), `docs/ASSUMPTIONS.md`, bu klasördeki 5 mimari belge.
@@ -24,7 +24,7 @@
 | Spec §20'nin 25+ klasörlü yapısı | ❌ (v0.2) | Sadeleştirilmiş yapı ARCHITECTURE §7 |
 | Unity'nin dil+matematik prototipinden sonra gelmesi (§12) | ✅ | Doğru sıralama; Phase 8 |
 | "Kişilik geliştirme" (§2, §11) | ❌ (bu hâliyle) | Ölçülebilir değil; "üslup tercihlerinin geri alınabilir uyarlanması" olarak yeniden tanımlandı (RQ-09) |
-| 1B / 20B token hedefi (§22) | 🧪 | Phase 9; ≈1,2e20 FLOP (ASSUMPTIONS §2 örneği), küçük ölçek sonuçları olumlu olmadan başlatılmamalı |
+| 1B / 20B token hedefi (§22) | 🧪 | Phase 9; **tekil** 1B model ≈1,2e20 FLOP (ASSUMPTIONS §2 örneği). Spec §6'nın "toplam 1B"u ise uzmanların toplamıdır ve Σ 6·Nᵢ·Dᵢ ile ayrı hesaplanır (≈3,8× daha az); ikisi karıştırılmamalı. Küçük ölçek sonuçları olumlu olmadan başlatılmamalı |
 
 ## Öneri
 
@@ -40,22 +40,22 @@
 | 10 | Mantığı yeni probleme uygulama | Sayı makinesi: 20 yeni makinede ≥ 16 | 5–6 |
 
 ### Fazlar (özet; giriş/çıkış kriterlerinin sahibi [ROADMAP.md](../governance/ROADMAP.md))
-| Faz | İçerik | Tahmini A100-saat [TAHMİN] |
-|---|---|---:|
-| 0 | Bu belgeler, sahip kararları | 0 |
-| 1 | Veri envanteri, temizlik, kontaminasyon taraması, tokenizer (16K/24,5K/32K ölçümü) | ≈ 0 (CPU ağırlıklı) |
-| 2 | Transformer iskeleti, checkpoint, büyüme operatörleri + testler; M5 duman; A100 ölçüm oturumu (tok/s, MFU) | 2–5 |
-| 3 | Dil-P pilot (isteğe bağlı), Dil v0, Mat v0, SFT; E-MIM-03…05 | 15–20 |
-| 4 | Büyüme deneyleri E-MIM-10…15 (merdiven ölçeği) | ≈ 20 |
-| 5 | Orkestratör, 2.000 etiketli istek, doğrulama döngüsü, RQ-00 ilk cevabı | 2–10 |
-| 6–9 | Bellek/merak, internetten öğrenme, Unity, büyük ölçek | ölçümlerden sonra |
-Hesap: Dil v0 ≈ 1,4e18 FLOP (`(6N + 6LTd)·D`, N=103,8M, D=2,08B) → A100 %30–45 MFU ile 2,8–4,2 saat; Mat v0 ≈ 0,5–0,8 saat; ayrıntı ARCHITECTURE §Öneri-4. TL karşılığı [COST_ANALYSIS.md](../training/COST_ANALYSIS.md) (Colab ücreti belirsiz, ASSUMPTIONS §1).
+| Faz | İçerik | Mimari önerisi A100-saat [TAHMİN] | ROADMAP A100-saat [TAHMİN] |
+|---|---|---:|---:|
+| 0 | Bu belgeler, sahip kararları | 0 | 0 |
+| 1 | Veri envanteri, temizlik, kontaminasyon taraması, tokenizer (16K/24,5K/32K ölçümü) | ≈ 0 (CPU ağırlıklı) | 0 |
+| 2 | Transformer iskeleti, checkpoint, büyüme operatörleri + testler; M5 duman; A100 ölçüm oturumu (tok/s, MFU) | 2–5 | 3–6 |
+| 3 | Dil-P pilot (isteğe bağlı), Dil v0 (önce T1), Mat v0, SFT; E-MIM-03…05; kural tabanlı orkestratör v0 (ROADMAP bunu Phase 3'e çekiyor, 0 GPU-saat) | 15–25 | 30–44 |
+| 4 | Büyüme: önce merdiven ölçeği E-MIM-10…15; Dil v0/Mat v0 büyümesi yalnız protokol kabul edilirse | ≈ 20 (+≈10 isteğe bağlı) | 45–70 |
+| 5 | Orkestratör olgunlaştırma, 2.000 etiketli istek, öğrenilmiş yönlendirici karşılaştırması, RQ-00 ilk cevabı | 2–10 | 5–15 |
+| 6–9 | Bellek (6a FTS5, 6b FAISS)/merak, internetten öğrenme, fizik (8a 2D/MuJoCo, 8b Unity), büyük ölçek | ölçümlerden sonra | ROADMAP |
+Hesap: Dil v0 T1 ≈ 6,23e17 FLOP (6ND) → %35 MFU ≈ 1,6 saat (COST_ANALYSIS ile aynı); 20× (2,08B token) ≈ 1,4e18 FLOP (`(6N + 6LTd)·D`) → %30–45 MFU ile 2,8–4,2 saat, kötümser %10/%5 MFU ile 12,6/25,1 saat; Mat v0 ≈ 0,5–0,8 saat. Ayrıntı ARCHITECTURE §Öneri-4. Faz bütçelerinin ve giriş/çıkış kapılarının sahibi [ROADMAP.md](../governance/ROADMAP.md); TL karşılığı [COST_ANALYSIS.md](../training/COST_ANALYSIS.md) (Colab ücreti belirsiz, ASSUMPTIONS §1). İki sütun arasındaki fark esas olarak Phase 4'ün hangi ölçekte yapılacağından gelir; karar sahibe aittir (aşağıda).
 
 ### En önemli 5 risk
 1. **Büyümenin etkisinin LR/çizelge etkisiyle karışması** (R-MIM-10) → teşhis ağacında LR-cooldown sondası, eşit cooldown'lu kontroller.
 2. **Küçük uzmanların hedef yeteneklere ulaşamaması**: 37,5M Mat uzmanı Türkçe sözel problemi anlamayabilir (R-MIM-05), Dil v0 5 turlu sohbet sınavını geçemeyebilir (R-MIM-06) → genel metin karışımı, dallanma deneyi, T3 veri seçeneği.
 3. **Veri kalitesi ve benchmark sızıntısı**: 743 GB doğrulanmamış, kontaminasyon taraması yapılmamış (ASSUMPTIONS §3) → Phase 1 kapısı ([DATA_PIPELINE.md](../data/DATA_PIPELINE.md)).
-4. **Gerçek GPU verimi tahminin çok altında** (Drive'ın 25K tok/s varsayımı ≈ %5 MFU; R-MIM-07) → Phase 2 ölçüm oturumu bütçeleri günceller.
+4. **Gerçek GPU verimi tahminin çok altında** (Drive'ın 25K tok/s varsayımı ≈ %5 MFU; R-MIM-07, ASSUMPTIONS §2 kötümser senaryo) → Phase 2 ölçüm oturumu bütçeleri günceller.
 5. **Kapsam genişlemesi ve antropomorfik iddialar** (merak, kişilik, "kendi kendine büyüme") ölçümün önüne geçer (R-MIM-08, R-MIM-24) → her iddia bir RQ ve metrikle bağlı; fazlar arası kapı.
 
 ### Gereksiz karmaşıklığı azaltma
@@ -82,7 +82,8 @@ Sahibin vermesi gereken kararlar (öneri parantez içinde):
 - **[KARAR GEREKLİ]** Prototip mimarisi: bağımsız uzmanlar + kural tabanlı orkestratör (öneri: evet).
 - **[KARAR GEREKLİ]** Dil v0 = 103,8M; önce 27M Dil-P pilotu (öneri: pilot evet, ≈0,3–0,5 A100-saat).
 - **[KARAR GEREKLİ]** Mat uzmanı sıfırdan + genel metin karışımı mı, Dil'den dallanma mı (öneri: sıfırdan; E-MIM-05 bağlayıcı).
-- **[KARAR GEREKLİ]** Büyüme araştırması merdiven ölçeğinde ≈20 A100-saat; Dil v0'da ek doğrulama ≈10 A100-saat (öneri: önce merdiven).
+- **[KARAR GEREKLİ]** Büyüme araştırması merdiven ölçeğinde ≈20 A100-saat; Dil v0'da ek doğrulama ≈10 A100-saat (öneri: önce merdiven). ROADMAP doğrudan 103,8M→132,1M ve 37,5M→75M çiftlerini planlıyor (45–70 A100-saat).
+- **[KARAR GEREKLİ]** Büyüme kabulünde eski sınavlar için eşik: "kayıp = 0" (ROADMAP Phase 4 unutma kriteri, SAFETY) mi, "≤ 1 puan, eşli bootstrap aralığıyla" (DYNAMIC_GROWTH §7) mi? (öneri: ≤ 1 puan; küçük setlerde 0 eşiği gürültüyü reddeder).
 - **[KARAR GEREKLİ]** Uzman başına param tavanı Phase 4–5: Dil 250M, Mat 120M (öneri: evet).
 - **[KARAR GEREKLİ]** 2.000 etiketli yönlendirme isteğinin üretimi (öneri: sahip 400 çekirdek örnek + şablon + insan onayı).
 - **[KARAR GEREKLİ]** "Kişilik" sorusunun "üslup tercihleri" olarak yeniden tanımı (öneri: evet).

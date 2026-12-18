@@ -79,7 +79,10 @@ Kurallar: JSON Schema ile doğrulanır; şemaya uymayan yanıt `error.code=SCHEM
 
 **Çöz**: Mat uzmanına istem şablonu; çıktının son satırı `Cevap: <değer> <birim>` biçiminde zorunlu (ayrıştırma). Kontroller: (1) SymPy ile ifade/sonuç değerlendirme (ifade çıkarılabiliyorsa), (2) ikinci yol: yerine koyma veya alternatif işlem (Drive: `(3−2)×12=12` ve `36−24=12`), (3) aralık/birim kontrolü (olasılık ∈ [0,1], negatif uzunluk yok, birim boyutu tutarlı).
 
-**Anlat**: Dil uzmanı doğrulanmış sonucu alır ve yanıt üretir. Sayı tutarlılık denetimi: yanıttan çıkarılan sayı/birim kümesi ⊆ {doğrulanmış sonuç ∪ girdi sayıları}. Uyuşmazlık → tek düzeltme çağrısı (gerekçe: hangi sayı uyuşmadı). Yine uyuşmazlık → deterministik şablon yanıt ("Sonuç: 12 parça.") + Dil yanıtı atılır, günlüğe `ANLAT_MISMATCH`.
+**Anlat**: Dil uzmanı doğrulanmış sonucu alır ve yanıt üretir. Sayı tutarlılık denetimi iki **bağımsız** koşuldan oluşur, ikisi de geçmelidir:
+1. **Son cevap eşleşmesi (birincil)**: yanıttan son cevap ayrı çıkarılır — Dil'e verilen istem yanıtın son cümlesini `Sonuç: <değer> <birim>` kalıbıyla bitirmesini ister; kalıp yoksa hedef niceliğe bağlanan son sayı+birim alınır. Çıkarılan değer doğrulanmış sonuçla sayısal olarak eşit olmalı (göreli tolerans 1e-9; kesir/ondalık eşdeğerliği SymPy ile) ve birim aynı ya da dönüştürülebilir olmalı. Son cevap çıkarılamazsa denetim **başarısız** sayılır. Böylece girdide geçen bir sayının tekrarı ("Sonuç: 12 parça" — doğru sonuç 24 iken) **kabul edilmez**: 12 girdi kümesinde olsa bile son cevap koşulunu geçemez.
+2. **Yan sayı denetimi (ikincil)**: yanıttaki diğer sayı/birimler {girdi sayıları ∪ doğrulanmış sonuç ∪ Mat uzmanının `evidence.steps` ara değerleri} kümesinde olmalı (uydurma ara değer yakalanır).
+Uyuşmazlık → tek düzeltme çağrısı (gerekçe: hangi koşul ve hangi sayı uyuşmadı). Yine uyuşmazlık → Dil yanıtı atılır, doğrulanmış sonuçtan üretilen deterministik şablon yanıt verilir (Drive örneğinde doğru sonuç 12 olduğu için şablon "Sonuç: 12 parça." olur), günlüğe `ANLAT_MISMATCH`.
 
 **Çelişki çözümü (öncelik)**: SymPy/araç sonucu (araçlı olarak etiketlenir) > tüm kontrolleri geçen uzman sonucu > kontrolsüz uzman sonucu. Mat ile SymPy uyuşmazsa ve ifade ayrıştırması güvenilirse SymPy esas alınır; ayrıştırma şüpheliyse yanıt "doğrulanamadı" notuyla verilir (spec §24 madde 6: belirsizliği ifade etme). Aynı girdiyle iki başarısız çağrı → dur.
 
@@ -106,14 +109,15 @@ Kurallar: JSON Schema ile doğrulanır; şemaya uymayan yanıt `error.code=SCHEM
 - Dil dağılımı: ≈ %75 TR, %25 EN; yazım hatalı ve günlük dil örnekleri ≥ %15.
 - Kaynak: sahibin ve ekibin yazdığı istekler + şablonla çeşitlendirme + açık lisanslı **eğitim** bölümlerinden (ör. GSM8K train, asla test) uyarlama. Saklı final sınavları (GSM8K-TR/EN test, MATH-500, AIME) bu sete GİRMEZ (ASSUMPTIONS §3). Öğretmen modelle üretilen örnekler `teacher_generated=true` etiketi taşır.
 - Etiket kalitesi: 200 örnek iki bağımsız etiketleyiciyle; Cohen κ ≥ 0,8 değilse kılavuz düzeltilir.
-- Bölme: 1.000 geliştirme (kurallar burada ayarlanır) / 1.000 kilitli test (yalnız sürüm kabulünde, sürüm başına bir kez).
+- Bölme: 1.000 geliştirme / 1.000 kilitli test (yalnız sürüm kabulünde, sürüm başına bir kez; hiçbir model veya kural bu bölümde eğitilmez/ayarlanmaz).
+- Geliştirme bölümünün kullanımı: kurallar geliştirme setinin tamamında ayarlanır. **Öğrenilmiş yönlendiriciler (E-MIM-21) için ayrı eğitim verisi**: geliştirme seti grup ve dil oranları korunarak 5 kata bölünür (tabakalı 5-katlı çapraz doğrulama: 4 kat eğitim, 1 kat doğrulama); hiperparametre seçimi bu çapraz doğrulama ortalamasıyla yapılır, son model 1.000 geliştirme örneğinin tamamıyla yeniden eğitilir ve kilitli testte **bir kez** ölçülür. Kuralların da aynı 5 katta ölçülen doğruluğu raporlanır ki karşılaştırma eşit koşulda olsun. İsteğe bağlı ek eğitim verisi (şablonla üretilmiş istekler) yalnız geliştirme şablonlarından üretilir, kilitli testle 13-gram örtüşme taramasından geçer ve `synthetic=true` etiketlenir.
 **Metrikler**: tam küme doğruluğu; uzman başına kesinlik/duyarlılık; saf sohbette gereksiz çağrı oranı; matematik gerektirende kaçırılan çağrı oranı; netleştirme F1; yönlendirme gecikmesi. Tüm oranlar Wilson %95 güven aralığıyla (n=1.000'de %90 civarı için ≈ ±1,9 puan [TAHMİN]).
 
 ## Kabul kriterleri
 - AC-P5-101: Orkestratörün ürettiği/aldığı zarfların %100'ü JSON Schema doğrulamasından geçer (1.000 istek koşusu); geçmeyen yanıtlar `SCHEMA` hatası olarak sayılır ve oranı ≤ %1.
 - AC-P5-102: Kural tabanlı yönlendirici kilitli 1.000 istekte tam küme doğruluğu ≥ %90 (Wilson alt sınırı ≥ %88); Drive'ın 100 isteklik sınavında ≥ 90 doğru.
 - AC-P5-103: Saf sohbet grubunda gereksiz uzman çağrısı ≤ %1 ve Drive'ın 20 saf sohbet sınavında 0.
-- AC-P5-104: Doğrulanmış matematik sonucu olan isteklerde son yanıttaki sayı/birimlerin doğrulanmış sonuçla tutarlılığı ≥ %99 (uyuşmazlıkta şablon devreye girer); `ANLAT_MISMATCH` oranı ayrıca raporlanır.
+- AC-P5-104: Doğrulanmış matematik sonucu olan isteklerde kullanıcıya giden son yanıttan **bağımsız çıkarılan son cevap** (değer + birim) doğrulanmış sonuçla ≥ %99 eşleşir (uyuşmazlıkta şablon devreye girer); ayrıca 100 kasıtlı "girdi sayısını cevap diye tekrarlayan" yanıt enjeksiyonunun %100'ü denetimde yakalanır. `ANLAT_MISMATCH` oranı ayrıca raporlanır.
 - AC-P5-105: Belirsiz grupta netleştirme sorusu sorma duyarlılığı ≥ %80, net isteklerde gereksiz netleştirme ≤ %3 (Drive: "40 eksik bilgili soruda ≥32" ile uyumlu).
 - AC-P5-106: Zaman aşımı/hata enjeksiyon testinde (100 vaka) orkestratör %100 durumda yanıt döner (kısmi veya hata mesajıyla), hiçbir istek bütçe dışına çıkmaz (≤ 4 uzman çağrısı).
 
@@ -126,7 +130,7 @@ Kurallar: JSON Schema ile doğrulanır; şemaya uymayan yanıt `error.code=SCHEM
 
 ## Deneyler
 - E-MIM-20: hipotez: kural tabanlı yönlendirici kilitli testte ≥ %90 tam küme doğruluğuna ulaşır · kontrol: çoğunluk sınıfı ("hep Dil") taban çizgisi · değişken: kural sürümü · metrik: AC-P5-102/103/105 metrikleri · bütçe: 0 GPU-saat (CPU) · durdurma: geliştirme setinde %95'e ulaşıldığında veya 3 kural iterasyonu sonunda.
-- E-MIM-21: hipotez: öğrenilmiş yönlendirici (a) karakter n-gram lojistik regresyon, (b) Dil uzmanı gizli durumu + doğrusal baş, (c) ≤ 5M sınıflandırıcı — en iyisi kilitli testte kuralları ≥ 2 puan geçer · kontrol: kural tabanlı · değişken: yönlendirici türü · metrik: doğruluk, gecikme · bütçe: ≤ 0,5 A100-saat · durdurma: hiçbiri geliştirme setinde kuralı geçemezse kilitli teste gidilmez.
+- E-MIM-21: hipotez: öğrenilmiş yönlendirici (a) karakter n-gram lojistik regresyon, (b) Dil uzmanı gizli durumu + doğrusal baş, (c) ≤ 5M sınıflandırıcı — en iyisi kilitli testte kuralları ≥ 2 puan geçer · eğitim: geliştirme setinde tabakalı 5-katlı çapraz doğrulama (§4), kilitli test yalnız son karşılaştırmada bir kez · kontrol: kural tabanlı · değişken: yönlendirici türü · metrik: doğruluk, gecikme · bütçe: ≤ 0,5 A100-saat · durdurma: hiçbiri geliştirme setinde kuralı geçemezse kilitli teste gidilmez.
 - E-MIM-22: hipotez: doğrulama + tek düzeltme döngüsü, sözel matematik yanıtlarında yanlış sayı içeren yanıt oranını ≥ %50 azaltır · kontrol: doğrulamasız (Mat → Dil doğrudan) · değişken: doğrulama açık/kapalı · metrik: yanlış sayılı yanıt oranı, doğruluk (araçlı/araçsız ayrı) · bütçe: ≈ 0,2 A100-saat çıkarım · durdurma: 500 istek.
 - E-MIM-23: hipotez: SFT'de zorunlu `Cevap:` satırı ayrıştırma oranını ≥ %98'e çıkarır · kontrol: serbest biçim · değişken: çıktı biçimi · metrik: ayrıştırma oranı, doğruluk · bütçe: ≈ 0,5 A100-saat · durdurma: 2 SFT varyantı.
 - E-MIM-24: hipotez: "Anla" adımında kural çıkarımı Dil uzmanına göre sayı/birim çıkarımında daha doğrudur (F1) · kontrol: kural · değişken: Dil uzmanı istemli çıkarım · metrik: sayı/birim/hedef F1 · bütçe: ≈ 0,1 A100-saat · durdurma: 300 istek.
@@ -134,6 +138,7 @@ Kurallar: JSON Schema ile doğrulanır; şemaya uymayan yanıt `error.code=SCHEM
 ## Açık sorular
 - **[KARAR GEREKLİ]** 2.000 etiketli isteğin kim tarafından yazılacağı/etiketleneceği (sahip mi, ekip mi, öğretmen model + insan denetimi mi?). Önerim: sahip 400 çekirdek örnek yazar, kalan şablon + yarı-otomatik üretim, hepsi insan onayından geçer, öğretmen kaynaklı olanlar etiketli.
 - **[KARAR GEREKLİ]** SymPy araç sonucu kullanıcıya nihai cevap olarak verilebilir mi, yoksa yalnız doğrulama için mi? (Önerim: verilebilir, ama "araçlı" etiketiyle; benchmark'ta araçlı/araçsız ayrı.)
+- [ROADMAP.md](../governance/ROADMAP.md) kural tabanlı orkestratör v0'ı Phase 3'e çekiyor (0 GPU-saat); bu belgeyle uyumlu. Buradaki AC-P5-1xx kriterleri yönlendirici v0 Phase 3'te hazır olsa da sürüm kabulü (kilitli test) için geçerlidir; faz ataması ROADMAP'in kararıdır.
 - Uzmanlar ayrı süreçte mi (RPC) yoksa tek süreçte mi yüklenir? v0 önerisi tek süreç (iki model tek A100/M5'te sığar); zarf şeması ileride RPC'ye geçişi değiştirmez.
 - Fizik ve kod uzmanları eklendiğinde yetenek kaydı ve niyet sınıfları genişler; hiyerarşik yönlendirme gerekip gerekmediği uzman sayısı ≥ 5 olunca yeniden değerlendirilir.
 

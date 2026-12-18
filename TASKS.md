@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| mimari | claude | mimari | tur 2 | docs/architecture/ — 6 belge (tur 1 bitti) |
+| mimari | claude | mimari | bitti (tur 2) | docs/architecture/ — 6 belge; Codex 7 bulgusu kapatıldı, ASSUMPTIONS güncellemesi ve diğer görevlerle hizalandı |
 | veri | codex | veri | tur 2 | docs/data/ — 3 belge (tur 1 bitti) |
 | egitim | codex | egitim | tur 2 | docs/training/ — 5 belge (tur 1 bitti) |
 | bilis | antigravity | bilis | tur 2 | docs/cognition/ — 4 belge (tur 1 bitti) |
