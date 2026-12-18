@@ -48,5 +48,5 @@
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
 ## Sıradaki adım
-- v1.0 TAMAM (21:30): 517 test, v1_smoke 8/8 (63 sn), gerçek UI entegrasyonu OK, docs/SURUM_1.md yazıldı, bildirildi. PUSH YOK.
-- Sonraki (otonom, kural: koşu yok): sahibin A100 sonuçlarını bekleme; yerel iş adayları: gerçek token akışı (generate streaming → SSE), öğrenilmiş yönlendirici deney kodu (E-MIM-21), bellek 6b (kendi gömmeleri) kodu, dünya modeli 8a (2D fizik) iskeleti, Türkçe sohbet veri toplama aracı. Claude kotası: az kullan.
+- SAHİP DENEMESİ (20:47) bulguları dağıtıldı (Claude'a değil): egitim(codex)=sunucu slash komutları+stats+kısa model+status; veri(codex)=brain.py status/speaker (istisna izin); bilis=ön yüz etiket/durum çubuğu/komut ipucu. Doğrulama yalnız pytest (torch'lu testleri lider çalıştırır).
+- Sonra: commit Codex worktree'leri → merge → pytest → bildir.
