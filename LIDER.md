@@ -47,6 +47,9 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
-## Sıradaki adım
-- SAHİP DENEMESİ (20:47) bulguları dağıtıldı (Claude'a değil): egitim(codex)=sunucu slash komutları+stats+kısa model+status; veri(codex)=brain.py status/speaker (istisna izin); bilis=ön yüz etiket/durum çubuğu/komut ipucu. Doğrulama yalnız pytest (torch'lu testleri lider çalıştırır).
-- Sonra: commit Codex worktree'leri → merge → pytest → bildir.
+## Sıradaki adım (LİDER CLAUDE KOTASI BİTTİ ~21:50)
+- Sahip denemesi bulguları (1 /hatirla arayüzde, 2 [Nyx]+dogrulandi çelişkisi → meta.status, 3 durum çubuğu model kesilmesi) dağıtıldı ama BİTMEDİ:
+  - egitim (codex, %20 kota): slash komutları yarım; '/hatirla sonrası /bellek aynı süreçte bulamadı' hatasında durdu.
+  - veri (codex, %21 kota): brain.py status alanı yarım, testler eklenmedi.
+  - bilis (antigravity): 'Output retries exhausted' hatası verdi, ön yüz işi başlamadı — yeniden gönder.
+- Sözleşme hazır: src/nyxzos/ui/__init__.py (meta.status, slash komutları, kısa model). Kalan: Codex worktree'lerini commit+merge, pytest, bilis'e yeniden gönder.
