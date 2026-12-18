@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| brain-curiosity+dil-sft | claude | mimari | bitti | v0.6; sırada: Codex denetim bulguları (ana kod) |
+| brain-curiosity+dil-sft+brain-config | claude | mimari | bitti | v0.6 + v1.0 Brain.from_config, python -m nyxzos.orchestrator; sırada: Codex denetim bulguları (ana kod) |
 | memory-score+facts-eval | antigravity | bilis | devam | memory/, eval/ |
 | nb06+tok-vocab-tarama | antigravity | guvenlik | devam | notebooks/, tokenizer/ |
 | data denetimi+düzeltme | codex | veri | başladı | data/ |

@@ -108,6 +108,13 @@ class Brain:
         self.memory = memory  # nyxzos.memory.MemoryStore | None
         self.curiosity = curiosity  # nyxzos.curiosity.CuriosityQueue | None (0 GPU, yalnız öneri)
 
+    @classmethod
+    def from_config(cls, path) -> "Brain":
+        """brain.yaml'dan kur (bkz. orchestrator/config.py); eksik/bozuk run'da BrainConfigError."""
+        from nyxzos.orchestrator.config import build_brain
+
+        return build_brain(path, cls)
+
     # -------------------------------------------------------------- uzman çağrısı
     def _call(self, task_id, expert, prompt, trace, budget, *, kind="main", index=1, reason=None,
               expected_type="text", memory_ids=None):
