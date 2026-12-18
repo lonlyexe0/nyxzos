@@ -47,6 +47,6 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
-## Sıradaki adım (19.12 ~03:50)
-- main: 606 test. Birleşenler: öğrenilmiş yönlendirici kodu (E-MIM-21), UI İstatistik/Ayarlar, Gaia 2D fizik simülatörü (world/), README, notebooks/07_kalliope_sft.
-- Çalışıyor: mimari=Gaia dünya modeli v0 (world_model/); bilis=eval/world_eval; guvenlik=notebooks/08_gaia + world sahneler/anormallik; veri=UI ayarlarının Brain'e uygulanması + router ayarı; egitim=collect/routing_data üreteci.
+## Sıradaki adım (19.12 ~04:15)
+- main: 618 test. Gaia dünya modeli v0 (mimari), UI ayarları→Brain (veri), routing_data (egitim) birleşti. pyproject alt sınırları uygulandı.
+- Çalışıyor: bilis=eval/world_eval; guvenlik=notebooks/08_gaia; mimari=Brain temperature/max_new kwargs; veri=tests/integration; egitim=UI /api/memory, /api/curiosity (bitince ui/__init__.py sözleşmesine lider ekler).
