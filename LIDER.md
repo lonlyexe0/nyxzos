@@ -47,7 +47,7 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
-## Sıradaki adım (20:15)
-- ASCII ARAYÜZ (sahip): sözleşme src/nyxzos/ui/__init__.py; static/index.html = sahibin taslağı. Sunucu → Codex egitim (git yapamaz, lider commit+merge eder; torch yok → mock testler; GERÇEK entegrasyonu lider çalıştırır). Ön yüz → bilis. calistir.sh: varsayılan arayüz (python -m nyxzos.ui --open), --plain eski sohbet (lider yapar).
-- guvenlik: data+tokenizer Codex denetim düzeltmeleri. mimari: isimler denetim düzeltmesi (kısa). Claude kullanımını EN AZA indir; kota son uçtan uca deneme + docs/SURUM_1.md için.
-- Sonra: merge → pytest → gerçek UI entegrasyon testi (lider, kısa) → v1.0 → eval.v1_smoke (kısa) → docs/SURUM_1.md → ekip bildir.
+## Sıradaki adım (20:45)
+- Arayüz main'de (sunucu Codex egitim, ön yüz bilis, calistir.sh+brain_demo.yaml guvenlik). 480/481 test.
+- egitim'e GÖNDERİLDİ: ui_e2e 5 paralel istemci hatası. GÖNDERİLECEK (egitim meşguldü): gerçek Brain'de 'name app is not defined' (SSE error), stats experts status hep henuz_egitilmedi (AVAILABLE→hazir), model alanı 'yerel', Atlas→Nyx speaker testi.
+- Sonra: merge → pytest → lider gerçek entegrasyon (curl SSE) → tarayıcı görünümü kontrol → v1_smoke kısa → docs/SURUM_1.md → bildir.
