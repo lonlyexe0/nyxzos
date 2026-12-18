@@ -2,9 +2,9 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| brain-curiosity+dil-sft+brain-config | claude | mimari | bitti | v0.6 + v1.0 Brain.from_config, python -m nyxzos.orchestrator; sırada: Codex denetim bulguları (ana kod) |
-| memory-score+facts-eval | antigravity | bilis | devam | memory/, eval/ |
-| nb06+tok-vocab-tarama | antigravity | guvenlik | devam | notebooks/, tokenizer/ |
+| ana kod denetim düzeltmeleri | claude | mimari | başladı | v0.6; sırada: Codex denetim bulguları (ana kod) |
+| memory-score+facts-eval | antigravity | bilis | bitti | memory/, eval/ |
+| nb06+tok-vocab-tarama | antigravity | guvenlik | bitti | notebooks/06_buyume_deneyi.ipynb (E-MIM-10, 4 sa) + tokenizer.measure --vocabs tarama + testler |
 | data denetimi+düzeltme | codex | veri | başladı | data/ |
 | cli+curiosity denetimi | codex | egitim | başladı | cli/, curiosity/ |
 
@@ -30,3 +30,6 @@ v0.1–v0.5 bitti.
 
 ### v0.3 — istekler
 - [guvenlik] `src/nyxzos/train/` (mimari): `notebooks/03_a100_olcum.ipynb` şu an `nyxzos.train.train()` + `log.jsonl` üzerinden 50 adımlık BF16 `tok/s`/MFU ölçüyor; ileride CUDA event zamanlamalı ve veri-bekleme yüzdeli (`AC-P2-352`) bir `nyxzos.train.measure_throughput(...)` yardımcısı eklenirse defter ona bağlanabilir.
+
+### v0.6 — istekler
+- [guvenlik] `src/nyxzos/growth/experiment.py` (mimari): `run_experiment()` şu an `d128/L4/f256→512` + `ByteTokenizer` + `ListTokenStream` + `fp32` + `grad_accum=1` sabit kodlu ve başlangıçta `out` dizinini siliyor (`shutil.rmtree`). E-MIM-10 A100 koşusu için `small_cfg`, `big_cfg`, `shard_dir` (`ShardStream`), `dtype` (`bfloat16`), `grad_accum`, `max_gpu_hours` ve kol bazlı kesintiden devam desteği eklenirse `notebooks/06_buyume_deneyi.ipynb` doğrudan tek çağrıyla `run_experiment()` kullanacaktır (defter her iki imzayı otomatik algılar).

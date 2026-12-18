@@ -3,6 +3,7 @@
 Örnekler:
     python -m nyxzos.eval.run --brain --dil-run R --mat-run R --math val.jsonl --tool-mode ikisi --out rapor.json
     python -m nyxzos.eval.run --routing tests/orchestrator/fixtures/routing.jsonl --out routing_rapor.json
+    python -m nyxzos.eval.run --memory-eval tests/eval/fixtures/facts.jsonl --out memory_rapor.json
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from nyxzos.cli.chat import make_expert_callable
 from nyxzos.cli.common import load_run
 from nyxzos.eval.forgetting import forgetting_decision
 from nyxzos.eval.math_verify import verify
+from nyxzos.eval.memory_eval import DEFAULT_MEMORY_EVAL_FIXTURE, evaluate_memory_retrieval
 from nyxzos.eval.routing_eval import evaluate_router
 from nyxzos.eval.suite import load_jsonl, run_math_eval
 
@@ -149,6 +151,12 @@ def _scores_from_report(report: dict[str, Any]) -> dict[str, float]:
     routing_sec = report.get("routing")
     if isinstance(routing_sec, dict) and "accuracy_pct" in routing_sec:
         scores["routing"] = float(routing_sec["accuracy_pct"])
+    mem_sec = report.get("memory_eval")
+    if isinstance(mem_sec, dict):
+        wm = mem_sec.get("with_memory")
+        if isinstance(wm, dict) and "hit_at_k_pct" in wm:
+            k_val = mem_sec.get("k", 3)
+            scores[f"memory_hit@{k_val}"] = float(wm["hit_at_k_pct"])
     return scores
 
 
@@ -172,6 +180,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Matematik değerlendirme modu (varsayılan: ikisi — ayrı raporlanır)",
     )
     p.add_argument("--routing", default=None, help="Etiketli yönlendirme JSONL dosyası")
+    p.add_argument(
+        "--memory-eval",
+        nargs="?",
+        const=str(DEFAULT_MEMORY_EVAL_FIXTURE),
+        default=None,
+        help="Bellekli/belleksiz Brain retrieval hit@3 karşılaştırması için olgu-soru JSONL dosyası",
+    )
     p.add_argument("--compare-old", default=None, help="Unutma kararı için önceki rapor JSON yolu")
     p.add_argument("--out", required=True, help="Çıktı JSON rapor yolu")
     p.add_argument("--max-new", type=int, default=64, help="Soru başına en fazla yeni token")
@@ -186,12 +201,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if not args.math and not args.routing:
-        parser.error("En az biri gereklidir: --math <jsonl> veya --routing <jsonl>.")
+    if not args.math and not args.routing and not args.memory_eval:
+        parser.error("En az biri gereklidir: --math <jsonl>, --routing <jsonl> veya --memory-eval [jsonl].")
+
+    if args.brain:
+        mode = "brain"
+    elif args.run:
+        mode = "single"
+    elif args.memory_eval and not args.routing:
+        mode = "memory_only"
+    else:
+        mode = "router_only"
 
     report: dict[str, Any] = {
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "mode": "brain" if args.brain else ("single" if args.run else "router_only"),
+        "mode": mode,
         "tool_mode_requested": args.tool_mode,
     }
 
@@ -243,6 +267,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         report["routing"] = evaluate_router(route, args.routing)
 
+    if args.memory_eval:
+        report["memory_eval"] = evaluate_memory_retrieval(args.memory_eval, k=3)
+
     if args.compare_old:
         old_report = json.loads(Path(args.compare_old).read_text(encoding="utf-8"))
         old_scores = _scores_from_report(old_report)
@@ -265,6 +292,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         lo, hi = rr["wilson_95_pct"]
         summary_parts.append(
             f"routing={rr['correct']}/{rr['total']} ({rr['accuracy_pct']:.1f}% [{lo:.1f},{hi:.1f}])"
+        )
+    if "memory_eval" in report:
+        me = report["memory_eval"]
+        wm = me["with_memory"]
+        wo = me["without_memory"]
+        lo, hi = wm["wilson_95_pct"]
+        summary_parts.append(
+            f"memory_hit@{me['k']}: bellekli={wm['hits']}/{wm['total']} "
+            f"({wm['hit_at_k_pct']:.1f}% [{lo:.1f},{hi:.1f}]) vs "
+            f"belleksiz={wo['hits']}/{wo['total']} ({wo['hit_at_k_pct']:.1f}%)"
         )
     if "forgetting" in report:
         fg = report["forgetting"]
