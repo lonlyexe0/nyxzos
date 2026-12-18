@@ -1,7 +1,7 @@
 # NYXZOS — Ekip planı
 
 ## Hedef
-> **Güncel sürüm: v0.5 (kapasite teşhisi + bellekli ana beyin + Mat tarifi + A100 eğitim defterleri)** — v0.4 BİTTİ. OTONOM MOD.
+> **Güncel sürüm: v0.6 (meraklı ana beyin + Dil SFT tarifi + A100 büyüme deneyi defteri + sağlamlaştırma)** — v0.5 BİTTİ. OTONOM MOD.
 
 **v0.1 = Phase 0 (araştırma + mimari + dokümantasyon).** `docs/SPEC.md`'deki ana spesifikasyonu teknik olarak incele, eksik/hatalı fikirleri kanıtla belirle ve 20 planlama belgesini + NovaV2 analizini + bağımsız eleştiriyi üret.
 Bu sürümde **kod yazılmaz, model eğitilmez, veri indirilmez, ücretli hiçbir şey başlatılmaz.** Kodlama (Phase 1–2) proje sahibinin onayından sonra v0.2'de başlar.
@@ -161,3 +161,14 @@ Liste `docs/governance/ROADMAP.md` "Sahip kararları" tablosunda; v0.2'de her bi
 - pytest 256/256. Defterler 04 (Faz 1 gerçek veri) ve 05 (T0/T1 A100 eğitimi) hazır — sahibi çalıştırır.
 - Mat tarifi (aynı 1625 val sorusu, araçsız): v0.4 %8,8 · çoğunluk tabanı %11,2 · tarif bayt %23,8 [21,8–25,9] · tarif BPE (rakam tek token) %63,3 [60,9–65,6].
 - Teşhis ağacı D0–D7, bellekli ana beyin (/hatirla, /unut, /bellek), merak v0 (parametresiz) çalışıyor.
+
+---
+## v0.6 — Meraklı ana beyin, Dil SFT tarifi, A100 büyüme deneyi defteri, sağlamlaştırma
+
+### Bitti kriterleri
+1. `pytest` temiz; 18:56 sonrası Codex `ekip incele` bulgularının P1'leri kapatılmış.
+2. Brain: doğrulanamayan/“emin değilim” cevaplarında CuriosityQueue'ya konu önerir (0 GPU), trace'te görünür; kapalıyken davranış aynı.
+3. Dil SFT tarifi (M5, ≤5M): chat_tiny ile ön eğitim → SFT; rol taklidi (asistanın <user> üretmesi) oranı SFT öncesi/sonrası [ÖLÇÜLDÜ].
+4. `notebooks/06_buyume_deneyi.ipynb`: E-MIM-10 (G-M 23,6M → FFN genişletme, 3 kol × 3 tohum, eşit FLOP) A100 defteri, bütçe ≈4 saat tavanlı — sahibi çalıştırır.
+5. Bellek arama skoru anlamlı (BM25 değeri 0,00 görünmüyor), CLI çıktısı.
+6. Veri/tokenizer ölçüm raporu: docs/ derlemi üzerinde V ∈ {512,1024,2048} bayt/token, rakam kuralı, round-trip — `python -m nyxzos.tokenizer.measure` JSON.

@@ -1,12 +1,13 @@
-# TASKS — v0.5
+# TASKS — v0.6
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| diagnose+brain-memory+mat-recipe | claude | mimari | bitti | growth/diagnose.py, orchestrator, Mat tarifi |
-| eval-fix+memory-cli+curiosity | antigravity | bilis | bitti | src/nyxzos/{eval,cli,curiosity} + tests (pytest: 101/101; toplam 225/225) |
-| notebooks 04/05 | antigravity | guvenlik | bitti | notebooks/, data/ |
+| brain-curiosity+dil-sft | claude | mimari | başladı | orchestrator/, train/recipes.py (kota düşük: kısa) |
+| memory-score+eval | antigravity | bilis | başladı | memory/, eval/, cli/ |
+| nb06+tok-raporu | antigravity | guvenlik | başladı | notebooks/06, tokenizer/ |
+| inceleme | codex | egitim/veri | 18:56 sonrası | ekip incele |
 
-v0.1–v0.4 bitti.
+v0.1–v0.5 bitti.
 
 ## İstekler (ortak sözleşme değişikliği)
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
