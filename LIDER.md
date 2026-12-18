@@ -47,7 +47,7 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
-## Sıradaki adım (20:45)
-- Arayüz main'de (sunucu Codex egitim, ön yüz bilis, calistir.sh+brain_demo.yaml guvenlik). 480/481 test.
-- egitim'e GÖNDERİLDİ: ui_e2e 5 paralel istemci hatası. GÖNDERİLECEK (egitim meşguldü): gerçek Brain'de 'name app is not defined' (SSE error), stats experts status hep henuz_egitilmedi (AVAILABLE→hazir), model alanı 'yerel', Atlas→Nyx speaker testi.
-- Sonra: merge → pytest → lider gerçek entegrasyon (curl SSE) → tarayıcı görünümü kontrol → v1_smoke kısa → docs/SURUM_1.md → bildir.
+## Sıradaki adım (21:05)
+- Arayüz gerçek Brain ile çalışıyor (484 test). Lider curl testi: isimler/speaker/Atlas not_yet/Mnemosyne/SQLite kalıcı OK.
+- Açık: egitim → settings tool_mode config'i eziyor; mimari → '×' tanınmıyor + verified=None yanlış cevap sessizce gidiyor (KRİTİK).
+- Sonra: merge → pytest → tarayıcı görünümü (lider, kısa: python -m nyxzos.ui --open, ekran görüntüsü yok, sadece HTML/JS hata kontrolü) → v1.0 kriterleri → eval.v1_smoke kısa → docs/SURUM_1.md → bildir.
