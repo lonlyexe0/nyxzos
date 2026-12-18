@@ -1,12 +1,12 @@
-# TASKS — v0.3 (yerel büyüme + ana beyin v0)
+# TASKS — v0.4 (SFT + programatik mat + eval + mini büyüme)
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| growth+orchestrator | claude | mimari | bitti | src/nyxzos/{growth,orchestrator} + tests; pytest 132 passed; büyüme ölçümü commit mesajında |
-| memory+verify+cli | antigravity | bilis | bitti | src/nyxzos/{memory,eval,cli} |
-| a100 defteri | antigravity | guvenlik | bitti | notebooks/03_a100_olcum.ipynb + 01/02 gözden geçirme + synthetic shards + ShardStream çoklu-shard/epoch/resume testleri |
+| train-sft+growth-exp+brain-tool | claude | mimari | başladı | src/nyxzos/{train,growth,orchestrator} |
+| sft-data+synth-math | antigravity | guvenlik | başladı | src/nyxzos/data/{sft,synth_math}.py |
+| eval-suite+memory-fix | antigravity | bilis | başladı | src/nyxzos/{eval,memory} |
 
-v0.2 bitti (model/train, data/tokenizer, cli/eval). v0.1 bitti (belgeler).
+v0.3, v0.2, v0.1 bitti.
 
 ## İstekler (ortak sözleşme değişikliği)
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->

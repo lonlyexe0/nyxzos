@@ -1,7 +1,7 @@
 # NYXZOS — Ekip planı
 
 ## Hedef
-> **Güncel sürüm: v0.3 (yerel: büyüme + ana beyin v0 + doğrulayıcı + bellek v0; A100 defteri)** — v0.2 BİTTİ 2026-12-18. OTONOM MOD: kriterler geçince lider sormadan sonraki sürüme geçer. — aşağıdaki "v0.2" bölümüne bak. v0.1 belgeleri tamamlandı.
+> **Güncel sürüm: v0.4 (sohbet SFT + programatik matematik + değerlendirme paketi + M5 mini büyüme deneyi)** — v0.3 BİTTİ 2026-12-18. OTONOM MOD.
 
 **v0.1 = Phase 0 (araştırma + mimari + dokümantasyon).** `docs/SPEC.md`'deki ana spesifikasyonu teknik olarak incele, eksik/hatalı fikirleri kanıtla belirle ve 20 planlama belgesini + NovaV2 analizini + bağımsız eleştiriyi üret.
 Bu sürümde **kod yazılmaz, model eğitilmez, veri indirilmez, ücretli hiçbir şey başlatılmaz.** Kodlama (Phase 1–2) proje sahibinin onayından sonra v0.2'de başlar.
@@ -114,3 +114,21 @@ Liste `docs/governance/ROADMAP.md` "Sahip kararları" tablosunda; v0.2'de her bi
 | `bilis` | antigravity | `src/nyxzos/{memory,eval,cli}/`, `tests/{memory,eval,cli}/` | bellek v0, SymPy doğrulayıcı (`eval/math_verify.py`), CLI'yi ana beyne bağlama |
 | `guvenlik` | antigravity | `src/nyxzos/{data,tokenizer}/`, `tests/{data,tokenizer}/`, `notebooks/` | A100 ölçüm defteri, veri hattı iyileştirmeleri |
 | `egitim`, `veri` | codex (18:56 sonrası) | — | `ekip incele` ve çevre işi yedek |
+
+---
+## v0.4 — Sohbet SFT, programatik matematik, değerlendirme paketi, M5 mini büyüme deneyi
+
+### Bitti kriterleri
+1. `pytest` temiz.
+2. SFT: chat JSONL → maskeli shard → `python -m nyxzos.train --sft` ile ince ayar; kayıp yalnız asistan tokenlarında (test: kullanıcı tokenı hedefi PAD_ID). Duman: fixture sohbetlerde SFT sonrası şablon dışı üretim (rol taklidi) azalır.
+3. Programatik matematik: üreteç tam doğru cevap (Fraction), aile kimliği, `origin=programatik`; M5'te ≤5M Mat duman modeli 1–2 basamak toplama dev setinde temel çizgiyi (rastgele/çoğunluk) geçer [ÖLÇÜLDÜ olarak raporlanır, eşik yok].
+4. Değerlendirme: `python -m nyxzos.eval.run` araçsız/araçlı ayrı rapor, Wilson aralığı; unutma kararı §6.
+5. Mini büyüme deneyi (M5, ≤5M, birkaç dakika): sabit küçük, sabit büyük, büyüyen kol — eşit FLOP, aynı veri sırası; rapor JSON + kısa md (sonuç ne çıkarsa dürüstçe).
+6. Bellek: Türkçe ekli kelimelerde arama ("başkent" → "başkentidir") çalışır.
+
+### Görev dağılımı
+| Görev (branch) | Ajan | Klasörler | İş |
+|---|---|---|---|
+| `mimari` | **claude** | `src/nyxzos/{growth,orchestrator,model,train}/`, `tests/...` | train `--sft`/`--data-kind`; growth/experiment.py mini eşit-FLOP deneyi; Brain araçlı mod (tool_mode) |
+| `guvenlik` | antigravity | `src/nyxzos/{data,tokenizer}/`, `tests/...`, `notebooks/` | data/sft.py + SftStream, data/synth_math.py, fixture sohbetler |
+| `bilis` | antigravity | `src/nyxzos/{memory,eval,cli}/`, `tests/...` | eval/suite.py, forgetting.py, routing_eval.py, eval/run.py; bellek Türkçe önek araması |
