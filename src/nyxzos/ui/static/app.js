@@ -396,8 +396,8 @@
           speaker: rep.speaker,
           speaker_key: rep.speaker_key,
           route: rep.route,
-          verified: rep.verified,
-          status: rep.status,
+          verified: null,
+          status: null,
           tool_mode: state.settings.tool_mode,
         });
         const chunks = rep.text.split(/(\s+)/);
@@ -407,6 +407,19 @@
           await new Promise((r) => setTimeout(r, 25));
           if (signal && signal.aborted) return;
           handlers.onToken({ text: piece });
+        }
+        if (rep.status === "aracla_hesaplandi" && handlers.onReplace) {
+          handlers.onReplace({ text: rep.text });
+        }
+        if (handlers.onFinal) {
+          handlers.onFinal({
+            speaker: rep.speaker,
+            speaker_key: rep.speaker_key,
+            route: rep.route,
+            verified: rep.verified,
+            status: rep.status,
+            tool_mode: state.settings.tool_mode,
+          });
         }
         const elapsed = Math.max(0.05, (performance.now() - t0) / 1000);
         const tokS = Number((Math.max(4, chunks.length) / elapsed).toFixed(1));
@@ -483,6 +496,8 @@
       }
       if (evName === "meta" && handlers.onMeta) handlers.onMeta(payload);
       else if (evName === "token" && handlers.onToken) handlers.onToken(payload);
+      else if (evName === "replace" && handlers.onReplace) handlers.onReplace(payload);
+      else if (evName === "final" && handlers.onFinal) handlers.onFinal(payload);
       else if (evName === "done" && handlers.onDone) handlers.onDone(payload);
       else if (evName === "error" && handlers.onError) handlers.onError(payload);
     }
@@ -967,7 +982,14 @@
       const wrapped = wrapText(bodyText, innerBw);
       for (const wl of wrapped) {
         const padded = padRight(wl, innerBw);
-        const textHtml = m._error ? '<span class="err">' + esc(padded) + "</span>" : esc(padded);
+        let textHtml;
+        if (m._error) {
+          textHtml = '<span class="err">' + esc(padded) + "</span>";
+        } else if (m._replaced) {
+          textHtml = '<span class="flash">' + esc(padded) + "</span>";
+        } else {
+          textHtml = esc(padded);
+        }
         rows.push([" " + F("| ") + textHtml + F(" |"), 1 + 2 + innerBw + 2]);
       }
 
@@ -1267,6 +1289,29 @@
             const piece = typeof tok === "string" ? tok : tok && tok.text != null ? String(tok.text) : "";
             assistMsg.content += piece;
             renderBody();
+          },
+          onReplace(rep) {
+            const nextText = typeof rep === "string" ? rep : rep && rep.text != null ? String(rep.text) : "";
+            assistMsg.content = nextText;
+            assistMsg._replaced = true;
+            renderBody();
+            if (assistMsg._flashTimer) clearTimeout(assistMsg._flashTimer);
+            assistMsg._flashTimer = setTimeout(() => {
+              assistMsg._replaced = false;
+              assistMsg._flashTimer = null;
+              renderBody();
+            }, 450);
+          },
+          onFinal(meta) {
+            if (meta && meta.speaker) assistMsg.speaker = meta.speaker;
+            if (meta && meta.speaker_key) assistMsg.speaker_key = meta.speaker_key;
+            if (meta && Array.isArray(meta.route)) assistMsg.route = meta.route;
+            if (meta && "verified" in meta) assistMsg.verified = meta.verified;
+            if (meta && "status" in meta) assistMsg.status = meta.status;
+            assistMsg._streaming = false;
+            appState.activeSpeaker = assistMsg.speaker || "Nyx";
+            renderBody();
+            renderFooter();
           },
           onDone(done) {
             assistMsg._streaming = false;

@@ -128,10 +128,14 @@ class MemoryStore:
 
         # isolation_level=None (autocommit) + açık BEGIN IMMEDIATE/COMMIT sayesinde
         # commit SONRASI VACUUM hiçbir örtük Python transaction'ına takılmaz.
+        # check_same_thread=False + RLock: çok iş parçacıklı sunucu (ThreadingHTTPServer)
+        # aynı MemoryStore örneğini (WAL dosya ve :memory:) güvenle paylaşabilir.
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(
             self.path,
             timeout=_BUSY_TIMEOUT_MS / 1000.0,
             isolation_level=None,
+            check_same_thread=False,
         )
         self._conn.row_factory = sqlite3.Row
         self.last_purge_info: dict[str, Any] | None = None
@@ -297,25 +301,28 @@ class MemoryStore:
 
     def vector_id_for(self, rid: str) -> int | None:
         """Kayıt UUIDv7 kimliğinin kalıcı `int64` vektör eşleme kimliğini döner (yoksa `None`)."""
-        row = self._conn.execute(
-            "SELECT vec_id FROM vector_id_map WHERE record_id = ? AND tombstoned_at IS NULL",
-            (rid,),
-        ).fetchone()
-        return int(row["vec_id"]) if row is not None else None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT vec_id FROM vector_id_map WHERE record_id = ? AND tombstoned_at IS NULL",
+                (rid,),
+            ).fetchone()
+            return int(row["vec_id"]) if row is not None else None
 
     @contextmanager
     def _tx(self) -> Iterator[None]:
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
-            yield
-            self._conn.execute("COMMIT")
-        except Exception:
-            if self._conn.in_transaction:
-                self._conn.execute("ROLLBACK")
-            raise
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+                self._conn.execute("COMMIT")
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     def __enter__(self) -> MemoryStore:
         return self
@@ -331,38 +338,39 @@ class MemoryStore:
         meta: dict[str, Any] | None = None,
     ) -> str:
         """Yeni bellek kaydı ekler ve UUIDv7 kimliğini döner."""
-        rid = uuid7()
-        now_ms = int(time.time() * 1000)
-        meta_json = json.dumps(meta if meta is not None else {}, ensure_ascii=False)
-        fts_content = _normalize_for_fts(text)
-        vec: np.ndarray | None = self._encode_vector(text) if self._hybrid else None
-        vec_id: int | None = None
+        with self._lock:
+            rid = uuid7()
+            now_ms = int(time.time() * 1000)
+            meta_json = json.dumps(meta if meta is not None else {}, ensure_ascii=False)
+            fts_content = _normalize_for_fts(text)
+            vec: np.ndarray | None = self._encode_vector(text) if self._hybrid else None
+            vec_id: int | None = None
 
-        with self._tx():
-            self._conn.execute(
-                """
-                INSERT INTO records(id, text, kind, source, meta_json, created_at, tombstoned_at)
-                VALUES (?, ?, ?, ?, ?, ?, NULL)
-                """,
-                (rid, text, kind, source, meta_json, now_ms),
-            )
-            self._conn.execute(
-                "INSERT INTO records_fts(record_id, kind, content) VALUES (?, ?, ?)",
-                (rid, kind, fts_content),
-            )
-            if vec is not None and self._vector_index is not None:
-                cur = self._conn.execute(
+            with self._tx():
+                self._conn.execute(
                     """
-                    INSERT INTO vector_id_map(record_id, dim, vec_blob, embed_model, tombstoned_at, created_at)
-                    VALUES (?, ?, ?, ?, NULL, ?)
+                    INSERT INTO records(id, text, kind, source, meta_json, created_at, tombstoned_at)
+                    VALUES (?, ?, ?, ?, ?, ?, NULL)
                     """,
-                    (rid, self._vector_index.dim, vec.astype(np.float32).tobytes(), self._embed_model, now_ms),
+                    (rid, text, kind, source, meta_json, now_ms),
                 )
-                vec_id = int(cur.lastrowid)
+                self._conn.execute(
+                    "INSERT INTO records_fts(record_id, kind, content) VALUES (?, ?, ?)",
+                    (rid, kind, fts_content),
+                )
+                if vec is not None and self._vector_index is not None:
+                    cur = self._conn.execute(
+                        """
+                        INSERT INTO vector_id_map(record_id, dim, vec_blob, embed_model, tombstoned_at, created_at)
+                        VALUES (?, ?, ?, ?, NULL, ?)
+                        """,
+                        (rid, self._vector_index.dim, vec.astype(np.float32).tobytes(), self._embed_model, now_ms),
+                    )
+                    vec_id = int(cur.lastrowid)
 
-        if vec is not None and vec_id is not None and self._vector_index is not None:
-            self._vector_index.add([vec_id], vec)
-        return rid
+            if vec is not None and vec_id is not None and self._vector_index is not None:
+                self._vector_index.add([vec_id], vec)
+            return rid
 
     def search(self, query: str, k: int = 5, kind: str | None = None) -> list[dict[str, Any]]:
         """Aktif kayıtları arar (v0: BM25; `hybrid=True`: BM25 + vektör kosinüs RRF).
@@ -371,9 +379,10 @@ class MemoryStore:
         """
         if k <= 0:
             return []
-        if self._hybrid:
-            return self._search_hybrid(query, k=k, kind=kind)
-        return self._search_bm25(query, k=k, kind=kind)
+        with self._lock:
+            if self._hybrid:
+                return self._search_hybrid(query, k=k, kind=kind)
+            return self._search_bm25(query, k=k, kind=kind)
 
     def _search_bm25(self, query: str, k: int = 5, kind: str | None = None) -> list[dict[str, Any]]:
         """FTS5 + yumuşatılmış pozitif BM25 ile aktif kayıtları arar; tombstone kayıtları ASLA dönmez."""
@@ -578,46 +587,51 @@ class MemoryStore:
 
     def delete(self, rid: str) -> bool:
         """Tek transaction'da tombstone işaretler ve kalıcı silme kuyruğuna ekler."""
-        now_ms = int(time.time() * 1000)
-        removed_vid: int | None = None
-        with self._tx():
-            cur = self._conn.execute(
-                """
-                UPDATE records
-                SET tombstoned_at = ?
-                WHERE id = ? AND tombstoned_at IS NULL
-                """,
-                (now_ms, rid),
-            )
-            if cur.rowcount == 0:
-                return False
-            vrow = self._conn.execute(
-                "SELECT vec_id FROM vector_id_map WHERE record_id = ?",
-                (rid,),
-            ).fetchone()
-            if vrow is not None:
-                removed_vid = int(vrow["vec_id"])
-                self._conn.execute(
-                    "UPDATE vector_id_map SET tombstoned_at = ? WHERE record_id = ?",
+        with self._lock:
+            now_ms = int(time.time() * 1000)
+            removed_vid: int | None = None
+            with self._tx():
+                cur = self._conn.execute(
+                    """
+                    UPDATE records
+                    SET tombstoned_at = ?
+                    WHERE id = ? AND tombstoned_at IS NULL
+                    """,
                     (now_ms, rid),
                 )
-            self._conn.execute(
-                """
-                INSERT INTO deletion_outbox(record_id, status, created_at, completed_at)
-                VALUES (?, 'pending', ?, NULL)
-                ON CONFLICT(record_id) DO UPDATE SET
-                    status = 'pending',
-                    created_at = excluded.created_at,
-                    completed_at = NULL
-                """,
-                (rid, now_ms),
-            )
-        if removed_vid is not None and self._vector_index is not None:
-            self._vector_index.remove([removed_vid])
-        return True
+                if cur.rowcount == 0:
+                    return False
+                vrow = self._conn.execute(
+                    "SELECT vec_id FROM vector_id_map WHERE record_id = ?",
+                    (rid,),
+                ).fetchone()
+                if vrow is not None:
+                    removed_vid = int(vrow["vec_id"])
+                    self._conn.execute(
+                        "UPDATE vector_id_map SET tombstoned_at = ? WHERE record_id = ?",
+                        (now_ms, rid),
+                    )
+                self._conn.execute(
+                    """
+                    INSERT INTO deletion_outbox(record_id, status, created_at, completed_at)
+                    VALUES (?, 'pending', ?, NULL)
+                    ON CONFLICT(record_id) DO UPDATE SET
+                        status = 'pending',
+                        created_at = excluded.created_at,
+                        completed_at = NULL
+                    """,
+                    (rid, now_ms),
+                )
+            if removed_vid is not None and self._vector_index is not None:
+                self._vector_index.remove([removed_vid])
+            return True
 
     def purge(self) -> int:
         """Silme kuyruğunu işler (FTS5 + vektör eşleme + ana tablo) ve commit SONRASI VACUUM yapar."""
+        with self._lock:
+            return self._purge_locked()
+
+    def _purge_locked(self) -> int:
         now_ms = int(time.time() * 1000)
         removed_vids: list[int] = []
         with self._tx():
@@ -727,6 +741,10 @@ class MemoryStore:
 
     def stats(self) -> dict[str, Any]:
         """Depo durumu istatistiklerini döner."""
+        with self._lock:
+            return self._stats_locked()
+
+    def _stats_locked(self) -> dict[str, Any]:
         active = int(
             self._conn.execute(
                 """

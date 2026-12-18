@@ -120,8 +120,8 @@ def test_app_js_api_routes_and_sse_events_match_ui_contract():
     assert re.search(r"getReader\s*\(", js)
     assert re.search(r"TextDecoder", js)
 
-    # SSE olay türleri: meta, token, done, error
-    for ev in ("meta", "token", "done", "error"):
+    # SSE olay türleri: meta, token, replace, final, done, error
+    for ev in ("meta", "token", "replace", "final", "done", "error"):
         assert re.search(rf"event:\s*{ev}\b", contract), f"Sözleşmede SSE olayı eksik: {ev}"
         assert re.search(rf'evName\s*===\s*["\']{ev}["\']', js), f"app.js SSE olayı eksik: {ev}"
 
@@ -157,6 +157,16 @@ def test_app_js_status_badges_multiline_footer_and_slash_hints():
     assert "/hatirla /unut /bellek" in html
     send_fn = js.split("async function handleSend()", 1)[1].split("// ------------------------------------------------------------------ olay", 1)[0]
     assert "refreshStats()" in send_fn
+
+    # (4) Gerçek akış olayları: replace (kısa renk-ters vurgulama) + final (kesin meta/etiket) + yazıyor göstergesi
+    assert "onReplace(" in send_fn
+    assert "assistMsg.content = nextText" in send_fn
+    assert "assistMsg._replaced = true" in send_fn
+    assert "onFinal(" in send_fn
+    assert "assistMsg._streaming = false" in send_fn
+    assert 'badgeTxt = "yaziyor..."' in js
+    assert ".flash {" in css
+    assert '<span class="flash">' in js
 
 
 def test_js_syntax_valid_with_node_if_available():
