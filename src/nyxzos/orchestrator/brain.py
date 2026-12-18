@@ -97,7 +97,8 @@ def _lang(text: str) -> str:
 
 class Brain:
     def __init__(self, experts: dict[str, Callable[[str], str]], verifier=_DEFAULT,
-                 budget_factory: Callable[[], Budget] = Budget, tool_mode: str = "arac", memory=None):
+                 budget_factory: Callable[[], Budget] = Budget, tool_mode: str = "arac", memory=None,
+                 curiosity=None):
         if tool_mode not in TOOL_MODES:
             raise ValueError(f"tool_mode {TOOL_MODES} olmalı")
         self.tool_mode = tool_mode
@@ -105,6 +106,7 @@ class Brain:
         self.verifier = _default_verifier() if verifier is _DEFAULT else verifier
         self.budget_factory = budget_factory
         self.memory = memory  # nyxzos.memory.MemoryStore | None
+        self.curiosity = curiosity  # nyxzos.curiosity.CuriosityQueue | None (0 GPU, yalnız öneri)
 
     # -------------------------------------------------------------- uzman çağrısı
     def _call(self, task_id, expert, prompt, trace, budget, *, kind="main", index=1, reason=None,
@@ -205,7 +207,29 @@ class Brain:
             res["answer"] = UNSURE if dec.intent.startswith("math") else "Bütçe aşıldı; yanıt üretemedim."
             res["fallback"] = f"budget: {e}"
         res["budget"] = budget.summary()
+        self._maybe_curious(text, res)
         return res
+
+    def _maybe_curious(self, text: str, res: dict) -> None:
+        """Doğrulanamayan matematik, 'emin değilim' yedeği veya kapsam dışı istek → merak kuyruğuna
+        konu önerisi. Sohbet cevapları (doğrulama kavramı yok) öneri üretmez. curiosity=None → hiçbir
+        şey yapılmaz (v0.5 davranışı birebir)."""
+        if self.curiosity is None:
+            return
+        unsure = res.get("answer") in (UNSURE, OUT_OF_SCOPE) or "fallback" in res
+        unverified = res.get("intent", "").startswith("math") and res.get("verified") is not True
+        if not (unsure or unverified):
+            return
+        topic = " ".join(text.split())[:120]
+        try:
+            item_id = self.curiosity.propose(topic=topic, novelty=0.5, uncertainty=0.9 if unsure else 0.7,
+                                             value=0.5, cost=0.1, source="brain")
+        except Exception as e:  # noqa: BLE001 - merak hatası cevabı etkilemez
+            res["curiosity_error"] = f"{type(e).__name__}: {e}"
+            return
+        res["curiosity"] = {"id": item_id, "reason": "emin_degilim" if unsure else "dogrulanamadi"}
+        if res["trace"]:
+            res["trace"][-1]["curiosity_id"] = item_id
 
     def _math(self, text, dec, task_id, trace, budget, res) -> None:
         expected = None

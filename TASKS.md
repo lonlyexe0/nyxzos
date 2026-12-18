@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| brain-curiosity+dil-sft | claude | mimari | başladı | orchestrator/, train/recipes.py (kota düşük: kısa) |
+| brain-curiosity+dil-sft | claude | mimari | bitti | Brain(curiosity=); recipes dil_sft_smoke; pytest temiz; ölçüm commit mesajında |
 | memory-score+eval | antigravity | bilis | başladı | memory/, eval/, cli/ |
 | nb06+tok-raporu | antigravity | guvenlik | başladı | notebooks/06, tokenizer/ |
 | inceleme | codex | egitim/veri | 18:56 sonrası | ekip incele |

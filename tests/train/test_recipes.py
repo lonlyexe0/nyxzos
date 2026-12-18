@@ -49,3 +49,15 @@ def test_recipe_short_run(tmp_path, capsys):
     for r in res["runs"].values():
         assert r["params"] <= 5_000_000 and r["aracsiz"]["total"] == 10
     assert "[ÖLÇÜLDÜ]" in (tmp_path / "mr" / "rapor.md").read_text()
+
+
+def test_dil_sft_smoke_short(tmp_path, capsys):
+    rc = main(["dil_sft_smoke", "--out", str(tmp_path / "ds"), "--tok", "byte", "--pre-steps", "3",
+               "--sft-steps", "3", "--device", "cpu"])
+    assert rc == 0
+    res = json.loads((tmp_path / "ds" / "results.json").read_text())
+    r = res["runs"]["byte"]
+    for k in ("rol_taklidi_oncesi", "rol_taklidi_sonrasi"):
+        assert r[k]["n"] == 16 and 0 <= r[k]["oran_pct"] <= 100
+    st = json.loads(next((tmp_path / "ds" / "byte" / "sft").glob("gen-*/state.json")).read_text())
+    assert st["parent"] is not None  # SFT ön eğitimden başladı

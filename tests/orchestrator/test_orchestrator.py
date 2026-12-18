@@ -316,3 +316,34 @@ def test_mat_prompt_uses_training_format():
     assert normalize_mat_output(" 19\nbaşka") == "Cevap: 19"
     assert mat_prompt(" 5 + 5 ") == "Soru: 5 + 5\nCevap:"
     assert res["tool_mode"] == "aracsiz"
+
+
+# ------------------------------------------------------------------ v0.6: merak kuyruğu
+from nyxzos.curiosity import CuriosityQueue  # noqa: E402
+
+
+def test_curiosity_proposed_on_unverified_and_unsure():
+    q = CuriosityQueue(budget_steps=10)
+    q_text = "Ali 3 elma aldı, sonra 5 elma daha aldı. Toplam kaç elması var?"
+    res = Brain({"dil": Spy("Cevap: 8 elma"), "mat": Spy("Cevap: 8 elma")}, curiosity=q).answer(q_text)
+    assert res["verified"] is None and res["curiosity"]["reason"] == "dogrulanamadi"
+    assert res["trace"][-1]["curiosity_id"] == res["curiosity"]["id"]
+    _all_valid(res)
+    r2 = Brain({"dil": Spy("x"), "mat": Spy("x")}, curiosity=q, tool_mode="aracsiz").answer("12 + 7 kaç eder?")
+    assert r2["answer"] == UNSURE and r2["curiosity"]["reason"] == "emin_degilim"
+    assert q.next() is not None
+
+
+def test_curiosity_not_proposed_when_verified_or_chat():
+    q = CuriosityQueue(budget_steps=10)
+    r1 = Brain({"dil": Spy("x"), "mat": Spy("Cevap: 19")}, verifier=fake_verify, curiosity=q).answer("12 + 7 kaç eder?")
+    r2 = Brain({"dil": Spy("Merhaba!"), "mat": Spy("x")}, curiosity=q).answer("Merhaba")
+    assert "curiosity" not in r1 and "curiosity" not in r2 and q.next() is None
+
+
+def test_curiosity_none_is_identical():
+    a, b = Spy("x"), Spy("x")
+    r1 = Brain({"dil": Spy("x"), "mat": a}, tool_mode="aracsiz").answer("12 + 7 kaç eder?")
+    r2 = Brain({"dil": Spy("x"), "mat": b}, tool_mode="aracsiz", curiosity=None).answer("12 + 7 kaç eder?")
+    assert a.calls == b.calls and r1["answer"] == r2["answer"] and "curiosity" not in r2
+    assert [m.get("curiosity_id") for m in r2["trace"]] == [None] * len(r2["trace"])
