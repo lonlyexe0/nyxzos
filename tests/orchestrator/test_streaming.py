@@ -119,3 +119,54 @@ def test_final_meta_equals_answer_dict_single_source():
         for k in ("status", "speaker", "speaker_key", "verified", "answer"):
             assert done[k] == ref[k], (q, k)
         assert (fin["status"], fin["speaker"]) == (ref["status"], ref["speaker"]) and shown(evs) == ref["answer"]
+
+
+# ------------------------------------------------------------------ bellek/merak akışta (lider canlı hatası)
+import pytest  # noqa: E402
+
+from nyxzos.curiosity import CuriosityQueue  # noqa: E402
+from nyxzos.memory import MemoryStore  # noqa: E402
+
+
+def _mem():
+    m = MemoryStore(":memory:")  # SQLite nesnesi bu (çağıran) iş parçacığında yaratıldı
+    m.add("Türkiye'nin başkenti Ankara'dır.", kind="fact")
+    return m
+
+
+def test_mnemosyne_stream_uses_caller_thread_memory():
+    b = Brain({"dil": chunks("x"), "mat": chunks("x")}, memory=_mem())
+    evs = events(b, "@Mnemosyne başkent")
+    assert "Ankara" in shown(evs) and "başarısız" not in shown(evs)
+    assert evs[-2]["speaker"] == "Mnemosyne" == evs[-1]["answer"]["speaker"]
+
+
+@pytest.mark.parametrize("q,kw", [
+    ("Merhaba", {}), ("Türkiye'nin başkenti neresi?", {"memory": True}), ("12 × 7 kaç?", {}),
+    ("Urania, 12 × 7 kaç?", {}), ("12 × 7 kaç?", {"tool_mode": "aracsiz"}), ("@Atlas", {}),
+    ("Ali 3 elma aldı, sonra 5 elma daha aldı. Toplam kaç elması var?", {}),
+    ("@Mnemosyne başkent", {"memory": True}), ("Pandora: ne merak ediyorsun?", {"curiosity": True}),
+    ("12 × 7 kaç?", {"curiosity": True}), ("Python kodu yaz", {}), ("Urania,", {}),
+])
+def test_final_meta_matches_done_all_paths(q, kw):
+    def mk():
+        extra = {}
+        if kw.get("memory"):
+            extra["memory"] = _mem()
+        if kw.get("curiosity"):
+            cq = CuriosityQueue(budget_steps=5)
+            cq.propose("sarkaç", 0.5, 0.9, 0.5, 0.1, "test")
+            extra["curiosity"] = cq
+        if "tool_mode" in kw:
+            extra["tool_mode"] = kw["tool_mode"]
+        return Brain({"dil": chunks("Cevap: 8 elma"), "mat": chunks(" 110 elma")}, **extra)
+    evs = events(mk(), q)
+    fin, done = evs[-2], evs[-1]["answer"]
+    ref = mk().answer(q)
+    for k in ("speaker", "speaker_key", "status", "route", "intent", "verified"):
+        assert fin[k] == done[k] == ref[k], (q, k, fin[k], done[k], ref[k])
+    assert done["answer"] == shown(evs)
+    import re
+    ids = re.compile(r"\[[0-9a-f-]{36}\]")  # iki ayrı MemoryStore farklı UUIDv7 üretir
+    assert ids.sub("[id]", done["answer"]) == ids.sub("[id]", ref["answer"])
+    assert "memory_error" not in done

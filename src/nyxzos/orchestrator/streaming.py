@@ -25,6 +25,37 @@ from typing import Any, Callable, Iterable, Iterator
 _SENTINEL = object()
 
 
+class _CallRequest:
+    __slots__ = ("target", "name", "args", "kwargs", "reply")
+
+    def __init__(self, target, name, args, kwargs):
+        self.target, self.name, self.args, self.kwargs = target, name, args, kwargs
+        self.reply: queue.Queue = queue.Queue(maxsize=1)
+
+
+class _CallerThreadProxy:
+    """Bellek/merak nesnesine yapılan her metot çağrısını olay kuyruğu üzerinden ÇAĞIRANIN iş parçacığına
+    (answer_stream üreticisi) taşır ve sonucu bekler. SQLite nesneleri yaratıldıkları iş parçacığında
+    kullanılmak zorunda olduğu için gerekli."""
+
+    def __init__(self, target, q: queue.Queue):
+        self._target, self._q = target, q
+
+    def __getattr__(self, name):
+        attr = getattr(self._target, name)
+        if not callable(attr):
+            return attr
+
+        def call(*args, **kwargs):
+            req = _CallRequest(self._target, name, args, kwargs)
+            self._q.put(req)
+            ok, val = req.reply.get()
+            if ok:
+                return val
+            raise val
+        return call
+
+
 # ------------------------------------------------------------------ güvenli kod çözme
 def safe_text_deltas(tokenizer, ids: Iterable[int], stop_ids: Iterable[int] = ()) -> Iterator[str]:
     """Token kimliklerinden artımlı metin parçaları. Yarım UTF-8 dizisi (çözümün sonunda U+FFFD) tamamlanana
@@ -110,7 +141,7 @@ def answer_stream(brain, text: str) -> Iterator[dict[str, Any]]:
     from nyxzos.orchestrator.router import route
 
     dec = route(text)
-    first = dec.experts[0] if dec.experts else "brain"
+    first = dec.experts[0] if dec.experts else (dec.addressed or "brain")  # ilk tahmin; kesin değer final'de
     yield {"type": "meta", "final": False, "route": list(dec.experts), "intent": dec.intent,
            "addressed": dec.addressed, "speaker": display(first), "speaker_key": first, "status": "running"}
 
@@ -157,6 +188,9 @@ def answer_stream(brain, text: str) -> Iterator[dict[str, Any]]:
 
     shadow = copy.copy(brain)
     shadow.experts = {k: wrap(k, f) for k, f in brain.experts.items()}
+    for attr in ("memory", "curiosity"):  # bu nesneler çağıranın iş parçacığında kullanılır
+        if getattr(brain, attr, None) is not None:
+            setattr(shadow, attr, _CallerThreadProxy(getattr(brain, attr), q))
     result: dict[str, Any] = {}
 
     def worker():
@@ -173,6 +207,12 @@ def answer_stream(brain, text: str) -> Iterator[dict[str, Any]]:
         ev = q.get()
         if ev is _SENTINEL:
             break
+        if isinstance(ev, _CallRequest):  # bellek/merak çağrısını burada (çağıranın iş parçacığı) yap
+            try:
+                ev.reply.put((True, getattr(ev.target, ev.name)(*ev.args, **ev.kwargs)))
+            except BaseException as e:  # noqa: BLE001 - çalışan iş parçacığında yeniden yükseltilir
+                ev.reply.put((False, e))
+            continue
         yield ev
     th.join()
     if "err" in result:
@@ -180,7 +220,9 @@ def answer_stream(brain, text: str) -> Iterator[dict[str, Any]]:
     res = result["res"]
     if res.get("answer", "") != state["shown"]:
         yield {"type": "replace", "text": res.get("answer", ""), "reason": "son cevap (doğrulama/araç/şablon)"}
+    # final meta: done'daki cevap sözlüğüyle AYNI alanlar (tek kaynak)
     yield {"type": "meta", "final": True, "status": status_of(res), "verified": res.get("verified"),
-           "speaker": res.get("speaker"), "speaker_key": res.get("speaker_key"),
+           "speaker": res.get("speaker"), "speaker_key": res.get("speaker_key"), "route": res.get("route"),
+           "intent": res.get("intent"), "addressed": res.get("addressed"),
            "answer_source": res.get("answer_source"), "unverified": bool(res.get("unverified"))}
     yield {"type": "done", "answer": res}
