@@ -1,12 +1,12 @@
-# NYXZOS — Ajan kuralları (CLAUDE.md = AGENTS.md = GEMINI.md)
+# NYXZOS — Ajan kuralları (CLAUDE.md = AGENTS.md = GEMINI.md) — v0.2
 
-1. Önce `PLAN.md`, `docs/SPEC.md`, `docs/ASSUMPTIONS.md`, `docs/TEMPLATE.md` dosyalarını oku.
-2. **Sadece kendi klasörüne yaz** (PLAN.md "Görev dağılımı"). Başka görevin klasörüne, `docs/*.md` ortak sözleşme dosyalarına ve `scripts/` klasörüne dokunma. Ortak sözleşmede değişiklik gerekiyorsa `TASKS.md` → "İstekler" bölümüne bir satır yaz.
-3. Bu sürüm (v0.1) **yalnız dokümantasyon**: kod yazma, model eğitme, veri indirme, paket kurma, ücretli servis kullanma YOK. Web'de okuma/araştırma serbest.
-4. Referanslar `/Users/lonly/Developer/nyxzos-ref/` altında ve SALT OKUNUR. Bu repo PUBLIC: oradan ham kod/uzun metin kopyalama, özet ve analiz yaz. Kişisel bilgi, gizli link, kimlik bilgisi yazma.
-5. Dürüstlük: ölçülmemiş sonuç üretme; sayılara [ÖLÇÜLDÜ]/[BEYAN]/[SPEC]/[TAHMİN] etiketi koy; uydurma kaynak gösterme (arXiv id veya resmi link; doğrulayamadıysan "doğrulanmadı").
-6. Spec'teki her fikri doğru kabul etme: teknik olarak daha iyi yol varsa kanıtıyla öner, hatalıysa gerekçesiyle söyle.
-7. Bitirince `python3 scripts/check_docs.py <kendi klasörün>` temiz olmalı. `TASKS.md`'de kendi satırını "bitti" yap.
-8. **Kendi branch'ine commit et. Push etme, merge etme.** Commit mesajına `Co-Authored-By` veya "Generated with" satırı EKLEME (proje sahibinin kuralı).
-9. Yeni iş mesajı gelirse önce `git merge main` yap (lider main'i güncellemiş olabilir), sonra diğer görevlerin belgelerini de okuyup kendi belgeni tutarlı hale getir.
+1. Önce `PLAN.md` ("v0.2" bölümü), `docs/ASSUMPTIONS.md` (§4, §6) ve `src/nyxzos/common/` (ORTAK SÖZLEŞME) dosyalarını oku. Kendi paketinin `__init__.py` docstring'i arayüzündür: imzaları değiştirme.
+2. **Sadece kendi klasörlerine yaz** (PLAN.md v0.2 "Görev dağılımı"). `src/nyxzos/common/`, `configs/`, `pyproject.toml`, `scripts/`, `calistir.sh`, `docs/*.md` ve başka görevin klasörü lidere aittir. Değişiklik gerekiyorsa `TASKS.md` → "İstekler"e bir satır yaz.
+3. Python: `/Users/lonly/Developer/nyxzos/.venv/bin/python` (torch, numpy, safetensors, tokenizers, pytest, pyyaml kurulu). Yeni paket KURMA; gerekirse İstekler'e yaz. Testler: `<python> -m pytest tests/<klasörün>` ve sonunda `<python> -m pytest` temiz olmalı. Testler M5/CPU'da hızlı (< 60 sn/görev) ve yalnız `tests/fixtures/` veya kendi küçük fixture'ların ile çalışır.
+4. YASAK: veri indirme (MacBook'a toplu veri yok), ücretli GPU, Colab'ı başlatma (yalnız `notebooks/` defteri hazırla, sahibi çalıştırır), büyük eğitim (M5'te ≤5M parametre, birkaç dakika), push, hazır önceden eğitilmiş model/ağırlık (spec §3).
+5. Başka modül hazır değilse `nyxzos.common.interfaces` içindeki `ByteTokenizer` / `ListTokenStream` ile mock'la.
+6. Dürüstlük: ölçmediğin sonucu yazma; test atlama/sahte geçiş yok.
+7. Referanslar `/Users/lonly/Developer/nyxzos-ref/` SALT OKUNUR; repo PUBLIC: oradan kod kopyalama, kendi kodunu yaz.
+8. Bitince TASKS.md'de kendi satırını "bitti" yap ve **kendi branch'ine commit et. Push etme, merge etme.** Commit mesajına `Co-Authored-By` veya "Generated with" satırı EKLEME.
+9. Yeni iş mesajı gelirse önce `git merge main` yap.
 10. Codex: sandbox `.git`'e yazamazsa commit etmeden bırak, lider commit edecek; geçici klon açıp push etme.

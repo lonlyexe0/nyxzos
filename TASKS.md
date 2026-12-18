@@ -1,12 +1,12 @@
-# TASKS — v0.1 (Phase 0 dokümantasyon)
+# TASKS — v0.2 (kodlama)
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| mimari | claude | mimari | bitti (tur 3) | docs/architecture/ — 6 belge; ASSUMPTIONS §6 ile hizalandı, CRITIQUE #4 #5 #6 #7 #14 kapatıldı |
-| veri | codex | veri | bitti (tur 3) | docs/data/ — 3 belge (tur 1 bitti) |
-| egitim | codex | egitim | bitti (tur 3) | docs/training/ — 5 belge (tur 1 bitti) |
-| bilis | antigravity | bilis | bitti (tur 3) | docs/cognition/ — 4 belge (tur 3: ASSUMPTIONS §6 + CRITIQUE #4, #11, #12, #13 kapatıldı) |
-| guvenlik | antigravity | guvenlik | bitti (tur 4) | docs/governance/ — 5 belge (v0.1 kapanış: ASSUMPTIONS §6, 94 risk, 76 deney, 139 AC, Sahip Kararları, CRITIQUE 14 madde doğrulaması) |
+| model+train | antigravity | bilis | başladı | src/nyxzos/{model,train} |
+| data+tokenizer | antigravity | guvenlik | başladı | src/nyxzos/{data,tokenizer} + notebooks/ |
+| cli+eval | codex | egitim | 18:56 sonrası | src/nyxzos/{cli,eval} |
+
+v0.1 (belgeler): 5 görev bitti — docs/{architecture,data,training,cognition,governance}.
 
 ## İstekler (ortak sözleşme değişikliği)
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->

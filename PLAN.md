@@ -1,6 +1,8 @@
 # NYXZOS — Ekip planı
 
 ## Hedef
+> **Güncel sürüm: v0.2 (kodlama)** — aşağıdaki "v0.2" bölümüne bak. v0.1 belgeleri tamamlandı.
+
 **v0.1 = Phase 0 (araştırma + mimari + dokümantasyon).** `docs/SPEC.md`'deki ana spesifikasyonu teknik olarak incele, eksik/hatalı fikirleri kanıtla belirle ve 20 planlama belgesini + NovaV2 analizini + bağımsız eleştiriyi üret.
 Bu sürümde **kod yazılmaz, model eğitilmez, veri indirilmez, ücretli hiçbir şey başlatılmaz.** Kodlama (Phase 1–2) proje sahibinin onayından sonra v0.2'de başlar.
 
@@ -61,3 +63,32 @@ Toplam: spec'in istediği 20 belge + NOVAV2_ANALYSIS + MATH_REASONING + CRITIQUE
 - **v0.1** — Phase 0 belgeleri (bu sürüm). Bitince lider DURUR ve proje sahibine özet + onay gerektiren kararları sunar.
 - v0.2 — (sahip onayıyla) Phase 1 veri altyapısı + tokenizer + Phase 2 küçük Transformer iskeleti, M5'te duman testleri.
 - v0.3 — A100 ilk ölçümleri (sahip başlatır), büyüme deneyleri iskeleti.
+
+---
+## v0.2 — Phase 1 veri altyapısı + tokenizer + Phase 2 küçük Transformer (sahip onayı 2026-12-18)
+
+### Bitti kriterleri
+1. `.venv/bin/python -m pytest` temiz.
+2. M5'te ~2,7M model (`configs/model/smoke.yaml`, ByteTokenizer) fixture veride eğitiliyor, val loss düşüyor (son < ilk × 0,8).
+3. Kesinti sonrası (`stop_after`) kaldığı yerden devam: aynı adım, aynı veri imleci, aynı LR; kesintisiz koşuyla son loss farkı ≤1e-4 (CPU, fp32).
+4. `python -m nyxzos.cli.generate` ve `chat` eğitilmiş run'dan metin üretir; `./calistir.sh` duman eğitimi + üretimi uçtan uca çalıştırır.
+5. Veri hattı fixture'da: manifest → temizle → dedup (exact+near) → benchmark sızıntı engeli → split (aile kalıcı) → shard → ShardStream (resume'lu). Colab defterleri `notebooks/` altında (sahibi çalıştırır).
+6. BPE tokenizer eğitimi + ölçüm betiği; rakamlar tek tek, özel kimlikler 0–8, round-trip %100.
+
+### Klasör yapısı (ARCHITECTURE §7 sadeleştirilmiş)
+`pyproject.toml` · `configs/` · `src/nyxzos/{common,model,train,data,tokenizer,eval,cli}` · `tests/<aynı adlar>` · `notebooks/` · `scripts/` · `calistir.sh`
+
+### Görev dağılımı (branch adları v0.1'den kalır)
+| Görev (branch) | Ajan | Klasörler | İş |
+|---|---|---|---|
+| `bilis` | antigravity | `src/nyxzos/model/`, `src/nyxzos/train/`, `tests/model/`, `tests/train/` | Transformer + generate; WSD, eğitim döngüsü, atomik checkpoint/resume, `python -m nyxzos.train` |
+| `guvenlik` | antigravity | `src/nyxzos/data/`, `src/nyxzos/tokenizer/`, `tests/data/`, `tests/tokenizer/`, `notebooks/` | veri hattı + shard/stream; BPE eğitimi + ölçüm; Colab defterleri |
+| `egitim` | codex (18:56 sonrası) | `src/nyxzos/cli/`, `src/nyxzos/eval/`, `tests/cli/`, `tests/eval/` | generate/chat CLI, lm_loss, parse_answer |
+| `mimari`, `veri` | — | — | v0.2'de iş yok (Claude kotası / Codex kotası) |
+| lider | — | `src/nyxzos/common/`, `configs/`, `scripts/`, `calistir.sh`, `tests/common/`, `tests/test_e2e.py` | sözleşme, entegrasyon, uçtan uca test |
+
+### Arayüzler
+`src/nyxzos/common/config.py` (ModelConfig, TrainConfig, param_count), `src/nyxzos/common/interfaces.py` (Tokenizer, ByteTokenizer, TokenStream, ListTokenStream, checkpoint dosya adları, özel kimlikler) ve her paketin `__init__.py` docstring'i.
+
+### [KARAR GEREKLİ] varsayılanları (sahip: "önerilen varsayılanı kullan")
+Liste `docs/governance/ROADMAP.md` "Sahip kararları" tablosunda; v0.2'de her birinde belgedeki öneri uygulanır, uygulananlar `LIDER.md` Kararlar'a işlenir.
