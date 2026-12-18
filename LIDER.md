@@ -2,12 +2,12 @@
 
 ## Durum
 - **Sürüm: v0.2 (kodlama)** · Tur 1 gönderildi (2026-12-18 ~15:40). v0.1 belgeleri BİTTİ (main, check_docs 0 hata, `ekip bildir` gönderildi).
-- bilis (antigravity) → model+train · guvenlik (antigravity) → data+tokenizer+notebooks · egitim (codex) → cli+eval **18:56 sonrası mesaj at** (mesaj taslağı: PLAN v0.2 + src/nyxzos/{cli,eval}/__init__.py arayüzü) · mimari (claude) ve veri: iş YOK (kota).
+- **ANA KOD CLAUDE'DA (sahip):** mimari (claude) → model+train (ileride growth, ana beyin). guvenlik (antigravity) → data+tokenizer+notebooks. bilis (antigravity) → cli+eval (model+train'den durduruldu; değişiklik yapmamıştı). egitim/veri (codex) → 18:56 sonrası yalnız çevre işi yedek.
 - Ortak sözleşme main'de: pyproject, src/nyxzos/common/{config,interfaces}.py, configs/, tests/common (5 test geçiyor), tests/fixtures/tiny_corpus.txt. Ortak venv: /Users/lonly/Developer/nyxzos/.venv (torch 2.16, MPS).
 - Lider sırada: calistir.sh + tests/test_e2e.py (görevler gelince).
 
 ## PROJE SAHİBİNİN KURALLARI (skill varsayılanlarını EZER)
-- v0.1 KAPANDI. Sahip v0.2'yi onayladı (kodlama). Claude kotası az: lider kısa çalışır, mimari'ye iş yok.
+- v0.1 KAPANDI. Sahip v0.2'yi onayladı (kodlama). Claude kotası az: lider kısa çalışır. Ana kod yine de mimari (claude) görevinde.
 - **PUSH YOK**: Spec §26 "GitHub'a otomatik olarak yayınlama". Repo PUBLIC. Push yalnız proje sahibi sohbette açıkça onaylayınca. Döngüde push adımlarını ATLA, sadece main'e commit et.
 - **Co-Authored-By / "Generated with Claude Code" satırı YOK** (commit ve PR). `.git/hooks/commit-msg` bu satırları siler, yine de ekleme.
 - v0.1 bitince **DUR**: v0.2'ye (kodlama) otomatik geçme. `ekip bildir "nyxzos: v0.1 belgeleri hazır"` ve sahibine özet + [KARAR GEREKLİ] listesi.
