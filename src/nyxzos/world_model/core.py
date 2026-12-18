@@ -245,9 +245,11 @@ def train_world_model(train: list[dict], val: list[dict] | None = None, *, arch:
 def load_world_model(run_dir) -> WorldModel:
     from nyxzos.train.checkpoint import latest_checkpoint, load_checkpoint
 
+    if not Path(run_dir).is_dir():
+        raise FileNotFoundError(f"Gaia run dizini yok: {run_dir}")
     g = latest_checkpoint(run_dir)
-    if g is None:
-        raise FileNotFoundError(f"geçerli Gaia checkpoint'i yok: {run_dir}")
+    if g is None:  # dizin var ama geçerli (COMPLETE + manifest) nesil yok
+        raise ValueError(f"geçerli Gaia checkpoint'i yok: {run_dir}")
     st = json.loads((Path(g) / "state.json").read_text(encoding="utf-8"))
     if st.get("kind") != "gaia_world_model":
         raise ValueError("bu checkpoint bir Gaia dünya modeli değil")

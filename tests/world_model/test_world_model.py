@@ -85,3 +85,11 @@ def test_cli_train_rollout_surprise(data, tmp_path, capsys):
 def test_gaia_not_marked_available():
     from nyxzos.common.names import AVAILABLE, NOT_YET
     assert "dunya" in NOT_YET and "dunya" not in AVAILABLE
+
+
+def test_load_errors_distinguish_missing_and_empty(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        load_world_model(tmp_path / "yok")
+    (tmp_path / "bos").mkdir()
+    with pytest.raises(ValueError):
+        load_world_model(tmp_path / "bos")
