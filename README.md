@@ -1,7 +1,7 @@
 # NYXZOS
 
-> ⚠️ **Araştırma prototipi (v1.0 yerel çekirdek).** Bu depo bağımsız bir araştırma projesidir.
-> Yerelde (Apple Silicon M5 / CPU) yalnızca küçük duman modelleri (≤5M parametre) ve küçük örnek
+> ⚠️ **Deneme aşamasında — araştırma prototipi (v1.1).** Bu depo bağımsız bir araştırma projesidir.
+> Yerelde (Apple Silicon M5 / CPU) yalnızca küçük deneme modelleri (≲20M parametre) ve küçük örnek
 > verilerle deneme yapılmıştır; bu duman modelleri anlamlı genel sohbet veya muhakeme kalitesi
 > **üretmez**. Gerçek ölçekli A100 eğitimi ve dış benchmark (GSM8K/MATH/AIME) sonuçları henüz
 > koşulmamıştır. Üretimde kullanmayın.
