@@ -259,9 +259,23 @@ def test_app_js_status_badges_multiline_footer_and_slash_hints():
     assert ".flash {" in css
     assert '<span class="flash">' in js
 
-    # (5) İstatistik paneli: by_expert, today, avg_tok_s, durum dağılımı ASCII çubukları
+    # (5) İstatistik paneli: by_expert, today, avg_tok_s, durum dağılımı ASCII çubukları + Modeller bölümü
     stats_sec = js.split('if (appState.activePanel === "stats")', 1)[1].split('else if (appState.activePanel === "settings")', 1)[0]
-    for tok in ("st.by_expert", "st.today", "st.avg_tok_s", "uzman basina cevaplar:", "durum dagilimi:", "asciiBar("):
+    for tok in (
+        "st.by_expert",
+        "st.today",
+        "st.avg_tok_s",
+        "uzman basina cevaplar:",
+        "durum dagilimi:",
+        "asciiBar(",
+        "Modeller:",
+        "st.model",
+        "st.experts",
+        "formatParams(",
+        "shortenRunPath(",
+        "ex.run_dir",
+        "ex.params",
+    ):
         assert tok in stats_sec, f"İstatistik panelinde eksik: {tok}"
 
     # (6) Ayarlar paneli: 5 ayar, PUT /api/settings ve panel içi hata mesajı gösterimi
@@ -274,6 +288,46 @@ def test_app_js_status_badges_multiline_footer_and_slash_hints():
     load_fn = js.split("async function loadMessages(", 1)[1].split("async function initApp(", 1)[0]
     assert "status: null" in load_fn
     assert "STATUS_BADGES[m.status]" in js
+
+
+def test_models_panel_helpers_format_params_and_shorten_run_path():
+    js = APP_JS.read_text(encoding="utf-8")
+    assert "function formatParams(raw)" in js
+    assert "function shortenRunPath(rawPath, maxWidth)" in js
+    assert '"…/" +' in js
+
+    node = shutil.which("node")
+    if node is None:
+        return
+    # Yardımcı fonksiyonları doğrudan Node ile çalıştırıp uzun yol kısaltma ve parametre biçimini doğrula
+    m_len = re.search(r"function visLen\(s\)\s*\{[\s\S]*?\n  \}", js)
+    m_slc = re.search(r"function sliceVis\(s, n\)\s*\{[\s\S]*?\n  \}", js)
+    m_fmt = re.search(r"function formatParams\(raw\)\s*\{[\s\S]*?\n  \}", js)
+    m_sh = re.search(r"function shortenRunPath\(rawPath, maxWidth\)\s*\{[\s\S]*?\n  \}", js)
+    assert m_len and m_slc and m_fmt and m_sh
+
+    script = "\n".join(
+        [
+            m_len.group(0),
+            m_slc.group(0),
+            m_fmt.group(0),
+            m_sh.group(0),
+            'if (formatParams(2707500) !== "2,7M") throw new Error("2.7M fail");',
+            'if (formatParams(28300000) !== "28,3M") throw new Error("28.3M fail");',
+            'if (formatParams(1050000000) !== "1,1B") throw new Error("1.1B fail");',
+            'if (formatParams(null) !== "") throw new Error("null fail");',
+            'const longPath = "/Users/lonly/Library/CloudStorage/GoogleDrive/nyxzos/runs/kalliope_v1_sft";',
+            'const short1 = shortenRunPath(longPath, 20);',
+            'if (short1 !== "…/kalliope_v1_sft") throw new Error("short1: " + short1);',
+            'const short2 = shortenRunPath(longPath, 25);',
+            'if (short2 !== "…/runs/kalliope_v1_sft") throw new Error("short2: " + short2);',
+            'if (shortenRunPath("runs/demo", 30) !== "runs/demo") throw new Error("short unchanged fail");',
+            'const tiny = shortenRunPath(longPath, 10);',
+            'if (!tiny.startsWith("…/") || Array.from(tiny).length > 10) throw new Error("tiny: " + tiny);',
+        ]
+    )
+    cp = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
+    assert cp.returncode == 0, f"JS yardımcı testi başarısız:\n{cp.stderr}"
 
 
 def test_js_syntax_valid_with_node_if_available():

@@ -1,0 +1,903 @@
+"""Urania araçsız matematik hata analizi aracı ve CLI (`python -m nyxzos.eval.error_analysis`).
+
+`eval.run` JSON raporlarını (`math.aracsiz.sample_errors`), `eval.suite.run_math_eval`
+çıktılarını, `train.recipes` (`mat_smoke` `results.json`) özetlerini veya satır-bazlı
+JSON/JSONL sonuç kayıtlarını okuyup yanlış cevapları şu boyutlarda kategorize eder:
+- Basamak sayısı (beklenen sonuç ve operand basamakları)
+- Elde / borç (carry / borrow) var / yok
+- İşlem türü (toplama, çıkarma, çarpma, bölme, üs, çok adımlı, denklem, sözel)
+- Sayının ters yazılması (digit reversal, ör. 142 → 241)
+- Sapma büyüklüğü (`|pred − doğru|`, ±1 ve 10^k elde kayması kovaları + medyan/ortalama)
+- Son basamak (birler basamağı) doğru / yanlış
+- Biçim hatası (boş çıktı, sayı yok, `Cevap:` öneki eksik, birim/boyut, ayrıştırma/timeout)
+
+Çıktı: Markdown tablolar + özet (ve isteğe bağlı JSON). Eğitim koşmaz, 0 GPU.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import re
+import sys
+from collections import Counter
+from fractions import Fraction
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from nyxzos.eval.answer import parse_answer
+from nyxzos.eval.suite import rate_with_wilson
+
+_MINUS_RE = re.compile(r"[\u2212\u2013\u2014]")
+_CEVAP_PREFIX_RE = re.compile(r"(?i)\bcevap\s*:")
+_BINARY_OP_RE = re.compile(
+    r"(?<!\d)(-?\d+(?:[.,]\d+)?)\s*([+\-*/^×·⋅∙÷:])\s*(-?\d+(?:[.,]\d+)?)(?!\d)"
+)
+_ALL_OPS_RE = re.compile(r"(?<=[\d\)])\s*([+\-*/^×·⋅∙÷:]|[xX](?=\s*\d))\s*(?=[(\d+-])")
+_RAW_INT_RE = re.compile(r"^[+-]?(\d+)$")
+
+_OP_NAMES = {
+    "+": "toplama",
+    "-": "cikarma",
+    "*": "carpma",
+    "/": "bolme",
+    "^": "us",
+}
+
+
+def _normalize_ops(text: str) -> str:
+    s = _MINUS_RE.sub("-", text)
+    for ch in "×·⋅∙✕✖∗":
+        s = s.replace(ch, "*")
+    for ch in "÷∕":
+        s = s.replace(ch, "/")
+    s = re.sub(r"(?<=\d)\s*[xX]\s*(?=\d)", "*", s)
+    s = re.sub(r"(?<=\d)\s*:\s*(?=\d)", "/", s)
+    return s
+
+
+def _to_fraction(raw: Any) -> Fraction | None:
+    if raw is None:
+        return None
+    s = _MINUS_RE.sub("-", str(raw)).strip()
+    if not s or len(s) > 64:
+        return None
+    s = re.sub(r"\s+", "", s)
+    if s.startswith("+"):
+        s = s[1:]
+    if "/" in s:
+        parts = s.split("/")
+        if len(parts) != 2:
+            return None
+        if not re.fullmatch(r"-?\d+", parts[0]) or not re.fullmatch(r"-?\d+", parts[1]):
+            return None
+        den = int(parts[1])
+        if den == 0:
+            return None
+        return Fraction(int(parts[0]), den)
+    # Ondalık virgül → nokta (tek virgül)
+    if "," in s and "." not in s and s.count(",") == 1:
+        s = s.replace(",", ".")
+    if not re.fullmatch(r"-?(?:\d+(?:\.\d+)?|\.\d+)", s):
+        return None
+    return Fraction(s)
+
+
+def _as_exact_int(val: Fraction | None) -> int | None:
+    if val is None or val.denominator != 1:
+        return None
+    return int(val.numerator)
+
+
+def _extract_raw_digit_str(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    s = _MINUS_RE.sub("-", str(raw)).strip()
+    m = _RAW_INT_RE.fullmatch(s)
+    if not m:
+        return None
+    return m.group(1)
+
+
+def _detect_operation_and_operands(
+    question: str,
+    family: str | None = None,
+) -> tuple[str, tuple[int, int] | None, str | None]:
+    """`(işlem_türü, (a, b) tam sayı operandları veya None, operatör sembolü)` döner."""
+    q_norm = _normalize_ops(question or "")
+    fam_low = (family or "").lower()
+
+    if "=" in q_norm and re.search(r"(?<![a-zA-Z])[a-zA-Z](?![a-zA-Z])", q_norm):
+        return "denklem", None, None
+
+    ops_found = []
+    for m in _ALL_OPS_RE.finditer(q_norm):
+        op = m.group(1)
+        if op in ("x", "X"):
+            op = "*"
+        elif op == ":":
+            op = "/"
+        ops_found.append(op)
+
+    unique_ops = set(ops_found)
+    if len(ops_found) > 1 and (len(unique_ops) > 1 or "(" in q_norm):
+        return "cok_adimli", None, None
+
+    bin_matches = list(_BINARY_OP_RE.finditer(q_norm))
+    if len(bin_matches) == 1 and len(ops_found) <= 1:
+        bm = bin_matches[0]
+        op = bm.group(2)
+        if op in "×·⋅∙":
+            op = "*"
+        elif op in "÷:":
+            op = "/"
+        a_f = _to_fraction(bm.group(1))
+        b_f = _to_fraction(bm.group(3))
+        a_i, b_i = _as_exact_int(a_f), _as_exact_int(b_f)
+        operands = (a_i, b_i) if (a_i is not None and b_i is not None) else None
+        return _OP_NAMES.get(op, "diger"), operands, op
+
+    if len(ops_found) >= 1:
+        if len(unique_ops) == 1:
+            op = next(iter(unique_ops))
+            return _OP_NAMES.get(op, "diger"), None, op
+        return "cok_adimli", None, None
+
+    # family_id / kind ipuçları (ör. "add:t0:d1_d1", "sub:...", "mul:...", "div:...")
+    for prefix, name in (
+        ("add", "toplama"),
+        ("toplama", "toplama"),
+        ("sub", "cikarma"),
+        ("cikarma", "cikarma"),
+        ("mul", "carpma"),
+        ("carpma", "carpma"),
+        ("div", "bolme"),
+        ("bolme", "bolme"),
+        ("pow", "us"),
+        ("eq", "denklem"),
+        ("word", "sozel"),
+    ):
+        if fam_low.startswith(prefix):
+            return name, None, None
+
+    q_low = q_norm.lower()
+    if any(w in q_low for w in ("toplam", "fark", "katı", "kati", "tane", "parça", "parca", "kutu", "lira", "tl")):
+        return "sozel", None, None
+
+    return "diger", None, None
+
+
+def _has_add_carry(a: int, b: int) -> bool:
+    if a < 0 or b < 0:
+        return _has_sub_borrow(max(abs(a), abs(b)), min(abs(a), abs(b)))
+    carry = 0
+    x, y = a, b
+    while x > 0 or y > 0:
+        s = (x % 10) + (y % 10) + carry
+        if s >= 10:
+            return True
+        carry = s // 10
+        x //= 10
+        y //= 10
+    return False
+
+
+def _has_sub_borrow(a: int, b: int) -> bool:
+    if a < 0 or b < 0:
+        return _has_add_carry(abs(a), abs(b))
+    hi, lo = (a, b) if a >= b else (b, a)
+    borrow = 0
+    while hi > 0 or lo > 0:
+        da = (hi % 10) - borrow
+        db = lo % 10
+        if da < db:
+            return True
+        borrow = 0
+        hi //= 10
+        lo //= 10
+    return False
+
+
+def _has_mul_carry(a: int, b: int) -> bool:
+    x, y = abs(a), abs(b)
+    if x == 0 or y == 0:
+        return False
+    dx = [int(ch) for ch in reversed(str(x))]
+    dy = [int(ch) for ch in reversed(str(y))]
+    # Kısmi çarpım veya sütun toplamında >= 10 taşma kontrolü
+    col_sums = [0] * (len(dx) + len(dy))
+    for i, da in enumerate(dx):
+        for j, db in enumerate(dy):
+            prod = da * db
+            if prod >= 10:
+                return True
+            col_sums[i + j] += prod
+            if col_sums[i + j] >= 10:
+                return True
+    return False
+
+
+def detect_carry(operands: tuple[int, int] | None, op_symbol: str | None) -> bool | None:
+    """İkili tam sayı işleminde elde (toplama/çarpma) veya borç (çıkarma) olup olmadığını döner."""
+    if operands is None or op_symbol is None:
+        return None
+    a, b = operands
+    if op_symbol == "+":
+        return _has_add_carry(a, b)
+    if op_symbol == "-":
+        return _has_sub_borrow(a, b)
+    if op_symbol == "*":
+        return _has_mul_carry(a, b)
+    return None
+
+
+def _is_power_of_ten_multiple(val: Fraction) -> bool:
+    """`val` tam olarak 10^k (k >= 1) ise True (klasik tek-elde/basamak kayması: ±10, ±100, ±1000)."""
+    if val.denominator != 1:
+        return False
+    n = abs(val.numerator)
+    if n < 10:
+        return False
+    while n % 10 == 0:
+        n //= 10
+    return n == 1
+
+
+def _deviation_bucket(abs_err: Fraction | None) -> str:
+    if abs_err is None:
+        return "sayisal_degil"
+    if abs_err == 0:
+        return "0"
+    if abs_err < 1:
+        return "0<|Δ|<1"
+    if abs_err == 1:
+        return "1 (±1)"
+    if _is_power_of_ten_multiple(abs_err):
+        return "10^k (elde)"
+    if abs_err <= 9:
+        return "2–9"
+    if abs_err <= 99:
+        return "11–99"
+    if abs_err <= 999:
+        return "100–999"
+    return "1000+"
+
+
+def _digit_bucket(n_digits: int | None) -> str:
+    if n_digits is None:
+        return "diger"
+    if n_digits <= 1:
+        return "1"
+    if n_digits == 2:
+        return "2"
+    if n_digits == 3:
+        return "3"
+    return "4+"
+
+
+def _classify_format_error(output: str, pred_raw: Any, reason: str, unit_ok: Any) -> tuple[bool, str | None]:
+    r = (reason or "").strip().lower()
+    out_s = (output or "").strip()
+
+    if r == "empty_answer" or (not out_s and pred_raw is None):
+        return True, "bos_cevap"
+    if r == "no_answer" or pred_raw is None:
+        return True, "sayi_yok"
+    if r in ("unit_mismatch", "boyut") or unit_ok is False:
+        return True, "birim_veya_boyut"
+    if r.startswith("unsafe_or_unparseable") or r.startswith("exception:") or r == "timeout":
+        return True, "ayristirma_veya_zaman_asimi"
+    # Çıktı metni mevcut ama `Cevap:` biçimi kullanılmamışsa biçim uyarısı say
+    if out_s and not _CEVAP_PREFIX_RE.search(out_s):
+        # Yalnız çıplak sayı ise (`"42"`) biçim hatası saymayabiliriz; ama soru/metin dökülmüşse biçim hatasıdır
+        if not re.fullmatch(r"[+-]?\d+(?:[.,/]\d+)?(?:\s*\S{1,12})?", out_s):
+            return True, "cevap_oneki_eksik"
+    return False, None
+
+
+def classify_error(rec: Mapping[str, Any]) -> dict[str, Any]:
+    """Tek bir yanlış cevap kaydını tüm hata boyutlarında sınıflandırır."""
+    question = str(rec.get("question") or rec.get("soru") or rec.get("prompt") or "")
+    expected_raw = rec.get("expected")
+    if expected_raw is None:
+        expected_raw = rec.get("answer")
+    if expected_raw is None:
+        expected_raw = rec.get("dogru")
+    expected_str = "" if expected_raw is None else str(expected_raw)
+
+    output = str(rec.get("output") or rec.get("raw_output") or rec.get("response") or "")
+    reason = str(rec.get("reason") or rec.get("error_reason") or "")
+    unit_ok = rec.get("unit_ok")
+    family = rec.get("family_id") or rec.get("family") or rec.get("kind")
+    family_str = str(family) if family is not None else None
+
+    pred_raw = rec.get("pred")
+    if pred_raw is None and output.strip():
+        parsed_val, _ = parse_answer(output)
+        pred_raw = parsed_val
+
+    pred_str = None if pred_raw is None else str(pred_raw)
+    exp_frac = _to_fraction(expected_str)
+    pred_frac = _to_fraction(pred_str)
+    exp_int = _as_exact_int(exp_frac)
+    pred_int = _as_exact_int(pred_frac)
+
+    operation, operands, op_sym = _detect_operation_and_operands(question, family_str)
+    has_carry = detect_carry(operands, op_sym)
+
+    # Basamak sayısı: beklenen tam sayı (yoksa ham rakam sayısı)
+    if exp_int is not None:
+        expected_digits: int | None = len(str(abs(exp_int)))
+    else:
+        digits_only = re.sub(r"\D", "", expected_str)
+        expected_digits = len(digits_only) if digits_only else None
+
+    max_operand_digits: int | None = None
+    if operands is not None:
+        max_operand_digits = max(len(str(abs(operands[0]))), len(str(abs(operands[1]))))
+
+    # Biçim hatası
+    format_error, format_error_kind = _classify_format_error(output, pred_str, reason, unit_ok)
+
+    # Sayının ters yazılması (en az 2 basamaklı tam sayılar; baştaki sıfırlı ters yazım dahil ör. 100 -> 001)
+    is_reversed = False
+    is_digit_anagram = False
+    exp_dstr = _extract_raw_digit_str(expected_str)
+    pred_dstr = _extract_raw_digit_str(pred_str)
+    if exp_dstr is not None and pred_dstr is not None and len(exp_dstr) >= 2:
+        same_sign = (expected_str.strip().startswith("-")) == (str(pred_str).strip().startswith("-"))
+        if same_sign and exp_dstr != pred_dstr:
+            if pred_dstr == exp_dstr[::-1]:
+                is_reversed = True
+            # Ör. 120 -> 21 (baştaki sıfır düşmüş ters yazım değil, tam 0'sız terslik)
+            if sorted(pred_dstr) == sorted(exp_dstr):
+                is_digit_anagram = True
+
+    # Sapma büyüklüğü |pred - doğru|
+    abs_err_frac: Fraction | None = None
+    abs_err_float: float | None = None
+    if exp_frac is not None and pred_frac is not None:
+        abs_err_frac = abs(pred_frac - exp_frac)
+        abs_err_float = float(abs_err_frac)
+    dev_bucket = _deviation_bucket(abs_err_frac)
+
+    # Son basamak (birler basamağı) doğru/yanlış
+    last_digit_match: bool | None = None
+    if exp_int is not None and pred_int is not None:
+        last_digit_match = (abs(exp_int) % 10) == (abs(pred_int) % 10)
+
+    # Ana birincil hata kategorisi (öncelik sırasıyla)
+    if format_error and pred_frac is None:
+        primary_category = "bicim_hatasi"
+    elif is_reversed:
+        primary_category = "ters_yazim"
+    elif dev_bucket == "10^k (elde)":
+        primary_category = "elde_kaymasi_10k"
+    elif dev_bucket == "1 (±1)":
+        primary_category = "kucuk_sapma_1"
+    elif format_error:
+        primary_category = "bicim_hatasi"
+    else:
+        primary_category = "diger_sayisal"
+
+    return {
+        "index": rec.get("index"),
+        "run": rec.get("_run_key"),
+        "question": question,
+        "expected": expected_str,
+        "pred": pred_str,
+        "output": output,
+        "reason": reason,
+        "family": family_str,
+        "operation": operation,
+        "operands": list(operands) if operands is not None else None,
+        "expected_digits": expected_digits,
+        "digit_bucket": _digit_bucket(expected_digits),
+        "max_operand_digits": max_operand_digits,
+        "has_carry": has_carry,
+        "carry_label": "elde_var" if has_carry is True else ("elde_yok" if has_carry is False else "belirsiz"),
+        "is_reversed": is_reversed,
+        "is_digit_anagram": is_digit_anagram,
+        "abs_error": round(abs_err_float, 6) if abs_err_float is not None else None,
+        "deviation_bucket": dev_bucket,
+        "last_digit_match": last_digit_match,
+        "last_digit_label": (
+            "dogru" if last_digit_match is True else ("yanlis" if last_digit_match is False else "uygulanamaz")
+        ),
+        "format_error": format_error,
+        "format_error_kind": format_error_kind or "yok",
+        "primary_category": primary_category,
+    }
+
+
+# ---------------------------------------------------------------------- Rapor Yükleme
+def load_error_records(
+    report_path: str | Path,
+    *,
+    mode: str = "aracsiz",
+    run_key: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """`eval.run`, `run_math_eval`, `mat_recipe results.json` veya JSONL'den yanlış kayıtları yükler."""
+    path = Path(report_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Rapor dosyası bulunamadı: {path}")
+
+    text = path.read_text(encoding="utf-8").strip()
+    if not text:
+        raise ValueError(f"Rapor dosyası boş: {path}")
+
+    # 1. JSON veya JSONL ayrıştırma
+    data: Any
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        # JSONL yedeği
+        rows: list[dict[str, Any]] = []
+        for ln_no, line in enumerate(text.splitlines(), start=1):
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{path}:{ln_no} geçersiz JSON/JSONL: {exc}") from exc
+            if not isinstance(obj, dict):
+                raise ValueError(f"{path}:{ln_no} JSON nesnesi olmalı")
+            rows.append(obj)
+        data = rows
+
+    meta: dict[str, Any] = {
+        "source_path": str(path),
+        "mode": mode,
+        "run_key": run_key,
+        "total_evaluated": None,
+        "correct": None,
+        "wrong": None,
+        "accuracy_pct": None,
+        "truncated_sample": False,
+    }
+
+    def _extract_from_eval_block(block: Mapping[str, Any], tag: str | None = None) -> list[dict[str, Any]]:
+        for key in ("errors", "all_errors", "items", "records", "results", "sample_errors"):
+            val = block.get(key)
+            if isinstance(val, list):
+                items = [dict(r, _run_key=tag) if tag else dict(r) for r in val if isinstance(r, Mapping)]
+                return [r for r in items if r.get("ok") is not True]
+        return []
+
+    records: list[dict[str, Any]] = []
+
+    if isinstance(data, list):
+        meta["total_evaluated"] = len(data)
+        meta["correct"] = sum(1 for r in data if isinstance(r, Mapping) and r.get("ok") is True)
+        records = [dict(r) for r in data if isinstance(r, Mapping) and r.get("ok") is not True]
+        meta["wrong"] = len(records)
+        if meta["total_evaluated"] > 0:
+            meta["accuracy_pct"] = round(100.0 * meta["correct"] / meta["total_evaluated"], 2)
+        return records, meta
+
+    if not isinstance(data, dict):
+        raise ValueError(f"Beklenmeyen rapor kök türü: {type(data).__name__}")
+
+    # Şema A: `eval.run` çıktısı -> {"math": {"aracsiz": {...}, "arac": {...}}}
+    if isinstance(data.get("math"), Mapping):
+        math_blk = data["math"]
+        chosen_modes = list(math_blk.keys()) if mode == "all" else ([mode] if mode in math_blk else list(math_blk.keys())[:1])
+        tot_sum = 0
+        cor_sum = 0
+        wrg_sum = 0
+        for mk in chosen_modes:
+            sub = math_blk.get(mk)
+            if not isinstance(sub, Mapping):
+                continue
+            tot_sum += int(sub.get("total") or 0)
+            cor_sum += int(sub.get("correct") or 0)
+            wrg_sum += int(sub.get("wrong") or (int(sub.get("total") or 0) - int(sub.get("correct") or 0)))
+            records.extend(_extract_from_eval_block(sub, tag=mk if len(chosen_modes) > 1 else None))
+        meta["total_evaluated"] = tot_sum or None
+        meta["correct"] = cor_sum
+        meta["wrong"] = wrg_sum
+        if tot_sum > 0:
+            meta["accuracy_pct"] = round(100.0 * cor_sum / tot_sum, 2)
+        meta["truncated_sample"] = bool(wrg_sum > len(records))
+        return records, meta
+
+    # Şema B: `train.recipes mat_smoke` -> {"runs": {"byte": {"aracsiz": {...}}, ...}}
+    if isinstance(data.get("runs"), Mapping):
+        runs_blk = data["runs"]
+        selected_keys = [run_key] if run_key is not None else list(runs_blk.keys())
+        tot_sum = 0
+        cor_sum = 0
+        wrg_sum = 0
+        for rk in selected_keys:
+            if rk not in runs_blk:
+                raise ValueError(f"run_key={rk!r} bulunamadı (mevcut: {sorted(runs_blk.keys())})")
+            r_obj = runs_blk[rk]
+            if not isinstance(r_obj, Mapping):
+                continue
+            sub = r_obj.get(mode) if isinstance(r_obj.get(mode), Mapping) else r_obj
+            if not isinstance(sub, Mapping):
+                continue
+            t_n = int(sub.get("total") or 0)
+            c_n = int(sub.get("correct") or 0)
+            tot_sum += t_n
+            cor_sum += c_n
+            wrg_sum += int(sub.get("wrong") or max(0, t_n - c_n))
+            records.extend(_extract_from_eval_block(sub, tag=str(rk)))
+        meta["total_evaluated"] = tot_sum or None
+        meta["correct"] = cor_sum
+        meta["wrong"] = wrg_sum
+        if tot_sum > 0:
+            meta["accuracy_pct"] = round(100.0 * cor_sum / tot_sum, 2)
+        meta["truncated_sample"] = bool(wrg_sum > len(records))
+        return records, meta
+
+    # Şema C: Doğrudan `aracsiz` / `arac` alt sözlüğü veya tekil `run_math_eval` sözlüğü
+    target_blk: Mapping[str, Any] = data
+    if mode in data and isinstance(data[mode], Mapping):
+        target_blk = data[mode]
+    elif "eval" in data and isinstance(data["eval"], Mapping):
+        target_blk = data["eval"]
+
+    records = _extract_from_eval_block(target_blk)
+    t_n = target_blk.get("total")
+    c_n = target_blk.get("correct")
+    w_n = target_blk.get("wrong")
+    if t_n is not None:
+        meta["total_evaluated"] = int(t_n)
+    if c_n is not None:
+        meta["correct"] = int(c_n)
+    if w_n is not None:
+        meta["wrong"] = int(w_n)
+    elif t_n is not None and c_n is not None:
+        meta["wrong"] = max(0, int(t_n) - int(c_n))
+    if meta["total_evaluated"] and meta["correct"] is not None:
+        meta["accuracy_pct"] = round(100.0 * meta["correct"] / meta["total_evaluated"], 2)
+    if meta["wrong"] is not None:
+        meta["truncated_sample"] = bool(meta["wrong"] > len(records))
+    return records, meta
+
+
+# ---------------------------------------------------------------------- Toplulaştırma ve Markdown Rapor
+def _bucket_table(counter: Counter[str], total: int, order: Sequence[str] | None = None) -> dict[str, dict[str, Any]]:
+    keys = list(order) if order is not None else sorted(counter.keys(), key=lambda k: (-counter[k], k))
+    for k in sorted(counter.keys()):
+        if k not in keys:
+            keys.append(k)
+    out: dict[str, dict[str, Any]] = {}
+    for k in keys:
+        cnt = int(counter.get(k, 0))
+        if order is None and cnt == 0:
+            continue
+        if cnt == 0 and order is not None and total == 0:
+            continue
+        rw = rate_with_wilson(cnt, total)
+        out[k] = {
+            "count": cnt,
+            "pct": round(rw["pct"], 2),
+            "wilson_95_pct": [round(rw["wilson_95_pct"][0], 2), round(rw["wilson_95_pct"][1], 2)],
+        }
+    return out
+
+
+def _percentile(sorted_vals: Sequence[float], q: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    if len(sorted_vals) == 1:
+        return float(sorted_vals[0])
+    pos = q * (len(sorted_vals) - 1)
+    lo = int(math.floor(pos))
+    hi = min(len(sorted_vals) - 1, lo + 1)
+    frac = pos - lo
+    return float(sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac)
+
+
+def analyze_errors(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    meta: Mapping[str, Any] | None = None,
+    max_examples: int = 5,
+    include_items: bool = False,
+) -> dict[str, Any]:
+    """Yanlış cevap kayıt listesini tüm kategorilerde toplulaştırır."""
+    wrong_recs = [r for r in records if r.get("ok") is not True]
+    classified = [classify_error(r) for r in wrong_recs]
+    n = len(classified)
+
+    c_primary: Counter[str] = Counter()
+    c_digits: Counter[str] = Counter()
+    c_op_digits: Counter[str] = Counter()
+    c_carry: Counter[str] = Counter()
+    c_op: Counter[str] = Counter()
+    c_dev: Counter[str] = Counter()
+    c_last: Counter[str] = Counter()
+    c_fmt: Counter[str] = Counter()
+
+    abs_errors: list[float] = []
+    reversed_count = 0
+    anagram_count = 0
+    format_error_count = 0
+
+    for item in classified:
+        c_primary[item["primary_category"]] += 1
+        c_digits[item["digit_bucket"]] += 1
+        c_op_digits[_digit_bucket(item["max_operand_digits"])] += 1
+        c_carry[item["carry_label"]] += 1
+        c_op[item["operation"]] += 1
+        c_dev[item["deviation_bucket"]] += 1
+        c_last[item["last_digit_label"]] += 1
+        c_fmt[item["format_error_kind"]] += 1
+
+        if item["abs_error"] is not None:
+            abs_errors.append(float(item["abs_error"]))
+        if item["is_reversed"]:
+            reversed_count += 1
+        if item["is_digit_anagram"]:
+            anagram_count += 1
+        if item["format_error"]:
+            format_error_count += 1
+
+    abs_errors.sort()
+    abs_stats: dict[str, Any]
+    if abs_errors:
+        abs_stats = {
+            "count": len(abs_errors),
+            "min": round(abs_errors[0], 6),
+            "median": round(_percentile(abs_errors, 0.5), 6),
+            "mean": round(sum(abs_errors) / len(abs_errors), 6),
+            "p90": round(_percentile(abs_errors, 0.9), 6),
+            "max": round(abs_errors[-1], 6),
+        }
+    else:
+        abs_stats = {"count": 0, "min": None, "median": None, "mean": None, "p90": None, "max": None}
+
+    last_applicable = c_last["dogru"] + c_last["yanlis"]
+    last_ok_rw = rate_with_wilson(c_last["dogru"], last_applicable)
+    rev_rw = rate_with_wilson(reversed_count, n)
+    fmt_rw = rate_with_wilson(format_error_count, n)
+
+    carry_known = c_carry["elde_var"] + c_carry["elde_yok"]
+    carry_rw = rate_with_wilson(c_carry["elde_var"], carry_known)
+
+    # Örnek seçimi: ters yazım, 10^k elde kayması, biçim hatası, ±1, diğer
+    lim = max(0, int(max_examples))
+    examples: dict[str, list[dict[str, Any]]] = {
+        "ters_yazim": [it for it in classified if it["is_reversed"]][:lim],
+        "elde_kaymasi_10k": [it for it in classified if it["deviation_bucket"] == "10^k (elde)"][:lim],
+        "bicim_hatasi": [it for it in classified if it["format_error"]][:lim],
+        "en_buyuk_sapma": sorted(
+            [it for it in classified if it["abs_error"] is not None],
+            key=lambda x: -float(x["abs_error"]),
+        )[:lim],
+    }
+
+    summary: dict[str, Any] = {
+        "analyzed_errors": n,
+        "format_error_count": format_error_count,
+        "format_error_pct": round(fmt_rw["pct"], 2),
+        "format_error_wilson_95_pct": [round(fmt_rw["wilson_95_pct"][0], 2), round(fmt_rw["wilson_95_pct"][1], 2)],
+        "reversed_count": reversed_count,
+        "reversed_pct": round(rev_rw["pct"], 2),
+        "reversed_wilson_95_pct": [round(rev_rw["wilson_95_pct"][0], 2), round(rev_rw["wilson_95_pct"][1], 2)],
+        "digit_anagram_count": anagram_count,
+        "last_digit_applicable": last_applicable,
+        "last_digit_correct": int(c_last["dogru"]),
+        "last_digit_wrong": int(c_last["yanlis"]),
+        "last_digit_correct_pct": round(last_ok_rw["pct"], 2) if last_applicable > 0 else None,
+        "last_digit_correct_wilson_95_pct": (
+            [round(last_ok_rw["wilson_95_pct"][0], 2), round(last_ok_rw["wilson_95_pct"][1], 2)]
+            if last_applicable > 0
+            else None
+        ),
+        "carry_known": carry_known,
+        "carry_error_count": int(c_carry["elde_var"]),
+        "no_carry_error_count": int(c_carry["elde_yok"]),
+        "carry_share_among_known_pct": round(carry_rw["pct"], 2) if carry_known > 0 else None,
+        "abs_error_stats": abs_stats,
+    }
+
+    out: dict[str, Any] = {
+        "meta": dict(meta or {}),
+        "summary": summary,
+        "by_primary_category": _bucket_table(
+            c_primary,
+            n,
+            order=("bicim_hatasi", "ters_yazim", "elde_kaymasi_10k", "kucuk_sapma_1", "diger_sayisal"),
+        ),
+        "by_digits": _bucket_table(c_digits, n, order=("1", "2", "3", "4+", "diger")),
+        "by_operand_digits": _bucket_table(c_op_digits, n, order=("1", "2", "3", "4+", "diger")),
+        "by_carry": _bucket_table(c_carry, n, order=("elde_var", "elde_yok", "belirsiz")),
+        "by_operation": _bucket_table(c_op, n),
+        "by_deviation": _bucket_table(
+            c_dev,
+            n,
+            order=("0", "0<|Δ|<1", "1 (±1)", "2–9", "10^k (elde)", "11–99", "100–999", "1000+", "sayisal_degil"),
+        ),
+        "by_last_digit": _bucket_table(c_last, n, order=("dogru", "yanlis", "uygulanamaz")),
+        "by_format_error": _bucket_table(
+            c_fmt,
+            n,
+            order=("yok", "bos_cevap", "sayi_yok", "cevap_oneki_eksik", "birim_veya_boyut", "ayristirma_veya_zaman_asimi"),
+        ),
+        "examples": examples,
+    }
+    if include_items:
+        out["items"] = classified
+    return out
+
+
+def _md_table(title: str, col_label: str, table: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    lines = [f"### {title}", "", f"| {col_label} | Adet | Pay (%) | Wilson %95 |", "|---|---:|---:|---|"]
+    any_row = False
+    for k, row in table.items():
+        if row["count"] == 0:
+            continue
+        any_row = True
+        lo, hi = row["wilson_95_pct"]
+        lines.append(f"| `{k}` | {row['count']} | {row['pct']:.1f}% | [{lo:.1f}%, {hi:.1f}%] |")
+    if not any_row:
+        lines.append("| *(kayıt yok)* | 0 | 0.0% | — |")
+    lines.append("")
+    return lines
+
+
+def render_markdown(analysis: Mapping[str, Any]) -> str:
+    """Analiz sözlüğünden okunaklı Markdown rapor ve tablolar üretir."""
+    meta = analysis.get("meta") or {}
+    s = analysis["summary"]
+    n = int(s["analyzed_errors"])
+
+    lines: list[str] = ["# Urania Araçsız Hata Analizi", ""]
+    hdr_bits: list[str] = []
+    if meta.get("source_path"):
+        hdr_bits.append(f"Kaynak: `{meta['source_path']}`")
+    if meta.get("mode"):
+        hdr_bits.append(f"Mod: `{meta['mode']}`")
+    if meta.get("run_key"):
+        hdr_bits.append(f"Kol: `{meta['run_key']}`")
+    if hdr_bits:
+        lines.append(" · ".join(hdr_bits))
+        lines.append("")
+
+    if meta.get("total_evaluated"):
+        lines.append(
+            f"- **Genel doğruluk:** {meta.get('correct', 0)}/{meta['total_evaluated']} "
+            f"({meta.get('accuracy_pct', 0.0):.1f}%) · **Toplam yanlış:** {meta.get('wrong', n)}"
+        )
+    lines.append(f"- **İncelenen yanlış sayısı:** {n}")
+    if meta.get("truncated_sample"):
+        lines.append(
+            f"- **Not:** Rapor tüm yanlışlar yerine örneklem (`{n}`/{meta.get('wrong')}) içeriyor; "
+            "tam kırılım için değerlendirmede tüm hataları kaydedin."
+        )
+
+    if n == 0:
+        lines.extend(["", "İncelenecek yanlış cevap bulunamadı.", ""])
+        return "\n".join(lines)
+
+    # Hızlı bulgular özeti
+    lines.append(
+        f"- **Biçim hatası:** {s['format_error_count']}/{n} ({s['format_error_pct']:.1f}%)"
+    )
+    lines.append(
+        f"- **Sayı ters yazımı:** {s['reversed_count']}/{n} ({s['reversed_pct']:.1f}%)"
+        + (f" (rakam yer değişimi/anagram: {s['digit_anagram_count']})" if s["digit_anagram_count"] else "")
+    )
+    if s["last_digit_applicable"] > 0:
+        lo, hi = s["last_digit_correct_wilson_95_pct"]
+        lines.append(
+            f"- **Yanlışlar içinde son basamak doğru:** {s['last_digit_correct']}/{s['last_digit_applicable']} "
+            f"({s['last_digit_correct_pct']:.1f}%, Wilson [{lo:.1f}%, {hi:.1f}%])"
+        )
+    if s["carry_known"] > 0:
+        lines.append(
+            f"- **Elde (carry) içeren hatalar:** {s['carry_error_count']}/{s['carry_known']} "
+            f"({s['carry_share_among_known_pct']:.1f}%; elde yok: {s['no_carry_error_count']})"
+        )
+    ae = s["abs_error_stats"]
+    if ae["count"] > 0:
+        lines.append(
+            f"- **Sapma |pred − doğru| (n={ae['count']}):** "
+            f"medyan={ae['median']}, ortalama={ae['mean']}, p90={ae['p90']}, maks={ae['max']}"
+        )
+    lines.append("")
+
+    lines.extend(_md_table("Birincil Hata Kategorileri", "Kategori", analysis["by_primary_category"]))
+    lines.extend(_md_table("İşlem Türü Dağılımı", "İşlem", analysis["by_operation"]))
+    lines.extend(_md_table("Basamak Sayısı (Beklenen Sonuç)", "Basamak", analysis["by_digits"]))
+    lines.extend(_md_table("Elde / Borç (Carry) Durumu", "Elde", analysis["by_carry"]))
+    lines.extend(_md_table("Sapma Büyüklüğü (|pred − doğru|)", "Sapma", analysis["by_deviation"]))
+    lines.extend(_md_table("Son Basamak (Birler Basamağı)", "Son Basamak", analysis["by_last_digit"]))
+    lines.extend(_md_table("Biçim Hatası Kırılımı", "Biçim", analysis["by_format_error"]))
+
+    ex = analysis.get("examples") or {}
+    shown_any = False
+    for grp_key, grp_title in (
+        ("ters_yazim", "Ters Yazım Örnekleri"),
+        ("elde_kaymasi_10k", "10^k Elde Kayması Örnekleri"),
+        ("bicim_hatasi", "Biçim Hatası Örnekleri"),
+        ("en_buyuk_sapma", "En Büyük Sapmalı Örnekler"),
+    ):
+        rows = ex.get(grp_key) or []
+        if not rows:
+            continue
+        if not shown_any:
+            lines.extend(["## Örnek Hatalar", ""])
+            shown_any = True
+        lines.extend(
+            [
+                f"### {grp_title}",
+                "",
+                "| Soru | Beklenen | Tahmin | |Δ| | Elde | Son Bas. | Not |",
+                "|---|---:|---:|---:|---|---|---|",
+            ]
+        )
+        for r in rows:
+            q_s = str(r["question"]).replace("|", "/").replace("\n", " ")[:60]
+            out_note = r["format_error_kind"] if r["format_error"] else (r["reason"] or r["primary_category"])
+            delta_s = "—" if r["abs_error"] is None else str(r["abs_error"])
+            lines.append(
+                f"| {q_s} | `{r['expected']}` | `{r['pred']}` | {delta_s} | "
+                f"{r['carry_label']} | {r['last_digit_label']} | `{out_note}` |"
+            )
+        lines.append("")
+
+    return "\n".join(lines)
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="NYXZOS Urania araçsız hata analizi aracı (tablo + Markdown özet)"
+    )
+    parser.add_argument(
+        "--report",
+        required=True,
+        help="eval.run JSON raporu, mat_recipe results.json veya JSONL hata dosyası",
+    )
+    parser.add_argument(
+        "--mode",
+        default="aracsiz",
+        choices=("aracsiz", "arac", "all"),
+        help="İncelenecek değerlendirme modu (varsayılan: aracsiz)",
+    )
+    parser.add_argument(
+        "--run-key",
+        default=None,
+        help="mat_recipe results.json içindeki belirli bir koşu kolu (ör. byte, bpe)",
+    )
+    parser.add_argument("--max-examples", type=int, default=5, help="Kategori başına örnek satır sayısı")
+    parser.add_argument("--out", default=None, help="İsteğe bağlı Markdown çıktı dosyası (.md)")
+    parser.add_argument("--json", dest="json_out", default=None, help="İsteğe bağlı JSON çıktı dosyası (.json)")
+    args = parser.parse_args(argv)
+
+    try:
+        records, meta = load_error_records(args.report, mode=args.mode, run_key=args.run_key)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Hata: {exc}", file=sys.stderr)
+        return 2
+
+    analysis = analyze_errors(records, meta=meta, max_examples=args.max_examples)
+    md = render_markdown(analysis)
+
+    if args.out:
+        _atomic_write_text(Path(args.out), md)
+    if args.json_out:
+        _atomic_write_text(
+            Path(args.json_out),
+            json.dumps(analysis, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+        )
+
+    print(md)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
