@@ -386,11 +386,15 @@ def _make_task(index: int, seed: int) -> dict[str, str]:
     solution = _vary_solution(family, solution, variant_index, language)
     family_split = _family_split_map(seed)[family]
     in_family_validation = family_split == "train" and variant_index % 10 == 0
-    split = "in_family_val" if in_family_validation else family_split
-    variant_split = "in_family_val" if in_family_validation else ("train" if family_split == "train" else "family_heldout")
+    # Keep `split` family-only (train/dev/test) for existing recipe consumers.
+    # The architecture/evaluation path can additionally select unseen variants
+    # from the train families through `variant_holdout`.
     return {"instruction": instruction, "solution": solution, "tests": _case_tests(cases),
-            "family_id": family, "split": split, "family_split": family_split,
-            "variant_split": variant_split, "variant_index": str(variant_index), "origin": "programatik"}
+            "family_id": family, "split": family_split, "family_split": family_split,
+            "variant_holdout": in_family_validation,
+            "variant_split": "in_family_val" if in_family_validation else "train",
+            "variant_index": str(variant_index), "variant_id": f"{family}:{variant_index}",
+            "origin": "programatik"}
 
 
 def _family_split_map(seed: int) -> dict[str, str]:
@@ -434,7 +438,7 @@ def diversity_report(tasks: list[dict[str, str]], *, target_unique_ratio: float 
         "family_heldout_examples": sum(task.get("family_split") in {"dev", "test"} for task in tasks),
         "family_heldout_dev_examples": sum(task.get("family_split") == "dev" for task in tasks),
         "family_heldout_test_examples": sum(task.get("family_split") == "test" for task in tasks),
-        "in_family_validation_examples": sum(task.get("split") == "in_family_val" for task in tasks),
+        "in_family_validation_examples": sum(bool(task.get("variant_holdout")) for task in tasks),
         "family_count": len({task.get("family_id") for task in tasks}),
         "warning": "Metin benzersizliği davranışsal çeşitlilikle aynı şey değildir; her örnek testten geçer.",
     }

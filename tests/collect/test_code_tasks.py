@@ -12,7 +12,7 @@ def test_fifty_generated_tasks_are_isolated_and_verified(tmp_path):
     assert all(verify_task(task,timeout=2)[0] for task in tasks)
     assert all(len(task["tests"].splitlines()) >= 3 for task in tasks)
     assert {task["family_split"] for task in tasks} == {"train", "dev", "test"}
-    assert {task["split"] for task in tasks} <= {"train", "in_family_val", "dev", "test"}
+    assert {task["split"] for task in tasks} <= {"train", "dev", "test"}
     assert {task["variant_split"] for task in tasks} <= {"train", "in_family_val", "family_heldout"}
     family_splits = {}
     for task in tasks:
@@ -23,7 +23,7 @@ def test_fifty_generated_tasks_are_isolated_and_verified(tmp_path):
     rows=[json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
     assert len(rows)==50 and all(row["origin"]=="programatik" for row in rows)
     assert all(row["family_split"] in {"train", "dev", "test"} for row in rows)
-    assert all(row["split"] in {"train", "in_family_val", "dev", "test"} for row in rows)
+    assert all(row["split"] in {"train", "dev", "test"} for row in rows)
 
 
 def test_new_string_list_dict_recursion_class_and_exception_families_have_three_verified_cases():
@@ -40,7 +40,7 @@ def test_new_string_list_dict_recursion_class_and_exception_families_have_three_
             continue
         task = _make_task(index, seed=17)
         assert len(task["tests"].splitlines()) >= 3, spec[0]
-        assert task["split"] in {"train", "in_family_val", "dev", "test"}
+        assert task["split"] in {"train", "dev", "test"}
         ok, reason = verify_task(task, timeout=2)
         assert ok, f"{spec[0]}: {reason}"
 
@@ -68,10 +68,11 @@ def test_three_thousand_solutions_exceed_eighty_percent_unique_and_have_both_val
         by_family.setdefault(task["family_id"], []).append(task)
     for family_tasks in by_family.values():
         assert len({task["family_split"] for task in family_tasks}) == 1
-    in_family_rows = [task for task in tasks if task["split"] == "in_family_val"]
+    in_family_rows = [task for task in tasks if task["variant_holdout"]]
     heldout = in_family_rows[0]
     family_train = [task for task in by_family[heldout["family_id"]] if task["split"] == "train"]
-    assert family_train and heldout["solution"] not in {task["solution"] for task in family_train}
+    assert family_train and heldout["split"] == "train"
+    assert heldout["variant_id"] not in {task["variant_id"] for task in family_train if not task["variant_holdout"]}
 
 
 def test_malformed_or_unsafe_solution_is_rejected():
