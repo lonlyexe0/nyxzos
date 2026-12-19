@@ -4,10 +4,14 @@ import json
 from nyxzos.data.sft import validate_conversation
 from nyxzos.data.sft_synth import (
     assign_family_splits,
+    check_generated_suffixes,
+    check_vowel_harmony,
     dative,
     generate_conversations,
     locative,
     main,
+    question_answer_is_consistent,
+    unique_sentence_ratio,
     with_li,
     write_jsonl,
 )
@@ -36,6 +40,8 @@ def test_turkish_suffix_helpers_follow_vowel_and_consonant_harmony():
     assert with_li("Ankara") == "Ankaralı"
     assert with_li("İzmir") == "İzmirli"
     assert with_li("İstanbul") == "İstanbullu"
+    assert not check_vowel_harmony("Ankara", "Ankara'de", "locative", proper=True)
+    assert not check_vowel_harmony("İzmir", "İzmir'da", "locative", proper=True)
 
 
 def test_sentence_diversity_and_family_split_determinism(tmp_path):
@@ -78,3 +84,47 @@ def test_cli_writes_requested_jsonl(tmp_path, capsys):
     assert len(rows) == 12
     assert json.loads(capsys.readouterr().out)["origin"] == "programatik"
     assert len({row["family_id"] for row in rows}) > 1
+
+
+def test_5000_dialogues_cover_topics_track_name_and_exceed_diversity_target():
+    records = generate_conversations(5_000, seed=42)
+    required_topics = {
+        "spor", "muzik", "kitap", "seyahat", "teknoloji", "aile", "hayvan",
+        "mevsim", "sehir", "hava", "yemek", "okul", "is", "hobi", "yol_tarifi",
+    }
+    assert required_topics.issubset({record["topic"] for record in records})
+    assert unique_sentence_ratio(records) >= 0.70
+    assert check_generated_suffixes(records)
+
+    for record in records:
+        validate_conversation(record["messages"])
+        assert question_answer_is_consistent(record)
+        intro = record["messages"][0]["content"]
+        person = intro.removeprefix("Ben ").split(";", 1)[0]
+        assert person in record["messages"][2]["content"]
+        assert person in record["messages"][3]["content"]
+        assert all(check_vowel_harmony(item["stem"], item["form"], item["suffix"],
+                                       proper=item["proper"] == "true")
+                   for item in record["suffix_audit"])
+
+
+def test_factual_topic_answers_match_the_question_family():
+    from random import Random
+    from nyxzos.data.sft_synth import EXPERTS, SCENARIOS
+
+    for family_id, topic, builder in SCENARIOS:
+        question, answer = builder(Random(31))
+        assert question.strip() and answer.strip()
+        if family_id.startswith("uzman-"):
+            expert = next(name for name in EXPERTS if family_id == f"uzman-{name.lower()}")
+            assert question == f"{expert} kimdir?"
+            assert answer.startswith(expert + ", ")
+        elif family_id.startswith("spor-"):
+            assert family_id.removeprefix("spor-") in answer.lower()
+        elif family_id.startswith("muzik-"):
+            assert family_id.removeprefix("muzik-") in answer.lower()
+        elif family_id.startswith("hayvan-"):
+            assert family_id.removeprefix("hayvan-") in answer.lower()
+        elif family_id == "sehir-00":
+            city = question.removesuffix(" hangi ülkededir?")
+            assert city in answer and "Türkiye'de bulunan bir il" in answer

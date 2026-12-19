@@ -2,12 +2,59 @@
 from __future__ import annotations
 
 import argparse
+import contextvars
 import hashlib
 import json
 import os
 import random
 from pathlib import Path
 from typing import Callable, Sequence
+
+
+_ACTIVE_SUFFIX_AUDIT: contextvars.ContextVar[list[dict[str, str]] | None] = contextvars.ContextVar(
+    "sft_synth_suffix_audit", default=None
+)
+
+
+def check_vowel_harmony(stem: str, form: str, suffix: str, *, proper: bool = False) -> bool:
+    """Ek biçimini gövdenin son ünlüsüne göre doğrula; desteklenen ekler: locative/dative/li."""
+    if not stem:
+        return False
+    vowels = "aıoueiöüâîû"
+    last_vowel = next((char.lower() for char in reversed(stem) if char.lower() in vowels), "e")
+    apostrophe = "'" if proper else ""
+    if suffix == "locative":
+        final_consonant = "t" if stem[-1].lower() in "fstkçşhp" else "d"
+        vowel = "a" if last_vowel in "aıouâ" else "e"
+        expected = stem + apostrophe + final_consonant + vowel
+    elif suffix == "dative":
+        vowel = "a" if last_vowel in "aıouâ" else "e"
+        buffer = "y" if stem[-1].lower() in "aıoueiöü" else ""
+        expected = stem + apostrophe + buffer + vowel
+    elif suffix == "li":
+        li_suffix = {"a": "lı", "ı": "lı", "o": "lu", "u": "lu", "e": "li", "i": "li",
+                     "ö": "lü", "ü": "lü", "â": "lı", "î": "li", "û": "lu"}[last_vowel]
+        expected = stem + apostrophe + li_suffix
+    else:
+        return False
+    return form == expected
+
+
+def _audit_suffix(stem: str, form: str, suffix: str, proper: bool) -> str:
+    if not check_vowel_harmony(stem, form, suffix, proper=proper):
+        raise ValueError(f"Ünlü uyumu hatası: {stem!r} + {suffix} -> {form!r}")
+    audit = _ACTIVE_SUFFIX_AUDIT.get()
+    if audit is not None:
+        audit.append({"stem": stem, "form": form, "suffix": suffix, "proper": str(proper).lower()})
+    return form
+
+
+def check_generated_suffixes(records: Sequence[dict]) -> bool:
+    """Üretimde denetlenmiş her ek biçimini tekrar doğrula."""
+    return all(
+        check_vowel_harmony(item["stem"], item["form"], item["suffix"], proper=item["proper"] == "true")
+        for record in records for item in record.get("suffix_audit", [])
+    )
 
 
 def locative(word: str, *, proper: bool = False) -> str:
@@ -18,7 +65,8 @@ def locative(word: str, *, proper: bool = False) -> str:
     last_vowel = next((char.lower() for char in reversed(word) if char.lower() in "aıoueiöüâîû"), "e")
     suffix_vowel = "a" if last_vowel in vowels else "e"
     suffix_consonant = "t" if word[-1].lower() in "fstkçşhp" else "d"
-    return word + ("'" if proper else "") + suffix_consonant + suffix_vowel
+    form = word + ("'" if proper else "") + suffix_consonant + suffix_vowel
+    return _audit_suffix(word, form, "locative", proper)
 
 
 def dative(word: str, *, proper: bool = False) -> str:
@@ -29,7 +77,7 @@ def dative(word: str, *, proper: bool = False) -> str:
     suffix = "a" if last_vowel in "aıouâ" else "e"
     apostrophe = "'" if proper else ""
     buffer = "y" if word[-1].lower() in "aıoueiöü" else ""
-    return word + apostrophe + buffer + suffix
+    return _audit_suffix(word, word + apostrophe + buffer + suffix, "dative", proper)
 
 
 def with_li(word: str, *, proper: bool = False) -> str:
@@ -39,11 +87,24 @@ def with_li(word: str, *, proper: bool = False) -> str:
     last_vowel = next((char.lower() for char in reversed(word) if char.lower() in "aıoueiöüâîû"), "e")
     suffix = {"a": "lı", "ı": "lı", "o": "lu", "u": "lu", "e": "li", "i": "li", "ö": "lü", "ü": "lü",
               "â": "lı", "î": "li", "û": "lu"}[last_vowel]
-    return word + ("'" if proper else "") + suffix
+    return _audit_suffix(word, word + ("'" if proper else "") + suffix, "li", proper)
 
 
-NAMES = ("Aylin", "Deniz", "Ece", "Cem", "Elif", "Mert", "Duru", "Can", "Selin", "Emre")
-CITIES = ("Ankara", "İzmir", "İstanbul", "Bursa", "Antalya", "Trabzon", "Konya", "Eskişehir")
+NAMES = ("Aylin", "Deniz", "Ece", "Cem", "Elif", "Mert", "Duru", "Can", "Selin", "Emre",
+         "Ayşe", "Mehmet", "Zeynep", "Fatma", "Mustafa", "Yusuf", "Merve", "Burak", "Buse", "Kerem",
+         "Defne", "Arda", "Ada", "Eylül", "Ömer", "Aslı", "Baran", "Ceren", "İrem", "Kaan",
+         "Lara", "Sude", "Eren", "Yağmur", "Berk", "Naz", "Ozan", "Pınar", "Umut", "Gökçe",
+         "Denizhan", "Sena", "Bora", "Nehir", "Tolga", "Melis", "Ege", "İlayda", "Onur", "Beste",
+         "Gizem", "Serkan", "Derya", "Hakan", "Esra", "Volkan", "Cansu", "Barış", "İpek", "Emir")
+CITIES = ("Adana", "Adıyaman", "Afyonkarahisar", "Ağrı", "Amasya", "Ankara", "Antalya", "Artvin", "Aydın",
+          "Balıkesir", "Bilecik", "Bingöl", "Bitlis", "Bolu", "Burdur", "Bursa", "Çanakkale", "Çankırı",
+          "Çorum", "Denizli", "Diyarbakır", "Edirne", "Elazığ", "Erzincan", "Erzurum", "Eskişehir", "Gaziantep",
+          "Giresun", "Gümüşhane", "Hakkâri", "Hatay", "Isparta", "Mersin", "İstanbul", "İzmir", "Kars", "Kastamonu",
+          "Kayseri", "Kırklareli", "Kırşehir", "Kocaeli", "Konya", "Kütahya", "Malatya", "Manisa", "Kahramanmaraş",
+          "Mardin", "Muğla", "Muş", "Nevşehir", "Niğde", "Ordu", "Rize", "Sakarya", "Samsun", "Siirt", "Sinop",
+          "Sivas", "Tekirdağ", "Tokat", "Trabzon", "Tunceli", "Şanlıurfa", "Uşak", "Van", "Yozgat", "Zonguldak",
+          "Aksaray", "Bayburt", "Karaman", "Kırıkkale", "Batman", "Şırnak", "Bartın", "Ardahan", "Iğdır",
+          "Yalova", "Karabük", "Kilis", "Osmaniye", "Düzce")
 WEATHER = ("güneşli", "bulutlu", "yağmurlu", "serin", "rüzgârlı")
 MEALS = ("mercimek çorbası", "sebzeli makarna", "omlet", "pilav", "yoğurtlu salata", "menemen")
 HOBBIES = ("kitap okumak", "yürüyüş yapmak", "resim çizmek", "müzik dinlemek", "bahçeyle uğraşmak", "satranç oynamak")
@@ -57,6 +118,15 @@ EXPERTS = {
     "Atlas": "fizik uzmanı olarak planlanmıştır; henüz eğitilmemiştir",
     "Hephaistos": "kodlama uzmanı olarak planlanmıştır; henüz eğitilmemiştir",
     "Gaia": "dünya modeli uzmanı olarak planlanmıştır; henüz eğitilmemiştir",
+}
+
+TOPIC_CONTEXT = {
+    "selamlasma": "günlük sohbet", "hal_hatir": "günlük yaşam", "hava": "hava durumu",
+    "yemek": "yemek", "okul": "okul ve öğrenme", "is": "iş yaşamı", "hobi": "hobiler",
+    "yol_tarifi": "yol tarifi", "alisveris": "alışveriş", "nezaket": "nezaket",
+    "basit_bilgi": "uzmanlar", "spor": "spor", "muzik": "müzik", "kitap": "kitaplar",
+    "seyahat": "seyahat", "teknoloji": "temel teknoloji", "aile": "aile", "hayvan": "hayvanlar",
+    "mevsim": "mevsimler", "sehir": "şehirler",
 }
 
 Scenario = tuple[str, str, Callable[[random.Random], tuple[str, str]]]
@@ -144,6 +214,101 @@ def _scenarios() -> list[Scenario]:
     )):
         scenarios.append((f"nezaket-{i:02d}", "nezaket", template))
 
+    sport_facts = {
+        "basketbol": "Basketbol, topu rakip takımın potasından geçirerek sayı kazanmayı amaçlayan bir takım oyunudur.",
+        "futbol": "Futbol, iki takımın topu rakip kaleye göndererek gol aradığı bir takım oyunudur.",
+        "voleybol": "Voleybolda takımlar topu file üzerinden karşı sahaya göndermeye çalışır.",
+        "tenis": "Teniste oyuncular topu rakibin sahasına raketle gönderir.",
+        "yüzme": "Yüzme, suda ilerlemeye dayalı bir spor dalıdır.",
+        "satranç": "Satranç, iki oyuncunun taşlarla oynadığı bir strateji oyunudur.",
+        "atletizm": "Atletizm; koşu, atlama ve atma gibi yarışmaları kapsar.",
+        "bisiklet": "Bisiklet sporunda sporcu, pedalları çevirerek bisikleti hareket ettirir.",
+    }
+    for sport, fact in sport_facts.items():
+        scenarios.append((f"spor-{sport}", "spor", lambda _r, s=sport, f=fact:
+                          (f"{s.capitalize()} hakkında doğrulanabilir temel bir bilgi söyler misin?", f)))
+
+    music_facts = {
+        "piyano": "Piyanoda tuşlar, mekanizma aracılığıyla tellere vuran çekiçleri çalıştırır.",
+        "gitar": "Gitarda ses, titreşen tellerden oluşur.",
+        "keman": "Keman, yayla çalınabilen telli bir çalgıdır.",
+        "flüt": "Flüt, üflemeli çalgılar ailesindedir.",
+        "davul": "Davul, vurmalı çalgılar arasında yer alır.",
+        "bağlama": "Bağlama, telli bir çalgıdır ve mızrapla da çalınabilir.",
+    }
+    for instrument, fact in music_facts.items():
+        scenarios.append((f"muzik-{instrument}", "muzik", lambda _r, i=instrument, f=fact:
+                          (f"{i.capitalize()} nasıl bir çalgıdır?", f)))
+
+    for genre, description in (("roman", "uzun kurmaca anlatı biçimidir"),
+                               ("şiir", "duygu ve düşüncelerin ölçülü veya serbest dizelerle anlatılabildiği edebî türdür"),
+                               ("öykü", "genellikle romana göre daha kısa kurmaca anlatıdır"),
+                               ("biyografi", "bir kişinin yaşamını anlatan yazı türüdür"),
+                               ("masal", "olağanüstü ögeler içerebilen sözlü veya yazılı anlatı türüdür")):
+        scenarios.append((f"kitap-{genre}", "kitap", lambda _r, g=genre, d=description:
+                          (f"{g.capitalize()} nedir?", f"{g.capitalize()}, {d}.")))
+
+    for i, template in enumerate((
+        lambda r: (f"{r.choice(CITIES)} gezisi planlıyorum. Güncel sefer saatlerini biliyor musun?", "Güncel sefer saatlerine erişimim yok; taşıyıcının resmî bilgisini kontrol et."),
+        lambda r: (f"{dative(r.choice(CITIES), proper=True)} giderken hangi belgeler gerekir?", "Gerekli belgeler güzergâha ve yolcunun durumuna göre değişebilir; resmî seyahat bilgisini kontrol et."),
+        lambda r: ("Bir şehir gezisi için programı nasıl düzenleyeyim?", "İlgi duyduğun yerleri ve ulaşım aralıklarını önceden listeleyebilirsin."),
+        lambda r: ("Haritada ölçek ne işe yarar?", "Harita ölçeği, haritadaki uzaklık ile gerçekteki uzaklık arasındaki oranı gösterir."),
+        lambda r: ("Seyahat notlarımı nasıl toparlayabilirim?", "Tarih, konum ve kısa notlar için tek bir liste kullanabilirsin."),
+    )):
+        scenarios.append((f"seyahat-{i:02d}", "seyahat", template))
+
+    tech_facts = {
+        "web tarayıcısı": "Web tarayıcısı, web sayfalarını açıp görüntülemeye yarayan bir yazılımdır.",
+        "klavye": "Klavye, bilgisayara metin ve komut girmek için kullanılan bir giriş aygıtıdır.",
+        "fare": "Bilgisayar faresi, ekrandaki işaretçiyi hareket ettirmeye yarayan bir giriş aygıtıdır.",
+        "yönlendirici": "Yönlendirici, ağlar arasında veri iletimini yönlendiren bir ağ aygıtıdır.",
+        "dosya": "Dosya, bilgisayarda adlandırılmış veri birimidir.",
+        "arama motoru": "Arama motoru, web içeriğini sorgulara göre bulmaya yardımcı olan bir hizmettir.",
+    }
+    for term, fact in tech_facts.items():
+        scenarios.append((f"teknoloji-{term.replace(' ', '-')}", "teknoloji", lambda _r, t=term, f=fact:
+                          (f"{t.capitalize()} ne işe yarar?", f)))
+
+    for i, template in enumerate((
+        lambda r: (f"Ailemle hafta sonu {r.choice(('masa oyunu', 'yemek', 'yürüyüş', 'sohbet'))} planlıyoruz. Fikir verir misin?", "Herkesin ilgisini sorup ortak bir etkinlik seçebilirsiniz."),
+        lambda r: ("Aile içinde iş bölümü nasıl yapılabilir?", "Görevleri konuşup herkesin zamanına ve isteğine göre paylaşabilirsiniz."),
+        lambda r: ("Aile büyüklerimin anlattıklarını unutmamak istiyorum.", "İzinleri varsa anlattıklarını kısa notlar halinde kaydedebilirsin."),
+        lambda r: ("Aile üyelerimle bir gezi planını nasıl konuşayım?", "Tarih, bütçe ve herkesin tercihlerini birlikte gözden geçirebilirsiniz."),
+    )):
+        scenarios.append((f"aile-{i:02d}", "aile", template))
+
+    animal_facts = {
+        "kedi": "Kedi, memeli bir hayvandır.", "köpek": "Köpek, evcilleştirilmiş bir memeli hayvandır.",
+        "yunus": "Yunuslar, suda yaşayan memeli hayvanlardır.", "arı": "Arılar, çiçeklerden nektar ve polen toplayabilir.",
+        "kaplumbağa": "Kaplumbağalar, omurgalı hayvanlardır ve sert bir kabukları bulunur.",
+        "penguen": "Penguenler kuştur; uçamaz ve yüzebilirler.",
+        "kelebek": "Kelebekler, yaşam döngüsünde başkalaşım geçiren böceklerdir.",
+    }
+    for animal, fact in animal_facts.items():
+        scenarios.append((f"hayvan-{animal}", "hayvan", lambda _r, a=animal, f=fact:
+                          (f"{a.capitalize()} hakkında genel bir bilgi verir misin?", f)))
+
+    for i, template in enumerate((
+        lambda r: (f"{r.choice(('ilkbahar', 'yaz', 'sonbahar', 'kış'))} mevsiminde günler nasıl değişir?", "Mevsimlere göre gün uzunluğu ve hava koşulları değişir; değişimin yönü bulunduğun yarımküreye bağlıdır."),
+        lambda r: ("Mevsimler neden oluşur?", "Mevsimler, Dünya'nın eksen eğikliği ve Güneş çevresindeki dolanımıyla ilişkilidir."),
+        lambda r: ("Yıl içinde hava durumu mevsimlerle aynı şey midir?", "Hayır. Mevsim genel dönemdir; hava durumu kısa süreli atmosfer koşullarını anlatır."),
+        lambda r: ("Mevsim değişince takvim de değişir mi?", "Takvim mevsimi oluşturmaz; mevsimler astronomik ve iklimsel döngülerle ilişkilidir."),
+    )):
+        scenarios.append((f"mevsim-{i:02d}", "mevsim", template))
+
+    def city_country(r: random.Random) -> tuple[str, str]:
+        city = r.choice(CITIES)
+        return f"{city} hangi ülkededir?", f"{city}, Türkiye'de bulunan bir ildir."
+
+    for i, template in enumerate((
+        city_country,
+        lambda r: (f"{r.choice(CITIES)} hakkında yerel ve güncel bilgi verir misin?", "Güncel yerel ayrıntıları bilmiyorum; belediyenin veya resmî kurumların kaynaklarına bakabilirsin."),
+        lambda r: ("Türkiye'nin başkenti neresidir?", "Türkiye'nin başkenti Ankara'dır."),
+        lambda r: ("Bir şehirde belediye ne tür bir kurumdur?", "Belediye, yerel hizmetler için görev yapan yerel yönetim kurumudur."),
+        lambda r: (f"{r.choice(CITIES)} adını doğru yazdım mı?", "Şehir adını yazım kılavuzundan veya resmî yerel kaynaktan kontrol edebilirsin."),
+    )):
+        scenarios.append((f"sehir-{i:02d}", "sehir", template))
+
     for expert, description in EXPERTS.items():
         scenarios.append((f"uzman-{expert.lower()}", "basit_bilgi",
                           lambda _r, name=expert, desc=description: (f"{name} kimdir?", f"{name}, {desc}.")))
@@ -174,6 +339,33 @@ FOLLOWUPS: dict[str, tuple[tuple[str, str], ...]] = {
                 ("Sonra tekrar görüşürüz.", "Görüşmek üzere, iyi günler.")),
     "basit_bilgi": (("Bunu anladım, teşekkürler.", "Rica ederim. Başka bir uzmanı da sorabilirsin."),
                     ("Daha fazla bilgi verir misin?", "Bildiğim çerçevede yardımcı olurum; emin olmadığım ayrıntıyı uydurmam.")),
+    "spor": (("Kuralları nereden doğrulayabilirim?", "İlgili sporun resmî federasyonunun kural metni iyi bir kaynaktır."),
+             ("Bunu başlangıç seviyesinde nasıl öğrenirim?", "Temel kuralları ve güvenilir başlangıç kaynaklarını sırayla inceleyebilirsin."),
+             ("Bu etkinliğin güncel sonucunu biliyor musun?", "Güncel maç sonuçlarına erişimim yok; resmî sonuç sayfasını kontrol et.")),
+    "muzik": (("Bu çalgının sesini nasıl öğrenebilirim?", "Çalgının temel tekniğini güvenilir bir başlangıç kaynağından inceleyebilirsin."),
+              ("Bir orkestrada farklı çalgılar birlikte çalar mı?", "Evet, orkestrada farklı çalgı grupları birlikte müzik yapar."),
+              ("Bir parçanın bestecisini nasıl doğrularım?", "Albüm notları veya yayınevi gibi güvenilir kaynaklara bakabilirsin.")),
+    "kitap": (("Bu türde bir kitap seçmek için neye bakayım?", "Konu tanıtımını okuyup ilgi alanına ve yaş grubuna uygunluğunu kontrol edebilirsin."),
+              ("Bir kitabın yazarını bilmiyorsan ne yaparsın?", "Emin olmadığım yazarı uydurmam; kitabın künye sayfasını kontrol etmek gerekir."),
+              ("Kütüphane kataloğu ne işe yarar?", "Katalog, kütüphanedeki eserleri bulmaya ve konumlarını görmeye yardımcı olur.")),
+    "seyahat": (("Güncel ulaşım bilgisini nereden kontrol edebilirim?", "Taşıyıcının veya ilgili resmî kurumun güncel duyurularına bakabilirsin."),
+                ("Planım değişirse ne yapayım?", "Bilet koşullarını ve resmî değişiklik seçeneklerini kontrol et."),
+                ("Bir gezi notunda neleri tutayım?", "Tarih, yer ve doğrulanmış ulaşım bilgilerini ayrı ayrı not edebilirsin.")),
+    "teknoloji": (("Bu aygıt bozulursa önce ne yapayım?", "Önce kullanım kılavuzundaki güvenli temel kontrolleri incele."),
+                  ("Bu terimi kısa bir örnekle açıklar mısın?", "Örneği hangi cihaz veya uygulama için istediğini söylersen daha net anlatabilirim."),
+                  ("Güvenilir teknik bilgi nerede bulunur?", "Üreticinin resmî belgeleri ve güvenilir teknik kaynaklar iyi başlangıç noktalarıdır.")),
+    "aile": (("Bu konuyu ailemle nasıl konuşabilirim?", "Sakin bir zamanda kendi ihtiyacını açıkça anlatıp diğerlerini de dinleyebilirsin."),
+             ("Herkesin tercihi farklıysa ne yapalım?", "Seçenekleri birlikte konuşup ortak bir çözüm arayabilirsiniz."),
+             ("Bir anıyı kaydetmek için izin gerekir mi?", "Başka kişilerin özel sözlerini paylaşmadan önce izinlerini almak iyi bir yaklaşımdır.")),
+    "hayvan": (("Bu hayvanın türünü nasıl doğrularım?", "Güvenilir bir doğa rehberi veya uzman kaynağına başvurabilirsin."),
+               ("Evcil hayvan bakımı hakkında kesin önerin var mı?", "Hayvanın türü ve durumu önemlidir; bakım konusunda veteriner kaynaklarını izlemek gerekir."),
+               ("Hayvanlar hakkında çocuklara nasıl anlatayım?", "Gözlemleyebilecekleri özelliklerden başlayıp doğrulanmış bilgileri kısa anlatabilirsin.")),
+    "mevsim": (("Bulunduğum yarımküre neden önemli?", "Kuzey ve güney yarımkürelerde mevsimler yılın karşıt dönemlerinde yaşanır."),
+               ("Hava tahminiyle mevsim bilgisini ayırmalı mıyım?", "Evet. Mevsim uzun dönemli dönemleri, tahmin ise belirli günlerde beklenen havayı anlatır."),
+               ("Mevsimlerin tarihleri her yerde aynı mıdır?", "Mevsim tanımları ve yerel iklim özellikleri bölgeye göre farklılık gösterebilir.")),
+    "sehir": (("Şehirdeki güncel etkinlikleri biliyor musun?", "Güncel etkinlik takvimine erişimim yok; belediyenin duyurularına bakabilirsin."),
+              ("Bir şehir hakkında doğrulanmış bilgiyi nerede bulurum?", "Belediye ve ilgili resmî kurumların kaynaklarını kontrol edebilirsin."),
+              ("Şehir adı değişmiş olabilir mi?", "Emin değilsen güncel resmî idari kaynakta kontrol etmek gerekir.")),
 }
 
 
@@ -183,6 +375,35 @@ def _vocative(name: str, sentence: str) -> str:
     base = first.split("'", 1)[0]
     continuation = sentence if first in proper_words or base in proper_words or not sentence else sentence[0].lower() + sentence[1:]
     return f"{name}, {continuation}"
+
+
+def _contextual_user(text: str, name: str, city: str, rng: random.Random) -> str:
+    city_at = locative(city, proper=True)
+    variants = (
+        f"{name}, {city_at}yken şunu merak ettim: {text}",
+        f"{city_at} aklıma geldi, {name}: {text}",
+        f"Ben {name}; {city_at} bunu düşünüyordum: {text}",
+        f"{name} olarak sorayım; {city_at} şunu merak ettim: {text}",
+    )
+    return rng.choice(variants)
+
+
+def unique_sentence_ratio(records: Sequence[dict], *, role: str | None = None) -> float:
+    """Tekil cümlelerin mesajlara oranı; `role` verilirse yalnız o rolü ölçer."""
+    sentences = [message["content"].strip() for record in records for message in record.get("messages", [])
+                 if (role is None or message.get("role") == role) and message.get("content", "").strip()]
+    return len(set(sentences)) / len(sentences) if sentences else 1.0
+
+
+def question_answer_is_consistent(record: dict) -> bool:
+    """İlk konu çiftiyle konuşma ve konu metadatasının tutarlı olduğunu doğrula."""
+    check = record.get("qa_check", {})
+    messages = record.get("messages", [])
+    if len(messages) < 4 or check.get("topic") != record.get("topic"):
+        return False
+    return (check.get("question") in messages[2].get("content", "")
+            and check.get("answer") in messages[3].get("content", "")
+            and messages[2].get("role") == "user" and messages[3].get("role") == "assistant")
 
 
 def assign_family_splits(family_ids: Sequence[str], *, val_ratio: float = 0.1,
@@ -221,26 +442,43 @@ def generate_conversations(n: int, *, seed: int = 42, min_turns: int = 2, max_tu
     scenarios = SCENARIOS[:]
     records = []
     for _ in range(n):
-        family_id, topic, builder = rng.choice(scenarios)
-        turn_count = rng.randint(min_turns, max_turns)
-        first_user, first_assistant = builder(rng)
-        if rng.random() < 0.45:
-            first_user = _vocative(rng.choice(NAMES), first_user)
-        elif rng.random() < 0.25:
-            first_user = "Bir konuda danışabilir miyim? " + first_user
-        messages = [{"role": "user", "content": first_user},
-                    {"role": "assistant", "content": first_assistant}]
-        followups = FOLLOWUPS[topic]
-        for _turn in range(1, turn_count):
-            user_text, assistant_text = rng.choice(followups)
-            if "{name}" in user_text:
-                user_text = user_text.format(name=rng.choice(NAMES))
-            if rng.random() < 0.3:
-                user_text = _vocative(rng.choice(NAMES), user_text)
-            messages.extend([{"role": "user", "content": user_text},
-                             {"role": "assistant", "content": assistant_text}])
-        records.append({"messages": messages, "family_id": family_id, "topic": topic,
-                        "origin": "programatik"})
+        suffix_audit: list[dict[str, str]] = []
+        audit_token = _ACTIVE_SUFFIX_AUDIT.set(suffix_audit)
+        try:
+            family_id, topic, builder = rng.choice(scenarios)
+            turn_count = rng.randint(min_turns, max_turns)
+            person, city = rng.choice(NAMES), rng.choice(CITIES)
+            city_at = locative(city, proper=True)
+            first_user, first_assistant = builder(rng)
+            topic_phrase = TOPIC_CONTEXT[topic]
+            intro_user = f"Ben {person}; {city_at} yaşıyorum. Bu sohbette {topic_phrase} hakkında konuşmak istiyorum."
+            intro_assistant = f"Memnun oldum, {person}. {city} ve {topic_phrase} notunu aklımda tutacağım."
+            contextual_question = _contextual_user(first_user, person, city, rng)
+            contextual_answer = f"{person}, adını ve {city} notunu hatırlıyorum. {first_assistant}"
+            messages = [
+                {"role": "user", "content": intro_user},
+                {"role": "assistant", "content": intro_assistant},
+                {"role": "user", "content": contextual_question},
+                {"role": "assistant", "content": contextual_answer},
+            ]
+            followups = FOLLOWUPS[topic]
+            for _turn in range(2, turn_count):
+                user_text, assistant_text = rng.choice(followups)
+                if "{name}" in user_text:
+                    user_text = user_text.format(name=person)
+                messages.extend([
+                    {"role": "user", "content": _contextual_user(user_text, person, city, rng)},
+                    {"role": "assistant", "content": f"{person}, {assistant_text}"},
+                ])
+            record = {"messages": messages, "family_id": family_id, "topic": topic,
+                      "origin": "programatik", "qa_check": {"topic": topic, "question": first_user,
+                                                                  "answer": first_assistant},
+                      "suffix_audit": suffix_audit}
+            if not question_answer_is_consistent(record):
+                raise ValueError(f"Tutarsız üretilmiş soru-cevap: {family_id}")
+            records.append(record)
+        finally:
+            _ACTIVE_SUFFIX_AUDIT.reset(audit_token)
     family_splits = assign_family_splits([row["family_id"] for row in records],
                                          val_ratio=val_ratio, test_ratio=test_ratio, seed=seed)
     for record in records:
