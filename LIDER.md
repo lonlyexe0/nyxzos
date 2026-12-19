@@ -60,7 +60,9 @@
 - 17:00: bilis E5 analizi (yalnız 5 örnek — mimari preds.jsonl ekliyor), guvenlik steps-format main'de.
 - E6 BİTTİ: görülmemiş çiftler 2–5 basamak %99–100 (4–5 eğitimdeydi; uzunluk genellemesi henüz ölçülmedi → mimari 6–7 basamak + --eval-only).
 - E7 BİTTİ (ters yok): d3 97 / d4 91,6 / d5 90,8 — ters gösterim (E6) belirgin üstün.
-- E6/E7 eval-only 6–7 basamak (uzunluk genellemesi) koşuyor → runs/exp6_len, runs/exp7_len.
+- Uzunluk testi BİTTİ: 6–7 basamak iki modelde %0 (öğrenilmiş uzunluk sınırı).
+- E8 Atlas --steps-format short koşuyor → runs/exp8_atlas (E5 ile tek değişken).
+- (eski) uzunluk testi koşuyordu → runs/exp6_len, runs/exp7_len.
 - (eski) E7 koşuyordu → runs/exp7_mat.
 - (eski) E6 koşuyordu → runs/exp6_mat.
 - (eski) E5 Atlas koşuyordu → runs/exp5_atlas, log runs/exp5.log.
