@@ -26,6 +26,8 @@
 - Tur 3: CRITIQUE bulgularını sahip görevlere dağıt.
 
 ## Kararlar
+- 2026-12-19 16:02: SAHİP Kalliope'yi (dil) şu an KENDİSİ Colab'da eğitiyor, hedef 25k adım. Ekip yerelde Kalliope eğitimi KOŞMAZ (tekrar olur). Bunun yerine: (a) gelecek checkpoint'i yerelde yükleyip değerlendirecek ve arayüze bağlayacak yolu hazırla (checkpoint klasörü → eval + ./calistir.sh --model <yol>), (b) yerel küçük deneyleri Urania, büyüme ve Gaia/Atlas'a ayır.
+- 2026-12-19 15:58: SAHİP — KURAL DEĞİŞTİ: 'deneme/eğitim koşma' kuralı KALDIRILDI. Ekip artık bu Mac'te (M5, MPS) KÜÇÜK deneme ve eğitimler koşabilir; sadece kod yazıp bug aramakla kalmasın. Sınırlar: aynı anda tek eğitim koşusu; koşu başına ≤30 dk; model ≲20M parametre; veri yalnız repo fixture'ları + küçük örnekler (MacBook'a toplu veri indirme YOK); sonuçlar [ÖLÇÜLDÜ, M5] etiketiyle docs/EXPERIMENTS.md'ye, abartmadan. Push yok, ücretli GPU yok, Colab'ı ekip başlatmaz.
 - 2026-12-18 19:58: SAHİP — Claude kotası yetmeyebilir: arayüz SUNUCUSU (yerel HTTP+SSE → Brain, sohbetlerin SQLite'ta saklanması) Codex'e (veri veya egitim bölmesi) verilir, Claude'a DEĞİL. Lider Claude kullanımını en aza indirir; son deneme ve SURUM_1.md için kota sakla.
 - 2026-12-18 20:00: SAHİP — ASCII ARAYÜZ (v1.0'a dahil): NovaV2'deki gibi masaüstü sohbet uygulaması (solda sohbet listesi: yeni/sil/yeniden adlandır, ortada akan cevaplar, istatistik/ayarlar), AMA tüm kenarlık, buton ve kutular ASCII karakterlerle çizilir (+ - | = [ ] ), CSS düz çizgisi YOK, monospace, retro terminal görünümü. Cevaplarda uzman adı ([Urania] vb.). Karakter/maskot YOK. Arka uç: Python yerel sunucu (127.0.0.1, SSE) → Brain; ön yüz derleme adımı gerektirmeyen tek sayfa HTML/CSS/JS; ./calistir.sh arayüzü açar. Ön yüz = Antigravity, sunucu–Brain bağlantısı = Claude (mimari).
 - 2026-12-18 19:45: SAHİP — UZMAN İSİMLERİ (Yunan mitolojisi): Nyx=ana beyin, Kalliope=dil, Urania=matematik, Atlas=fizik, Hephaistos=kodlama, Mnemosyne=bellek, Pandora=merak, Gaia=dünya modeli. Paket/dosya adları DEĞİŞMEZ; görünen ad + isimle seslenme (router: 'Urania, 12×7 kaç?', '@Urania', 'Urania:' ve Türkçe ekler 'Urania'ya' → doğrudan o uzman; sohbet çıktısında hangi uzmanın cevap verdiği adıyla görünsün). Ana kod Claude (mimari). docs/ISIMLER.md + README tablosu. v1.0 kapsamına dahil.
@@ -47,8 +49,11 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
-## Sıradaki adım (19.12 ~16:20)
-- main: 809 test, xfail 0. Sohbet bağışla (/donate) ve tools/code_eval birleşti.
-- Çalışıyor: veri=sohbet dışa aktarma; egitim=CHANGELOG.md.
-- bilis ve guvenlik ONAY BEKLİYOR (sahibe bildirildi). mimari boşta (kota).
-- Bekleyen dış iş: A100 defterleri 03→09 sahibinde.
+## Bekleyen onaylar
+- 19.12 ~03:20'den beri: bilis → `pytest -W error::ResourceWarning tests/memory`; guvenlik → `git merge main`. Sahibe bildirildi (19.12 15:45, 16:40, ~17:05). → ~17:10 ÇÖZÜLDÜ (istemler kalktı).
+
+## Sıradaki adım (19.12 ~16:10) — DENEY MODU
+- E1 (Urania 12k adım BPE) koşuyor → runs/exp1_mat, log runs/exp1.log; bitince docs/EXPERIMENTS.md'ye yaz + bilis'in eval/error_analysis ile incele.
+- main: 813/815 — guvenlik veri akışı 2 test (hız, near-dedup) → guvenlik'e geri gönderildi.
+- Çalışıyor: mimari=atlas_smoke+gaia_smoke tarifleri; egitim=Colab checkpoint yükleme/eval.lm/calistir --model; veri=data/sft_synth; bilis=eval/error_analysis; guvenlik=akış düzeltmesi.
+- Sıradaki koşular: E3 büyüme tekrarı → Gaia (gaia_smoke) → Atlas (atlas_smoke).

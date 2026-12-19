@@ -6,6 +6,7 @@
     m.delete(rid) -> bool                        # tombstone + kalıcı silme kuyruğu; silinen asla aramada dönmez
     m.purge() -> int                             # kuyruğu işle, commit SONRASI VACUUM
     m.stats() -> dict
+    m.close()                                    # idempotent kapatma; `with MemoryStore(...) as m:` desteklenir
 """
 from nyxzos.memory.embed import Embedder  # noqa: F401
 from nyxzos.memory.store import MemoryStore, uuid7  # noqa: F401
