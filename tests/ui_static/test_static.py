@@ -187,6 +187,13 @@ def test_keyboard_shortcuts_accessible_focus_and_scroll_policy():
     assert "|| appState.streaming" not in render_body
 
 
+def test_html_escape_covers_both_quote_types_before_inner_html_rendering():
+    js = APP_JS.read_text(encoding="utf-8")
+    esc_fn = js.split("function esc(s)", 1)[1].split("function visLen", 1)[0]
+    assert '.replace(/"/g, "&quot;")' in esc_fn
+    assert ".replace(/'/g, \"&#39;\")" in esc_fn
+
+
 def test_app_js_status_badges_multiline_footer_and_slash_hints():
     html = INDEX_HTML.read_text(encoding="utf-8")
     css = STYLE_CSS.read_text(encoding="utf-8")

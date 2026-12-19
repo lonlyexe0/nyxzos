@@ -14,6 +14,10 @@ from nyxzos.common.names import AVAILABLE, DISPLAY_NAMES, NOT_YET
 from nyxzos.ui.store import Store
 
 
+class PayloadTooLarge(ValueError):
+    """Request body exceeded the UI server's bounded JSON payload size."""
+
+
 def create_app(db_path, brain_factory, static_dir, *, port=8765):
     initial_settings = {"router": "rules"} | (getattr(brain_factory, "ui_settings", None) or {})
     store = Store(db_path, initial_settings=initial_settings)
@@ -98,12 +102,23 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
             self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
         def _body(self):
             try:
-                n = int(self.headers.get("Content-Length", "0"))
-                if n > 1_000_000: raise ValueError("İstek gövdesi çok büyük")
+                raw_length = self.headers.get("Content-Length", "0")
+                n = int(raw_length)
+                if n < 0:
+                    raise ValueError("Content-Length negatif olamaz")
+                if n > 1_000_000:
+                    raise PayloadTooLarge("İstek gövdesi 1 MB sınırını aşıyor")
+                content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+                if n and content_type != "application/json":
+                    raise ValueError("İstek gövdesi application/json olmalı")
                 data = json.loads(self.rfile.read(n) or b"{}")
                 if not isinstance(data, dict): raise ValueError("JSON nesnesi gerekli")
                 return data
+            except PayloadTooLarge:
+                raise
             except (ValueError, json.JSONDecodeError, UnicodeDecodeError) as e:
+                if str(e) in ("Content-Length negatif olamaz", "İstek gövdesi application/json olmalı"):
+                    raise
                 raise ValueError("Geçersiz JSON isteği") from e
         def do_GET(self):
             path = urlsplit(self.path).path
@@ -196,9 +211,11 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
         def do_POST(self):
             path=urlsplit(self.path).path
             try: data=self._body()
+            except PayloadTooLarge as e: return self._json(413,{"error":str(e)})
             except ValueError as e: return self._json(400,{"error":str(e)})
             if path=="/api/chats":
                 if "title" in data and not isinstance(data["title"],str): return self._json(400,{"error":"title metin olmalı"})
+                if len(data.get("title", "Yeni sohbet")) > 200: return self._json(400,{"error":"title en fazla 200 karakter olabilir"})
                 return self._json(201,store.create_chat(data.get("title","Yeni sohbet")))
             parts=path.strip("/").split("/")
             if len(parts)==4 and parts[0]=="api" and parts[1]=="chats" and parts[3]=="messages":
@@ -206,14 +223,17 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                 if not store.get_chat(cid): return self._json(404,{"error":"Sohbet bulunamadı"})
                 content=data.get("content")
                 if not isinstance(content,str) or not content.strip(): return self._json(400,{"error":"content metin olmalı"})
+                if len(content) > 20_000: return self._json(400,{"error":"content en fazla 20.000 karakter olabilir"})
                 return self._stream(cid,content)
             return self._json(404,{"error":"Bulunamadı"})
         def do_PATCH(self):
             path=urlsplit(self.path).path; parts=path.strip("/").split("/")
             try: data=self._body()
+            except PayloadTooLarge as e: return self._json(413,{"error":str(e)})
             except ValueError as e: return self._json(400,{"error":str(e)})
             if len(parts)!=3 or parts[0]!="api" or parts[1]!="chats": return self._json(404,{"error":"Bulunamadı"})
             if not isinstance(data.get("title"),str) or not data["title"].strip(): return self._json(400,{"error":"title metin olmalı"})
+            if len(data["title"]) > 200: return self._json(400,{"error":"title en fazla 200 karakter olabilir"})
             chat=store.rename_chat(parts[2],data["title"])
             return self._json(200,chat) if chat else self._json(404,{"error":"Sohbet bulunamadı"})
         def do_DELETE(self):
@@ -231,6 +251,7 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
         def do_PUT(self):
             if urlsplit(self.path).path!="/api/settings": return self._json(404,{"error":"Bulunamadı"})
             try: data=self._body()
+            except PayloadTooLarge as e: return self._json(413,{"error":str(e)})
             except ValueError as e: return self._json(400,{"error":str(e)})
             valid={"tool_mode":{"arac","aracsiz"},"temperature":None,"max_new":None,
                    "memory":None,"curiosity":None,"router":{"rules","learned"}}
