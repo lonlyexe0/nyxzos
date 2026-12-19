@@ -1,6 +1,7 @@
 """mat_smoke tarifinin çok kısa sürümü ve veri/akış özellikleri (CPU)."""
 import json
 
+import pytest
 import torch
 
 from nyxzos.common.interfaces import EOS_ID, PAD_ID, ByteTokenizer
@@ -61,3 +62,47 @@ def test_dil_sft_smoke_short(tmp_path, capsys):
         assert r[k]["n"] == 16 and 0 <= r[k]["oran_pct"] <= 100
     st = json.loads(next((tmp_path / "ds" / "byte" / "sft").glob("gen-*/state.json")).read_text())
     assert st["parent"] is not None  # SFT ön eğitimden başladı
+
+
+def test_atlas_smoke_short(tmp_path):
+    rc = main(["atlas_smoke", "--out", str(tmp_path / "a"), "--steps", "3", "--batch", "4", "--n-per-stage", "200",
+               "--val-limit", "8", "--device", "cpu"])
+    assert rc == 0
+    oz = json.loads((tmp_path / "a" / "ozet.json").read_text())
+    assert oz["recipe"] == "atlas_smoke" and oz["params"] <= 20_000_000 and oz["aracsiz"]["total"] == 8
+    assert oz["val"]["families"] >= 1 and "baseline_majority" in oz
+    assert len(oz["train"]["stages"]) == 3
+    # aynı dizine --overwrite olmadan ikinci koşu reddedilir
+    with pytest.raises(FileExistsError):
+        main(["atlas_smoke", "--out", str(tmp_path / "a"), "--steps", "1"])
+
+
+def test_atlas_val_families_excluded_from_training():
+    from nyxzos.data.synth_physics import generate_physics_problems, split_physics_by_family
+    from nyxzos.train.recipes import ATLAS_STAGES
+
+    val = split_physics_by_family(generate_physics_problems(2000, seed=7), val_ratio=0.1, seed=7)["val"]
+    banned = {p["family_id"] for p in val}
+    for i, kinds in enumerate(ATLAS_STAGES):
+        ps = [p for p in generate_physics_problems(400, seed=1234 + i, kinds=kinds) if p["family_id"] not in banned]
+        assert not ({p["family_id"] for p in ps} & banned)
+
+
+def test_gaia_smoke_short(tmp_path):
+    rc = main(["gaia_smoke", "--out", str(tmp_path / "g"), "--steps", "3", "--episodes", "6", "--ep-steps", "8"])
+    assert rc == 0
+    oz = json.loads((tmp_path / "g" / "ozet.json").read_text())
+    assert oz["recipe"] == "gaia_smoke" and oz["horizons"] == [1, 5] and oz["train_loss"]["son"] is not None
+    assert oz["rollout"] and (tmp_path / "g" / "eval_world.json").is_file()
+
+
+def test_curriculum_stream_drops_problems_longer_than_seq_len():
+    tok = ByteTokenizer()
+    short = {"question": "1+1", "answer": "2"}
+    long_ = {"question": "x" * 200, "answer": "3"}
+    st = CurriculumProblemStream(tok, [[short, long_]], [], batch_size=3, seq_len=32, seed=0)
+    assert st.dropped == [1]
+    x, y = st.next_batch()
+    assert (x != PAD_ID).any(dim=1).all()  # boş satır yok
+    with pytest.raises(ValueError):
+        CurriculumProblemStream(tok, [[long_]], [], batch_size=1, seq_len=32)

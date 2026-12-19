@@ -94,7 +94,13 @@ class CurriculumProblemStream:
 
     def __init__(self, tok, stages: list[list[dict]], boundaries: list[int], batch_size: int, seq_len: int,
                  seed: int = 0):
-        self.enc = [[encode_problem(tok, p) for p in st] for st in stages]
+        # seq_len+1'e sığmayan problem paketlenemez (boş satır üretirdi) → atılır; sayısı self.dropped
+        enc = [[encode_problem(tok, p) for p in st] for st in stages]
+        self.enc = [[e for e in st if len(e[0]) <= seq_len + 1] for st in enc]
+        self.dropped = [len(a) - len(b) for a, b in zip(enc, self.enc)]
+        for i, st in enumerate(self.enc):
+            if not st:
+                raise ValueError(f"müfredat aşaması {i}: hiçbir problem seq_len={seq_len}'e sığmıyor")
         self.boundaries = boundaries  # aşama i, batch < boundaries[i] iken
         self.B, self.T, self.seed = batch_size, seq_len, seed
         self.n = 0
@@ -352,12 +358,137 @@ def dil_sft_smoke(out: Path, tok_kinds: list[str], pre_steps: int = 600, sft_ste
     return res
 
 
+# ------------------------------------------------------------------ atlas_smoke (fizik)
+ATLAS_STAGES = (("unit_conv", "ohm", "newton"),                                   # tek adımlı formüller
+                ("unit_conv", "ohm", "newton", "momentum", "work_energy", "kinematics_accel"),
+                ("unit_conv", "ohm", "newton", "momentum", "work_energy", "kinematics_accel", "free_fall",
+                 "projectile"))
+
+
+def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 96, n_per_stage: int = 20000,
+                device: str = "auto", lr: float = 2e-3, seed: int = 1234, stage_fracs=(0.2, 0.4, 0.4),
+                bpe_vocab: int = 512, d_model: int = 256, n_layers: int = 6, n_heads: int = 8, d_ff: int = 672,
+                n_val_pool: int = 20000, val_limit: int | None = None, overwrite: bool = False) -> dict:
+    """Atlas (fizik) duman tarifi — mat_smoke ile aynı yapı: synth_physics verisi (birim zorunlu,
+    'Cevap: <değer> <birim>'), BPE (rakam tek token), müfredat (tek adımlı formüller → çok adımlı →
+    serbest düşme/eğik atış), yalnız-cevap kaybı. Val = aile bazlı ayrılmış aileler (eğitimden çıkarılır).
+    Değerlendirme araçsız: 'Soru: …\nCevap:' → ilk cevap satırı → eval.math_verify (birimli, run_math_eval).
+    Model varsayılan ~5M (≤20M sınırı). Çıktı: <out>/ozet.json."""
+    from nyxzos.data.synth_physics import format_physics_text, generate_physics_problems, split_physics_by_family
+    from nyxzos.tokenizer import train_bpe
+
+    out = prepare_output_dir(out, "atlas_smoke", overwrite)
+    t0 = time.perf_counter()
+    pool = generate_physics_problems(n_val_pool, seed=7)
+    val = split_physics_by_family(pool, val_ratio=0.1, seed=7)["val"]
+    if val_limit:
+        val = val[:val_limit]
+    banned = {p["family_id"] for p in val}
+    stages = []
+    for i, kinds in enumerate(ATLAS_STAGES):
+        ps = [p for p in generate_physics_problems(n_per_stage * 2, seed=seed + i, kinds=kinds)
+              if p["family_id"] not in banned]
+        stages.append(ps[:n_per_stage])
+    tok = train_bpe([format_physics_text(p) for st in stages for p in st], bpe_vocab, out / "bpe_tok")
+    mcfg = ModelConfig(vocab_size=tok.vocab_size, d_model=d_model, n_layers=n_layers, n_heads=n_heads, d_ff=d_ff,
+                       max_seq_len=seq_len)
+    n_params = param_count(mcfg)
+    if n_params > 20_000_000:
+        raise ValueError(f"atlas_smoke ≤20M parametre: {n_params}")
+    dev = pick_device(device)
+    b1 = round(stage_fracs[0] * steps)
+    b2 = b1 + round(stage_fracs[1] * steps)
+    tcfg = TrainConfig(seq_len=seq_len, micro_batch=batch, total_steps=steps, peak_lr=lr, warmup_frac=0.05,
+                       decay_frac=0.2, eval_every=0, ckpt_every=steps, keep_last=1, device=dev,
+                       log_every=max(1, steps // 20), seed=seed)
+    rdir = out / "atlas"
+    rdir.mkdir(parents=True)
+    tok.save(rdir / "tokenizer")
+    stream = CurriculumProblemStream(tok, stages, [b1, b2], batch, seq_len, seed=seed)
+    summ = train(mcfg, tcfg, stream, rdir, tokenizer_hash=tok.hash)
+    ev = evaluate_expert_aracsiz(rdir, val, dev)
+    cnt = collections.Counter((p["answer"], p["unit"]) for st in stages for p in st)
+    (ma, mu), _ = cnt.most_common(1)[0]
+    maj = sum((p["answer"], p["unit"]) == (ma, mu) for p in val)
+    ozet = {"recipe": "atlas_smoke", "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı (yalnız lider koşar)",
+            "device": dev, "params": n_params, "vocab": tok.vocab_size, "steps": steps,
+            "train": {"stages": [{"kinds": list(k), "n": len(st), "uzun_atilan": d, "batches": b}
+                                 for k, st, d, b in zip(ATLAS_STAGES, stages, stream.dropped,
+                                                        (b1, b2 - b1, steps - b2))]},
+            "val": {"n": len(val), "families": len({p["family_id"] for p in val}), "kaynak": "aile bazlı ayrılmış"},
+            "train_loss_son": summ["train_loss"], "aracsiz": ev,
+            "baseline_majority": {"cevap": f"{ma} {mu}", "correct": maj, "total": len(val),
+                                  "accuracy_pct": 100 * maj / max(len(val), 1)},
+            "toplam_saniye": time.perf_counter() - t0}
+    (out / "ozet.json").write_text(json.dumps(ozet, ensure_ascii=False, indent=1), encoding="utf-8")
+    return ozet
+
+
+def evaluate_expert_aracsiz(run_dir: Path, val: list[dict], device: str) -> dict:
+    """Uzmanı doğrudan (Brain yönlendirmesi olmadan) eğitim biçimiyle sorar; birimli math_verify."""
+    from nyxzos.cli.chat import make_expert_callable
+    from nyxzos.cli.common import load_run
+    from nyxzos.eval.suite import run_math_eval
+    from nyxzos.orchestrator.brain import mat_prompt, normalize_mat_output
+
+    loaded = load_run(run_dir, device=device)
+    expert = make_expert_callable(loaded, max_new_tokens=16, temperature=0.0, top_k=None, seed=0)
+    items = [{"question": p["question"], "answer": p["answer"], "unit": p.get("unit"), "family": p["family_id"]}
+             for p in val]
+    rep = run_math_eval(lambda q: normalize_mat_output(expert(mat_prompt(q))), items, "aracsiz")
+    return {k: rep[k] for k in ("correct", "total", "accuracy_pct", "wilson_95_pct", "uncertain") if k in rep} | {
+        "sample_errors": rep.get("sample_errors", [])[:5]}
+
+
+# ------------------------------------------------------------------ gaia_smoke (dünya modeli)
+def gaia_smoke(out: Path, steps: int = 200, episodes: int = 60, ep_steps: int = 40, arch: str = "mlp",
+               horizons=(1, 5, 20), seed: int = 42, overwrite: bool = False) -> dict:
+    """Tek komut: nyxzos.world.gen → world_model train (steps = epoch) → eval.world_eval (sabit-hız ve
+    değişim-yok taban çizgileriyle 1/5/20 adım RMSE oranları; val bölümü, yoksa tümü). Çıktı: <out>/ozet.json."""
+    from nyxzos.eval.world_eval import evaluate_world_model, load_predictor, load_world_episodes
+    from nyxzos.world.gen import main as gen_main
+    from nyxzos.world_model import load_transitions, train_world_model
+
+    out = prepare_output_dir(out, "gaia_smoke", overwrite)
+    t0 = time.perf_counter()
+    data = out / "world.jsonl"
+    import contextlib
+    import io
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        gen_main(["--episodes", str(episodes), "--steps", str(ep_steps), "--out", str(data), "--seed", str(seed),
+                  "--val-ratio", "0.2"])
+    allt = load_transitions(data)
+    tr = [t for t in allt if t.get("split", "train") == "train"]
+    va = [t for t in allt if t.get("split") == "val"]
+    log: list = []
+    wm = train_world_model(tr or allt, va, arch=arch, epochs=steps, seed=seed, out_dir=out / "gaia", log=log)
+    eps = load_world_episodes(data, split="val") or load_world_episodes(data)
+    hz = [h for h in horizons if h <= ep_steps] or [1]
+    pred, label = load_predictor(out / "gaia")
+    ev = evaluate_world_model(pred, eps, model_name=label, horizons=hz, seed=seed)
+    ozet = {"recipe": "gaia_smoke", "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı (yalnız lider koşar)",
+            "arch": arch, "epochs": steps, "k": wm.cfg.k,
+            "data": {"episodes": episodes, "ep_steps": ep_steps, "train_transitions": len(tr),
+                     "val_transitions": len(va), "eval_split": "val" if load_world_episodes(data, split="val") else "tum"},
+            "train_loss": {"ilk": log[0]["loss"] if log else None, "son": log[-1]["loss"] if log else None},
+            "horizons": hz, "rollout": ev.get("rollout", {}).get("overall", ev.get("rollout")),
+            "surprise": ev.get("surprise", {}).get("summary", ev.get("surprise")),
+            "toplam_saniye": time.perf_counter() - t0}
+    (out / "eval_world.json").write_text(json.dumps(ev, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    (out / "ozet.json").write_text(json.dumps(ozet, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    return ozet
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m nyxzos.train.recipes")
-    ap.add_argument("recipe", choices=["mat_smoke", "dil_sft_smoke"])
-    ap.add_argument("--out", type=Path, default=Path("runs/mat_recipe"))
+    ap.add_argument("recipe", choices=["mat_smoke", "dil_sft_smoke", "atlas_smoke", "gaia_smoke"])
+    ap.add_argument("--out", type=Path, default=None, help="varsayılan runs/<tarif>")
     ap.add_argument("--tok", choices=["byte", "bpe", "both"], default="both")
-    ap.add_argument("--steps", type=int, default=1500)
+    ap.add_argument("--steps", type=int, default=None, help="eğitim adımı (gaia_smoke: epoch); varsayılan tarife göre")
+    ap.add_argument("--episodes", type=int, default=60, help="gaia_smoke: bölüm sayısı")
+    ap.add_argument("--ep-steps", type=int, default=40, help="gaia_smoke: bölüm başına adım")
+    ap.add_argument("--arch", default="mlp", choices=("mlp", "transformer"), help="gaia_smoke")
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--seq-len", type=int, default=64)
     ap.add_argument("--n-per-stage", type=int, default=20000)
@@ -368,14 +499,29 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--overwrite", action="store_true", help="yalnız aynı tarifin önceki çıktısını sil")
     a = ap.parse_args(argv)
     kinds = ["byte", "bpe"] if a.tok == "both" else [a.tok]
+    default_out = {"mat_smoke": "runs/mat_recipe", "dil_sft_smoke": "runs/dil_sft", "atlas_smoke": "runs/atlas_smoke",
+                   "gaia_smoke": "runs/gaia_smoke"}
+    if a.out is None:
+        a.out = Path(default_out[a.recipe])
+    if a.recipe == "atlas_smoke":
+        r = atlas_smoke(a.out, steps=a.steps or 1500, batch=a.batch, n_per_stage=a.n_per_stage, device=a.device,
+                        val_limit=a.val_limit, overwrite=a.overwrite)
+        print(json.dumps({"acc": r["aracsiz"]["accuracy_pct"], "baseline_majority": r["baseline_majority"]["accuracy_pct"],
+                          "params": r["params"], "ozet": str(a.out / "ozet.json")}, ensure_ascii=False))
+        return 0
+    if a.recipe == "gaia_smoke":
+        r = gaia_smoke(a.out, steps=a.steps or 200, episodes=a.episodes, ep_steps=a.ep_steps, arch=a.arch,
+                       overwrite=a.overwrite)
+        print(json.dumps({"horizons": r["horizons"], "ozet": str(a.out / "ozet.json")}, ensure_ascii=False))
+        return 0
     if a.recipe == "dil_sft_smoke":
-        out = a.out if a.out != Path("runs/mat_recipe") else Path("runs/dil_sft")
+        out = a.out
         r = dil_sft_smoke(out, kinds, a.pre_steps, a.sft_steps, a.device, overwrite=a.overwrite)
         print(json.dumps({k: {"oncesi_pct": v["rol_taklidi_oncesi"]["oran_pct"],
                               "sonrasi_pct": v["rol_taklidi_sonrasi"]["oran_pct"], "n": v["rol_taklidi_sonrasi"]["n"]}
                           for k, v in r["runs"].items()} | {"saniye": round(r["toplam_saniye"])}, ensure_ascii=False))
         return 0
-    res = mat_smoke(a.out, kinds, a.steps, a.batch, a.seq_len, a.n_per_stage, a.device, val_limit=a.val_limit,
+    res = mat_smoke(a.out, kinds, a.steps or 1500, a.batch, a.seq_len, a.n_per_stage, a.device, val_limit=a.val_limit,
                     overwrite=a.overwrite)
     print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"]} for k, v in res["runs"].items()}
                      | {"baseline_majority": res["baseline_majority"]["accuracy_pct"], "v04": 8.8,
