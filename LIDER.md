@@ -1,11 +1,11 @@
 # LİDER hafızası
 
 ## Durum
-- **Sürüm: v0.6** (17:05): mimari bitti+merge (260 test; brain-curiosity, dil_sft_smoke — koşu kural gelmeden yapılmıştı, n=16 anlamsız fark). bilis+guvenlik ANTIGRAVITY KOTASI DOLU (19:06). guvenlik worktree'sinde 3 commit'siz dosya (yarım). Codex 18:56. Claude ~%97+.
-- SAHİP KURALI: ekip eğitim/deney/uzun değerlendirme KOŞMAZ; pytest + <1 dk duman; her sürüm sonu PLAN.md 'Nasıl denenir'.
-- **ANA KOD CLAUDE'DA (sahip):** mimari (claude) → model+train (ileride growth, ana beyin). guvenlik (antigravity) → data+tokenizer+notebooks. bilis (antigravity) → cli+eval (model+train'den durduruldu; değişiklik yapmamıştı). egitim/veri (codex) → 18:56 sonrası yalnız çevre işi yedek.
-- Ortak sözleşme main'de: pyproject, src/nyxzos/common/{config,interfaces}.py, configs/, tests/common (5 test geçiyor), tests/fixtures/tiny_corpus.txt. Ortak venv: /Users/lonly/Developer/nyxzos/.venv (torch 2.16, MPS).
-- 2026-12-18 ~16:30: mimari (model+train) ve bilis (cli+eval) main'de. pytest 60/60. scripts/smoke_e2e.sh [ÖLÇÜLDÜ, M5 CPU]: val loss 5,63→0,20 (300 adım, fixture çok tekrarlı → ezber; anlamlı kalite ölçümü değil), SIGKILL@100 → devam 300'e, generate+chat çalışıyor. calistir.sh hazır. Bekleyen: guvenlik (data+tokenizer). Codex incele 18:56 sonrası (mimari, bilis, guvenlik).
+- **EKİP DURDU (2026-12-20, sahip talimatı).** Sahip yeniden başlatana kadar devam etme, iş/deney dağıtma.
+- Son durum: main'de tüm worktree işleri birleşik; pytest temiz; check_docs temiz. Push yapılmadı.
+- Deneyler (docs/EXPERIMENTS.md): E1–E17, BE1–BE3. En önemli: E17 Urania uzunluk genellemesi 6 bsm %91,6 / 7 bsm %14,4 (eğitim ≤5 bsm); E6 ters gösterim; E10 Gaia transformer; E8 Atlas ara adım %51,7; E11 Hephaistos aile içi %100 / dışı %0; BE2 yönlendirme %100.
+- Yeniden başlatınca ilk işler: TASKS İstekler [egitim] P2 (representation.py kesirli ters cevap, mimari); E17 tohum tekrarı ve daha geniş dolgu; Colab Kalliope gelince eval.lm + ./calistir.sh --model.
+- Kotalar: Antigravity 22 Ara 21:10'a kadar dolu; Claude haftalık ~%65+.
 
 ## PROJE SAHİBİNİN KURALLARI (skill varsayılanlarını EZER)
 - v0.1 KAPANDI. Sahip v0.2'yi onayladı (kodlama). Claude kotası az: lider kısa çalışır. Ana kod yine de mimari (claude) görevinde.

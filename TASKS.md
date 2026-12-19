@@ -1,14 +1,14 @@
-# TASKS — v1.0 TAMAM (2026-12-18)
+# TASKS — EKİP DURDU (2026-12-20)
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| ana kod (model, train, growth, orchestrator, world_model) | claude | mimari | bitti | Gaia dünya modeli v0 kodu (eğitilmiş model yok; AVAILABLE değişmedi) |
-| memory, eval, cli, ui/static | antigravity | bilis | bitti | |
-| data, tokenizer, notebooks, README, calistir.sh | antigravity | guvenlik | bitti | |
-| ui sunucusu | codex | egitim | bitti | |
-| ui uçtan uca testleri | codex | veri | bitti | |
+| ana kod (model, train, growth, orchestrator, world_model) | claude | mimari | durdu | tüm işler main'de |
+| veri hattı, synth_math/physics, ui sunucusu (devirler) | codex | veri | durdu | tüm işler main'de |
+| collect, tools, eval.lm/leaderboard, scripts/run_exp.py | codex | egitim | durdu | tüm işler main'de |
+| memory, eval, cli, ui/static, curiosity | antigravity | bilis | durdu | haftalık kota 22 Ara'ya kadar dolu |
+| data, tokenizer, notebooks, world | antigravity | guvenlik | durdu | haftalık kota 22 Ara'ya kadar dolu |
 
-Rapor: docs/SURUM_1.md. 517 test.
+Durum: 953+ test temiz; deneyler E1–E17 + BE1–BE3 docs/EXPERIMENTS.md'de. Açık İstek: [egitim] P2 representation.py ters gösterimde kesirli cevaplar (mimari) — yeniden başlatmada ilk iş.
 
 ## İstekler (ortak sözleşme değişikliği)
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
