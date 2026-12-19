@@ -292,3 +292,30 @@ def test_nb06_uses_parameterized_growth_experiment_cli_and_nb03_measure_note():
     assert "find_spec('nyxzos.train.measure')" in code03
     assert "TODO" not in code03
     assert "from nyxzos.train import train" in code03
+
+
+def test_nb05_m5_mat_recipe_summary_and_cli_arguments():
+    """E6/E7 ölçümleri ve opt-in Mat tarifinin gerçek CLI bayrakları belgede tutulur."""
+    path = ROOT / "notebooks" / "05_t0_t1_egitim.ipynb"
+    nb = json.loads(path.read_text(encoding="utf-8"))
+    full = "\n\n".join("".join(c.get("source", [])) for c in nb["cells"])
+    for marker in (
+        "M5 bulguları — Mat v0 (Urania)",
+        "14.000 adım",
+        "5×15.000 problem",
+        "--reverse-answer",
+        "--max-digits",
+        "2 basamak %100, 3 basamak %100, 4 basamak %100, 5 basamak %99,2",
+        "2 basamak %100, 3 basamak %97,0, 4 basamak %91,6, 5 basamak %90,8",
+        "497/500 (%99,4)",
+        "488/500",
+        "RUN_M5_MAT_RECIPE = False",
+    ):
+        assert marker in full, f"05_t0_t1_egitim.ipynb içinde eksik: {marker}"
+    code = "\n\n".join(_code_cells(path))
+    commands = _extract_python_m_commands(code)
+    recipe_commands = [(module, flags) for module, flags in commands if module == "nyxzos.train.recipes"]
+    assert recipe_commands, "E6 mat_smoke CLI komutu bulunamadı"
+    flags = set().union(*(set(cmd_flags) for _, cmd_flags in recipe_commands))
+    for flag in ("--out", "--tok", "--steps", "--n-per-stage", "--max-digits", "--reverse-answer", "--heldout-n", "--device"):
+        assert flag in flags, f"E6 komutunda eksik bayrak: {flag}"
