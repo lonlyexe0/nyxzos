@@ -133,6 +133,41 @@
     return t + " ".repeat(gap);
   }
 
+  function formatParams(raw) {
+    if (raw == null || raw === "") return "";
+    if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (!trimmed) return "";
+      if (!/^-?\d+(?:\.\d+)?$/.test(trimmed)) return trimmed;
+      raw = Number(trimmed);
+    }
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 0) return "";
+    if (n >= 1e9) return (n / 1e9).toFixed(1).replace(".", ",") + "B";
+    if (n >= 1e6) return (n / 1e6).toFixed(1).replace(".", ",") + "M";
+    if (n >= 1e3) return (n / 1e3).toFixed(1).replace(".", ",") + "K";
+    return String(Math.round(n));
+  }
+
+  function shortenRunPath(rawPath, maxWidth) {
+    const s = String(rawPath == null ? "" : rawPath)
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/\/+$/, "");
+    if (!s) return "";
+    const w = Math.max(6, Number(maxWidth) || 24);
+    if (visLen(s) <= w) return s;
+    const parts = s.split("/").filter(Boolean);
+    const tail = parts.length ? parts[parts.length - 1] : s;
+    if (parts.length >= 2) {
+      const two = "…/" + parts[parts.length - 2] + "/" + tail;
+      if (visLen(two) <= w) return two;
+    }
+    const one = "…/" + tail;
+    if (visLen(one) <= w) return one;
+    return "…/" + sliceVis(tail, Math.max(1, w - 2));
+  }
+
   function wrapText(text, width) {
     const w = Math.max(8, width);
     const raw = String(text == null ? "" : text).replace(/\r\n/g, "\n");
@@ -537,7 +572,21 @@
           model: "Kalliope 2,7M · Urania 2,7M",
           tok_s_last: state.tok_s_last,
           by_expert: byExpert,
-          experts: DEFAULT_EXPERTS.map((e) => Object.assign({}, e)),
+          experts: DEFAULT_EXPERTS.map((e) => {
+            if (e.key === "dil") {
+              return Object.assign({}, e, {
+                params: 2707500,
+                run_dir: "/Users/lonly/Developer/nyxzos/runs/kalliope_v0",
+              });
+            }
+            if (e.key === "mat") {
+              return Object.assign({}, e, {
+                params: 2707500,
+                run_dir: "/Users/lonly/Developer/nyxzos/runs/urania_v0",
+              });
+            }
+            return Object.assign({}, e);
+          }),
         };
       },
       async getSettings() {
@@ -979,14 +1028,46 @@
         }
       }
 
-      rows.push(renderPanelRow(F("uzmanlar:"), 9, W));
+      // Modeller bölümü: /api/stats model özeti + experts listesinden ad, durum, parametre sayısı, run yolu
+      rows.push(renderPanelRow(F("Modeller:"), 9, W));
+      const modelSummary = "  aktif model: " + String(st.model || "—").trim();
+      for (const wl of wrapText(modelSummary, inner)) {
+        rows.push(renderPanelRow('<span class="m">' + esc(wl) + "</span>", visLen(wl), W));
+      }
       const experts = Array.isArray(st.experts) && st.experts.length ? st.experts : DEFAULT_EXPERTS;
       for (const ex of experts) {
         const ready = ex.status === "hazir";
         const badgeTxt = ready ? "hazir" : "henüz eğitilmedi";
         const badgeCls = ready ? "ok" : "warn";
+        const rawParams = ex.params ?? ex.n_params ?? ex.param_count;
+        const paramTxt = formatParams(rawParams);
+        const rawPath = ex.run_dir ?? ex.run_path ?? ex.run ?? ex.path;
+        const fullPath = rawPath != null ? String(rawPath).trim() : "";
+
         const leftTxt = "  - [" + ex.name + "] (" + ex.key + ") ";
-        const dots = Math.max(2, Math.min(28, inner - visLen(leftTxt) - visLen(badgeTxt) - 2));
+        const paramSeg = paramTxt ? " | " + paramTxt : "";
+        const baseNoPathLen = visLen(leftTxt) + 4 + 1 + visLen(badgeTxt) + visLen(paramSeg);
+
+        let inlinePath = "";
+        let wrappedPath = false;
+        if (fullPath) {
+          const pathAvail = inner - baseNoPathLen - 3; // " | " ayracı için 3 karakter
+          if (pathAvail >= 12) {
+            inlinePath = shortenRunPath(fullPath, pathAvail);
+          } else {
+            wrappedPath = true;
+          }
+        }
+
+        const pathSeg = inlinePath ? " | " + inlinePath : "";
+        const dots = Math.max(
+          2,
+          Math.min(20, inner - visLen(leftTxt) - 1 - visLen(badgeTxt) - visLen(paramSeg) - visLen(pathSeg))
+        );
+        const paramHtml = paramTxt ? F(" | ") + '<span class="m">' + esc(paramTxt) + "</span>" : "";
+        const pathHtml = inlinePath
+          ? F(" | ") + '<span class="m" title="' + esc(fullPath) + '">' + esc(inlinePath) + "</span>"
+          : "";
         const rowHtml =
           '  - <span class="n">[' +
           esc(ex.name) +
@@ -996,9 +1077,52 @@
           badgeCls +
           '">' +
           esc(badgeTxt) +
-          "</span>";
-        const plainLen = visLen(leftTxt) + dots + 1 + visLen(badgeTxt);
-        rows.push(renderPanelRow(rowHtml, plainLen, W));
+          "</span>" +
+          paramHtml +
+          pathHtml;
+        const plainLen = visLen(leftTxt) + dots + 1 + visLen(badgeTxt) + visLen(paramSeg) + visLen(pathSeg);
+        if (plainLen <= inner) {
+          rows.push(renderPanelRow(rowHtml, plainLen, W));
+        } else {
+          // Çok dar pencerede durum + parametre/yol bilgisini temiz alt satıra sar
+          const compactDots = Math.max(2, inner - visLen(leftTxt) - 1 - visLen(badgeTxt));
+          const line1Html =
+            '  - <span class="n">[' +
+            esc(ex.name) +
+            "]</span>" +
+            F(" (" + ex.key + ") " + ".".repeat(compactDots) + " ") +
+            '<span class="' +
+            badgeCls +
+            '">' +
+            esc(badgeTxt) +
+            "</span>";
+          rows.push(renderPanelRow(line1Html, visLen(leftTxt) + compactDots + 1 + visLen(badgeTxt), W));
+          const subParts = [];
+          if (paramTxt) subParts.push("param: " + paramTxt);
+          if (fullPath) subParts.push("yol: " + shortenRunPath(fullPath, Math.max(10, inner - 14)));
+          if (subParts.length) {
+            const subLine = "      " + subParts.join(" | ");
+            rows.push(
+              renderPanelRow(
+                '<span class="m" title="' + esc(fullPath || subLine) + '">' + esc(sliceVis(subLine, inner)) + "</span>",
+                Math.min(visLen(subLine), inner),
+                W
+              )
+            );
+          }
+          wrappedPath = false;
+        }
+        if (wrappedPath && fullPath) {
+          const shortP = shortenRunPath(fullPath, Math.max(10, inner - 11));
+          const pLine = "      yol: " + shortP;
+          rows.push(
+            renderPanelRow(
+              '<span class="m" title="' + esc(fullPath) + '">' + esc(pLine) + "</span>",
+              visLen(pLine),
+              W
+            )
+          );
+        }
       }
     } else if (appState.activePanel === "settings") {
       const cfg = appState.settings;
