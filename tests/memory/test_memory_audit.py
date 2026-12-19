@@ -140,6 +140,7 @@ def test_wal_concurrent_connections_read_write_and_busy_timeout(tmp_path: Path):
 
     errors: list[Exception] = []
     written_ids: list[str] = []
+    closed_connections: list[bool] = []
     ids_lock = threading.Lock()
 
     def _writer(worker_id: int) -> None:
@@ -149,6 +150,8 @@ def test_wal_concurrent_connections_read_write_and_busy_timeout(tmp_path: Path):
                     rid = mem.add(f"eşzamanlı yazıcı{worker_id} kayıt{j} ortakkelime")
                     with ids_lock:
                         written_ids.append(rid)
+            with ids_lock:
+                closed_connections.append(mem._closed)
         except Exception as exc:  # noqa: BLE001
             errors.append(exc)
 
@@ -159,6 +162,8 @@ def test_wal_concurrent_connections_read_write_and_busy_timeout(tmp_path: Path):
                     res = mem.search("ortakkelime", k=10)
                     assert isinstance(res, list)
                     _ = mem.stats()
+            with ids_lock:
+                closed_connections.append(mem._closed)
         except Exception as exc:  # noqa: BLE001
             errors.append(exc)
 
@@ -176,6 +181,7 @@ def test_wal_concurrent_connections_read_write_and_busy_timeout(tmp_path: Path):
 
     assert errors == []
     assert len(written_ids) == 30
+    assert len(closed_connections) == 4 and all(closed_connections), closed_connections
     with MemoryStore(db_path) as check:
         assert check.stats()["active"] == 30
 
