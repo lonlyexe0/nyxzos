@@ -92,6 +92,9 @@ def test_nb09_valid_unexecuted_json_ast_and_contracts():
         "DRIVE_TOK_DIR",
         "DRIVE_OUT_DIR",
         "PHYSICS_N",
+        "PHYSICS_STEPS_FORMAT = 'short'",
+        "--steps-format",
+        "steps_format=PHYSICS_STEPS_FORMAT",
         "CODE_TASKS_N",
         "configs/model/mat_v0.yaml",
         "MAX_GPU_HOURS",
@@ -127,6 +130,11 @@ def test_nb09_all_commands_flags_and_imports_exist_in_sources():
         "nyxzos.eval.run",
     }
     assert expected_mods <= mods, f"Eksik CLI modülleri: {sorted(expected_mods - mods)}"
+    cmd_flags_by_mod: dict[str, set[str]] = {}
+    for mod_name, flags in cmds:
+        cmd_flags_by_mod.setdefault(mod_name, set()).update(flags)
+    assert "--steps-format" in cmd_flags_by_mod["nyxzos.data.synth_physics"]
+    assert "--max-new" in cmd_flags_by_mod["nyxzos.eval.run"]
 
     for mod_name, flags in cmds:
         assert importlib.util.find_spec(mod_name) is not None, f"Modül kaynakta yok: {mod_name}"
