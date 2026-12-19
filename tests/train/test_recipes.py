@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from nyxzos.common.interfaces import EOS_ID, PAD_ID, ByteTokenizer
-from nyxzos.train.recipes import (CurriculumProblemStream, curriculum_problems, encode_problem, heldout_sets, main,
+from nyxzos.train.recipes import (CurriculumProblemStream, default_heldout_digits, curriculum_problems, encode_problem, heldout_sets, main,
                                   operand_pair, reverse_digits, stage_digits_and_fracs, unreverse_output, v04_val)
 
 
@@ -183,3 +183,45 @@ def test_mat_smoke_max_digits_reverse_short(tmp_path, capsys):
     assert r["ayrik"]["d4"]["tur"] == "gorulmemis_cift" and r["ayrik"]["d5"]["total"] == 6
     assert json.loads((tmp_path / "mr5" / "byte" / "gosterim.json").read_text()) == {"reverse_answer": True}
     assert "Ayrık setler" in (tmp_path / "mr5" / "rapor.md").read_text()
+
+
+def test_default_heldout_digits_adds_out_of_training_lengths():
+    assert default_heldout_digits(3) == (2, 3, 4, 5)
+    assert default_heldout_digits(5) == (2, 3, 4, 5, 6, 7)
+
+
+def test_reverse_scoring_long_numbers():
+    # 7 basamak + elde → 8 rakamlı cevap, ters yazımda baştaki sıfırlar korunur
+    assert unreverse_output(" " + "10000000"[::-1]) == " 10000000"
+    assert unreverse_output(" 00000001\nSoru: x") == " 10000000\nSoru: x"
+
+
+def test_mat_eval_only_reads_run_metadata(tmp_path, capsys):
+    src = tmp_path / "e6"
+    assert main(["mat_smoke", "--out", str(src), "--tok", "byte", "--steps", "3", "--batch", "4",
+                 "--n-per-stage", "60", "--val-limit", "4", "--device", "cpu", "--max-digits", "5",
+                 "--reverse-answer", "--seq-len", "96"]) == 0
+    trained = json.loads((src / "results.json").read_text())
+    assert set(trained["runs"]["byte"]["ayrik"]) == {"d2", "d3", "d4", "d5", "d6", "d7"}
+    assert trained["heldout"]["d6"]["tur"] == "uzunluk_genellemesi"
+    gens = sorted(p.name for p in (src / "byte").iterdir())
+    # --out verilmeden: <run>_eval; kaynak run'a dokunulmaz
+    assert main(["mat_smoke", "--eval-only", str(src), "--val-limit", "4", "--device", "cpu"]) == 0
+    ev_dir = tmp_path / "e6_eval"
+    res = json.loads((ev_dir / "results.json").read_text())
+    assert res["recipe"] == "mat_eval_only" and res["max_digits"] == 5 and res["max_digits_kaynak"] == "results.json"
+    r = res["runs"]["byte"]
+    assert r["gosterim"].startswith("ters") and r["gosterim_kaynak"] == "gosterim.json"
+    assert set(r["ayrik"]) == {"d2", "d3", "d4", "d5", "d6", "d7"} and r["ayrik"]["d7"]["total"] == 4
+    assert "istem_tasan" in r["ayrik"]["d7"]
+    # aynı model + aynı belirlenimci setler → eğitim sonundaki değerlendirmeyle aynı sonuç
+    for d in ("d2", "d5", "d7"):
+        assert r["ayrik"][d]["correct"] == trained["runs"]["byte"]["ayrik"][d]["correct"]
+    assert sorted(p.name for p in (src / "byte").iterdir()) == gens
+    rows = [json.loads(x) for x in (ev_dir / "preds.jsonl").read_text().splitlines()]
+    assert {x["set"] for x in rows} == {"v04_val", "d2", "d3", "d4", "d5", "d6", "d7"}
+    # tek run dizini de kabul edilir; argüman run meta verisini geçersiz kılar
+    assert main(["mat_smoke", "--eval-only", str(src / "byte"), "--out", str(tmp_path / "x"), "--val-limit", "2",
+                 "--device", "cpu", "--max-digits", "3"]) == 0
+    res2 = json.loads((tmp_path / "x" / "results.json").read_text())
+    assert res2["max_digits"] == 3 and set(res2["runs"]["byte"]["ayrik"]) == {"d2", "d3", "d4", "d5"}

@@ -114,6 +114,11 @@ def heldout_sets(digits=(2, 3, 4, 5), n: int = 500, seed: int = 2) -> dict[int, 
     return out
 
 
+def default_heldout_digits(max_digits: int) -> tuple[int, ...]:
+    """2..5 (E1/E6 ile karşılaştırılabilir) + eğitim dışı uzunluk: müfredat üst sınırı +1, +2."""
+    return tuple(sorted({2, 3, 4, 5, max_digits + 1, max_digits + 2}))
+
+
 def stage_digits_and_fracs(max_digits: int) -> tuple[list[int], list[float]]:
     if max_digits < 1:
         raise ValueError("max_digits ≥ 1")
@@ -285,7 +290,13 @@ def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str, reverse:
         return unreverse_output(o) if reverse else o
 
     brain = Brain({"dil": lambda s: "", "mat": mat}, tool_mode="aracsiz")
-    return scored_eval(lambda q: brain.answer(q)["answer"], val, set_name, preds, raw_log, extra)
+    from nyxzos.orchestrator.brain import mat_prompt
+
+    T = loaded.model_config.max_seq_len
+    over = sum(1 + len(loaded.tokenizer.encode(mat_prompt(p["question"]))) + max_new_tokens > T for p in val)
+    r = scored_eval(lambda q: brain.answer(q)["answer"], val, set_name, preds, raw_log, extra)
+    # istem + üretim > max_seq_len: üretim sırasında bağlam soldan kırpılır → bu sorular adil değil
+    return r | {"istem_tasan": over, "max_seq_len": T}
 
 
 def evaluate_mat_sets(run_dir: Path, val: list[dict], heldout: dict[int, list[dict]], device: str,
@@ -319,8 +330,10 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
               n_per_stage: int = 20000, device: str = "auto", lr: float = 2e-3, seed: int = 1234,
               stage_fracs=None, bpe_vocab: int = 512, val_limit: int | None = None,
               overwrite: bool = False, max_digits: int = 3, reverse_answer: bool = False,
-              heldout_digits=(2, 3, 4, 5), heldout_n: int = 500) -> dict:
+              heldout_digits=None, heldout_n: int = 500) -> dict:
     out = prepare_output_dir(out, "mat_smoke", overwrite)
+    if heldout_digits is None:
+        heldout_digits = default_heldout_digits(max_digits)
     t0 = time.perf_counter()
     val = v04_val()
     if val_limit:
@@ -394,6 +407,68 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
     res["toplam_saniye"] = time.perf_counter() - t0
     (out / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     (out / "rapor.md").write_text(render(res), encoding="utf-8")
+    return res
+
+
+def _resolve_eval_runs(run: Path) -> dict[str, Path]:
+    """run = tek run dizini (checkpoint'li) veya mat_smoke çıktısı (byte/, bpe/ alt run'ları)."""
+    from nyxzos.train.checkpoint import latest_checkpoint
+
+    run = Path(run)
+    if latest_checkpoint(run) is not None:
+        return {run.name: run}
+    subs = {k: run / k for k in ("byte", "bpe") if (run / k).is_dir() and latest_checkpoint(run / k) is not None}
+    if not subs:
+        raise FileNotFoundError(f"geçerli checkpoint'li run yok: {run} (veya {run}/byte, {run}/bpe)")
+    return subs
+
+
+def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: bool | None = None,
+                  heldout_n: int = 500, heldout_digits=None, val_limit: int | None = None, device: str = "auto",
+                  overwrite: bool = False) -> dict:
+    """Eğitimsiz: mevcut run(lar)ı v0.4 val + ayrık setlerde değerlendirir (tek değişkenli ablasyon / E6'yı
+    6–7 basamakta yeniden eğitmeden ölçmek). Ayrık setler belirlenimci → d2..d5 eğitimdekiyle birebir aynı.
+    max_digits: verilmezse <run>/results.json veya <run>/../results.json 'max_digits', yoksa 3.
+    reverse: verilmezse run dizinindeki gosterim.json, yoksa False. Kaynak run'a yazılmaz; çıktı <out>/."""
+    runs = _resolve_eval_runs(run)
+    meta: dict = {}
+    for cand in (Path(run) / "results.json", Path(run).parent / "results.json"):
+        if cand.is_file():
+            meta = json.loads(cand.read_text(encoding="utf-8"))
+            break
+    md = max_digits if max_digits is not None else int(meta.get("max_digits", 3))
+    out = prepare_output_dir(out, "mat_eval_only", overwrite)
+    t0 = time.perf_counter()
+    val = v04_val()
+    if val_limit:
+        val = val[:val_limit]
+        heldout_n = min(heldout_n, val_limit)
+    hd = tuple(heldout_digits) if heldout_digits else default_heldout_digits(md)
+    heldout = heldout_sets(hd, heldout_n)
+    dev = pick_device(device)
+    res: dict[str, Any] = {"recipe": "mat_eval_only", "label": "[ÖLÇÜLDÜ] — mevcut run'ın değerlendirmesi (eğitim yok)",
+                           "kaynak_run": str(run), "device": dev, "max_digits": md,
+                           "max_digits_kaynak": "argüman" if max_digits is not None else (
+                               "results.json" if "max_digits" in meta else "varsayılan"),
+                           "val": {"n": len(val), "kaynak": "v0.4 ile birebir"},
+                           "heldout": {f"d{d}": {"n": len(v), "tur": "uzunluk_genellemesi" if d > md
+                                                 else "gorulmemis_cift"} for d, v in heldout.items()},
+                           "preds": "preds.jsonl", "runs": {}}
+    first = True
+    for kind, rdir in runs.items():
+        g = rdir / "gosterim.json"
+        rev = reverse if reverse is not None else (
+            bool(json.loads(g.read_text(encoding="utf-8")).get("reverse_answer")) if g.is_file() else False)
+        preds: list = []
+        evs = evaluate_mat_sets(rdir, val, heldout, dev, md, rev, preds=preds, extra={"run": kind})
+        write_preds(out / "preds.jsonl", preds, append=not first)
+        first = False
+        res["runs"][kind] = {"run_dir": str(rdir), "gosterim": "ters (E-EGT-71)" if rev else "normal",
+                             "gosterim_kaynak": "argüman" if reverse is not None else (
+                                 "gosterim.json" if g.is_file() else "varsayılan"),
+                             "aracsiz": evs["v04_val"], "ayrik": {k: v for k, v in evs.items() if k != "v04_val"}}
+    res["toplam_saniye"] = time.perf_counter() - t0
+    (out / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     return res
 
 
@@ -726,8 +801,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pre-steps", type=int, default=600)
     ap.add_argument("--sft-steps", type=int, default=300)
     ap.add_argument("--overwrite", action="store_true", help="yalnız aynı tarifin önceki çıktısını sil")
-    ap.add_argument("--max-digits", type=int, default=3, help="mat_smoke: müfredat üst sınırı (1 → … → N basamak)")
-    ap.add_argument("--reverse-answer", action="store_true", help="mat_smoke: cevap rakamları ters (E-EGT-71)")
+    ap.add_argument("--max-digits", type=int, default=None,
+                    help="mat_smoke: müfredat üst sınırı (1 → … → N basamak; varsayılan 3). Ayrık setler 2–5 + N+1, N+2")
+    ap.add_argument("--reverse-answer", action="store_true", default=None,
+                    help="mat_smoke: cevap rakamları ters (E-EGT-71)")
+    ap.add_argument("--eval-only", type=Path, default=None, metavar="RUN",
+                    help="mat_smoke: eğitim YOK — mevcut run'ı (veya byte/bpe içeren çıktı dizinini) ayrık setlerde "
+                         "değerlendir; max_digits/gösterim run'dan okunur (argüman verilirse o geçer)")
     ap.add_argument("--steps-format", default="none", choices=("none", "short", "full"),
                     help="atlas_smoke: synth_physics ara adım biçimi")
     ap.add_argument("--heldout-n", type=int, default=500, help="mat_smoke: ayrık set başına soru (2-5 basamak)")
@@ -735,6 +815,7 @@ def main(argv: list[str] | None = None) -> int:
     kinds = ["byte", "bpe"] if a.tok == "both" else [a.tok]
     default_out = {"mat_smoke": "runs/mat_recipe", "dil_sft_smoke": "runs/dil_sft", "atlas_smoke": "runs/atlas_smoke",
                    "gaia_smoke": "runs/gaia_smoke"}
+    out_given = a.out is not None
     if a.out is None:
         a.out = Path(default_out[a.recipe])
     if a.recipe == "atlas_smoke":
@@ -756,8 +837,18 @@ def main(argv: list[str] | None = None) -> int:
                               "sonrasi_pct": v["rol_taklidi_sonrasi"]["oran_pct"], "n": v["rol_taklidi_sonrasi"]["n"]}
                           for k, v in r["runs"].items()} | {"saniye": round(r["toplam_saniye"])}, ensure_ascii=False))
         return 0
+    if a.eval_only is not None:
+        if a.recipe != "mat_smoke":
+            raise SystemExit("--eval-only yalnız mat_smoke için")
+        out = a.out if out_given else Path(str(a.eval_only).rstrip("/") + "_eval")
+        r = mat_eval_only(a.eval_only, out, max_digits=a.max_digits, reverse=a.reverse_answer,
+                          heldout_n=a.heldout_n, val_limit=a.val_limit, device=a.device, overwrite=a.overwrite)
+        print(json.dumps({k: {"v04": v["aracsiz"]["accuracy_pct"], "gosterim": v["gosterim"],
+                              **{d: x["accuracy_pct"] for d, x in v["ayrik"].items()}} for k, v in r["runs"].items()}
+                         | {"max_digits": r["max_digits"], "sonuc": str(out / "results.json")}, ensure_ascii=False))
+        return 0
     res = mat_smoke(a.out, kinds, a.steps or 1500, a.batch, a.seq_len, a.n_per_stage, a.device, val_limit=a.val_limit,
-                    overwrite=a.overwrite, max_digits=a.max_digits, reverse_answer=a.reverse_answer,
+                    overwrite=a.overwrite, max_digits=a.max_digits or 3, reverse_answer=bool(a.reverse_answer),
                     heldout_n=a.heldout_n)
     print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"],
                           **{d: r["accuracy_pct"] for d, r in v["ayrik"].items()}} for k, v in res["runs"].items()}
