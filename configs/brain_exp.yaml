@@ -5,10 +5,11 @@ mat_run: ../runs/exp6_mat/bpe
 experts:
   fizik:
     run: ../runs/exp8_atlas/atlas
-  # E11 Hephaistos run yolu henüz doğrulanmadı; hazır olunca etkinleştir:
-  # kod:
-  #   run: ../runs/exp11_heph/<run-dizini>
+  kod:
+    run: ../runs/exp11_heph/hephaistos
 tool_mode: arac
+memory_db: ../runs/demo_mem.db
+curiosity: true
 device: auto
 generation:
   max_new_tokens: 128
