@@ -8,6 +8,7 @@ Güvenlik kuralları (`docs/training/MATH_REASONING.md`, `docs/governance/SAFETY
 """
 from __future__ import annotations
 
+import math
 import multiprocessing
 import re
 import signal
@@ -19,6 +20,7 @@ from typing import Any
 import sympy as sp
 
 from nyxzos.eval.answer import parse_answer
+from nyxzos.eval.units import PhysicalUnit, parse_physical_unit, same_dimension
 
 MAX_EXPR_LEN = 256
 MAX_AST_NODES = 100
@@ -26,6 +28,7 @@ MAX_ABS_EXPONENT = 12
 MAX_NESTING_DEPTH = 32
 MAX_RESULT_BITS = 256
 DEFAULT_TIMEOUT_SEC = 2.0
+DEFAULT_PHYSICS_REL_TOL = 1e-3
 
 _TR_THOUSANDS_RE = re.compile(r"-?[1-9]\d{0,2}\.\d{3}")
 
@@ -112,7 +115,46 @@ def _units_match(pred_unit: str | None, expected_unit: str | None) -> bool | Non
     pred_norm = _normalize_unit(pred_unit)
     if pred_norm is None:
         return False
-    return pred_norm == exp_norm
+    if pred_norm == exp_norm:
+        return True
+    p_phys = parse_physical_unit(pred_unit)
+    e_phys = parse_physical_unit(expected_unit)
+    if p_phys is not None and e_phys is not None:
+        return same_dimension(p_phys, e_phys)
+    return False
+
+
+def _within_rel_tol(pred_val: Fraction, exp_val: Fraction, rel_tol: float) -> bool:
+    """Kesin `Fraction` aritmetiğiyle göreli tolerans kontrolü (`|pred - exp| <= rel_tol * |exp|`)."""
+    if pred_val == exp_val:
+        return True
+    if rel_tol <= 0.0 or exp_val == 0:
+        return False
+    tol_frac = Fraction(str(rel_tol))
+    return abs(pred_val - exp_val) <= tol_frac * abs(exp_val)
+
+
+def _split_expected_with_unit(expected: str) -> tuple[str, str | None]:
+    """`unit` ayrıca verilmediğinde `'10 m/s'` gibi `<sayı> <fizik_birimi>` bekleneni ayırır."""
+    s = _MINUS_RE.sub("-", expected).strip()
+    if not s:
+        return expected, None
+    val, u = parse_answer(s)
+    if val is None or u is None:
+        return expected, None
+    if parse_physical_unit(u) is None:
+        return expected, None
+    # Bitişik tek harfli cebirsel ifadeleri (ör. "2m" veya "2a") yanlışlıkla fizik birimi sanma;
+    # sayı ile birim arasında boşluk olmalı veya çok karakterli/bileşik birim olmalı (ör. "10m/s").
+    if len(u) == 1 and " " not in s:
+        return expected, None
+    # Sadece tek bir skaler sayı + birim olduğundan emin ol (ör. "2*x + 2" veya "7 - 2 m" değil)
+    if _parse_canonical_fraction(val) is None:
+        return expected, None
+    # Sayı başta olmalı (metnin başında fazladan operatör/ifade olmamalı)
+    if not re.match(r"^[+-]?\d", s):
+        return expected, None
+    return val, u
 
 
 def _parse_canonical_fraction(raw: str) -> Fraction | None:
@@ -566,10 +608,18 @@ def _extract_pred(answer_text: str, expected_unit: str | None) -> tuple[str | No
     cand_clean = cand.strip().strip(".,;:!?*`$")
     val, p_unit = parse_answer(answer_text)
 
-    # Bilinen birim taşıyan sayısal cevaplar (ör. "9,8 m/s^2", "12 m") sembolik ifade sanılmamalı.
+    # Bilinen birim taşıyan sayısal cevaplar (ör. "9,8 m/s^2", "36 km/h", "10 kg*m/s", "5 Ω")
+    # sembolik ifade sanılmamalı.
     if val is not None and p_unit is not None:
         norm_p = _normalize_unit(p_unit)
-        if norm_p in _UNIT_SYNONYMS or (expected_unit is not None and _units_match(p_unit, expected_unit)):
+        p_phys = parse_physical_unit(p_unit)
+        # Bitişik tek harf (ör. "2a", "2m") ancak beklenen birim verilmişse veya boşlukluysa birim sayılır.
+        adjacent_single_letter = len(p_unit) == 1 and expected_unit is None and re.search(rf"\d{re.escape(p_unit)}\b", cand_clean) is not None
+        if not adjacent_single_letter and (
+            p_phys is not None
+            or norm_p in _UNIT_SYNONYMS
+            or (expected_unit is not None and _units_match(p_unit, expected_unit))
+        ):
             return val, p_unit, False
 
     # Bileşik/sembolik ifadeler (çıkarma, zincirli bölme, sqrt, parantez, üs, değişken):
@@ -586,17 +636,31 @@ def verify(
     unit: str | None = None,
     *,
     timeout: float = DEFAULT_TIMEOUT_SEC,
+    rel_tol: float | None = None,
 ) -> dict[str, Any]:
     """Model yanıtını `expected` ve isteğe bağlı `unit` ile doğrular.
+
+    Fizik/SI birim desteği:
+    - SI temel ve türetilmiş birimler (`m, s, kg, N, J, W, Pa, V, A, Ω, m/s, m/s², km/h, ...`)
+      ve önekler (`k, c, m`) kesin `Fraction` katsayılarıyla dönüştürülür (`36 km/h == 10 m/s`).
+    - Boyut uyuşmazlığı durumunda `ok=False, unit_ok=False, reason='boyut'` döner.
+    - Anlamlı basamak toleransı: fizik birimlerinde varsayılan göreli `1e-3` (veya açık `rel_tol`).
 
     Dönen sözlük:
         {"ok": bool | None, "pred": str | None, "unit_ok": bool | None, "reason": str}
     """
     if not expected or not expected.strip():
         raise ValueError("expected boş olamaz")
+    if rel_tol is not None:
+        if isinstance(rel_tol, bool) or not isinstance(rel_tol, (int, float)) or not math.isfinite(float(rel_tol)) or float(rel_tol) < 0.0:
+            raise ValueError(f"rel_tol >= 0 sonlu sayı olmalı, verilen: {rel_tol!r}")
 
     exp_clean, exp_has_pct = _strip_percentage(expected)
     eff_unit = unit if unit is not None else ("%" if exp_has_pct else None)
+    if eff_unit is None and not exp_has_pct:
+        exp_clean, inferred_unit = _split_expected_with_unit(exp_clean)
+        if inferred_unit is not None:
+            eff_unit = inferred_unit
 
     if not answer_text or not answer_text.strip():
         return {
@@ -615,6 +679,14 @@ def verify(
             "reason": "no_answer",
         }
 
+    exp_phys: PhysicalUnit | None = parse_physical_unit(eff_unit)
+    pred_phys: PhysicalUnit | None = parse_physical_unit(pred_unit)
+
+    # Boyut uyuşmazlığı kontrolü (değer karşılaştırmasından önce):
+    # İki bilinen SI/fizik birimi farklı boyutlardaysa (ör. m vs s, N vs J) kesin reason='boyut'.
+    if exp_phys is not None and pred_phys is not None and not same_dimension(pred_phys, exp_phys):
+        return {"ok": False, "pred": pred_val, "unit_ok": False, "reason": "boyut"}
+
     unit_ok = _units_match(pred_unit, eff_unit)
 
     # 1. Tam rasyonel (Fraction) karşılaştırma (sayısal cevaplar için)
@@ -623,27 +695,45 @@ def verify(
     exp_frac = _parse_fraction(exp_clean)
 
     if pred_frac is not None and exp_frac is not None:
+        # 1a. Aynı boyutlu fiziksel SI birimleri: taban SI birimine çevirip kesin + göreli tolerans kontrolü
+        if exp_phys is not None and pred_phys is not None:
+            pred_si = pred_phys.to_si(pred_frac)
+            exp_si = exp_phys.to_si(exp_frac)
+            eff_rel_tol = DEFAULT_PHYSICS_REL_TOL if rel_tol is None else float(rel_tol)
+            if pred_si == exp_si:
+                reason = "exact_rational" if pred_phys.factor == exp_phys.factor else "unit_converted_exact"
+                return {"ok": True, "pred": pred_val, "unit_ok": True, "reason": reason}
+            if eff_rel_tol > 0.0 and _within_rel_tol(pred_si, exp_si, eff_rel_tol):
+                return {"ok": True, "pred": pred_val, "unit_ok": True, "reason": "within_rel_tol"}
+            return {"ok": False, "pred": pred_val, "unit_ok": True, "reason": "value_mismatch"}
+
+        # 1b. Standart (fizik-dışı veya eksik birimli) rasyonel doğrulama
         pred_is_pct = _normalize_unit(pred_unit) == "%"
+        eff_rel_tol = 0.0 if rel_tol is None else float(rel_tol)
         if exp_has_pct and unit is None:
             # Beklenen "25%": tahmin ya "25%" (unit_ok True) ya da ondalık "0.25" olabilir.
             if pred_is_pct:
-                val_ok = pred_frac == exp_frac
+                val_ok = pred_frac == exp_frac or _within_rel_tol(pred_frac, exp_frac, eff_rel_tol)
             else:
                 # Birim '%' eksikse "25" → yanlış (25 != 0.25); "0.25" → oran eşitliği ama % yok
-                val_ok = pred_frac == exp_frac / Fraction(100)
+                target_frac = exp_frac / Fraction(100)
+                val_ok = pred_frac == target_frac or _within_rel_tol(pred_frac, target_frac, eff_rel_tol)
                 if val_ok:
                     unit_ok = True
         elif pred_is_pct and not exp_has_pct and eff_unit is None:
             # Tahmin "25%", beklenen "0.25" veya "1/4" (birim belirtilmemiş)
-            val_ok = (pred_frac / Fraction(100)) == exp_frac
+            scaled = pred_frac / Fraction(100)
+            val_ok = scaled == exp_frac or _within_rel_tol(scaled, exp_frac, eff_rel_tol)
         else:
-            val_ok = pred_frac == exp_frac
+            exact_hit = pred_frac == exp_frac
+            val_ok = exact_hit or _within_rel_tol(pred_frac, exp_frac, eff_rel_tol)
 
         if not val_ok:
             return {"ok": False, "pred": pred_val, "unit_ok": unit_ok, "reason": "value_mismatch"}
         if unit_ok is False:
             return {"ok": False, "pred": pred_val, "unit_ok": False, "reason": "unit_mismatch"}
-        return {"ok": True, "pred": pred_val, "unit_ok": unit_ok, "reason": "exact_rational"}
+        reason = "exact_rational" if (eff_rel_tol == 0.0 or pred_frac == exp_frac) else "within_rel_tol"
+        return {"ok": True, "pred": pred_val, "unit_ok": unit_ok, "reason": reason}
 
     # 2. Güvenli SymPy eşdeğerliği (zaman aşımı korumalı)
     sym_ok, reason = _run_sympy_equiv(pred_val, exp_clean, timeout=timeout)
