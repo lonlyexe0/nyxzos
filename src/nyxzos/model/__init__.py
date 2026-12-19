@@ -14,5 +14,6 @@
     m.enable_abacus(digit_ids, n_positions=128) + m(..., abacus_offset=None): isteğe bağlı Abacus basamak
     konumu gömmesi (arXiv:2405.17399); kapalıyken eski davranış birebir. Checkpoint'ten otomatik kurulur
     (train.load_checkpoint). param_count(cfg) abacus parametrelerini içermez.
+    m.disable_rope(): isteğe bağlı NoPE (RoPE yok; kalıcı "nope_flag" buffer'ı, checkpoint'ten kurulur).
 """
 from nyxzos.model.transformer import Transformer, generate, generate_stream  # noqa: F401

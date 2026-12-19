@@ -157,7 +157,16 @@ class Transformer(nn.Module):
         self.register_buffer("rope_cos", cos, persistent=False)
         self.register_buffer("rope_sin", sin, persistent=False)
         self.abacus: AbacusEmbedding | None = None  # isteğe bağlı; varsayılan kapalı (eski davranış birebir)
+        self.nope = False  # True → RoPE yok (NoPE); checkpoint'te kalıcı "nope_flag" buffer'ı ile saklanır
         self._init_weights()
+
+    def disable_rope(self) -> None:
+        """NoPE: dikkat konum bilgisi almaz (yalnız nedensel maske). Uzunluk genellemesinde RoPE'nin verdiği
+        kesin token sayacını kaldırır (ör. 'Cevap:'tan beri kaç rakam üretildi → eğitimdeki en uzun cevapta
+        EOS ezberi). Kalıcı buffer → checkpoint'ten kendiliğinden kurulur."""
+        if not self.nope:
+            self.register_buffer("nope_flag", torch.ones(1, device=self.tok_emb.weight.device), persistent=True)
+            self.nope = True
 
     def enable_abacus(self, digit_ids, n_positions: int = 128) -> AbacusEmbedding:
         """Abacus basamak gömmesini ekler (optimizer'dan ÖNCE çağrılmalı). digit_ids: '0'..'9' token kimlikleri."""
@@ -189,6 +198,9 @@ class Transformer(nn.Module):
         pos_offset: int veya [B] tensör — konumlar offset..offset+t-1 (RoPE göreli olduğundan sabit kaydırma
         dikkat skorlarını yalnız kayan nokta hatası kadar değiştirir). positions: [T] veya [B, T] keyfi
         (artan) konumlar — ör. eğitimde rastgele aralıklı konumlar (göreli mesafeleri gerçekten değiştirir)."""
+        if self.nope:  # kimlik dönüşümü: cos=1, sin=0
+            one = self.rope_cos.new_ones(t, self.cfg.head_dim // 2)
+            return one, torch.zeros_like(one)
         if positions is None:
             if isinstance(pos_offset, int) and pos_offset == 0:
                 return self.rope_cos[:t], self.rope_sin[:t]

@@ -380,3 +380,17 @@ def reversed_pair(q):
     import re
 
     return [x[::-1] for x in re.findall(r"\d+", q)[:2]]
+
+
+def test_mat_smoke_nope_flag_persists(tmp_path, capsys):
+    from safetensors import safe_open
+
+    from nyxzos.train import latest_checkpoint
+
+    src = tmp_path / "np"
+    assert main(["mat_smoke", "--out", str(src), "--tok", "byte", "--steps", "2", "--batch", "4", "--n-per-stage",
+                 "40", "--val-limit", "2", "--device", "cpu", "--max-digits", "3", "--reverse-answer",
+                 "--reverse-operands", "--abacus", "8", "--abacus-positions", "16", "--nope"]) == 0
+    assert json.loads((src / "results.json").read_text())["nope"] is True
+    with safe_open(str(latest_checkpoint(src / "byte") / "model.safetensors"), "pt") as fh:
+        assert {"nope_flag", "abacus.emb.weight"} <= set(fh.keys())
