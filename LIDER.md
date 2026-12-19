@@ -59,7 +59,9 @@
 - E5 Atlas BİTTİ (araçsız %45,8, aşırı öğrenme). Colab Kalliope yolu test edildi (eval.lm + calistir --model), PLAN.md'ye yazıldı.
 - 17:00: bilis E5 analizi (yalnız 5 örnek — mimari preds.jsonl ekliyor), guvenlik steps-format main'de.
 - E6 BİTTİ: görülmemiş çiftler 2–5 basamak %99–100 (4–5 eğitimdeydi; uzunluk genellemesi henüz ölçülmedi → mimari 6–7 basamak + --eval-only).
-- E7 ablasyon (E6 ama ters YOK) koşuyor → runs/exp7_mat.
+- E7 BİTTİ (ters yok): d3 97 / d4 91,6 / d5 90,8 — ters gösterim (E6) belirgin üstün.
+- E6/E7 eval-only 6–7 basamak (uzunluk genellemesi) koşuyor → runs/exp6_len, runs/exp7_len.
+- (eski) E7 koşuyordu → runs/exp7_mat.
 - (eski) E6 koşuyordu → runs/exp6_mat.
 - (eski) E5 Atlas koşuyordu → runs/exp5_atlas, log runs/exp5.log.
 - (eski) E4 Gaia koşuyordu → runs/exp4_gaia, log runs/exp4.log. Sonra: E5 Atlas atlas_smoke; E6 Urania --max-digits 5 --reverse-answer.
