@@ -128,6 +128,7 @@ def test_nb09_all_commands_flags_and_imports_exist_in_sources():
         "nyxzos.data.prepare",
         "nyxzos.train",
         "nyxzos.eval.run",
+        "nyxzos.train.recipes",
     }
     assert expected_mods <= mods, f"Eksik CLI modülleri: {sorted(expected_mods - mods)}"
     cmd_flags_by_mod: dict[str, set[str]] = {}
@@ -135,6 +136,8 @@ def test_nb09_all_commands_flags_and_imports_exist_in_sources():
         cmd_flags_by_mod.setdefault(mod_name, set()).update(flags)
     assert "--steps-format" in cmd_flags_by_mod["nyxzos.data.synth_physics"]
     assert "--max-new" in cmd_flags_by_mod["nyxzos.eval.run"]
+    recipe_flags = cmd_flags_by_mod["nyxzos.train.recipes"]
+    assert {"--steps-format", "--val-limit"} <= recipe_flags
 
     for mod_name, flags in cmds:
         assert importlib.util.find_spec(mod_name) is not None, f"Modül kaynakta yok: {mod_name}"
@@ -174,3 +177,29 @@ def test_nb09_colab_version_verify_cell_accepts_023_and_rejects_old(monkeypatch)
     monkeypatch.setattr(tokenizers, "__version__", "0.15.0")
     with pytest.raises(RuntimeError, match="tokenizers"):
         exec(compile(verify_cell, "09_atlas_heph#3b-old", "exec"), {})
+
+
+
+def test_nb09_m5_findings_physics_family_gate_and_hephaistos_two_splits():
+    nb = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
+    full = "\n\n".join("".join(c.get("source", [])) for c in nb["cells"])
+    for marker in (
+        "M5 bulguları — Atlas ve Hephaistos",
+        "852/1861 = %45,8",
+        "963/1861 = %51,7",
+        "2.681 sn (44,7 dk",
+        "248 görevde %100 [98,5–100]",
+        "615 görevde %0 [0–0,6]",
+        "PHYSICS_MIN_FAMILIES = 22",
+        "PHYSICS_STEPS_FORMAT = 'short'",
+        "ATLAS_VAL_LIMIT = 500",
+        "split_code_tasks(all_tasks",
+        "CODE_VAL_IN_TASKS",
+        "CODE_VAL_OUT_TASKS",
+        "'aile_ici': _eval_heph_set",
+        "'aile_disi': _eval_heph_set",
+        "wilson_95_pct",
+    ):
+        assert marker in full, f"09_atlas_hephaistos.ipynb içinde eksik: {marker}"
+    assert "CODE_VAL_TASKS" not in full
+    assert "RUN_ATLAS_SMOKE_CALIBRATION = False" in full
