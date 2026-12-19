@@ -34,7 +34,7 @@ def _fake_config_runtime(monkeypatch, run_dirs):
         tokenizer = types.SimpleNamespace(encode=lambda text: text.split())
 
     def load_run(path, **kwargs):
-        assert Path(path) in run_dirs
+        assert Path(path).resolve() in {Path(p).resolve() for p in run_dirs}
         return Loaded()
 
     common.load_run = load_run
