@@ -53,7 +53,9 @@
 - 19.12 ~03:20'den beri: bilis → `pytest -W error::ResourceWarning tests/memory`; guvenlik → `git merge main`. Sahibe bildirildi (19.12 15:45, 16:40, ~17:05). → ~17:10 ÇÖZÜLDÜ (istemler kalktı).
 
 ## Sıradaki adım (19.12 ~16:10) — DENEY MODU
-- E1 (Urania 12k adım BPE) koşuyor → runs/exp1_mat, log runs/exp1.log; bitince docs/EXPERIMENTS.md'ye yaz + bilis'in eval/error_analysis ile incele.
+- E1 BİTTİ (docs/EXPERIMENTS.md): resmî val %100=ezber, 3 basamak %90,4, 4 basamak %0. mimari'ye val düzeltmesi + --max-digits/--reverse-answer.
+- E3 (büyüme tekrarı: 3 tohum, big-steps 4800) koşuyor → runs/exp3_growth, log runs/exp3.log.
+- (eski) E1 (Urania 12k adım BPE) koşuyordu → runs/exp1_mat, log runs/exp1.log; bitince docs/EXPERIMENTS.md'ye yaz + bilis'in eval/error_analysis ile incele.
 - main: 813/815 — guvenlik veri akışı 2 test (hız, near-dedup) → guvenlik'e geri gönderildi.
 - Çalışıyor: mimari=atlas_smoke+gaia_smoke tarifleri; egitim=Colab checkpoint yükleme/eval.lm/calistir --model; veri=data/sft_synth; bilis=eval/error_analysis; guvenlik=akış düzeltmesi.
 - Sıradaki koşular: E3 büyüme tekrarı → Gaia (gaia_smoke) → Atlas (atlas_smoke).
