@@ -62,6 +62,7 @@
 - E7 BİTTİ (ters yok): d3 97 / d4 91,6 / d5 90,8 — ters gösterim (E6) belirgin üstün.
 - Uzunluk testi BİTTİ: 6–7 basamak iki modelde %0 (öğrenilmiş uzunluk sınırı).
 - 18:05: egitim eval.lm --compare, guvenlik tr_eval seti, bilis uzunluk hata analizi main'de (869 test). mimari=--rand-pos-offset, guvenlik=--pad-width (uzunluk genellemesi E9 için).
+- E10 Gaia transformer 35 epoch (hız: ~30 sn/epoch) koşuyor → runs/exp10_gaia.
 - E9 BİTTİ: d6/d7 yine %0 ama alt 5 hane %87/%73 doğru; yüksek hanelere hep 0 (konum-rakam ayrışmamış). Sıradaki aday: dolgu içinde rastgele yerleştirme / basamak indeks ipuçları. → runs/exp9_mat.
 - E8 BİTTİ: Atlas ara adımlı %51,7 (E5 %45,8). SÜRE İHLALİ 44,7 dk (>30) — kural: uzun dizili koşularda önce 200 adım hız ölçümü, adım sayısını 30 dk'ya göre ayarla.
 - (eski) E8 koşuyordu → runs/exp8_atlas (E5 ile tek değişken).
