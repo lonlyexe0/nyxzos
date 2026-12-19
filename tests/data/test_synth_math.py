@@ -48,6 +48,16 @@ def _independent_solve(problem: dict) -> Fraction:
         assert len(nums) == 2
         return Fraction(nums[0]) * Fraction(nums[1])
 
+    if kind == "mixed":
+        m = re.search(r"\(?(-?\d+)\s*\+\s*(-?\d+)\)?\s*[×*]\s*(-?\d+)", q)
+        assert m is not None, f"İki işlemli ifade ayrıştırılamadı: {q}"
+        a, b, c = (int(x) for x in m.groups())
+        if problem["subkind"] == "mul_precedence":
+            return Fraction(a) + Fraction(b) * Fraction(c)
+        assert problem["subkind"] == "add_then_mul"
+        assert re.search(r"\(\s*\d+\s*\+\s*\d+\s*\)", q)
+        return (Fraction(a) + Fraction(b)) * Fraction(c)
+
     if kind == "div":
         assert len(nums) == 2
         res = Fraction(nums[0], nums[1])
@@ -123,7 +133,51 @@ def test_generate_1000_problems_100_percent_exact_and_parse_answer_compatible():
         assert parsed_val is not None and Fraction(parsed_val) == expected
         assert parsed_unit == p["unit"]
 
-    assert seen_kinds == {"add", "sub", "mul", "div", "word_tr", "word_en", "linear"}
+    assert seen_kinds == {"add", "sub", "mul", "div", "mixed", "word_tr", "word_en", "linear"}
+
+
+def test_multiplication_shapes_exact_division_and_mixed_precedence():
+    rows = generate_problems(2400, seed=731, max_digits=3, kinds=("mul", "div", "mixed"))
+    seen_mul_shapes = set()
+    seen_mixed_ops = set()
+    for row in rows:
+        answer = _independent_solve(row)
+        assert Fraction(row["answer"]) == answer
+        nums = [int(x) for x in re.findall(r"\d+", row["question"])]
+        if row["kind"] == "mul":
+            shape = (len(str(nums[0])), len(str(nums[1])))
+            seen_mul_shapes.add(shape)
+            assert row["family_id"] == f"mul:d{shape[0]}_d{shape[1]}"
+        elif row["kind"] == "div":
+            assert nums[0] % nums[1] == 0
+        else:
+            seen_mixed_ops.add(row["subkind"])
+            # Üç işlenen çiftinin biçimi aile kimliğinde saklanır; aile split'i bunu korur.
+            shape = "_".join(f"d{len(str(n))}" for n in nums)
+            assert row["family_id"] == f"mixed:{row['subkind']}:{shape}"
+
+    assert {(2, 1), (2, 2), (3, 2)} <= seen_mul_shapes
+    assert seen_mixed_ops == {"mul_precedence", "add_then_mul"}
+    split = split_problems_by_family(rows, val_ratio=0.2, seed=22)
+    train_families = {r["family_id"] for r in split["train"]}
+    val_families = {r["family_id"] for r in split["val"]}
+    assert train_families.isdisjoint(val_families)
+
+
+def test_new_math_kinds_reverse_and_pad_width_round_trip():
+    plain = generate_problems(400, seed=109, max_digits=3, kinds=("mul", "div", "mixed"))
+    transformed = generate_problems(
+        400, seed=109, max_digits=3, kinds=("mul", "div", "mixed"), pad_width=6, reverse_answer=True
+    )
+    for raw, shown in zip(plain, transformed):
+        assert raw["family_id"] == shown["family_id"]
+        assert shown["raw_answer"] == raw["answer"]
+        assert shown["pad_width"] == 6 and shown["reverse_answer"] is True
+        assert all(len(run) >= 6 for run in re.findall(r"\d+", shown["question"]))
+        decoded = decode_formatted_answer(format_problem_text(shown), reverse_answer=True)
+        value, unit = parse_answer(decoded)
+        assert value is not None and Fraction(value) == Fraction(raw["answer"])
+        assert unit is None
 
 
 def test_family_split_zero_leakage_and_determinism():
