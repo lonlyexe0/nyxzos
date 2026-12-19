@@ -114,6 +114,11 @@ def heldout_sets(digits=(2, 3, 4, 5), n: int = 500, seed: int = 2) -> dict[int, 
     return out
 
 
+def default_heldout_digits(max_digits: int) -> tuple[int, ...]:
+    """2..5 (E1/E6 ile karşılaştırılabilir) + eğitim dışı uzunluk: müfredat üst sınırı +1, +2."""
+    return tuple(sorted({2, 3, 4, 5, max_digits + 1, max_digits + 2}))
+
+
 def stage_digits_and_fracs(max_digits: int) -> tuple[list[int], list[float]]:
     if max_digits < 1:
         raise ValueError("max_digits ≥ 1")
@@ -151,9 +156,14 @@ def unreverse_output(text: str) -> str:
 
 
 def encode_problem(tok, p: dict) -> tuple[list[int], list[int]]:
-    """(ids, mask) — mask=1 yalnız cevap token'ları ve <eos>."""
-    prefix = [BOS_ID] + tok.encode(f"Soru: {p['question']}\nCevap:")
+    """(ids, mask) — mask=1 yalnız cevap token'ları ve <eos>. p["steps_lines"] doluysa (synth_physics
+    --steps-format short|full): istem "Soru: q\n", hedef "<ara adımlar>\nCevap: a [birim]" (adımlar da kayıpta)."""
     unit = f" {p['unit']}" if p.get("unit") else ""
+    if p.get("steps_lines"):
+        prefix = [BOS_ID] + tok.encode(f"Soru: {p['question']}\n")
+        ans = tok.encode("\n".join(p["steps_lines"]) + f"\nCevap: {p['answer']}{unit}") + [EOS_ID]
+        return prefix + ans, [0] * len(prefix) + [1] * len(ans)
+    prefix = [BOS_ID] + tok.encode(f"Soru: {p['question']}\nCevap:")
     ans = tok.encode(f" {p['answer']}{unit}") + [EOS_ID]
     return prefix + ans, [0] * len(prefix) + [1] * len(ans)
 
@@ -211,40 +221,97 @@ class CurriculumProblemStream:
 
 
 # ------------------------------------------------------------------ değerlendirme
+N_SAMPLE_ERRORS = 5  # ozet/results.json'da kalan örnek; TÜM tahminler <out>/preds.jsonl
+
+
+def scored_eval(answer_fn, val: list[dict], set_name: str, preds: list | None = None, raw_log: list | None = None,
+                extra: dict | None = None) -> dict:
+    """run_math_eval (resmî puanlama, math_verify) + soru başına kayıt. preds verilirse her soru için
+    {set, question, expected, unit, output, raw, pred, ok, unit_ok, reason, family_id, kind, **extra} eklenir.
+    raw_log: uzman sarmalayıcısının ham çıktıları biriktirdiği liste (Brain düzeltme çağrısı → birden çok)."""
+    from nyxzos.eval.math_verify import verify
+    from nyxzos.eval.suite import run_math_eval
+
+    outs: list = []
+    raws: list = []
+
+    def fn(q: str):
+        start = len(raw_log) if raw_log is not None else 0
+        try:
+            o = answer_fn(q)
+        except Exception as exc:  # run_math_eval bunu yakalar; sıra hizası için kayıt
+            outs.append(exc)
+            raws.append(list(raw_log[start:]) if raw_log is not None else [])
+            raise
+        outs.append(o)
+        raws.append(list(raw_log[start:]) if raw_log is not None else [])
+        return o
+
+    items = [{"question": p["question"], "answer": p["answer"], "unit": p.get("unit"), "family": p["family_id"]}
+             for p in val]
+    rep = run_math_eval(fn, items, "aracsiz", max_errors=N_SAMPLE_ERRORS)
+    if preds is not None:
+        for p, o, rw in zip(val, outs, raws):
+            if isinstance(o, Exception):
+                text, ver = "", {"ok": False, "pred": None, "unit_ok": None,
+                                 "reason": f"exception:{type(o).__name__}:{o}"}
+            else:
+                text = str(o.get("answer", "")) if isinstance(o, dict) else str(o)
+                ver = verify(text, str(p["answer"]), unit=p.get("unit"))
+            preds.append({"set": set_name, "question": p["question"], "expected": str(p["answer"]),
+                          "unit": p.get("unit"), "output": text, "raw": rw, "pred": ver.get("pred"),
+                          "ok": ver.get("ok"), "unit_ok": ver.get("unit_ok"), "reason": ver.get("reason", ""),
+                          "family_id": p.get("family_id"), "kind": p.get("kind")} | (extra or {}))
+    return {k: rep[k] for k in ("correct", "total", "accuracy_pct", "wilson_95_pct", "uncertain") if k in rep} | {
+        "sample_errors": rep.get("sample_errors", [])[:N_SAMPLE_ERRORS]}
+
+
+def write_preds(path: Path, rows: list[dict], append: bool = False) -> None:
+    with open(path, "a" if append else "w", encoding="utf-8") as fh:
+        for r in rows:
+            fh.write(json.dumps(r, ensure_ascii=False, default=str) + "\n")
+
+
 def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str, reverse: bool = False,
-                           max_new_tokens: int = 8, loaded=None) -> dict:
+                           max_new_tokens: int = 8, loaded=None, set_name: str = "val", preds: list | None = None,
+                           extra: dict | None = None) -> dict:
     """reverse=True: uzman çıktısının ilk rakam dizisi Brain'e verilmeden geri çevrilir (aynı ölçüm yolu)."""
     from nyxzos.cli.chat import make_expert_callable
     from nyxzos.cli.common import load_run
-    from nyxzos.eval.suite import run_math_eval
     from nyxzos.orchestrator import Brain
 
     loaded = loaded if loaded is not None else load_run(run_dir, device=device)
     raw = make_expert_callable(loaded, max_new_tokens=max_new_tokens, temperature=0.0, top_k=None, seed=0)
-    mat = (lambda *a, **k: unreverse_output(raw(*a, **k))) if reverse else raw
+    raw_log: list = []
+
+    def mat(*a, **k):
+        o = raw(*a, **k)
+        raw_log.append(o)
+        return unreverse_output(o) if reverse else o
+
     brain = Brain({"dil": lambda s: "", "mat": mat}, tool_mode="aracsiz")
+    from nyxzos.orchestrator.brain import mat_prompt
 
-    def answer(q: str) -> str:
-        return brain.answer(q)["answer"]
-
-    items = [{"question": p["question"], "answer": p["answer"], "unit": p.get("unit"), "family": p["family_id"]}
-             for p in val]
-    rep = run_math_eval(answer, items, "aracsiz")
-    return {k: rep[k] for k in ("correct", "total", "accuracy_pct", "wilson_95_pct", "uncertain") if k in rep} | {
-        "sample_errors": rep.get("sample_errors", [])[:5]}
+    T = loaded.model_config.max_seq_len
+    over = sum(1 + len(loaded.tokenizer.encode(mat_prompt(p["question"]))) + max_new_tokens > T for p in val)
+    r = scored_eval(lambda q: brain.answer(q)["answer"], val, set_name, preds, raw_log, extra)
+    # istem + üretim > max_seq_len: üretim sırasında bağlam soldan kırpılır → bu sorular adil değil
+    return r | {"istem_tasan": over, "max_seq_len": T}
 
 
 def evaluate_mat_sets(run_dir: Path, val: list[dict], heldout: dict[int, list[dict]], device: str,
-                      max_digits: int, reverse: bool = False) -> dict:
-    """v0.4 val (geriye dönük) + ayrık setler. max_new: en uzun cevap (d+1 rakam) + pay."""
+                      max_digits: int, reverse: bool = False, preds: list | None = None,
+                      extra: dict | None = None) -> dict:
+    """v0.4 val (geriye dönük) + ayrık setler. max_new: en uzun cevap (d+1 rakam) + pay.
+    preds: set adları "v04_val", "d2".."d5"."""
     from nyxzos.cli.common import load_run
 
     loaded = load_run(run_dir, device=device)
     mx = max([max_digits, *heldout.keys()]) + 1
-    out = {"v04_val": evaluate_brain_aracsiz(run_dir, val, device, reverse, max_new_tokens=max(8, mx + 4),
-                                             loaded=loaded)}
+    kw = {"max_new_tokens": max(8, mx + 4), "loaded": loaded, "preds": preds, "extra": extra}
+    out = {"v04_val": evaluate_brain_aracsiz(run_dir, val, device, reverse, set_name="v04_val", **kw)}
     for d, items in sorted(heldout.items()):
-        r = evaluate_brain_aracsiz(run_dir, items, device, reverse, max_new_tokens=max(8, mx + 4), loaded=loaded)
+        r = evaluate_brain_aracsiz(run_dir, items, device, reverse, set_name=f"d{d}", **kw)
         r["tur"] = "uzunluk_genellemesi" if d > max_digits else "gorulmemis_cift"
         out[f"d{d}"] = r
     return out
@@ -263,8 +330,10 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
               n_per_stage: int = 20000, device: str = "auto", lr: float = 2e-3, seed: int = 1234,
               stage_fracs=None, bpe_vocab: int = 512, val_limit: int | None = None,
               overwrite: bool = False, max_digits: int = 3, reverse_answer: bool = False,
-              heldout_digits=(2, 3, 4, 5), heldout_n: int = 500) -> dict:
+              heldout_digits=None, heldout_n: int = 500) -> dict:
     out = prepare_output_dir(out, "mat_smoke", overwrite)
+    if heldout_digits is None:
+        heldout_digits = default_heldout_digits(max_digits)
     t0 = time.perf_counter()
     val = v04_val()
     if val_limit:
@@ -297,7 +366,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         "max_digits": max_digits, "gosterim": "ters (E-EGT-71)" if reverse_answer else "normal",
         "train": {"stages": [{"max_digits": d, "n": len(st), "batches": b}
                              for d, st, b in zip(digits, stages, per_stage)]},
-        "v04_referans": V04_REF, "baseline_majority": majority_baseline(val, stages), "runs": {},
+        "v04_referans": V04_REF, "baseline_majority": majority_baseline(val, stages), "preds": "preds.jsonl",
+        "runs": {},
     }
     for kind in tok_kinds:
         rdir = out / kind
@@ -325,7 +395,10 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         t1 = time.perf_counter()
         summ = train(mcfg, tcfg, stream, rdir, tokenizer_hash=tok.hash)
         train_s = time.perf_counter() - t1
-        evs = evaluate_mat_sets(rdir, val, heldout, dev, max_digits, reverse_answer)
+        preds: list = []
+        evs = evaluate_mat_sets(rdir, val, heldout, dev, max_digits, reverse_answer, preds=preds,
+                                extra={"run": kind})
+        write_preds(out / "preds.jsonl", preds, append=kind != tok_kinds[0])
         res["runs"][kind] = {"params": n_params, "vocab": tok.vocab_size, "steps": steps,
                              "train_loss_son": summ["train_loss"], "train_saniye": train_s,
                              "uzun_atilan": stream.dropped,
@@ -334,6 +407,68 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
     res["toplam_saniye"] = time.perf_counter() - t0
     (out / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     (out / "rapor.md").write_text(render(res), encoding="utf-8")
+    return res
+
+
+def _resolve_eval_runs(run: Path) -> dict[str, Path]:
+    """run = tek run dizini (checkpoint'li) veya mat_smoke çıktısı (byte/, bpe/ alt run'ları)."""
+    from nyxzos.train.checkpoint import latest_checkpoint
+
+    run = Path(run)
+    if latest_checkpoint(run) is not None:
+        return {run.name: run}
+    subs = {k: run / k for k in ("byte", "bpe") if (run / k).is_dir() and latest_checkpoint(run / k) is not None}
+    if not subs:
+        raise FileNotFoundError(f"geçerli checkpoint'li run yok: {run} (veya {run}/byte, {run}/bpe)")
+    return subs
+
+
+def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: bool | None = None,
+                  heldout_n: int = 500, heldout_digits=None, val_limit: int | None = None, device: str = "auto",
+                  overwrite: bool = False) -> dict:
+    """Eğitimsiz: mevcut run(lar)ı v0.4 val + ayrık setlerde değerlendirir (tek değişkenli ablasyon / E6'yı
+    6–7 basamakta yeniden eğitmeden ölçmek). Ayrık setler belirlenimci → d2..d5 eğitimdekiyle birebir aynı.
+    max_digits: verilmezse <run>/results.json veya <run>/../results.json 'max_digits', yoksa 3.
+    reverse: verilmezse run dizinindeki gosterim.json, yoksa False. Kaynak run'a yazılmaz; çıktı <out>/."""
+    runs = _resolve_eval_runs(run)
+    meta: dict = {}
+    for cand in (Path(run) / "results.json", Path(run).parent / "results.json"):
+        if cand.is_file():
+            meta = json.loads(cand.read_text(encoding="utf-8"))
+            break
+    md = max_digits if max_digits is not None else int(meta.get("max_digits", 3))
+    out = prepare_output_dir(out, "mat_eval_only", overwrite)
+    t0 = time.perf_counter()
+    val = v04_val()
+    if val_limit:
+        val = val[:val_limit]
+        heldout_n = min(heldout_n, val_limit)
+    hd = tuple(heldout_digits) if heldout_digits else default_heldout_digits(md)
+    heldout = heldout_sets(hd, heldout_n)
+    dev = pick_device(device)
+    res: dict[str, Any] = {"recipe": "mat_eval_only", "label": "[ÖLÇÜLDÜ] — mevcut run'ın değerlendirmesi (eğitim yok)",
+                           "kaynak_run": str(run), "device": dev, "max_digits": md,
+                           "max_digits_kaynak": "argüman" if max_digits is not None else (
+                               "results.json" if "max_digits" in meta else "varsayılan"),
+                           "val": {"n": len(val), "kaynak": "v0.4 ile birebir"},
+                           "heldout": {f"d{d}": {"n": len(v), "tur": "uzunluk_genellemesi" if d > md
+                                                 else "gorulmemis_cift"} for d, v in heldout.items()},
+                           "preds": "preds.jsonl", "runs": {}}
+    first = True
+    for kind, rdir in runs.items():
+        g = rdir / "gosterim.json"
+        rev = reverse if reverse is not None else (
+            bool(json.loads(g.read_text(encoding="utf-8")).get("reverse_answer")) if g.is_file() else False)
+        preds: list = []
+        evs = evaluate_mat_sets(rdir, val, heldout, dev, md, rev, preds=preds, extra={"run": kind})
+        write_preds(out / "preds.jsonl", preds, append=not first)
+        first = False
+        res["runs"][kind] = {"run_dir": str(rdir), "gosterim": "ters (E-EGT-71)" if rev else "normal",
+                             "gosterim_kaynak": "argüman" if reverse is not None else (
+                                 "gosterim.json" if g.is_file() else "varsayılan"),
+                             "aracsiz": evs["v04_val"], "ayrik": {k: v for k, v in evs.items() if k != "v04_val"}}
+    res["toplam_saniye"] = time.perf_counter() - t0
+    (out / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     return res
 
 
@@ -488,16 +623,27 @@ ATLAS_STAGES = (("unit_conv", "ohm", "newton"),                                 
                  "projectile"))
 
 
-def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 96, n_per_stage: int = 20000,
+# p99 problem uzunluğu (BPE 512, 3000 problem): none 105 · short 182 · full 219 token
+ATLAS_SEQ_LEN = {"none": 128, "short": 192, "full": 256}
+
+
+def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 128, n_per_stage: int = 20000,
                 device: str = "auto", lr: float = 2e-3, seed: int = 1234, stage_fracs=(0.2, 0.4, 0.4),
                 bpe_vocab: int = 512, d_model: int = 256, n_layers: int = 6, n_heads: int = 8, d_ff: int = 672,
-                n_val_pool: int = 20000, val_limit: int | None = None, overwrite: bool = False) -> dict:
+                n_val_pool: int = 20000, val_limit: int | None = None, overwrite: bool = False,
+                steps_format: str = "none") -> dict:
     """Atlas (fizik) duman tarifi — mat_smoke ile aynı yapı: synth_physics verisi (birim zorunlu,
     'Cevap: <değer> <birim>'), BPE (rakam tek token), müfredat (tek adımlı formüller → çok adımlı →
     serbest düşme/eğik atış), yalnız-cevap kaybı. Val = aile bazlı ayrılmış aileler (eğitimden çıkarılır).
     Değerlendirme araçsız: 'Soru: …\nCevap:' → ilk cevap satırı → eval.math_verify (birimli, run_math_eval).
-    Model varsayılan ~5M (≤20M sınırı). Çıktı: <out>/ozet.json."""
-    from nyxzos.data.synth_physics import format_physics_text, generate_physics_problems, split_physics_by_family
+    Model varsayılan ~5M (≤20M sınırı). Çıktı: <out>/ozet.json (ilk 5 hata örneği) + <out>/preds.jsonl (tüm val).
+    steps_format (synth_physics): none → "Cevap:" doğrudan; short|full → model önce ara adımları
+    (Dönüşüm/Formül/Hesap) yazar, sonra "Cevap:"; istem "Soru: q\n", değerlendirmede ilk "Cevap:" satırı."""
+    from nyxzos.data.synth_physics import (VALID_STEPS_FORMATS, build_physics_steps, format_physics_text,
+                                           generate_physics_problems, split_physics_by_family)
+
+    if steps_format not in VALID_STEPS_FORMATS:
+        raise ValueError(f"steps_format {VALID_STEPS_FORMATS} içinde olmalı: {steps_format!r}")
     from nyxzos.tokenizer import train_bpe
 
     out = prepare_output_dir(out, "atlas_smoke", overwrite)
@@ -512,7 +658,10 @@ def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 96
         ps = [p for p in generate_physics_problems(n_per_stage * 2, seed=seed + i, kinds=kinds)
               if p["family_id"] not in banned]
         stages.append(ps[:n_per_stage])
-    tok = train_bpe([format_physics_text(p) for st in stages for p in st], bpe_vocab, out / "bpe_tok")
+    if steps_format != "none":
+        stages = [[p | {"steps_lines": build_physics_steps(p, steps_format)} for p in st] for st in stages]
+    tok = train_bpe([format_physics_text(p, steps_format=steps_format) for st in stages for p in st], bpe_vocab,
+                    out / "bpe_tok")
     mcfg = ModelConfig(vocab_size=tok.vocab_size, d_model=d_model, n_layers=n_layers, n_heads=n_heads, d_ff=d_ff,
                        max_seq_len=seq_len)
     n_params = param_count(mcfg)
@@ -529,12 +678,16 @@ def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 96
     tok.save(rdir / "tokenizer")
     stream = CurriculumProblemStream(tok, stages, [b1, b2], batch, seq_len, seed=seed)
     summ = train(mcfg, tcfg, stream, rdir, tokenizer_hash=tok.hash)
-    ev = evaluate_expert_aracsiz(rdir, val, dev)
+    preds: list = []
+    ev = evaluate_expert_aracsiz(rdir, val, dev, steps_format=steps_format, preds=preds,
+                                 max_new_tokens=16 if steps_format == "none" else seq_len * 3 // 4)
+    write_preds(out / "preds.jsonl", preds)
     cnt = collections.Counter((p["answer"], p["unit"]) for st in stages for p in st)
     (ma, mu), _ = cnt.most_common(1)[0]
     maj = sum((p["answer"], p["unit"]) == (ma, mu) for p in val)
     ozet = {"recipe": "atlas_smoke", "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı (yalnız lider koşar)",
             "device": dev, "params": n_params, "vocab": tok.vocab_size, "steps": steps,
+            "steps_format": steps_format, "seq_len": seq_len, "preds": "preds.jsonl",
             "train": {"stages": [{"kinds": list(k), "n": len(st), "uzun_atilan": d, "batches": b}
                                  for k, st, d, b in zip(ATLAS_STAGES, stages, stream.dropped,
                                                         (b1, b2 - b1, steps - b2))]},
@@ -547,23 +700,50 @@ def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 96
     return ozet
 
 
-def evaluate_expert_aracsiz(run_dir: Path, val: list[dict], device: str) -> dict:
-    """Uzmanı doğrudan (Brain yönlendirmesi olmadan) eğitim biçimiyle sorar; birimli math_verify."""
+def evaluate_expert_aracsiz(run_dir: Path, val: list[dict], device: str, steps_format: str = "none",
+                            preds: list | None = None, max_new_tokens: int = 16, set_name: str = "val") -> dict:
+    """Uzmanı doğrudan (Brain yönlendirmesi olmadan) eğitim biçimiyle sorar; birimli math_verify.
+    steps_format ≠ none: istem "Soru: q\n" (model ara adımları kendisi yazar), cevap = ilk "Cevap:" satırı."""
     from nyxzos.cli.chat import make_expert_callable
     from nyxzos.cli.common import load_run
-    from nyxzos.eval.suite import run_math_eval
     from nyxzos.orchestrator.brain import mat_prompt, normalize_mat_output
 
     loaded = load_run(run_dir, device=device)
-    expert = make_expert_callable(loaded, max_new_tokens=16, temperature=0.0, top_k=None, seed=0)
-    items = [{"question": p["question"], "answer": p["answer"], "unit": p.get("unit"), "family": p["family_id"]}
-             for p in val]
-    rep = run_math_eval(lambda q: normalize_mat_output(expert(mat_prompt(q))), items, "aracsiz")
-    return {k: rep[k] for k in ("correct", "total", "accuracy_pct", "wilson_95_pct", "uncertain") if k in rep} | {
-        "sample_errors": rep.get("sample_errors", [])[:5]}
+    expert = make_expert_callable(loaded, max_new_tokens=max_new_tokens, temperature=0.0, top_k=None, seed=0)
+    raw_log: list = []
+
+    def ask(q: str) -> str:
+        o = expert(mat_prompt(q) if steps_format == "none" else f"Soru: {q}\n")
+        raw_log.append(o)
+        return normalize_mat_output(o)
+
+    return scored_eval(ask, val, set_name, preds, raw_log)
 
 
 # ------------------------------------------------------------------ gaia_smoke (dünya modeli)
+def gaia_episode_preds(pred, episodes, horizons) -> list[dict]:
+    """Bölüm × ufuk başına satır (hata analizi için): model / sabit-hız / değişim-yok konum ve hız RMSE'si,
+    oranlar; ok = model sabit-hız taban çizgisinden iyi (pos oranı < 1)."""
+    from nyxzos.eval.world_eval import ConstantVelocityPredictor, NoChangePredictor, evaluate_open_loop_rollout
+
+    rows = []
+    for i, ep in enumerate(e for e in episodes if e):
+        m = evaluate_open_loop_rollout(pred, [ep], horizons=horizons)["overall"]
+        cv = evaluate_open_loop_rollout(ConstantVelocityPredictor(), [ep], horizons=horizons)["overall"]
+        nc = evaluate_open_loop_rollout(NoChangePredictor(), [ep], horizons=horizons)["overall"]
+        fam = str(ep[0].get("scene_family") or (ep[0].get("scene") or {}).get("scene_family") or "unknown")
+        for h in map(str, sorted(horizons)):
+            mp, cp, npos = m[h]["pos_rmse_m"], cv[h]["pos_rmse_m"], nc[h]["pos_rmse_m"]
+            r_cv = mp / cp if mp is not None and cp else None
+            rows.append({"set": "val", "episode": i, "family_id": fam, "kind": "world_rollout", "horizon": int(h),
+                         "n_windows": m[h]["n_windows"], "pos_rmse_m": mp, "vel_rmse_m_s": m[h]["vel_rmse_m_s"],
+                         "constant_velocity_pos_rmse_m": cp, "no_change_pos_rmse_m": npos,
+                         "pos_ratio_vs_constant_velocity": r_cv,
+                         "pos_ratio_vs_no_change": mp / npos if mp is not None and npos else None,
+                         "ok": (r_cv < 1.0) if r_cv is not None else None})
+    return rows
+
+
 def gaia_smoke(out: Path, steps: int = 200, episodes: int = 60, ep_steps: int = 40, arch: str = "mlp",
                horizons=(1, 5, 20), seed: int = 42, overwrite: bool = False) -> dict:
     """Tek komut: nyxzos.world.gen → world_model train (steps = epoch) → eval.world_eval (sabit-hız ve
@@ -590,12 +770,13 @@ def gaia_smoke(out: Path, steps: int = 200, episodes: int = 60, ep_steps: int = 
     hz = [h for h in horizons if h <= ep_steps] or [1]
     pred, label = load_predictor(out / "gaia")
     ev = evaluate_world_model(pred, eps, model_name=label, horizons=hz, seed=seed)
+    write_preds(out / "preds.jsonl", gaia_episode_preds(pred, eps, hz))
     ozet = {"recipe": "gaia_smoke", "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı (yalnız lider koşar)",
             "arch": arch, "epochs": steps, "k": wm.cfg.k,
             "data": {"episodes": episodes, "ep_steps": ep_steps, "train_transitions": len(tr),
                      "val_transitions": len(va), "eval_split": "val" if load_world_episodes(data, split="val") else "tum"},
             "train_loss": {"ilk": log[0]["loss"] if log else None, "son": log[-1]["loss"] if log else None},
-            "horizons": hz, "rollout": ev.get("rollout", {}).get("overall", ev.get("rollout")),
+            "horizons": hz, "preds": "preds.jsonl (bölüm × ufuk)", "rollout": ev.get("rollout", {}).get("overall", ev.get("rollout")),
             "surprise": ev.get("surprise", {}).get("summary", ev.get("surprise")),
             "toplam_saniye": time.perf_counter() - t0}
     (out / "eval_world.json").write_text(json.dumps(ev, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
@@ -620,18 +801,27 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pre-steps", type=int, default=600)
     ap.add_argument("--sft-steps", type=int, default=300)
     ap.add_argument("--overwrite", action="store_true", help="yalnız aynı tarifin önceki çıktısını sil")
-    ap.add_argument("--max-digits", type=int, default=3, help="mat_smoke: müfredat üst sınırı (1 → … → N basamak)")
-    ap.add_argument("--reverse-answer", action="store_true", help="mat_smoke: cevap rakamları ters (E-EGT-71)")
+    ap.add_argument("--max-digits", type=int, default=None,
+                    help="mat_smoke: müfredat üst sınırı (1 → … → N basamak; varsayılan 3). Ayrık setler 2–5 + N+1, N+2")
+    ap.add_argument("--reverse-answer", action="store_true", default=None,
+                    help="mat_smoke: cevap rakamları ters (E-EGT-71)")
+    ap.add_argument("--eval-only", type=Path, default=None, metavar="RUN",
+                    help="mat_smoke: eğitim YOK — mevcut run'ı (veya byte/bpe içeren çıktı dizinini) ayrık setlerde "
+                         "değerlendir; max_digits/gösterim run'dan okunur (argüman verilirse o geçer)")
+    ap.add_argument("--steps-format", default="none", choices=("none", "short", "full"),
+                    help="atlas_smoke: synth_physics ara adım biçimi")
     ap.add_argument("--heldout-n", type=int, default=500, help="mat_smoke: ayrık set başına soru (2-5 basamak)")
     a = ap.parse_args(argv)
     kinds = ["byte", "bpe"] if a.tok == "both" else [a.tok]
     default_out = {"mat_smoke": "runs/mat_recipe", "dil_sft_smoke": "runs/dil_sft", "atlas_smoke": "runs/atlas_smoke",
                    "gaia_smoke": "runs/gaia_smoke"}
+    out_given = a.out is not None
     if a.out is None:
         a.out = Path(default_out[a.recipe])
     if a.recipe == "atlas_smoke":
         r = atlas_smoke(a.out, steps=a.steps or 1500, batch=a.batch, n_per_stage=a.n_per_stage, device=a.device,
-                        val_limit=a.val_limit, overwrite=a.overwrite)
+                        val_limit=a.val_limit, overwrite=a.overwrite, steps_format=a.steps_format,
+                        seq_len=ATLAS_SEQ_LEN[a.steps_format])
         print(json.dumps({"acc": r["aracsiz"]["accuracy_pct"], "baseline_majority": r["baseline_majority"]["accuracy_pct"],
                           "params": r["params"], "ozet": str(a.out / "ozet.json")}, ensure_ascii=False))
         return 0
@@ -647,8 +837,18 @@ def main(argv: list[str] | None = None) -> int:
                               "sonrasi_pct": v["rol_taklidi_sonrasi"]["oran_pct"], "n": v["rol_taklidi_sonrasi"]["n"]}
                           for k, v in r["runs"].items()} | {"saniye": round(r["toplam_saniye"])}, ensure_ascii=False))
         return 0
+    if a.eval_only is not None:
+        if a.recipe != "mat_smoke":
+            raise SystemExit("--eval-only yalnız mat_smoke için")
+        out = a.out if out_given else Path(str(a.eval_only).rstrip("/") + "_eval")
+        r = mat_eval_only(a.eval_only, out, max_digits=a.max_digits, reverse=a.reverse_answer,
+                          heldout_n=a.heldout_n, val_limit=a.val_limit, device=a.device, overwrite=a.overwrite)
+        print(json.dumps({k: {"v04": v["aracsiz"]["accuracy_pct"], "gosterim": v["gosterim"],
+                              **{d: x["accuracy_pct"] for d, x in v["ayrik"].items()}} for k, v in r["runs"].items()}
+                         | {"max_digits": r["max_digits"], "sonuc": str(out / "results.json")}, ensure_ascii=False))
+        return 0
     res = mat_smoke(a.out, kinds, a.steps or 1500, a.batch, a.seq_len, a.n_per_stage, a.device, val_limit=a.val_limit,
-                    overwrite=a.overwrite, max_digits=a.max_digits, reverse_answer=a.reverse_answer,
+                    overwrite=a.overwrite, max_digits=a.max_digits or 3, reverse_answer=bool(a.reverse_answer),
                     heldout_n=a.heldout_n)
     print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"],
                           **{d: r["accuracy_pct"] for d, r in v["ayrik"].items()}} for k, v in res["runs"].items()}

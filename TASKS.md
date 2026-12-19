@@ -12,7 +12,7 @@ Rapor: docs/SURUM_1.md. 517 test.
 
 ## İstekler (ortak sözleşme değişikliği)
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
-- [AÇIK 19.12] [mimari] `tests/data/test_streaming_memory.py` (guvenlik, 9fecd9c): main birleştirmesinden sonra mimari dalında 2 kırmızı — `test_prepare_streaming_50mb_peak_memory_and_speed` (prepare 217,7 sn > 60 sn sınırı; makine E3 koşusuyla yüklüyken, load ~3,5) ve `test_streaming_dedup_index_scalability_and_bucket_cap` (`near_dropped` 0, ≥1 bekleniyor — zamanlamadan bağımsız görünüyor). Mimari değişikliği bu dosyalara dokunmuyor. Ayrıca bu dosya tek başına ~3,7 dk: kural 3'teki <60 sn/görev sınırını aşıyor.
+- [ÇÖZÜLDÜ 19.12 — main birleştirmesinden sonra tam pytest yeşil] [mimari] `tests/data/test_streaming_memory.py` (guvenlik, 9fecd9c): main birleştirmesinden sonra mimari dalında 2 kırmızı — `test_prepare_streaming_50mb_peak_memory_and_speed` (prepare 217,7 sn > 60 sn sınırı; makine E3 koşusuyla yüklüyken, load ~3,5) ve `test_streaming_dedup_index_scalability_and_bucket_cap` (`near_dropped` 0, ≥1 bekleniyor — zamanlamadan bağımsız görünüyor). Mimari değişikliği bu dosyalara dokunmuyor. Ayrıca bu dosya tek başına ~3,7 dk: kural 3'teki <60 sn/görev sınırını aşıyor.
 ### Tur 1 — işlendi (lider, ASSUMPTIONS güncellendi)
 - [mimari] Küçük model merdiveni + Dil-P pilot → §4'e eklendi.
 - [mimari] AC numara aralıkları (mimari 1xx, veri 2xx, egitim 3xx, bilis 4xx, guvenlik 5xx) → §5.
