@@ -142,6 +142,11 @@ class LeakageFilter:
             raise ValueError("ngram_size >= 1 olmalı")
         self.ngram_size = ngram_size
         self.canaries = tuple(c.strip().lower() for c in canaries if c and c.strip())
+        # Yalnız ASCII olup i/k/s/boşluk içermeyen (ör. hex GUID) canary'ler için NFC/casefold eşdeğerdir
+        self._fast_ascii_canaries = all(
+            c.isascii() and not any(ch in "iks" or ch.isspace() for ch in c)
+            for c in self.canaries
+        )
         self._ngram_index: set[bytes] = set()
         self._short_exact: set[str] = set()
         self.benchmark_count = 0
@@ -164,12 +169,14 @@ class LeakageFilter:
 
     def has_canary(self, text: str) -> str | None:
         """Metin (veya ham JSONL kaydı) herhangi bir canary GUID içeriyorsa eşleşen GUID'i döndürür."""
-        if not text:
+        if not text or not self.canaries:
             return None
         lowered = text.lower()
         for canary in self.canaries:
             if canary in lowered:
                 return canary
+        if self._fast_ascii_canaries:
+            return None
         for norm in _scan_keys(text):
             for canary in self.canaries:
                 if canary in norm:
@@ -184,6 +191,9 @@ class LeakageFilter:
         hit_canary = self.has_canary(text)
         if hit_canary is not None:
             return LeakageMatch(blocked=True, reason="canary_guid", matched_canary=hit_canary)
+
+        if not self._short_exact and not self._ngram_index:
+            return LeakageMatch(blocked=False)
 
         for norm in _scan_keys(text):
             if self._short_exact:

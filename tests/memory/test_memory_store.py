@@ -228,8 +228,11 @@ def test_memory_store_close_idempotent_context_manager_and_no_resource_warning(t
         # 1) Bağlam yöneticisi + idempotent çift close()
         with MemoryStore(tmp_path / "ctx.db") as mem:
             mem.add("bağlam yöneticisi kapatma testi")
+            assert mem._closed is False
             mem.close()
+            assert mem._closed is True
             mem.close()
+        assert mem._closed is True
 
         # 2) Açık bırakılıp GC'ye düşen örnek de finalizer ile temiz kapanmalı
         def _allocate_without_explicit_close() -> None:
