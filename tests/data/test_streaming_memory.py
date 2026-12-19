@@ -189,10 +189,12 @@ def test_streaming_dedup_index_scalability_and_bucket_cap() -> None:
             seed=42,
             max_bucket_size=32,
         )
-        # 200 yakın şablon + 400 benzersiz belge ekle
-        base_template = " ".join(f"sablon{i}" for i in range(60))
+        # 200 yakın şablon (alfabetik varyasyon; aynı sayı imzası -> near_dropped > 0) + 400 benzersiz belge
+        base_template = " ".join(f"sablon{chr(97 + (i % 26))}{chr(97 + ((i // 26) % 26))}" for i in range(60))
         for k in range(200):
-            idx.add(f"{base_template} varyasyon{k % 50}")
+            v = k % 50
+            tag = f"{chr(97 + (v // 26))}{chr(97 + (v % 26))}"
+            idx.add(f"{base_template} varyasyon_{tag}")
         for u in range(400):
             words = [f"ozgun_{u}_{w}_{u * 7 + w}" for w in range(30)]
             idx.add(" ".join(words))

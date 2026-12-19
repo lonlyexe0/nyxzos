@@ -15,14 +15,25 @@ import numpy as np
 # 2^32 - 5 asal sayı: (a * h + b) < 2^64 ve mod P sonucu 32-bit uint32'ye tam sığar.
 _PRIME = np.uint64(4_294_967_291)
 _PRIME_U32 = np.uint32(4_294_967_291)
+_MASK32 = np.uint64(0xFFFFFFFF)
+_FIVE = np.uint64(5)
+_SHINGLE_BASE = np.uint64(1_000_003)
 _WS_RE = re.compile(r"\s+")
 _NUM_OP_RE = re.compile(r"\d+(?:[.,]\d+)?|[+\-*/=×÷<>≤≥]")
 _SHINGLE_CHUNK = 1024
 
 
+def _mod_prime(x: np.ndarray) -> np.ndarray:
+    """`x % (2^32 - 5)` için 64-bit bölmesiz bit-birebir indirgeme (`2^32 ≡ 5 mod P`)."""
+    r = (x >> np.uint64(32)) * _FIVE + (x & _MASK32)
+    r = (r >> np.uint64(32)) * _FIVE + (r & _MASK32)
+    return np.where(r >= _PRIME, r - _PRIME, r)
+
+
 def _numeric_operator_signature(text: str) -> tuple[str, ...]:
     """Metindeki sayı ve matematiksel işlem işaretlerinin sıralı imzası (DATA_PIPELINE.md:79)."""
-    return tuple(_NUM_OP_RE.findall(unicodedata.normalize("NFC", text)))
+    norm = text if text.isascii() else unicodedata.normalize("NFC", text)
+    return tuple(_NUM_OP_RE.findall(norm))
 
 
 def _numeric_operator_digest(text: str) -> bytes:
@@ -34,7 +45,8 @@ def _numeric_operator_digest(text: str) -> bytes:
 
 
 def _norm_for_key(text: str) -> str:
-    return _WS_RE.sub(" ", unicodedata.normalize("NFC", text).strip())
+    norm = text if text.isascii() else unicodedata.normalize("NFC", text)
+    return " ".join(norm.split())
 
 
 def exact_hash_bytes(text: str) -> bytes:
@@ -173,13 +185,13 @@ class MinHashLSH:
             if len(chunk) >= _SHINGLE_CHUNK:
                 any_seen = True
                 arr = np.asarray(chunk, dtype=np.uint64)
-                vals = (arr[:, None] * a[None, :] + b[None, :]) % _PRIME
+                vals = _mod_prime(arr[:, None] * a[None, :] + b[None, :])
                 np.minimum(acc, vals.min(axis=0), out=acc)
                 chunk.clear()
         if chunk:
             any_seen = True
             arr = np.asarray(chunk, dtype=np.uint64)
-            vals = (arr[:, None] * a[None, :] + b[None, :]) % _PRIME
+            vals = _mod_prime(arr[:, None] * a[None, :] + b[None, :])
             np.minimum(acc, vals.min(axis=0), out=acc)
         if not any_seen:
             return np.full(self.num_perm, _PRIME_U32, dtype=np.uint32)
@@ -191,9 +203,53 @@ class MinHashLSH:
             return np.full(self.num_perm, _PRIME_U32, dtype=np.uint32)
         return self._signature_from_hash_iter(zlib.crc32(s.encode("utf-8")) & 0xFFFFFFFF for s in shingles)
 
+    def _update_acc_from_array(self, acc: np.ndarray, arr: np.ndarray) -> None:
+        a = self._a
+        b = self._b
+        n = int(arr.size)
+        for off in range(0, n, _SHINGLE_CHUNK):
+            part = arr[off : off + _SHINGLE_CHUNK]
+            vals = _mod_prime(part[:, None] * a[None, :] + b[None, :])
+            np.minimum(acc, vals.min(axis=0), out=acc)
+
     def signature_from_text(self, text: str) -> np.ndarray:
         """Shingle kümesi biriktirmeden metinden doğrudan `uint32[num_perm]` MinHash imzası üretir."""
-        return self._signature_from_hash_iter(_iter_shingle_hashes(text, k=self.shingle_size))
+        if not text:
+            return np.full(self.num_perm, _PRIME_U32, dtype=np.uint32)
+        if not text.isascii():
+            text = unicodedata.normalize("NFC", text)
+        words = text.split()
+        if not words:
+            return np.full(self.num_perm, _PRIME_U32, dtype=np.uint32)
+        k = self.shingle_size
+        n_words = len(words)
+        if n_words >= k:
+            # Her kelimeyi 1 kez hash'le, k-kelimelik kayan pencereyi NumPy'da parçalı birleştir (O(chunk) RAM)
+            acc = np.full(self.num_perm, _PRIME, dtype=np.uint64)
+            crc32 = zlib.crc32
+            step = _SHINGLE_CHUNK
+            pos = 0
+            while pos + k <= n_words:
+                end = min(n_words, pos + step + k - 1)
+                w_slice = words[pos:end]
+                wh = np.fromiter(
+                    (crc32(w.encode("utf-8")) & 0xFFFFFFFF for w in w_slice),
+                    dtype=np.uint64,
+                    count=len(w_slice),
+                )
+                n_sh = len(w_slice) - k + 1
+                sh = wh[:n_sh].copy()
+                for j in range(1, k):
+                    sh = _mod_prime(sh * _SHINGLE_BASE + wh[j : j + n_sh])
+                self._update_acc_from_array(acc, sh)
+                pos += step
+            return acc.astype(np.uint32)
+        norm = " ".join(words)
+        if len(norm) >= k:
+            return self._signature_from_hash_iter(
+                zlib.crc32(norm[i : i + k].encode("utf-8")) & 0xFFFFFFFF for i in range(len(norm) - k + 1)
+            )
+        return self._signature_from_hash_iter((zlib.crc32(norm.encode("utf-8")) & 0xFFFFFFFF,))
 
     @staticmethod
     def _band_key(sig: np.ndarray, start: int, rows: int) -> int:
