@@ -46,7 +46,8 @@ def _independent_solve(problem: dict) -> tuple[Fraction, str]:
     q = problem["question"]
     kind = problem["kind"]
     sub = problem["subkind"]
-    nums = _extract_nums(q)
+    # R1/R2 etiketlerindeki rakamlar fiziksel değer değildir.
+    nums = _extract_nums(re.sub(r"\bR[12]\s*=", "", q))
 
     if kind == "kinematics_accel":
         if sub == "v_final":
@@ -185,10 +186,14 @@ def _independent_solve(problem: dict) -> tuple[Fraction, str]:
     # Yeni ailelerde soru metnindeki fiziksel değerleri bağımsız formülle hesapla.
     p = problem["params"]
     if kind == "pressure":
+        if q.startswith("Alanı "):
+            return Fraction(nums[1], nums[0]), "Pa"
         return Fraction(nums[0], nums[1]), "Pa"
     if kind == "density":
         return Fraction(nums[0], nums[1]), "kg/m^3"
     if kind == "power_work":
+        if q.startswith("Bir makine "):
+            return Fraction(nums[1], nums[0]), "W"
         return Fraction(nums[0], nums[1]), "W"
     if kind == "energy_conversion":
         return Fraction(nums[0] * nums[1] ** 2, 2), "J"
