@@ -204,7 +204,7 @@ def test_clarify_and_out_of_scope_do_not_call_experts():
     r1 = b.answer("Bir kutuda 12 parça var. Üç kutum var. İkisini verirsem kaç kalır?")
     assert r1["intent"] == "clarify" and "ikisini" in r1["answer"]
     r2 = b.answer("Python kodu yaz")
-    assert r2["intent"] == "out_of_scope" and "emin değilim" in r2["answer"]
+    assert r2["intent"] == "not_yet" and "Hephaistos henüz eğitilmedi" in r2["answer"]
     assert not dil.calls and not mat.calls
 
 

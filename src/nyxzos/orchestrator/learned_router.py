@@ -231,14 +231,14 @@ def compare(model: LearnedRouter, rows: list[dict]) -> dict:
 
 
 # ------------------------------------------------------------------ Brain entegrasyonu
-def learned_route(model: LearnedRouter, text: str):
+def learned_route(model: LearnedRouter, text: str, available=None):
     """Kural kararını temel alır; yalnız hitapsız, netleştirme/kapsam dışı olmayan isteklerde uzman
     kümesini öğrenilmiş tahminle değiştirir (güvenlik kuralları deterministik kalır)."""
     from nyxzos.orchestrator.router import RouteDecision, extract_expression, route
 
-    dec = route(text)
+    dec = route(text, available=available)
     if dec.addressed is not None or dec.intent in ("clarify", "out_of_scope", "not_yet", "memory_search",
-                                                   "curiosity_summary", "ask_query"):
+                                                   "curiosity_summary", "ask_query", "code", "physics", "expert"):
         return dec
     lab = model.predict_one(text)
     if lab == "dil":

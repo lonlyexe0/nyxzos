@@ -36,6 +36,14 @@ MAT_INSTRUCTION = "Son satıra yalnızca 'Cevap: <değer> [birim]' yaz."  # eski
 MEMORY_K = 3
 
 
+NUMERIC_EXPERTS = frozenset({"mat", "fizik"})
+
+
+def numeric_intent(intent: str) -> bool:
+    """Sayısal cevap + doğrulama/durum mantığı uygulanan niyetler (matematik ve fizik)."""
+    return intent.startswith("math") or intent == "physics"
+
+
 def mat_prompt(text: str) -> str:
     """Mat uzmanının EĞİTİLDİĞİ biçim (ASSUMPTIONS §6, synth_math.format_problem_text): küçük model
     talimat izleyemez; v0.4'teki talimatlı istem eğitim dağılımının dışındaydı."""
@@ -139,12 +147,19 @@ class Brain:
         # için tam, BPE için üst sınır). from_config gerçek tokenizer'ları verir.
         self.token_counter = token_counter
 
+    def available_experts(self) -> list[str]:
+        """Çalışan uzman anahtarları: yüklü uzmanlar (from_config'te geçerli checkpoint'i olanlar) +
+        brain/bellek/merak (her zaman; kapalıysa kendi cevabını verir). Yönlendirici hitap ve
+        'henüz eğitilmedi' kararını bu listeye göre verir (names.NOT_YET yalnız varsayılan)."""
+        return sorted(set(self.experts) | {"brain", "bellek", "merak"})
+
     def _route(self, text: str):
+        avail = self.available_experts()
         if self.router == "learned":
             from nyxzos.orchestrator.learned_router import learned_route
 
-            return learned_route(self.learned_router, text)
-        return route(text)
+            return learned_route(self.learned_router, text, available=avail)
+        return route(text, available=avail)
 
     def answer_stream(self, text: str, *, temperature: float | None = None, max_new: int | None = None,
                       top_k: int | None = None):
@@ -195,7 +210,7 @@ class Brain:
                                           elapsed_ms=int((time.perf_counter() - t0) * 1000), tokens_out=n_tok))
             return None
         budget.charge_tokens(n_tok)
-        if expert == "mat":
+        if expert in NUMERIC_EXPERTS:  # sayısal uzmanlar 'Soru: …\nCevap:' biçiminde eğitilir
             out = normalize_mat_output(out)
         value, unit = parse_answer(out) if expected_type == "number" else (None, None)
         status = "ok" if (expected_type != "number" or value is not None) else "partial"
@@ -282,7 +297,7 @@ class Brain:
                "addressed": dec.addressed}
         try:
             if dec.intent == "not_yet":
-                res["answer"] = not_yet_message(dec.addressed)
+                res["answer"] = not_yet_message(dec.target or dec.addressed)
             elif dec.intent == "ask_query":
                 res["answer"] = f"{display(dec.addressed)} dinliyor; sorunu yazar mısın?"
             elif dec.intent == "memory_search":
@@ -293,6 +308,11 @@ class Brain:
                 res["answer"] = dec.clarify_question
             elif dec.intent == "out_of_scope":
                 res["answer"] = OUT_OF_SCOPE
+            elif dec.intent in ("code", "expert"):  # kod (veya kayıtlı başka) uzmanı: doğrudan, doğrulamasız
+                ex = dec.experts[0]
+                out = self._call(task_id, ex, text, trace, budget)
+                res["answer"] = out if out is not None else "Şu an yanıt üretemedim."
+                res["_speaker"] = ex if out is not None else "brain"
             elif dec.intent == "chat":
                 prompt, mem_ids = self._with_memory(text, res)
                 out = self._call(task_id, "dil", prompt, trace, budget, memory_ids=mem_ids)
@@ -301,7 +321,7 @@ class Brain:
             else:
                 self._math(text, dec, task_id, trace, budget, res)
         except BudgetExceeded as e:
-            res["answer"] = UNSURE if dec.intent.startswith("math") else "Bütçe aşıldı; yanıt üretemedim."
+            res["answer"] = UNSURE if numeric_intent(dec.intent) else "Bütçe aşıldı; yanıt üretemedim."
             res["fallback"] = f"budget: {e}"
         res["budget"] = budget.summary()
         self._maybe_curious(text, res)
@@ -310,7 +330,7 @@ class Brain:
         res["speaker_key"], res["speaker"] = key, display(key)
         if res.get("intent") == "not_yet":
             res["status"] = "henuz_egitilmedi"
-        elif res.get("intent", "").startswith("math"):
+        elif numeric_intent(res.get("intent", "")):
             if res.get("answer_source") == "tool":
                 res["status"] = "aracla_hesaplandi"
             elif res.get("verified") is True:
@@ -327,7 +347,7 @@ class Brain:
         """Matematik niyetinde doğrulanmamış uzman cevabı ASLA sessizce verilmez: araçlı modda saf ifade
         zaten araç sonucuna düşer; geriye kalan (araçsız mod veya bağımsız beklenen değeri olmayan sözel
         problem) cevaplarına açık '[doğrulanamadı]' notu eklenir."""
-        if not res.get("intent", "").startswith("math"):
+        if not numeric_intent(res.get("intent", "")):
             return
         if res.get("verified") is True or res.get("answer_source") == "tool" or res.get("answer") == UNSURE:
             return
@@ -344,6 +364,8 @@ class Brain:
             return "brain"
         if "_speaker" in res:
             return res["_speaker"]
+        if res.get("intent") == "physics":
+            return res.get("expert_key", "fizik")
         if res.get("intent", "").startswith("math"):
             return "dil" if res.get("story_used") else "mat"
         return "brain"
@@ -382,8 +404,18 @@ class Brain:
         if self.curiosity is None:
             return
         tool_fixed = res.get("answer_source") == "tool"  # uzman yanlış, araç doğru → belirsizlik değil
+        if res.get("intent") == "not_yet" and not res.get("addressed"):
+            # uzmanı olmayan istek (ör. kod): öğrenilecek konu olarak önerilir (doğrudan hitap hariç)
+            try:
+                item_id = self.curiosity.propose(topic=" ".join(text.split())[:120], novelty=0.5, uncertainty=0.9,
+                                                 value=0.5, cost=0.1, source="brain")
+            except Exception as e:  # noqa: BLE001
+                res["curiosity_error"] = f"{type(e).__name__}: {e}"
+                return
+            res["curiosity"] = {"id": item_id, "reason": "henuz_egitilmedi"}
+            return
         unsure = res.get("answer") in (UNSURE, OUT_OF_SCOPE) or ("fallback" in res and not tool_fixed)
-        unverified = res.get("intent", "").startswith("math") and res.get("verified") is not True
+        unverified = numeric_intent(res.get("intent", "")) and res.get("verified") is not True
         if not (unsure or unverified or tool_fixed):
             return
         topic = " ".join(text.split())[:120]
@@ -400,6 +432,10 @@ class Brain:
             res["trace"][-1]["curiosity_id"] = item_id
 
     def _math(self, text, dec, task_id, trace, budget, res) -> None:
+        """Sayısal yol: matematik (Urania) veya fizik (Atlas) uzmanı. Fizikte bağımsız beklenen değer
+        yoktur → verified=None ve '[doğrulanamadı]' notu; araç/doğrulayıcı yalnız saf ifadede."""
+        ex = dec.experts[0] if dec.intent == "physics" and dec.experts else "mat"
+        res["expert_key"] = ex
         expected = None
         if self.tool_mode == "arac" and dec.intent == "math_expr" and dec.expression:
             try:
@@ -407,19 +443,19 @@ class Brain:
             except ArithError:
                 expected = None
         prompt = mat_prompt(text)
-        out = self._call(task_id, "mat", prompt, trace, budget, expected_type="number")
+        out = self._call(task_id, ex, prompt, trace, budget, expected_type="number")
         value, unit = parse_answer(out) if out else (None, None)
         ok, why = self._verify(out, expected) if out else (False, "uzman yanıt vermedi")
         if value is None or ok is False:
             reason = ("cevap ayrıştırılamadı ('Cevap:' satırı yok)" if value is None
                       else f"doğrulama başarısız: {why}")
-            if not budget.can_call("mat"):
+            if not budget.can_call(ex):
                 if expected is None:
                     raise BudgetExceeded("düzeltme için bütçe yok")
                 out = None  # araçlı mod: düzeltme bütçesi yok → aracın sonucuna düşülür
             else:
                 # küçük model talimat izleyemez: aynı eğitim biçimi, gerekçe yalnız zarfta (call.reason)
-                out = self._call(task_id, "mat", prompt,
+                out = self._call(task_id, ex, prompt,
                                  trace, budget, kind="correction", index=2, reason=reason, expected_type="number")
             value, unit = parse_answer(out) if out else (None, None)
             ok, why = self._verify(out, expected) if out else (False, why or "uzman yanıt vermedi")
