@@ -124,20 +124,36 @@ def _evaluate(model, val_stream, val_state0, n_batches: int, device: str, autoca
     return total / count if count else None  # geçerli hedef başına gerçek ortalama
 
 
-def accumulate_step(model, batches, device: str, autocast) -> tuple[float | None, int]:
+def random_position_kwargs(batches, k: int, mode: str, seed: int, step: int) -> list[dict]:
+    """Mikro-batch başına model(...) konum argümanları (bkz. train rand_pos_offset)."""
+    g = torch.Generator().manual_seed(int(seed) * 1_000_003 + int(step))
+    out = []
+    for x, _ in batches:
+        b, t = x.shape
+        if mode == "offset":
+            out.append({"pos_offset": int(torch.randint(0, k + 1, (1,), generator=g))})
+        else:
+            pos = torch.stack([torch.randperm(t + k, generator=g)[:t].sort().values for _ in range(b)])
+            out.append({"positions": pos})
+    return out
+
+
+def accumulate_step(model, batches, device: str, autocast, pos_kwargs: list[dict] | None = None
+                    ) -> tuple[float | None, int]:
     """Gradyan birikimi: kayıp toplamları birikir, gradyan TOPLAM geçerli hedef sayısına bölünür
     (tek büyük batch ile eşdeğer; maskeli SFT'de doğru ağırlık). Geçerli hedef yoksa backward yok
-    → (None, 0)."""
+    → (None, 0). pos_kwargs: mikro-batch başına model konum argümanları (yoksa konum 0'dan)."""
     counts = [int((y != PAD_ID).sum()) for _, y in batches]
     total_n = sum(counts)
     if total_n == 0:
         return None, 0
     loss_total = 0.0
-    for (x, y), n in zip(batches, counts):
+    for i, ((x, y), n) in enumerate(zip(batches, counts)):
         if n == 0:
             continue
+        kw = pos_kwargs[i] if pos_kwargs else {}
         with autocast or nullcontext():
-            _, loss = model(x.to(device), y.to(device))
+            _, loss = model(x.to(device), y.to(device), **kw)
         (loss * (n / total_n)).backward()
         loss_total += float(loss.detach()) * n
     return loss_total / total_n, total_n
@@ -145,10 +161,19 @@ def accumulate_step(model, batches, device: str, autocast) -> tuple[float | None
 
 def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_stream=None,
           tokenizer_hash: str = "", resume: bool = True, stop_after: int | None = None,
-          init_from=None, peak_tflops: float = 312.0, timing_warmup: int = 3) -> dict:
+          init_from=None, peak_tflops: float = 312.0, timing_warmup: int = 3, rand_pos_offset: int = 0,
+          rand_pos_mode: str = "offset") -> dict:
     """init_from: ince ayar için ebeveyn run dizini veya gen-* nesli. Yalnız `out_dir`'de devam
     edilecek checkpoint YOKSA kullanılır: ağırlıklar (ve mimari) ebeveynden, optimizer/adım/veri
-    imleci sıfırdan; state.json'a "parent" kaydı ve ebeveynin growth_history'si yazılır."""
+    imleci sıfırdan; state.json'a "parent" kaydı ve ebeveynin growth_history'si yazılır.
+    rand_pos_offset K > 0 (uzunluk genellemesi; yalnız eğitim adımları, val/eval konumu 0'dan):
+      "offset": her batch'te tek rastgele başlangıç 0..K (konumlar k..k+T-1). DİKKAT: RoPE göreli olduğundan
+                sabit kaydırma dikkat skorlarını yalnız kayan nokta hatası kadar değiştirir (≈1e-5).
+      "sorted": satır başına [0, T+K) aralığından T farklı konum, sıralı (rastgele aralıklı konumlar,
+                Ruoss ve ark. 2023) — göreli mesafeleri gerçekten değiştirir.
+    Rastgelelik (seed, adım)'dan türetilir → devam (resume) belirlenimci; global RNG'ye dokunmaz."""
+    if rand_pos_offset < 0 or rand_pos_mode not in ("offset", "sorted"):
+        raise ValueError("rand_pos_offset ≥ 0 ve rand_pos_mode ∈ {offset, sorted}")
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     device = pick_device(train_cfg.device)
@@ -261,7 +286,9 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             batches = [stream.next_batch() for _ in range(train_cfg.grad_accum)]
             step_tokens = sum(x.numel() for x, _ in batches)
             tok_count += step_tokens
-            loss_val, n_valid = accumulate_step(model, batches, device, autocast)
+            pos_kw = (random_position_kwargs(batches, rand_pos_offset, rand_pos_mode, train_cfg.seed, step)
+                      if rand_pos_offset > 0 else None)
+            loss_val, n_valid = accumulate_step(model, batches, device, autocast, pos_kw)
             if n_valid == 0:
                 # tamamen maskeli adım: optimizer (momentum/weight decay) ve adım sayacı ilerlemez
                 optimizer.zero_grad(set_to_none=True)

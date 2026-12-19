@@ -85,22 +85,36 @@ def operand_pair(p: dict) -> tuple[int, int]:
     return (a, b) if a <= b else (b, a)
 
 
-def heldout_sets(digits=(2, 3, 4, 5), n: int = 500, seed: int = 2) -> dict[int, list[dict]]:
-    """{d: n soru} — her iki işlenen tam d basamaklı, işlenen çiftleri benzersiz (sırasız), şablonlar karışık.
-    synth_math.generate_problems ile üretilir (max_digits=d, aile yapısı d{d}_d{d} süzülür); belirlenimci."""
+def gen_add(n: int, seed: int, max_digits: int, pad_width: int | None = None) -> list[dict]:
+    """synth_math.generate_problems(kinds=("add",)); pad_width verilirse (guvenlik'in eklediği seçenek)
+    iletilir — synth_math desteklemiyorsa açık hata."""
+    import inspect
+
     from nyxzos.data.synth_math import generate_problems
 
+    kw: dict = {}
+    if pad_width is not None:
+        if "pad_width" not in inspect.signature(generate_problems).parameters:
+            raise ValueError("synth_math.generate_problems pad_width desteklemiyor (guvenlik eklemesi bekleniyor)")
+        kw["pad_width"] = pad_width
+    return generate_problems(n, seed=seed, kinds=("add",), max_digits=max_digits, **kw)
+
+
+def heldout_sets(digits=(2, 3, 4, 5), n: int = 500, seed: int = 2, pad_width: int | None = None
+                 ) -> dict[int, list[dict]]:
+    """{d: n soru} — her iki işlenen tam d basamaklı, işlenen çiftleri benzersiz (sırasız), şablonlar karışık.
+    synth_math.generate_problems ile üretilir (max_digits=d, işlenen basamak sayısı süzülür); belirlenimci.
+    pad_width: eğitimle aynı yazım (sıfır dolgu) için synth_math'e iletilir; çift kimliği sayısal değerdir."""
     out: dict[int, list[dict]] = {}
     for d in digits:
         got: list[dict] = []
         seen: set = set()
         k = 0
         while len(got) < n:
-            for p in generate_problems(max(200, n * d * d), seed=seed * 1000 + d * 100 + k, kinds=("add",),
-                                       max_digits=d):
-                if not p["family_id"].endswith(f":d{d}_d{d}"):
-                    continue
+            for p in gen_add(max(200, n * d * d), seed * 1000 + d * 100 + k, d, pad_width):
                 pr = operand_pair(p)
+                if len(str(pr[0])) != d or len(str(pr[1])) != d:
+                    continue
                 if pr in seen:
                     continue
                 seen.add(pr)
@@ -128,16 +142,15 @@ def stage_digits_and_fracs(max_digits: int) -> tuple[list[int], list[float]]:
 
 
 def curriculum_problems(n_per_stage: int, val: list[dict], seed: int = 100, max_digits: int = 3,
-                        banned_pairs: set | None = None) -> list[list[dict]]:
+                        banned_pairs: set | None = None, pad_width: int | None = None) -> list[list[dict]]:
     """Aşama i: max_digits=i+1 toplama. Çıkarılanlar: val aileleri ve soruları + banned_pairs (sırasız çift)."""
-    from nyxzos.data.synth_math import generate_problems
 
     banned_fams = {p["family_id"] for p in val}
     banned_q = {p["question"] for p in val}
     banned_pairs = banned_pairs or set()
     stages = []
     for i, digits in enumerate(stage_digits_and_fracs(max_digits)[0]):
-        ps = generate_problems(n_per_stage * 3, seed=seed + i, kinds=("add",), max_digits=digits)
+        ps = gen_add(n_per_stage * 3, seed + i, digits, pad_width)
         ps = [p for p in ps if p["family_id"] not in banned_fams and p["question"] not in banned_q
               and operand_pair(p) not in banned_pairs]
         stages.append(ps[:n_per_stage])
@@ -330,7 +343,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
               n_per_stage: int = 20000, device: str = "auto", lr: float = 2e-3, seed: int = 1234,
               stage_fracs=None, bpe_vocab: int = 512, val_limit: int | None = None,
               overwrite: bool = False, max_digits: int = 3, reverse_answer: bool = False,
-              heldout_digits=None, heldout_n: int = 500) -> dict:
+              heldout_digits=None, heldout_n: int = 500, rand_pos_offset: int = 0, rand_pos_mode: str = "offset",
+              pad_width: int | None = None) -> dict:
     out = prepare_output_dir(out, "mat_smoke", overwrite)
     if heldout_digits is None:
         heldout_digits = default_heldout_digits(max_digits)
@@ -340,9 +354,10 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         val = val[:val_limit]
     if val_limit:
         heldout_n = min(heldout_n, val_limit)  # test/duman: ayrık setler de küçülür
-    heldout = heldout_sets(heldout_digits, heldout_n)
+    heldout = heldout_sets(heldout_digits, heldout_n, pad_width=pad_width)
     banned_pairs = {operand_pair(p) for items in heldout.values() for p in items}
-    stages = curriculum_problems(n_per_stage, val, max_digits=max_digits, banned_pairs=banned_pairs)
+    stages = curriculum_problems(n_per_stage, val, max_digits=max_digits, banned_pairs=banned_pairs,
+                                 pad_width=pad_width)
     assert not ({p["family_id"] for p in val} & {p["family_id"] for st in stages for p in st})
     assert not (banned_pairs & {operand_pair(p) for st in stages for p in st})
     digits, fracs = stage_digits_and_fracs(max_digits)
@@ -364,6 +379,12 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         "heldout": {f"d{d}": {"n": len(items), "tur": "uzunluk_genellemesi" if d > max_digits else "gorulmemis_cift",
                               "kaynak": "işlenen çifti (sırasız) eğitimden çıkarıldı"} for d, items in heldout.items()},
         "max_digits": max_digits, "gosterim": "ters (E-EGT-71)" if reverse_answer else "normal",
+        "pad_width": pad_width,
+        "konum": {"rand_pos_offset": rand_pos_offset, "rand_pos_mode": rand_pos_mode if rand_pos_offset else None,
+                  "eval": "konum 0'dan (bitişik)",
+                  **({"uyari": "RoPE göreli: batch başına sabit kaydırma dikkat skorlarını yalnız kayan nokta hatası "
+                               "kadar değiştirir; göreli mesafe çeşitliliği için rand_pos_mode='sorted'"}
+                     if rand_pos_offset and rand_pos_mode == "offset" else {})},
         "train": {"stages": [{"max_digits": d, "n": len(st), "batches": b}
                              for d, st, b in zip(digits, stages, per_stage)]},
         "v04_referans": V04_REF, "baseline_majority": majority_baseline(val, stages), "preds": "preds.jsonl",
@@ -393,7 +414,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         tok.save(rdir / "tokenizer")
         (rdir / "gosterim.json").write_text(json.dumps({"reverse_answer": reverse_answer}) + "\n", encoding="utf-8")
         t1 = time.perf_counter()
-        summ = train(mcfg, tcfg, stream, rdir, tokenizer_hash=tok.hash)
+        summ = train(mcfg, tcfg, stream, rdir, tokenizer_hash=tok.hash, rand_pos_offset=rand_pos_offset,
+                     rand_pos_mode=rand_pos_mode)
         train_s = time.perf_counter() - t1
         preds: list = []
         evs = evaluate_mat_sets(rdir, val, heldout, dev, max_digits, reverse_answer, preds=preds,
@@ -425,7 +447,7 @@ def _resolve_eval_runs(run: Path) -> dict[str, Path]:
 
 def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: bool | None = None,
                   heldout_n: int = 500, heldout_digits=None, val_limit: int | None = None, device: str = "auto",
-                  overwrite: bool = False) -> dict:
+                  overwrite: bool = False, pad_width: int | None = None) -> dict:
     """Eğitimsiz: mevcut run(lar)ı v0.4 val + ayrık setlerde değerlendirir (tek değişkenli ablasyon / E6'yı
     6–7 basamakta yeniden eğitmeden ölçmek). Ayrık setler belirlenimci → d2..d5 eğitimdekiyle birebir aynı.
     max_digits: verilmezse <run>/results.json veya <run>/../results.json 'max_digits', yoksa 3.
@@ -444,10 +466,11 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
         val = val[:val_limit]
         heldout_n = min(heldout_n, val_limit)
     hd = tuple(heldout_digits) if heldout_digits else default_heldout_digits(md)
-    heldout = heldout_sets(hd, heldout_n)
+    pw = pad_width if pad_width is not None else meta.get("pad_width")
+    heldout = heldout_sets(hd, heldout_n, pad_width=pw)
     dev = pick_device(device)
     res: dict[str, Any] = {"recipe": "mat_eval_only", "label": "[ÖLÇÜLDÜ] — mevcut run'ın değerlendirmesi (eğitim yok)",
-                           "kaynak_run": str(run), "device": dev, "max_digits": md,
+                           "kaynak_run": str(run), "device": dev, "max_digits": md, "pad_width": pw,
                            "max_digits_kaynak": "argüman" if max_digits is not None else (
                                "results.json" if "max_digits" in meta else "varsayılan"),
                            "val": {"n": len(val), "kaynak": "v0.4 ile birebir"},
@@ -805,6 +828,13 @@ def main(argv: list[str] | None = None) -> int:
                     help="mat_smoke: müfredat üst sınırı (1 → … → N basamak; varsayılan 3). Ayrık setler 2–5 + N+1, N+2")
     ap.add_argument("--reverse-answer", action="store_true", default=None,
                     help="mat_smoke: cevap rakamları ters (E-EGT-71)")
+    ap.add_argument("--rand-pos-offset", type=int, default=0, metavar="K",
+                    help="mat_smoke: eğitimde rastgele RoPE konumları (0..K; eval'de 0)")
+    ap.add_argument("--rand-pos-mode", default="offset", choices=("offset", "sorted"),
+                    help="offset: batch başına sabit kaydırma (RoPE'de ~etkisiz) · sorted: satır başına "
+                         "[0,T+K)'dan sıralı rastgele konumlar (göreli mesafeleri değiştirir)")
+    ap.add_argument("--pad-width", type=int, default=None,
+                    help="mat_smoke: synth_math'e iletilir (sıfır dolgulu yazım; guvenlik)")
     ap.add_argument("--eval-only", type=Path, default=None, metavar="RUN",
                     help="mat_smoke: eğitim YOK — mevcut run'ı (veya byte/bpe içeren çıktı dizinini) ayrık setlerde "
                          "değerlendir; max_digits/gösterim run'dan okunur (argüman verilirse o geçer)")
@@ -842,14 +872,16 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("--eval-only yalnız mat_smoke için")
         out = a.out if out_given else Path(str(a.eval_only).rstrip("/") + "_eval")
         r = mat_eval_only(a.eval_only, out, max_digits=a.max_digits, reverse=a.reverse_answer,
-                          heldout_n=a.heldout_n, val_limit=a.val_limit, device=a.device, overwrite=a.overwrite)
+                          heldout_n=a.heldout_n, val_limit=a.val_limit, device=a.device, overwrite=a.overwrite,
+                          pad_width=a.pad_width)
         print(json.dumps({k: {"v04": v["aracsiz"]["accuracy_pct"], "gosterim": v["gosterim"],
                               **{d: x["accuracy_pct"] for d, x in v["ayrik"].items()}} for k, v in r["runs"].items()}
                          | {"max_digits": r["max_digits"], "sonuc": str(out / "results.json")}, ensure_ascii=False))
         return 0
     res = mat_smoke(a.out, kinds, a.steps or 1500, a.batch, a.seq_len, a.n_per_stage, a.device, val_limit=a.val_limit,
                     overwrite=a.overwrite, max_digits=a.max_digits or 3, reverse_answer=bool(a.reverse_answer),
-                    heldout_n=a.heldout_n)
+                    heldout_n=a.heldout_n, rand_pos_offset=a.rand_pos_offset, rand_pos_mode=a.rand_pos_mode,
+                    pad_width=a.pad_width)
     print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"],
                           **{d: r["accuracy_pct"] for d, r in v["ayrik"].items()}} for k, v in res["runs"].items()}
                      | {"baseline_majority": res["baseline_majority"]["accuracy_pct"], "v04": 8.8,

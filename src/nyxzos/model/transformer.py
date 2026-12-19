@@ -35,8 +35,17 @@ def rope_tables(seq_len: int, head_dim: int, theta: float) -> tuple[torch.Tensor
     return freqs.cos(), freqs.sin()
 
 
+def rope_at(positions: torch.Tensor, head_dim: int, theta: float) -> tuple[torch.Tensor, torch.Tensor]:
+    """Keyfi konumlar için cos, sin: positions [..., T] (tamsayı) → [..., T, head_dim/2] (fp32).
+    Tamsayı konumda rope_tables satırıyla aynı formül."""
+    inv_freq = 1.0 / (theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32, device=positions.device)
+                                / head_dim))
+    freqs = positions.to(torch.float32).unsqueeze(-1) * inv_freq
+    return freqs.cos(), freqs.sin()
+
+
 def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-    """x: [B, H, T, D], rotate-half biçimi; cos/sin: [T, D/2]."""
+    """x: [B, H, T, D], rotate-half biçimi; cos/sin: [T, D/2] veya örnek başına [B, 1, T, D/2]."""
     x1, x2 = x.float().chunk(2, dim=-1)
     out = torch.cat((x1 * cos - x2 * sin, x1 * sin + x2 * cos), dim=-1)
     return out.to(x.dtype)
@@ -121,12 +130,36 @@ class Transformer(nn.Module):
     def num_params(self) -> int:
         return sum(p.numel() for p in self.parameters())  # bağlı ağırlık bir kez sayılır
 
-    def forward(self, idx: torch.Tensor, targets: torch.Tensor | None = None):
-        _, t = idx.shape
+    def rope_for(self, b: int, t: int, pos_offset=0, positions: torch.Tensor | None = None):
+        """RoPE cos/sin. Varsayılan (offset 0, positions yok) → buffer dilimi (eski davranış, birebir).
+        pos_offset: int veya [B] tensör — konumlar offset..offset+t-1 (RoPE göreli olduğundan sabit kaydırma
+        dikkat skorlarını yalnız kayan nokta hatası kadar değiştirir). positions: [T] veya [B, T] keyfi
+        (artan) konumlar — ör. eğitimde rastgele aralıklı konumlar (göreli mesafeleri gerçekten değiştirir)."""
+        if positions is None:
+            if isinstance(pos_offset, int) and pos_offset == 0:
+                return self.rope_cos[:t], self.rope_sin[:t]
+            ar = torch.arange(t, device=self.rope_cos.device)
+            off = torch.as_tensor(pos_offset, device=ar.device)
+            positions = off.reshape(-1, 1) + ar if off.dim() > 0 else off + ar
+        positions = positions.to(self.rope_cos.device)
+        if positions.shape[-1] != t:
+            raise ValueError(f"positions son boyutu {positions.shape[-1]} ≠ dizi uzunluğu {t}")
+        if (positions < 0).any():
+            raise ValueError("positions negatif olamaz")
+        cos, sin = rope_at(positions, self.cfg.head_dim, self.cfg.rope_theta)
+        if cos.dim() == 3:  # [B, T, D/2] → [B, 1, T, D/2] (başlar üzerinde yayın)
+            if cos.size(0) not in (1, b):
+                raise ValueError(f"positions batch boyutu {cos.size(0)} ≠ {b}")
+            cos, sin = cos.unsqueeze(1), sin.unsqueeze(1)
+        return cos, sin
+
+    def forward(self, idx: torch.Tensor, targets: torch.Tensor | None = None, *, pos_offset=0,
+                positions: torch.Tensor | None = None):
+        b, t = idx.shape
         if t > self.cfg.max_seq_len:
             raise ValueError(f"dizi uzunluğu {t} > max_seq_len {self.cfg.max_seq_len}")
         x = self.tok_emb(idx)
-        cos, sin = self.rope_cos[:t], self.rope_sin[:t]
+        cos, sin = self.rope_for(b, t, pos_offset, positions)
         for blk in self.blocks:
             x = blk(x, cos, sin)
         logits = self.lm_head(self.norm(x))
@@ -142,17 +175,19 @@ class Transformer(nn.Module):
 
 
 @torch.no_grad()
-def generate_stream(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None):
+def generate_stream(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None,
+                    pos_offset: int = 0):
     """Token kimliği (int) üreten iterator; örnekleme ve determinizm `generate` ile birebir aynı.
     idx [1, T]; bağlam max_seq_len'i aşarsa model girdisi soldan kırpılır. temperature=0 → argmax.
-    eos_id üretilince o kimlik de verilir ve akış biter. `generator` örneklemeyi deterministik yapar."""
+    eos_id üretilince o kimlik de verilir ve akış biter. `generator` örneklemeyi deterministik yapar.
+    pos_offset: model girdisinin ilk token'ının RoPE konumu (her adımda aynı; varsayılan 0 → eski davranış)."""
     was_training = model.training
     model.eval()
     max_len = model.cfg.max_seq_len
     seq = idx
     try:
         for _ in range(max_new_tokens):
-            logits, _ = model(seq[:, -max_len:])
+            logits, _ = model(seq[:, -max_len:], pos_offset=pos_offset)
             logits = logits[:, -1, :].float()
             if temperature == 0:
                 nxt = logits.argmax(dim=-1, keepdim=True)
@@ -176,9 +211,10 @@ def generate_stream(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos
 
 
 @torch.no_grad()
-def generate(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None):
+def generate(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None,
+             pos_offset: int = 0):
     """idx [1, T] → [1, T+k]; generate_stream'in topladığı kimlikler (aynı örnekleme)."""
-    toks = list(generate_stream(model, idx, max_new_tokens, temperature, top_k, eos_id, generator))
+    toks = list(generate_stream(model, idx, max_new_tokens, temperature, top_k, eos_id, generator, pos_offset))
     if not toks:
         return idx
     return torch.cat((idx, torch.tensor([toks], dtype=idx.dtype, device=idx.device)), dim=1)
