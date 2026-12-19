@@ -54,7 +54,9 @@
 
 ## Sıradaki adım (19.12 ~16:10) — DENEY MODU
 - E1 BİTTİ (docs/EXPERIMENTS.md): resmî val %100=ezber, 3 basamak %90,4, 4 basamak %0. mimari'ye val düzeltmesi + --max-digits/--reverse-answer.
-- E3 (büyüme tekrarı: 3 tohum, big-steps 4800) koşuyor → runs/exp3_growth, log runs/exp3.log.
+- E3 BİTTİ (büyüyen > küçük, ≈ büyük; aşırı öğrenme uyarısı).
+- E4 Gaia gaia_smoke (400 episode × 100 adım, 30 epoch, mlp) koşuyor → runs/exp4_gaia, log runs/exp4.log. Sonra: E5 Atlas atlas_smoke; E6 Urania --max-digits 5 --reverse-answer.
+- (eski) E3 koşuyordu → runs/exp3_growth, log runs/exp3.log.
 - (eski) E1 (Urania 12k adım BPE) koşuyordu → runs/exp1_mat, log runs/exp1.log; bitince docs/EXPERIMENTS.md'ye yaz + bilis'in eval/error_analysis ile incele.
 - main: 813/815 — guvenlik veri akışı 2 test (hız, near-dedup) → guvenlik'e geri gönderildi.
 - Çalışıyor: mimari=atlas_smoke+gaia_smoke tarifleri; egitim=Colab checkpoint yükleme/eval.lm/calistir --model; veri=data/sft_synth; bilis=eval/error_analysis; guvenlik=akış düzeltmesi.
