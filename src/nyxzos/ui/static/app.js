@@ -811,8 +811,8 @@
     const statusCls = appState.bannerErr ? "err" : "m";
 
     const btnLabels = ["[ İstatistik ]", "[ Ayarlar ]", "[ Mnemosyne ]", "[ Pandora ]", "[ ? ]"];
-    if (appState.currentChatId) btnLabels.push("[ Bagisla ]");
-    const btnBlockLen = btnLabels.join("  ").length;
+    const chatActionLabels = appState.currentChatId ? ["[ Bagisla ]", "[ Disa aktar ]"] : [];
+    const btnBlockLen = [...btnLabels, ...chatActionLabels].join("  ").length;
     const compactHeader = W < btnBlockLen + 12;
     const maxStatusLen = Math.max(0, W - 2 - btnBlockLen - 4);
     const clippedStatus = truncVis(statusText, maxStatusLen);
@@ -824,11 +824,18 @@
     const bPa = B(btnLabels[3], "panel:curiosity", ' aria-expanded="' + String(appState.activePanel === "curiosity") + '"');
     const bHp = B(btnLabels[4], "panel:help", ' aria-expanded="' + String(appState.activePanel === "help") + '"');
     const bDo = appState.currentChatId ? B("[ Bagisla ]", "panel:donate", ' aria-label="Secili sohbeti bagisla"') : "";
-    const menuHtml = [bSt, bAy, bMe, bPa, bHp, ...(bDo ? [bDo] : [])].join("  ");
+    const bEx = appState.currentChatId ? B("[ Disa aktar ]", "panel:export", ' aria-label="Secili sohbeti disa aktar"') : "";
+    const baseMenuHtml = [bSt, bAy, bMe, bPa, bHp].join("  ");
+    const actionMenuHtml = [bDo, bEx].filter(Boolean).join("  ");
+    const menuHtml = [baseMenuHtml, actionMenuHtml].filter(Boolean).join("  ");
     if (compactHeader) {
       const menuPlain = btnLabels.join("  ");
       lines.push(F("|") + '<span class="' + statusCls + '">' + esc(truncVis(statusText, W - 4)) + "</span>" + F("|"));
-      lines.push(F("|") + menuHtml + " ".repeat(Math.max(0, W - menuPlain.length - 2)) + F("|"));
+      lines.push(F("|") + baseMenuHtml + " ".repeat(Math.max(0, W - menuPlain.length - 2)) + F("|"));
+      if (actionMenuHtml) {
+        const actionPlain = chatActionLabels.join("  ");
+        lines.push(F("|") + actionMenuHtml + " ".repeat(Math.max(0, W - actionPlain.length - 2)) + F("|"));
+      }
     } else {
       lines.push(F("|") + '<span class="' + statusCls + '">' + esc(clippedStatus) + "</span>" + " ".repeat(gap) +
         menuHtml + "  " + F("|"));
@@ -1183,6 +1190,16 @@
           " tur, model " + appState.donationResult.model_turns + " tur.";
         for (const line of wrapText(result, inner)) rows.push(renderPanelRow('<span class="ok">' + esc(line) + "</span>", visLen(line), W));
       }
+    } else if (appState.activePanel === "export") {
+      const title = "SOHBET DISA AKTAR";
+      const closeBtn = B("[ Kapat ]", "panel:close");
+      const gap = Math.max(1, inner - visLen(title) - 9);
+      rows.push(renderPanelRow('<span class="n">' + esc(title) + "</span>" + " ".repeat(gap) + closeBtn,
+        visLen(title) + gap + 9, W));
+      rows.push(F("+" + "-".repeat(W - 2) + "+"));
+      rows.push(renderPanelRow("Indirme bicimini secin:", visLen("Indirme bicimini secin:"), W));
+      rows.push(renderPanelRow(B("[ Markdown (.md) ]", "export:md"), visLen("[ Markdown (.md) ]"), W));
+      rows.push(renderPanelRow(B("[ JSON (.json) ]", "export:json"), visLen("[ JSON (.json) ]"), W));
     }
 
     rows.push(F("+" + "=".repeat(appState.L) + "+" + "=".repeat(appState.R) + "+"));
@@ -1771,6 +1788,9 @@
       appState.donationResult = null;
       appState.panelError = null;
       renderAll();
+    } else if (action === "panel:export" && appState.currentChatId) {
+      appState.activePanel = appState.activePanel === "export" ? null : "export";
+      renderAll();
     } else if (action === "panel:close") {
       appState.activePanel = null;
       appState.panelNotice = null;
@@ -1878,6 +1898,10 @@
         }
       }
       renderPanel();
+    } else if ((action === "export:md" || action === "export:json") && appState.currentChatId) {
+      const format = action === "export:md" ? "md" : "json";
+      const url = "/api/chats/" + encodeURIComponent(appState.currentChatId) + "/export?format=" + format;
+      window.location.assign(url);
     }
   });
 

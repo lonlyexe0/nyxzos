@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import inspect
 import mimetypes
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -186,8 +187,41 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                                         "model_turns": len(model_turns), "pii_masked": pii_masked})
             except Exception as exc:
                 return self._json(500, {"error": f"Sohbet bağışı kaydedilemedi: {exc}"})
+        def _export_chat(self, chat_id, query):
+            export_format = query.get("format", [""])[0].lower()
+            if export_format not in {"md", "json"}:
+                return self._json(400, {"error": "format 'md' veya 'json' olmalı"})
+            chat = store.get_chat(chat_id)
+            if not chat:
+                return self._json(404, {"error": "Sohbet bulunamadı"})
+            messages = store.messages(chat_id)
+            safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(chat_id))[:80] or "sohbet"
+            if export_format == "json":
+                payload = json.dumps({"chat": {"id": chat["id"], "title": chat["title"]},
+                                      "messages": messages}, ensure_ascii=False, indent=2) + "\n"
+                content_type = "application/json; charset=utf-8"
+            else:
+                lines = ["# " + str(chat["title"]), ""]
+                for message in messages:
+                    role = message.get("role")
+                    speaker = message.get("speaker") if role == "assistant" else "Kullanici"
+                    speaker = speaker or "Nyx"
+                    status = message.get("status")
+                    heading = f"## [{speaker}]" + (f" [{status}]" if status else "")
+                    lines.extend([heading, "", str(message.get("content") or ""), ""])
+                payload = "\n".join(lines)
+                content_type = "text/markdown; charset=utf-8"
+            body = payload.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Disposition", f'attachment; filename="nyxzos-{safe_id}.{export_format}"')
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
         def do_GET(self):
-            path = urlsplit(self.path).path
+            parsed = urlsplit(self.path)
+            path = parsed.path
             if path == "/":
                 return self._static("index.html")
             if path.startswith("/static/"):
@@ -248,6 +282,9 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 except Exception as exc:
                     return self._json(500, {"error": f"Merak kuyruğu okunamadı: {exc}"})
             if path == "/api/chats": return self._json(200, store.chats())
+            parts = path.strip("/").split("/")
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "chats" and parts[3] == "export":
+                return self._export_chat(parts[2], parse_qs(parsed.query, keep_blank_values=True))
             if path == "/api/settings":
                 settings = store.settings(); settings.setdefault("router", "rules")
                 return self._json(200, settings)

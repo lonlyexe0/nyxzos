@@ -136,6 +136,34 @@ def test_chat_donation_requires_consent_masks_pii_and_separates_origins(tmp_path
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
 
+def test_chat_export_markdown_json_headers_and_format_validation(tmp_path):
+    app,thread,base=start(tmp_path)
+    try:
+        chat=app.store.create_chat("Matematik")
+        cid=chat["id"]
+        app.store.add_message(cid,"user","12 × 7 kaç?")
+        app.store.add_message(cid,"assistant","Cevap: 84",speaker="Urania",speaker_key="mat",
+                              verified=False,route=["mat"],status="aracla_hesaplandi")
+
+        status,headers,body=request(base+f"/api/chats/{cid}/export?format=md")
+        md=body.decode("utf-8")
+        assert status==200 and headers["Content-Type"].startswith("text/markdown")
+        assert headers["Content-Disposition"].startswith("attachment;")
+        assert "[Urania] [aracla_hesaplandi]" in md and "Cevap: 84" in md
+
+        status,headers,body=request(base+f"/api/chats/{cid}/export?format=json")
+        data=json.loads(body)
+        assert status==200 and headers["Content-Type"].startswith("application/json")
+        assert data["messages"][1]["speaker"]=="Urania"
+        assert data["messages"][1]["status"]=="aracla_hesaplandi"
+        assert data["messages"][1]["verified"] is False
+
+        assert request(base+f"/api/chats/{cid}/export?format=csv")[0]==400
+        assert request(base+"/api/chats/missing/export?format=md")[0]==404
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
 def test_settings_validation(tmp_path):
     app,thread,base=start(tmp_path)
     assert request(base+"/api/settings","PUT",{"tool_mode":"arac"})[0]==200
