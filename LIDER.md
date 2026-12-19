@@ -47,6 +47,7 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
-## Sıradaki adım (19.12 ~06:10)
-- main: 753 test; PLAN.md 'v1.1 ara durum' yazıldı, bildirildi.
-- Çalışıyor: mimari=growth/gate (unutma kapısı); bilis=curiosity/world_link (Gaia şaşırma→Pandora); guvenlik=tests/security; veri=UI klavye/erişilebilirlik; egitim=collect bagis (UI sohbetlerinden izinli bağış; model cevapları ayrı).
+## Sıradaki adım (19.12 ~03:30 yerel saat)
+- main: 779 test + 7 xfail (güvenlik testleri; açıklar kapanınca lider xfail işaretlerini kaldırır). Birleşenler: growth/gate, world_link, tests/security, UI kısayolları, collect bagis; lider düzeltmesi: collect report import.
+- Güvenlik bulguları: P1 pyrun kaçışları → egitim; P2 server boyut sınırları + P3 app.js esc → veri.
+- Çalışıyor: mimari=Hephaistos araçlı mod (pyrun); bilis=MemoryStore ResourceWarning; guvenlik=veri hattı bellek dostu akış.
