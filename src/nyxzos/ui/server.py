@@ -31,6 +31,7 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
     resource_lock = threading.RLock()
     expert_status_lock = threading.Lock()
     expert_status_cache = None
+    expert_details_cache = None
     shared_memory = getattr(brain_factory, "memory_store", None)
     shared_curiosity = getattr(brain_factory, "curiosity_queue", None)
 
@@ -72,12 +73,39 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 brain.curiosity = shared_curiosity
         return brain
 
-    def available_expert_keys():
-        """Use Brain's live capability report when available; otherwise retain names.AVAILABLE."""
-        nonlocal expert_status_cache
+    def _params_from_run(run_dir, ckpt=None):
+        """Read checkpoint model_config as JSON; never imports torch/model code."""
+        if not run_dir:
+            return None
+        run = Path(run_dir).expanduser()
+        try:
+            run = run.resolve()
+            if ckpt:
+                generation = run / str(ckpt)
+            else:
+                latest = run / "LATEST"
+                if not latest.is_file():
+                    return None
+                name = latest.read_text(encoding="utf-8").strip()
+                if not re.fullmatch(r"gen-[A-Za-z0-9_-]+", name):
+                    return None
+                generation = run / name
+            config = json.loads((generation / "state.json").read_text(encoding="utf-8"))["model_config"]
+            vocab, width = int(config["vocab_size"]), int(config["d_model"])
+            layers, ffn = int(config["n_layers"]), int(config["d_ff"])
+            if min(vocab, width, layers, ffn) <= 0:
+                return None
+            embedding = vocab * width * (1 if config.get("tie_embeddings", True) else 2)
+            return embedding + layers * (4 * width * width + 3 * width * ffn + 2 * width) + width
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def _expert_snapshot():
+        """Cache live availability and optional per-run metadata from Brain config."""
+        nonlocal expert_status_cache, expert_details_cache
         with expert_status_lock:
-            if expert_status_cache is not None:
-                return expert_status_cache
+            if expert_status_cache is not None and expert_details_cache is not None:
+                return expert_status_cache, expert_details_cache
             try:
                 brain = configured_brain()
                 provider = getattr(brain, "available_experts", None)
@@ -97,9 +125,25 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                         else:
                             keys.add(str(item))
                 expert_status_cache = keys
+                raw_config = getattr(brain, "config", None) or {}
+                run_specs = raw_config.get("experts", {}) if isinstance(raw_config, dict) else {}
+                details = {}
+                for key, spec in run_specs.items() if isinstance(run_specs, dict) else ():
+                    spec = {"run": spec} if isinstance(spec, str) else (spec or {})
+                    run_dir = spec.get("run") if isinstance(spec, dict) else None
+                    if run_dir:
+                        run_path = Path(run_dir).expanduser().resolve()
+                        details[key] = {"run_dir": str(run_path),
+                                        "params": _params_from_run(run_path, spec.get("ckpt"))}
+                expert_details_cache = details
             except Exception:
                 expert_status_cache = set(AVAILABLE)
-            return expert_status_cache
+                expert_details_cache = {}
+            return expert_status_cache, expert_details_cache
+
+    def available_expert_keys():
+        """Use Brain's live capability report when available; otherwise retain names.AVAILABLE."""
+        return _expert_snapshot()[0]
     static_root = Path(static_dir).resolve()
     class Handler(BaseHTTPRequestHandler):
         def _json(self, status, value):
@@ -293,11 +337,22 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 stats.setdefault("mnemosyne_records", self._memory_stats())
                 stats.setdefault("model", brain_factory.model_summary() if hasattr(brain_factory, "model_summary") else "yerel")
                 stats.setdefault("tok_s_last", 0)
-                stats.setdefault("experts", [
-                    {"key": k, "name": v,
-                     "status": "hazir" if k in available_expert_keys() else "henuz_egitilmedi"}
-                    for k, v in DISPLAY_NAMES.items()
-                ])
+                ready, details = _expert_snapshot()
+                experts = stats.get("experts")
+                if not isinstance(experts, list):
+                    experts = [{"key": k, "name": v} for k, v in DISPLAY_NAMES.items()]
+                enriched = []
+                for item in experts:
+                    if not isinstance(item, dict):
+                        continue
+                    expert = dict(item)
+                    key = expert.get("key")
+                    expert.setdefault("status", "hazir" if key in ready else "henuz_egitilmedi")
+                    detail = details.get(key, {})
+                    expert["params"] = detail.get("params")
+                    expert["run_dir"] = detail.get("run_dir")
+                    enriched.append(expert)
+                stats["experts"] = enriched
                 return self._json(200, stats)
             parts = path.strip("/").split("/")
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "chats" and parts[3] == "messages":
