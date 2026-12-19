@@ -1,8 +1,8 @@
 """Atlas (fizik uzmanı) için programatik fizik problem üreteci (`Fraction` ile kesin cevap, SI birimleri, CLI).
 
 Özellikler:
-- Konular: kinematik (sabit ivme, serbest düşme, eğik atış), Newton F=ma, iş/enerji,
-  momentum korunumu, Ohm yasası ve SI birim dönüşümü (km/h↔m/s, g↔kg).
+- Konular: kinematik, Newton, iş/enerji ve momentum; Ohm/direnç ağları; basınç, yoğunluk,
+  güç, çok etaplı ortalama hız, dairesel hareket ve SI birim dönüşümü.
 - TR ve EN sözel şablonlar; yerçekimi kullanılan tüm sorularda `g = 9.81 m/s^2` açıkça yazılır.
 - Cevaplar `Fraction` ile kesin hesaplanır; `eval.math_verify` birim ve sayı ayrıştırıcısıyla
   %100 uyumlu `'Soru: ...\\nCevap: <değer> <birim>'` biçiminde üretilir (birim zorunlu).
@@ -32,12 +32,19 @@ DEFAULT_KINDS: tuple[str, ...] = (
     "momentum",
     "ohm",
     "unit_conv",
+    "pressure",
+    "density",
+    "power_work",
+    "energy_conversion",
+    "average_speed_multi",
+    "circular_motion",
+    "resistance_network",
 )
 VALID_KINDS: frozenset[str] = frozenset(DEFAULT_KINDS)
 
 # eval.math_verify + parse_answer ile birebir uyumlu SI / fizik birimleri
 VALID_UNITS: frozenset[str] = frozenset(
-    {"m", "s", "m/s", "m/s^2", "km/h", "kg", "g", "N", "J", "kg*m/s", "V", "A", "ohm", "W"}
+    {"m", "s", "m/s", "m/s^2", "km/h", "kg", "g", "N", "J", "kg*m/s", "V", "A", "ohm", "W", "Pa", "kg/m^3"}
 )
 VALID_STEPS_FORMATS: tuple[str, ...] = ("none", "short", "full")
 
@@ -768,6 +775,88 @@ def _gen_unit_conv(rng: random.Random) -> dict[str, Any]:
     )
 
 
+def _new_family_record(rng: random.Random, kind: str, subkind: str, numbers: tuple[int, ...],
+                      unit: str, answer: Fraction, templates: dict[str, tuple[str, str, str]],
+                      params: dict[str, Any]) -> dict[str, Any]:
+    lang = rng.choice(("tr", "en"))
+    idx = rng.randrange(3)
+    question = templates[lang][idx].format(*numbers)
+    return _make_record(question=question, answer_frac=answer, unit=unit, kind=kind,
+                        subkind=subkind, lang=lang, tmpl_idx=idx, uses_g=False, params=params)
+
+
+def _gen_pressure(rng: random.Random) -> dict[str, Any]:
+    force, area = rng.randint(20, 180), rng.randint(2, 12)
+    return _new_family_record(rng, "pressure", "force_area", (force, area), "Pa", Fraction(force, area), {
+        "tr": ("{0} N kuvvet {1} m² yüzeye dik uygulanıyor. Basınç kaç Pa?", "Bir yüzeye etkiyen {0} N kuvvetin alanı {1} m². Basıncı hesapla.", "Alanı {1} m² olan yüzeye {0} N kuvvet uygulanıyor; P=F/A ile basınç nedir?"),
+        "en": ("A force of {0} N acts normally on an area of {1} m². Find the pressure in Pa.", "What pressure is produced by {0} N over {1} m²?", "Using P=F/A, calculate pressure for {0} N on {1} m²."),
+    }, {"F": force, "A": area})
+
+
+def _gen_density(rng: random.Random) -> dict[str, Any]:
+    mass, volume = rng.randint(2, 40), rng.randint(1, 10)
+    return _new_family_record(rng, "density", "mass_volume", (mass, volume), "kg/m^3", Fraction(mass, volume), {
+        "tr": ("Kütlesi {0} kg, hacmi {1} m³ olan cismin yoğunluğu kaç kg/m^3?", "{0} kg madde {1} m³ hacim kaplıyor. ρ=m/V ile yoğunluğu bul.", "Bir cismin kütlesi {0} kg ve hacmi {1} m³. Yoğunluğu hesapla."),
+        "en": ("An object has mass {0} kg and volume {1} m³. Find its density in kg/m^3.", "What is the density of {0} kg occupying {1} m³?", "Use ρ=m/V for mass {0} kg and volume {1} m³."),
+    }, {"m": mass, "V": volume})
+
+
+def _gen_power_work(rng: random.Random) -> dict[str, Any]:
+    work, time = rng.randint(30, 300), rng.randint(2, 20)
+    return _new_family_record(rng, "power_work", "work_time", (work, time), "W", Fraction(work, time), {
+        "tr": ("{0} J iş {1} s içinde yapılıyor. Ortalama güç kaç W?", "Bir makine {1} saniyede {0} J iş yapıyor. Gücü P=W/t ile bul.", "{0} J işi {1} s'de tamamlayan sistemin gücü nedir?"),
+        "en": ("A work of {0} J is done in {1} s. Find the average power in W.", "A machine performs {0} J of work over {1} seconds. Calculate its power.", "Use P=W/t: how much power is needed to do {0} J of work in {1} s?"),
+    }, {"W": work, "t": time})
+
+
+def _gen_energy_conversion(rng: random.Random) -> dict[str, Any]:
+    mass, speed = rng.randint(1, 20), rng.randint(2, 30)
+    energy = Fraction(mass * speed * speed, 2)
+    subkind = rng.choice(("kinetic_to_potential", "potential_to_kinetic"))
+    templates = {
+        "kinetic_to_potential": {
+            "tr": ("{0} kg cisim {1} m/s hızla hareket ediyor; kayıpsız süreçte kinetik enerjisinin tamamı potansiyel enerjiye dönüşüyor. Dönüşen enerji kaç J?", "Kütlesi {0} kg, hızı {1} m/s olan cismin kinetik enerjisi bütünüyle potansiyel enerjiye dönüşürse potansiyel enerji kaç J olur?", "İdeal dönüşümde {0} kg kütleli ve {1} m/s hızlı cismin kinetikten potansiyele aktardığı enerji nedir?"),
+            "en": ("A {0} kg object moves at {1} m/s. If all its kinetic energy converts to potential energy without losses, how much energy is transferred in J?", "Find the potential energy gained when a {0} kg object's kinetic energy at {1} m/s is fully converted.", "In an ideal kinetic-to-potential conversion, a {0} kg object moving at {1} m/s transfers how many joules?"),
+        },
+        "potential_to_kinetic": {
+            "tr": ("Bir cismin {0} kg kütlesi ve {1} m/s hızına karşılık gelen potansiyel enerjisi, kayıpsız biçimde kinetik enerjiye dönüşüyor. Kinetik enerji kaç J?", "{0} kg cisim için potansiyel enerji, {1} m/s hızdaki kinetik enerjiye tamamen dönüşüyor. Aktarılan enerji nedir?", "İdeal potansiyelden kinetiğe dönüşümde {0} kg kütleli cismin {1} m/s hızındaki kinetik enerjisini hesapla."),
+            "en": ("The potential energy of a {0} kg object converts fully to kinetic energy corresponding to {1} m/s, without losses. Find the energy in J.", "For mass {0} kg, potential energy becomes kinetic energy at {1} m/s. How much energy is transferred?", "In an ideal potential-to-kinetic conversion, calculate the kinetic energy of a {0} kg object moving at {1} m/s."),
+        },
+    }
+    return _new_family_record(rng, "energy_conversion", subkind, (mass, speed), "J", energy,
+                              templates[subkind], {"m": mass, "v": speed})
+
+
+def _gen_average_speed_multi(rng: random.Random) -> dict[str, Any]:
+    d1, t1, d2, t2 = rng.randint(10, 100), rng.randint(2, 10), rng.randint(10, 100), rng.randint(2, 10)
+    answer = Fraction(d1 + d2, t1 + t2)
+    return _new_family_record(rng, "average_speed_multi", "two_segments", (d1, t1, d2, t2), "m/s", answer, {
+        "tr": ("Bir yolculuğun ilk bölümünde {0} m'yi {1} s'de, ikinci bölümünde {2} m'yi {3} s'de alıyor. Toplam ortalama hız kaç m/s?", "Araç {0} m mesafeyi {1} s'de, ardından {2} m'yi {3} s'de gidiyor. Tüm yolculuğun ortalama sürati nedir?", "İki etapta sırasıyla {0} m/{1} s ve {2} m/{3} s ilerleniyor. Çok parçalı yolculuğun ortalama hızı kaç m/s?"),
+        "en": ("A trip covers {0} m in {1} s, then {2} m in {3} s. What is the overall average speed in m/s?", "An object travels {0} m during {1} s and {2} m during {3} s. Find total distance divided by total time.", "For two journey segments ({0} m, {1} s) and ({2} m, {3} s), calculate the average speed in m/s."),
+    }, {"d1": d1, "t1": t1, "d2": d2, "t2": t2})
+
+
+def _gen_circular_motion(rng: random.Random) -> dict[str, Any]:
+    radius, period = rng.randint(2, 20), rng.randint(2, 20)
+    answer = Fraction(628 * radius, 100 * period)  # 2πr/T, π=3.14
+    return _new_family_record(rng, "circular_motion", "tangential_speed", (radius, period), "m/s", answer, {
+        "tr": ("Yarıçapı {0} m olan dairesel yörüngede bir tur {1} s sürüyor. π=3,14 alarak v=2πr/T hızını m/s cinsinden bul.", "Bir cisim {0} m yarıçaplı çemberi {1} s'de dönüyor. π = 3,14 kullan; çizgisel hız kaç m/s?", "Dairesel harekette r={0} m ve T={1} s. π=3.14 kabul edip v=2πr/T hesapla."),
+        "en": ("An object moves on a circle of radius {0} m with period {1} s. Use π=3.14 and find v=2πr/T in m/s.", "For circular motion with r={0} m and T={1} s, take pi as 3.14. What is the tangential speed?", "A full revolution takes {1} s on a circle of radius {0} m. Using π = 3.14, calculate the speed in m/s."),
+    }, {"r": radius, "T": period, "pi": "3.14"})
+
+
+def _gen_resistance_network(rng: random.Random) -> dict[str, Any]:
+    sub = rng.choice(("series", "parallel"))
+    r1, r2 = rng.choice((2, 4, 6, 8, 10)), rng.choice((2, 4, 5, 8, 10))
+    ans = Fraction(r1 + r2) if sub == "series" else Fraction(r1 * r2, r1 + r2)
+    tr = (("{0} Ω ve {1} Ω direnç seri bağlı. Eşdeğer direnç kaç ohm?", "Seri devrede R1={0} Ω, R2={1} Ω. Toplam direnci hesapla.", "İki direnç {0} Ω ve {1} Ω değerinde ve seri bağlı; eşdeğer direnç nedir?") if sub == "series" else
+          ("{0} Ω ve {1} Ω direnç paralel bağlı. Eşdeğer direnç kaç ohm?", "Paralel devrede R1={0} Ω, R2={1} Ω. Eşdeğer direnci hesapla.", "İki paralel direnç {0} Ω ve {1} Ω değerinde; toplam eşdeğer direnç nedir?"))
+    en = (("Resistors of {0} ohm and {1} ohm are connected in series. Find the equivalent resistance.", "For a series pair R1={0} ohm and R2={1} ohm, calculate total resistance.", "What is the equivalent resistance of {0} ohm and {1} ohm resistors in series?") if sub == "series" else
+          ("Resistors of {0} ohm and {1} ohm are connected in parallel. Find the equivalent resistance.", "For a parallel pair R1={0} ohm and R2={1} ohm, calculate equivalent resistance.", "What is the equivalent resistance of {0} ohm and {1} ohm resistors in parallel?"))
+    return _new_family_record(rng, "resistance_network", sub, (r1, r2), "ohm", ans,
+                              {"tr": tr, "en": en}, {"R1": r1, "R2": r2})
+
+
 _GENERATORS = {
     "kinematics_accel": _gen_kinematics_accel,
     "free_fall": _gen_free_fall,
@@ -777,6 +866,13 @@ _GENERATORS = {
     "momentum": _gen_momentum,
     "ohm": _gen_ohm,
     "unit_conv": _gen_unit_conv,
+    "pressure": _gen_pressure,
+    "density": _gen_density,
+    "power_work": _gen_power_work,
+    "energy_conversion": _gen_energy_conversion,
+    "average_speed_multi": _gen_average_speed_multi,
+    "circular_motion": _gen_circular_motion,
+    "resistance_network": _gen_resistance_network,
 }
 
 
@@ -1081,6 +1177,44 @@ def build_physics_steps(problem: dict[str, Any], steps_format: str = "full") -> 
             full_calc = short_calc
         else:
             raise ValueError(f"Bilinmeyen birim dönüşüm alt türü: {sub!r}")
+    elif kind == "pressure":
+        force, area = Fraction(params["F"]), Fraction(params["A"])
+        ans = force / area
+        formula = "P = F / A"
+        short_calc = full_calc = f"{fval(force)} / {fval(area)} = {fval(ans)}"
+    elif kind == "density":
+        mass, volume = Fraction(params["m"]), Fraction(params["V"])
+        ans = mass / volume
+        formula = "ρ = m / V"
+        short_calc = full_calc = f"{fval(mass)} / {fval(volume)} = {fval(ans)}"
+    elif kind == "power_work":
+        work, time = Fraction(params["W"]), Fraction(params["t"])
+        ans = work / time
+        formula = "P = W / t"
+        short_calc = full_calc = f"{fval(work)} / {fval(time)} = {fval(ans)}"
+    elif kind == "energy_conversion":
+        mass, speed = Fraction(params["m"]), Fraction(params["v"])
+        half_mv2 = Fraction(1, 2) * mass * speed * speed
+        ans = half_mv2
+        formula = ("Ek = (1/2)·m·v^2 = Ep (kayıpsız dönüşüm)" if sub == "kinetic_to_potential"
+                   else "Ep = Ek = (1/2)·m·v^2 (kayıpsız dönüşüm)")
+        short_calc = full_calc = f"(1/2)·{fval(mass)}·{fval(speed)}^2 = {fval(ans)}"
+    elif kind == "average_speed_multi":
+        d1, t1, d2, t2 = (Fraction(params[k]) for k in ("d1", "t1", "d2", "t2"))
+        ans = (d1 + d2) / (t1 + t2)
+        formula = "v_ort = toplam yol / toplam süre"
+        short_calc = full_calc = f"({fval(d1)} + {fval(d2)}) / ({fval(t1)} + {fval(t2)}) = {fval(ans)}"
+    elif kind == "circular_motion":
+        radius, period = Fraction(params["r"]), Fraction(params["T"])
+        ans = Fraction(628, 100) * radius / period
+        formula = "v = 2·π·r / T (π = 3.14)"
+        short_calc = full_calc = f"2·3.14·{fval(radius)} / {fval(period)} = {fval(ans)}"
+    elif kind == "resistance_network":
+        r1, r2 = Fraction(params["R1"]), Fraction(params["R2"])
+        ans = r1 + r2 if sub == "series" else r1 * r2 / (r1 + r2)
+        formula = "R_eq = R1 + R2 (seri)" if sub == "series" else "1/R_eq = 1/R1 + 1/R2 (paralel)"
+        short_calc = full_calc = (f"{fval(r1)} + {fval(r2)} = {fval(ans)}" if sub == "series" else
+                                  f"({fval(r1)}·{fval(r2)}) / ({fval(r1)} + {fval(r2)}) = {fval(ans)}")
     else:
         raise ValueError(f"Bilinmeyen fizik türü: {kind!r}")
 
@@ -1134,6 +1268,18 @@ def split_physics_by_family(
             fam_to_split[fid] = "val"
         else:
             fam_to_split[fid] = "train"
+
+    # Val kümesinde her problem türünden örnek bulunsun; yalnız hash kovasına
+    # bağlı kalmak küçük türleri tamamen train'e düşürebilir. Aile sınırı korunur.
+    if val_ratio > 0.0:
+        kind_families: dict[str, set[str]] = {}
+        for problem in problems:
+            kind_families.setdefault(str(problem.get("kind", "")), set()).add(str(problem["family_id"]))
+        for family_set in kind_families.values():
+            if len(family_set) >= 2 and not any(fam_to_split[fid] == "val" for fid in family_set):
+                donor = next((fid for fid in sorted(family_set) if fam_to_split[fid] == "train"), None)
+                if donor is not None:
+                    fam_to_split[donor] = "val"
 
     if len(families) >= 2:
         train_f = [f for f in families if fam_to_split[f] == "train"]

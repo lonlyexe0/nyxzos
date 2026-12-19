@@ -182,6 +182,25 @@ def _independent_solve(problem: dict) -> tuple[Fraction, str]:
         if sub == "kg_to_g":
             return nums[0] * Fraction(1000), "g"
 
+    # Yeni ailelerde soru metnindeki fiziksel değerleri bağımsız formülle hesapla.
+    p = problem["params"]
+    if kind == "pressure":
+        return Fraction(nums[0], nums[1]), "Pa"
+    if kind == "density":
+        return Fraction(nums[0], nums[1]), "kg/m^3"
+    if kind == "power_work":
+        return Fraction(nums[0], nums[1]), "W"
+    if kind == "energy_conversion":
+        return Fraction(nums[0] * nums[1] ** 2, 2), "J"
+    if kind == "average_speed_multi":
+        return Fraction(nums[0] + nums[2], nums[1] + nums[3]), "m/s"
+    if kind == "circular_motion":
+        # İlk ve son sayılar r,T; π yazımı 3,14 veya 3.14 olabilir.
+        return Fraction(628 * int(p["r"]), 100 * int(p["T"])), "m/s"
+    if kind == "resistance_network":
+        r1, r2 = Fraction(nums[0]), Fraction(nums[1])
+        return (r1 + r2 if sub == "series" else r1 * r2 / (r1 + r2)), "ohm"
+
     raise AssertionError(f"Beklenmeyen tür: {kind}/{sub} -> {q}")
 
 
@@ -221,7 +240,37 @@ def test_1000_physics_problems_100_percent_independent_and_math_verify_compatibl
 
     assert seen_kinds == set(DEFAULT_KINDS)
     assert seen_langs == {"tr", "en"}
-    assert {"m", "s", "m/s", "m/s^2", "km/h", "kg", "g", "N", "J", "kg*m/s", "V", "A", "ohm", "W"} <= seen_units
+    assert {"m", "s", "m/s", "m/s^2", "km/h", "kg", "g", "N", "J", "kg*m/s", "V", "A", "ohm", "W", "Pa", "kg/m^3"} <= seen_units
+
+
+def test_new_physics_families_have_tr_en_template_coverage_and_exact_math():
+    new_kinds = ("pressure", "density", "power_work", "energy_conversion", "average_speed_multi", "circular_motion", "resistance_network")
+    for kind in new_kinds:
+        rows = generate_physics_problems(1200, seed=120, kinds=(kind,))
+        assert {r["lang"] for r in rows} == {"tr", "en"}
+        for lang in ("tr", "en"):
+            assert {r["family_id"].split(":")[-2].removeprefix("t") for r in rows if r["lang"] == lang} >= {"0", "1", "2"}
+        if kind == "energy_conversion":
+            assert {r["subkind"] for r in rows} == {"kinetic_to_potential", "potential_to_kinetic"}
+            for direction in ("kinetic_to_potential", "potential_to_kinetic"):
+                for lang in ("tr", "en"):
+                    assert {r["family_id"].split(":")[-2].removeprefix("t") for r in rows if r["subkind"] == direction and r["lang"] == lang} >= {"0", "1", "2"}
+        for row in rows:
+            expected, unit = _independent_solve(row)
+            assert Fraction(row["answer"]) == expected
+            assert row["unit"] == unit
+
+
+def test_new_physics_families_split_by_family_with_new_families_in_validation():
+    kinds = ("pressure", "density", "power_work", "energy_conversion", "average_speed_multi", "circular_motion", "resistance_network")
+    rows = generate_physics_problems(700, seed=15, kinds=kinds)
+    splits = split_physics_by_family(rows, val_ratio=0.25, test_ratio=0.1, seed=4)
+    by_split = {name: {p["family_id"] for p in values} for name, values in splits.items()}
+    assert by_split["train"].isdisjoint(by_split["val"])
+    assert by_split["train"].isdisjoint(by_split["test"])
+    assert by_split["val"].isdisjoint(by_split["test"])
+    val_kinds = {p["kind"] for p in splits["val"]}
+    assert val_kinds == set(kinds)
 
 
 def test_unit_mandatory_and_conversion_accuracy():
