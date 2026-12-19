@@ -2,15 +2,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from collections import Counter
 from datetime import date
 from pathlib import Path
 from typing import TextIO
-
-from nyxzos.data.clean import clean_text
-from nyxzos.data.dedup import dedup_documents
-from nyxzos.data.sft import validate_conversation
 
 TARGET_CONVERSATIONS = 5_000
 TARGET_LONG = 1_250
@@ -26,6 +23,9 @@ def _read_line(prompt: str, stdin: TextIO, stdout: TextIO) -> str:
 
 def collect_one(output: Path, *, stdin: TextIO | None = None, stdout: TextIO | None = None) -> bool:
     """Read a fictional dialogue; return True only when a permitted record is appended."""
+    from nyxzos.collect.donations import _get_cleaner
+    from nyxzos.data.sft import validate_conversation
+    clean_text = _get_cleaner()
     stdin = sys.stdin if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
     stdout.write("Yalnız kurgusal içerik yazın. /geri, /bitir, /iptal komutları geçerli.\n")
@@ -61,7 +61,8 @@ def collect_one(output: Path, *, stdin: TextIO | None = None, stdout: TextIO | N
                 stdout.write("En az iki kullanıcı turu gerekli; devam edin veya /iptal yazın.\n")
                 continue
             try:
-                validate_conversation(messages)
+                _validate_messages(messages, {"origin": "human", "human_only": False},
+                                   validate_conversation=validate_conversation)
             except ValueError as exc:
                 stdout.write(f"Konuşma tamamlanmadı: {exc}\n")
                 continue
@@ -109,7 +110,7 @@ def report(path: str | Path, *, target_conversations: int = TARGET_CONVERSATIONS
             if review.get("status") != "approved":
                 continue
             messages = row["messages"]
-            validate_conversation(messages)
+            _validate_messages(messages, meta, validate_conversation=validate_conversation)
             family = str(review.get("family_id", f"line-{line_no}"))
             if family in counted_families:
                 continue
@@ -134,6 +135,9 @@ def report(path: str | Path, *, target_conversations: int = TARGET_CONVERSATIONS
 def review(input_path: str | Path, output_path: str | Path, *, stdin: TextIO | None = None,
            stdout: TextIO | None = None) -> int:
     """Interactively review records and append only approved conversations."""
+    from nyxzos.collect.donations import _get_cleaner
+    from nyxzos.data.dedup import dedup_documents
+    clean_text = _get_cleaner()
     stdin = sys.stdin if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
     rows = []
@@ -141,7 +145,7 @@ def review(input_path: str | Path, output_path: str | Path, *, stdin: TextIO | N
         for line_no, line in enumerate(fh, 1):
             if line.strip():
                 row = json.loads(line)
-                validate_conversation(row["messages"])
+                _validate_messages(row["messages"], row.get("meta", {}))
                 rows.append((line_no, row))
 
     texts = ["\n".join(f"{m['role']}: {m['content']}" for m in row["messages"])
@@ -216,7 +220,7 @@ def review(input_path: str | Path, output_path: str | Path, *, stdin: TextIO | N
                         if any(pii.values()):
                             stdout.write("PII maskelendi.\n")
                     try:
-                        validate_conversation(record["messages"])
+                        _validate_messages(record["messages"], record.get("meta", {}))
                     except ValueError as exc:
                         stdout.write(f"Düzenleme geçersiz: {exc}\n")
                         continue
@@ -241,12 +245,73 @@ def review(input_path: str | Path, output_path: str | Path, *, stdin: TextIO | N
     return 0
 
 
+def _validate_messages(messages, meta, *, validate_conversation=None):
+    """Accept SFT pairs and explicitly marked user-only donation records for review/reporting."""
+    if meta.get("origin") == "human" and meta.get("human_only") is True:
+        if not isinstance(messages, list) or not messages or any(
+            not isinstance(message, dict) or message.get("role") != "user"
+            or not isinstance(message.get("content"), str) or not message["content"].strip()
+            for message in messages
+        ):
+            raise ValueError("human_only kayıtları yalnız boş olmayan user mesajları içerebilir")
+        return
+    if validate_conversation is None:
+        from nyxzos.data.sft import validate_conversation
+    validate_conversation(messages)
+
+
+def donate_ui_chats(ui_db: str | Path, output: str | Path, chat_ids: list[str] | None, *,
+                    stdin: TextIO, stdout: TextIO, model_output: str | Path | None = None) -> int:
+    from nyxzos.collect.donations import export_ui_donations, list_ui_chats
+
+    try:
+        selected = list(chat_ids or [])
+        if not selected:
+            chats = list_ui_chats(ui_db)
+            if not chats:
+                stdout.write("UI veritabanında sohbet yok.\n")
+                return 0
+            stdout.write("Bağış için seçilebilir sohbetler (ID | başlık | mesaj):\n")
+            for chat in chats:
+                stdout.write(f"{chat['id']} | {chat['title']} | {chat['n_messages']}\n")
+            raw = _read_line("Yalnız seçmek istediğiniz ID'leri virgülle yazın: ", stdin, stdout)
+            selected = [part.strip() for part in raw.split(",") if part.strip()]
+        if not selected:
+            stdout.write("Sohbet seçilmedi; hiçbir dosyaya yazılmadı.\n")
+            return 0
+        available = {str(chat["id"]) for chat in list_ui_chats(ui_db)}
+        missing = [cid for cid in selected if cid not in available]
+        if missing:
+            stdout.write(f"Seçilen sohbet bulunamadı: {', '.join(missing)}\n")
+            return 2
+        alias = _read_line("Yazar takma adı: ", stdin, stdout).strip()
+        if not alias:
+            stdout.write("Takma ad gerekli; hiçbir dosyaya yazılmadı.\n")
+            return 2
+        stdout.write("Seçili sohbetlerdeki yalnız kullanıcı mesajlarını CC BY 4.0 ile NYXZOS'a bağışlamayı onaylıyor musunuz? EVET yazın: ")
+        stdout.flush()
+        consent = stdin.readline().strip() == "EVET"
+        if not consent:
+            stdout.write("Açık izin alınmadı; hiçbir dosyaya yazılmadı.\n")
+            return 0
+        result = export_ui_donations(ui_db, output, selected, author_alias=alias,
+                                     consent=True, model_output=model_output)
+        stdout.write(f"Bağış kaydı: {result['human_records']} · model arşivi: {result['model_records']} "
+                     f"(origin=model) · maskelenen PII: {result['pii_masked']}\n")
+        if result["model_records"]:
+            stdout.write(f"Model yanıtları temel eğitimden ayrı: {result['model_output']}\n")
+        return 0
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        stdout.write(f"Bağış dışa aktarımı başarısız: {exc}\n")
+        return 2
+
+
 def main(argv: list[str] | None = None, *, stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
     stdin = sys.stdin if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
     args_in = list(sys.argv[1:] if argv is None else argv)
     # Collection is the default action: `python -m nyxzos.collect --out ...`.
-    if not args_in or args_in[0] not in {"yaz", "rapor", "incele", "-h", "--help"}:
+    if not args_in or args_in[0] not in {"yaz", "rapor", "incele", "bagis", "-h", "--help"}:
         args_in.insert(0, "yaz")
     parser = argparse.ArgumentParser(prog="python -m nyxzos.collect")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -259,6 +324,11 @@ def main(argv: list[str] | None = None, *, stdin: TextIO | None = None, stdout: 
     rev = sub.add_parser("incele", help="editör onayı ve düzeltmesi")
     rev.add_argument("--input", required=True)
     rev.add_argument("--out", required=True)
+    donation = sub.add_parser("bagis", help="UI sohbetini açık izinle insan/model dosyalarına ayır")
+    donation.add_argument("--ui-db", required=True)
+    donation.add_argument("--out", required=True)
+    donation.add_argument("--chat", nargs="+", default=None, help="Açıkça seçilen sohbet ID'leri; yoksa seçim sorulur")
+    donation.add_argument("--model-out", default=None, help="İsteğe bağlı ayrı origin=model JSONL yolu")
     args = parser.parse_args(args_in)
     if args.command == "rapor":
         stdout.write(json.dumps(report(args.input, target_conversations=args.target,
@@ -266,6 +336,9 @@ def main(argv: list[str] | None = None, *, stdin: TextIO | None = None, stdout: 
         return 0
     if args.command == "incele":
         return review(args.input, args.out, stdin=stdin, stdout=stdout)
+    if args.command == "bagis":
+        return donate_ui_chats(args.ui_db, args.out, args.chat, stdin=stdin,
+                               stdout=stdout, model_output=args.model_out)
     collect_one(Path(args.out), stdin=stdin, stdout=stdout)
     return 0
 
