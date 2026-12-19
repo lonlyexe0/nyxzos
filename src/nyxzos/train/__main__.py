@@ -135,6 +135,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--data-kind", choices=("auto", "text", "shard", "sft"), default="auto")
     ap.add_argument("--init-from", type=Path, default=None, help="ince ayar ebeveyni: run veya gen-* dizini")
     ap.add_argument("--no-resume", action="store_true")
+    ap.add_argument("--rand-pos-offset", type=int, default=0, metavar="K",
+                    help="eğitimde rastgele RoPE konumları 0..K (val/eval konumu 0'dan)")
+    ap.add_argument("--rand-pos-mode", default="offset", choices=("offset", "sorted"),
+                    help="offset: batch başına sabit kaydırma (RoPE göreli → ~etkisiz) · sorted: satır başına "
+                         "sıralı rastgele konumlar")
     args = ap.parse_args(argv)
 
     tcfg = train_config_from_yaml(args.train)
@@ -173,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
 
     _save_tokenizer_safely(tok, args.out, resume=not args.no_resume)
     summary = train(mcfg, tcfg, stream, args.out, val_stream=val, tokenizer_hash=tok.hash,
+                    rand_pos_offset=args.rand_pos_offset, rand_pos_mode=args.rand_pos_mode,
                     resume=not args.no_resume, init_from=parent_gen)
     summary["data_kind"] = kind
     print(json.dumps(summary, ensure_ascii=False))

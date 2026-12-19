@@ -225,3 +225,21 @@ def test_mat_eval_only_reads_run_metadata(tmp_path, capsys):
                  "--device", "cpu", "--max-digits", "3"]) == 0
     res2 = json.loads((tmp_path / "x" / "results.json").read_text())
     assert res2["max_digits"] == 3 and set(res2["runs"]["byte"]["ayrik"]) == {"d2", "d3", "d4", "d5"}
+
+
+def test_mat_smoke_rand_pos_and_pad_width_passthrough(tmp_path, capsys):
+    import inspect
+
+    from nyxzos.data.synth_math import generate_problems
+
+    rc = main(["mat_smoke", "--out", str(tmp_path / "rp"), "--tok", "byte", "--steps", "3", "--batch", "4",
+               "--n-per-stage", "60", "--val-limit", "3", "--device", "cpu", "--rand-pos-offset", "16",
+               "--rand-pos-mode", "sorted"])
+    assert rc == 0
+    res = json.loads((tmp_path / "rp" / "results.json").read_text())
+    assert res["konum"]["rand_pos_offset"] == 16 and res["konum"]["rand_pos_mode"] == "sorted"
+    assert "uyari" not in res["konum"]
+    if "pad_width" not in inspect.signature(generate_problems).parameters:
+        with pytest.raises(ValueError, match="pad_width"):
+            main(["mat_smoke", "--out", str(tmp_path / "pw"), "--tok", "byte", "--steps", "1", "--batch", "2",
+                  "--n-per-stage", "20", "--val-limit", "2", "--device", "cpu", "--pad-width", "6"])

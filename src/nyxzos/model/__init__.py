@@ -9,5 +9,7 @@
         # out: LongTensor[1, T+k]; bağlam max_seq_len'i aşarsa soldan kırpar; temperature=0 → argmax
     for tok_id in generate_stream(m, idx, max_new_tokens, temperature, top_k, eos_id, generator): ...
         # aynı örnekleme/determinizm, token token (int); eos_id üretilirse verilir ve biter
+    İsteğe bağlı (eklemeli; varsayılanlar eski davranış): m(idx, targets, pos_offset=0, positions=None) ve
+    generate/generate_stream(..., pos_offset=0) — RoPE konum başlangıcı / keyfi konumlar (uzunluk genellemesi).
 """
 from nyxzos.model.transformer import Transformer, generate, generate_stream  # noqa: F401
