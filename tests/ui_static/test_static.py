@@ -187,6 +187,36 @@ def test_keyboard_shortcuts_accessible_focus_and_scroll_policy():
     assert "|| appState.streaming" not in render_body
 
 
+def test_html_escape_covers_both_quote_types_before_inner_html_rendering():
+    js = APP_JS.read_text(encoding="utf-8")
+    esc_fn = js.split("function esc(s)", 1)[1].split("function visLen", 1)[0]
+    assert '.replace(/"/g, "&quot;")' in esc_fn
+    assert ".replace(/'/g, \"&#39;\")" in esc_fn
+
+
+def test_donation_panel_and_api_require_explicit_consent():
+    js = APP_JS.read_text(encoding="utf-8")
+    server = (ROOT / "src" / "nyxzos" / "ui" / "server.py").read_text(encoding="utf-8")
+    assert '"/donate"' in js or '"/donate"' in server
+    assert '"/api/chats/" + encodeURIComponent(id) + "/donate"' in js
+    assert 'consent: true' in js and 'author: appState.donationAlias.trim()' in js
+    assert "CC BY 4.0" in js and '"origin": "model"' in server
+    assert 'consent: true gerekli' in server
+    assert '[ Bagisla ]' in js and 'donation:submit' in js
+    for field in ('donation-alias', 'donation-topic', 'onayliyorum'):
+        assert field in js
+
+
+def test_selected_chat_export_ui_offers_md_and_json():
+    js = APP_JS.read_text(encoding="utf-8")
+    server = (ROOT / "src" / "nyxzos" / "ui" / "server.py").read_text(encoding="utf-8")
+    assert '[ Disa aktar ]' in js and 'panel:export' in js
+    assert '[ Markdown (.md) ]' in js and '[ JSON (.json) ]' in js
+    assert '"/export?format=" + format' in js
+    assert 'Content-Disposition' in server
+    assert '"md", "json"' in server or '"md", "json"' in server.replace("'", '"')
+
+
 def test_app_js_status_badges_multiline_footer_and_slash_hints():
     html = INDEX_HTML.read_text(encoding="utf-8")
     css = STYLE_CSS.read_text(encoding="utf-8")

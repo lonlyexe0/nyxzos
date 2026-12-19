@@ -9,19 +9,47 @@ import sys
 import tempfile
 import threading
 import uuid
+import shutil
+from functools import lru_cache
 from pathlib import Path
 
-_SOCKET_BLOCKER = '''
-import importlib.abc
+_SECURITY_BOOTSTRAP = '''
+import os
 import sys
+_ROOT = @@ROOT@@
 
-class _NoSocket(importlib.abc.MetaPathFinder):
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname in {"socket", "_socket", "ssl"} or fullname.startswith(("socket.", "_socket.")):
-            raise ImportError("socket import engellendi: pyrun ağ erişimi kapalıdır")
-        return None
+def _audit(event, args):
+    denied = (event == "subprocess.Popen" or event == "os.system" or
+              event.startswith(("os.exec", "os.spawn", "ctypes.", "socket.")) or
+              event in {"os.posix_spawn", "os.posix_spawnp", "os.fork", "os.forkpty",
+                        "os.link", "os.symlink"})
+    if denied:
+        raise PermissionError("pyrun audit blocked: " + event)
+    if event == "import" and args:
+        module = args[0]
+        if isinstance(module, str) and module.split(".", 1)[0] in {
+            "socket", "_socket", "ssl", "ctypes", "_ctypes"
+        }:
+            raise PermissionError("pyrun audit blocked: import " + module + " (socket import engellendi)")
+    if event == "open" and args:
+        path = args[0]
+        mode = args[1] if len(args) > 1 else None
+        flags = args[2] if len(args) > 2 else 0
+        writing = isinstance(mode, str) and any(c in mode for c in "wax+")
+        if isinstance(flags, int):
+            writing = writing or bool(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND))
+        if writing:
+            try:
+                if not isinstance(path, (str, bytes, os.PathLike)):
+                    raise ValueError("non-path write")
+                raw = os.fsdecode(path)
+                full = os.path.realpath(raw if os.path.isabs(raw) else os.path.join(_ROOT, raw))
+                if os.path.commonpath((_ROOT, full)) != _ROOT:
+                    raise ValueError("outside work directory")
+            except (OSError, ValueError, TypeError):
+                raise PermissionError("pyrun audit blocked: write outside temporary directory")
 
-sys.meta_path.insert(0, _NoSocket())
+sys.addaudithook(_audit)
 '''
 
 _BOOTSTRAP = r'''import json, sys, traceback
@@ -58,7 +86,7 @@ _MARKER = "NYXZOS_PYRUN_TESTS:"
 _TRUNCATION = "\n… çıktı kırpıldı …"
 
 
-def _set_resource_limits(timeout: float) -> None:
+def _set_resource_limits(timeout: float, max_output: int) -> None:
     """Best-effort Unix limits; unsupported resource constants are skipped."""
     try:
         import resource
@@ -81,6 +109,40 @@ def _set_resource_limits(timeout: float) -> None:
                 break
             except (OSError, ValueError):
                 continue
+    for name, limit in (("RLIMIT_FSIZE", max(1, max_output)), ("RLIMIT_NPROC", 1)):
+        kind = getattr(resource, name, None)
+        if kind is not None:
+            try:
+                resource.setrlimit(kind, (limit, limit))
+            except (OSError, ValueError):
+                pass
+
+
+@lru_cache(maxsize=1)
+def _sandbox_executable() -> str | None:
+    """Return Seatbelt only if this host permits applying a profile."""
+    sandbox = shutil.which("sandbox-exec") if sys.platform == "darwin" else None
+    if not sandbox:
+        return None
+    try:
+        probe = subprocess.run(
+            [sandbox, "-p", "(version 1)\n(allow default)\n(deny network*)\n", "/usr/bin/true"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=2, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return sandbox if probe.returncode == 0 else None
+
+
+def _sandbox_command(work_dir: str, command: list[str]) -> list[str]:
+    """Use macOS Seatbelt when installed and supported by the host."""
+    sandbox = _sandbox_executable()
+    if not sandbox:
+        return command
+    quoted = work_dir.replace("\\", "\\\\").replace('"', '\\"')
+    profile = f'(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n(allow file-write* (subpath "{quoted}"))\n'
+    return [sandbox, "-p", profile, *command]
 
 
 def _drain(pipe, cap: int) -> tuple[bytes, bytes, int]:
@@ -152,13 +214,14 @@ def run_python(
     with tempfile.TemporaryDirectory(prefix="nyxzos-pyrun-work-") as work_dir, \
             tempfile.TemporaryDirectory(prefix="nyxzos-pyrun-bootstrap-") as bootstrap_dir:
         sitecustomize_path = Path(bootstrap_dir) / "sitecustomize.py"
-        sitecustomize_path.write_text(_SOCKET_BLOCKER, encoding="utf-8")
+        sitecustomize_path.write_text(_SECURITY_BOOTSTRAP.replace("@@ROOT@@", repr(work_dir)), encoding="utf-8")
         # Python itself is invoked by absolute path. No inherited env vars, PYTHONPATH or user site.
         env = {"SystemRoot": os.environ["SystemRoot"]} if os.name == "nt" and "SystemRoot" in os.environ else {}
+        command = [sys.executable, "-I", "-S", "-c", _BOOTSTRAP, nonce, str(sitecustomize_path)]
         proc = subprocess.Popen(
-            [sys.executable, "-I", "-S", "-c", _BOOTSTRAP, nonce, str(sitecustomize_path)],
+            _sandbox_command(work_dir, command),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            cwd=work_dir, env=env, close_fds=True, preexec_fn=lambda: _set_resource_limits(float(timeout))
+            cwd=work_dir, env=env, close_fds=True, preexec_fn=lambda: _set_resource_limits(float(timeout), max_output)
             if os.name == "posix" else None,
         )
         out_result: list[tuple[bytes, bytes, int]] = []

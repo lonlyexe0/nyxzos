@@ -1,4 +1,5 @@
 import json
+import http.client
 import threading
 import urllib.error
 import urllib.request
@@ -55,6 +56,112 @@ def test_http_errors_and_static_traversal(tmp_path):
     except urllib.error.HTTPError as e: assert e.code==400
     assert request(base+"/static/%2e%2e/secret")[0]==404
     app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_request_body_and_text_length_limits(tmp_path):
+    app,thread,base=start(tmp_path)
+    try:
+        status,_,body=request(base+"/api/chats", "POST", {"title":"t"*201})
+        assert status==400 and "200 karakter" in json.loads(body)["error"]
+
+        chat=json.loads(request(base+"/api/chats", "POST", {})[2])["id"]
+        status,_,body=request(base+f"/api/chats/{chat}/messages", "POST", {"content":"x"*20_001})
+        assert status==400 and "20.000 karakter" in json.loads(body)["error"]
+
+        req=urllib.request.Request(base+"/api/settings", data=b"{}", method="PUT",
+                                   headers={"Content-Type":"text/plain"})
+        try:
+            urllib.request.urlopen(req)
+            assert False, "JSON olmayan gövde kabul edilmemeli"
+        except urllib.error.HTTPError as exc:
+            assert exc.code==400
+
+        host,port=base.removeprefix("http://").split(":")
+        conn=http.client.HTTPConnection(host,int(port),timeout=2)
+        conn.request("PUT", "/api/settings", headers={"Content-Type":"application/json","Content-Length":"1000001"})
+        assert conn.getresponse().status==413
+        conn.close()
+
+        conn=http.client.HTTPConnection(host,int(port),timeout=2)
+        conn.request("PUT", "/api/settings", headers={"Content-Type":"application/json","Content-Length":"-1"})
+        assert conn.getresponse().status==400
+        conn.close()
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_chat_donation_requires_consent_masks_pii_and_separates_origins(tmp_path, monkeypatch):
+    from nyxzos.collect import donations
+
+    def fake_cleaner(text, *, mask_pii_enabled):
+        assert mask_pii_enabled is True
+        masked = text.replace("private@example.test", "[EMAIL]")
+        return masked, {"email": int(masked != text)}
+
+    class DonationBrain:
+        donation_path = tmp_path / "out" / "bagis.jsonl"
+        def answer(self, text):
+            return {"answer":"model private@example.test", "speaker":"Kalliope", "speaker_key":"dil",
+                    "route":["dil"], "verified":None}
+
+    monkeypatch.setattr(donations, "_get_cleaner", lambda: fake_cleaner)
+    app,thread,base=start(tmp_path,DonationBrain)
+    try:
+        cid=json.loads(request(base+"/api/chats", "POST", {})[2])["id"]
+        request(base+f"/api/chats/{cid}/messages", "POST", {"content":"kullanici private@example.test"})
+
+        status,_,body=request(base+f"/api/chats/{cid}/donate", "POST", {"consent":False,"author":"Yazar","topic":"deneme"})
+        assert status==400 and "consent: true" in json.loads(body)["error"]
+        assert not DonationBrain.donation_path.exists()
+        status,_,_=request(base+f"/api/chats/{cid}/donate", "POST", {"author":"Yazar","topic":"deneme"})
+        assert status==400
+
+        status,_,body=request(base+f"/api/chats/{cid}/donate", "POST", {
+            "consent":True,"author":"Yazar","topic":"saglik private@example.test"})
+        result=json.loads(body)
+        assert status==200 and result["human_turns"]==1 and result["model_turns"]==1
+        assert result["pii_masked"]>=2
+        human=json.loads(DonationBrain.donation_path.read_text(encoding="utf-8").splitlines()[0])
+        model_path=DonationBrain.donation_path.with_name("bagis.model.jsonl")
+        model=json.loads(model_path.read_text(encoding="utf-8").splitlines()[0])
+        assert human["meta"]["consent"] is True and human["meta"]["license"]=="CC BY 4.0"
+        assert human["meta"]["origin"]=="human" and human["meta"]["human_only"] is True
+        assert human["meta"]["topic"]=="saglik [EMAIL]"
+        assert all(turn["role"]=="user" for turn in human["messages"])
+        assert "private@example.test" not in json.dumps(human)
+        assert model["meta"]["origin"]=="model"
+        assert all(turn["role"]=="assistant" for turn in model["messages"])
+        assert "private@example.test" not in json.dumps(model)
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_chat_export_markdown_json_headers_and_format_validation(tmp_path):
+    app,thread,base=start(tmp_path)
+    try:
+        chat=app.store.create_chat("Matematik")
+        cid=chat["id"]
+        app.store.add_message(cid,"user","12 × 7 kaç?")
+        app.store.add_message(cid,"assistant","Cevap: 84",speaker="Urania",speaker_key="mat",
+                              verified=False,route=["mat"],status="aracla_hesaplandi")
+
+        status,headers,body=request(base+f"/api/chats/{cid}/export?format=md")
+        md=body.decode("utf-8")
+        assert status==200 and headers["Content-Type"].startswith("text/markdown")
+        assert headers["Content-Disposition"].startswith("attachment;")
+        assert "[Urania] [aracla_hesaplandi]" in md and "Cevap: 84" in md
+
+        status,headers,body=request(base+f"/api/chats/{cid}/export?format=json")
+        data=json.loads(body)
+        assert status==200 and headers["Content-Type"].startswith("application/json")
+        assert data["messages"][1]["speaker"]=="Urania"
+        assert data["messages"][1]["status"]=="aracla_hesaplandi"
+        assert data["messages"][1]["verified"] is False
+
+        assert request(base+f"/api/chats/{cid}/export?format=csv")[0]==400
+        assert request(base+"/api/chats/missing/export?format=md")[0]==404
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
 
 def test_settings_validation(tmp_path):

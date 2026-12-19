@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import inspect
 import mimetypes
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,10 +15,19 @@ from nyxzos.common.names import AVAILABLE, DISPLAY_NAMES, NOT_YET
 from nyxzos.ui.store import Store
 
 
-def create_app(db_path, brain_factory, static_dir, *, port=8765):
+class PayloadTooLarge(ValueError):
+    """Request body exceeded the UI server's bounded JSON payload size."""
+
+
+def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=None):
     initial_settings = {"router": "rules"} | (getattr(brain_factory, "ui_settings", None) or {})
     store = Store(db_path, initial_settings=initial_settings)
     memory_path=getattr(brain_factory,"memory_db_path",None)
+    donation_path = Path(donation_path or getattr(
+        brain_factory, "donation_path", Path(db_path).parent / "bagis.jsonl"
+    )).expanduser()
+    model_donation_path = donation_path.with_name(donation_path.stem + ".model" + donation_path.suffix)
+    donation_lock = threading.Lock()
     resource_lock = threading.RLock()
     expert_status_lock = threading.Lock()
     expert_status_cache = None
@@ -98,15 +108,120 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
             self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
         def _body(self):
             try:
-                n = int(self.headers.get("Content-Length", "0"))
-                if n > 1_000_000: raise ValueError("İstek gövdesi çok büyük")
+                raw_length = self.headers.get("Content-Length", "0")
+                n = int(raw_length)
+                if n < 0:
+                    raise ValueError("Content-Length negatif olamaz")
+                if n > 1_000_000:
+                    raise PayloadTooLarge("İstek gövdesi 1 MB sınırını aşıyor")
+                content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+                if n and content_type != "application/json":
+                    raise ValueError("İstek gövdesi application/json olmalı")
                 data = json.loads(self.rfile.read(n) or b"{}")
                 if not isinstance(data, dict): raise ValueError("JSON nesnesi gerekli")
                 return data
+            except PayloadTooLarge:
+                raise
             except (ValueError, json.JSONDecodeError, UnicodeDecodeError) as e:
+                if str(e) in ("Content-Length negatif olamaz", "İstek gövdesi application/json olmalı"):
+                    raise
                 raise ValueError("Geçersiz JSON isteği") from e
+        def _donate_chat(self, chat_id, data):
+            if data.get("consent") is not True:
+                return self._json(400, {"error": "Açık bağış izni için consent: true gerekli"})
+            author = data.get("author")
+            topic = data.get("topic")
+            if not isinstance(author, str) or not author.strip():
+                return self._json(400, {"error": "Takma ad gerekli"})
+            if not isinstance(topic, str) or not topic.strip():
+                return self._json(400, {"error": "Konu gerekli"})
+            if len(author) > 200 or len(topic) > 200:
+                return self._json(400, {"error": "Takma ad ve konu en fazla 200 karakter olabilir"})
+            if not store.get_chat(chat_id):
+                return self._json(404, {"error": "Sohbet bulunamadı"})
+
+            try:
+                from nyxzos.collect.donations import _get_cleaner
+                cleaner = getattr(brain_factory, "donation_cleaner", None) or _get_cleaner()
+                clean_author, author_pii = cleaner(author.strip(), mask_pii_enabled=True)
+                clean_topic, topic_pii = cleaner(topic.strip(), mask_pii_enabled=True)
+                if not clean_author.strip() or not clean_topic.strip():
+                    return self._json(400, {"error": "PII temizliği sonrası takma ad veya konu boş kaldı"})
+
+                human_turns, model_turns = [], []
+                pii_masked = sum(int(value) for value in author_pii.values()) + sum(int(value) for value in topic_pii.values())
+                for message in store.messages(chat_id):
+                    role = message.get("role")
+                    content = message.get("content")
+                    if role not in ("user", "assistant") or not isinstance(content, str) or not content.strip():
+                        continue
+                    clean_content, counts = cleaner(content, mask_pii_enabled=True)
+                    pii_masked += sum(int(value) for value in counts.values())
+                    if not clean_content.strip():
+                        continue
+                    item = {"role": role, "content": clean_content}
+                    (human_turns if role == "user" else model_turns).append(item)
+                if not human_turns:
+                    return self._json(400, {"error": "Bağışlanacak kullanıcı mesajı bulunamadı"})
+
+                from datetime import date
+                human_record = {
+                    "messages": human_turns,
+                    "meta": {"author_alias": clean_author.strip(), "license": "CC BY 4.0", "consent": True,
+                             "topic": clean_topic.strip(), "date": date.today().isoformat(), "origin": "human",
+                             "source": "ui_chat", "source_chat_id": chat_id, "human_only": True},
+                }
+                records = [(donation_path, human_record)]
+                if model_turns:
+                    records.append((model_donation_path, {
+                        "messages": model_turns,
+                        "meta": {"topic": clean_topic.strip(), "date": date.today().isoformat(),
+                                 "origin": "model", "source": "ui_chat", "source_chat_id": chat_id},
+                    }))
+                with donation_lock:
+                    for path, record in records:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        with path.open("a", encoding="utf-8") as output:
+                            output.write(json.dumps(record, ensure_ascii=False) + "\n")
+                return self._json(200, {"status": "ok", "human_turns": len(human_turns),
+                                        "model_turns": len(model_turns), "pii_masked": pii_masked})
+            except Exception as exc:
+                return self._json(500, {"error": f"Sohbet bağışı kaydedilemedi: {exc}"})
+        def _export_chat(self, chat_id, query):
+            export_format = query.get("format", [""])[0].lower()
+            if export_format not in {"md", "json"}:
+                return self._json(400, {"error": "format 'md' veya 'json' olmalı"})
+            chat = store.get_chat(chat_id)
+            if not chat:
+                return self._json(404, {"error": "Sohbet bulunamadı"})
+            messages = store.messages(chat_id)
+            safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(chat_id))[:80] or "sohbet"
+            if export_format == "json":
+                payload = json.dumps({"chat": {"id": chat["id"], "title": chat["title"]},
+                                      "messages": messages}, ensure_ascii=False, indent=2) + "\n"
+                content_type = "application/json; charset=utf-8"
+            else:
+                lines = ["# " + str(chat["title"]), ""]
+                for message in messages:
+                    role = message.get("role")
+                    speaker = message.get("speaker") if role == "assistant" else "Kullanici"
+                    speaker = speaker or "Nyx"
+                    status = message.get("status")
+                    heading = f"## [{speaker}]" + (f" [{status}]" if status else "")
+                    lines.extend([heading, "", str(message.get("content") or ""), ""])
+                payload = "\n".join(lines)
+                content_type = "text/markdown; charset=utf-8"
+            body = payload.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Disposition", f'attachment; filename="nyxzos-{safe_id}.{export_format}"')
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
         def do_GET(self):
-            path = urlsplit(self.path).path
+            parsed = urlsplit(self.path)
+            path = parsed.path
             if path == "/":
                 return self._static("index.html")
             if path.startswith("/static/"):
@@ -167,6 +282,9 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                 except Exception as exc:
                     return self._json(500, {"error": f"Merak kuyruğu okunamadı: {exc}"})
             if path == "/api/chats": return self._json(200, store.chats())
+            parts = path.strip("/").split("/")
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "chats" and parts[3] == "export":
+                return self._export_chat(parts[2], parse_qs(parsed.query, keep_blank_values=True))
             if path == "/api/settings":
                 settings = store.settings(); settings.setdefault("router", "rules")
                 return self._json(200, settings)
@@ -196,9 +314,11 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
         def do_POST(self):
             path=urlsplit(self.path).path
             try: data=self._body()
+            except PayloadTooLarge as e: return self._json(413,{"error":str(e)})
             except ValueError as e: return self._json(400,{"error":str(e)})
             if path=="/api/chats":
                 if "title" in data and not isinstance(data["title"],str): return self._json(400,{"error":"title metin olmalı"})
+                if len(data.get("title", "Yeni sohbet")) > 200: return self._json(400,{"error":"title en fazla 200 karakter olabilir"})
                 return self._json(201,store.create_chat(data.get("title","Yeni sohbet")))
             parts=path.strip("/").split("/")
             if len(parts)==4 and parts[0]=="api" and parts[1]=="chats" and parts[3]=="messages":
@@ -206,14 +326,19 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                 if not store.get_chat(cid): return self._json(404,{"error":"Sohbet bulunamadı"})
                 content=data.get("content")
                 if not isinstance(content,str) or not content.strip(): return self._json(400,{"error":"content metin olmalı"})
+                if len(content) > 20_000: return self._json(400,{"error":"content en fazla 20.000 karakter olabilir"})
                 return self._stream(cid,content)
+            if len(parts)==4 and parts[0]=="api" and parts[1]=="chats" and parts[3]=="donate":
+                return self._donate_chat(parts[2], data)
             return self._json(404,{"error":"Bulunamadı"})
         def do_PATCH(self):
             path=urlsplit(self.path).path; parts=path.strip("/").split("/")
             try: data=self._body()
+            except PayloadTooLarge as e: return self._json(413,{"error":str(e)})
             except ValueError as e: return self._json(400,{"error":str(e)})
             if len(parts)!=3 or parts[0]!="api" or parts[1]!="chats": return self._json(404,{"error":"Bulunamadı"})
             if not isinstance(data.get("title"),str) or not data["title"].strip(): return self._json(400,{"error":"title metin olmalı"})
+            if len(data["title"]) > 200: return self._json(400,{"error":"title en fazla 200 karakter olabilir"})
             chat=store.rename_chat(parts[2],data["title"])
             return self._json(200,chat) if chat else self._json(404,{"error":"Sohbet bulunamadı"})
         def do_DELETE(self):
@@ -231,6 +356,7 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
         def do_PUT(self):
             if urlsplit(self.path).path!="/api/settings": return self._json(404,{"error":"Bulunamadı"})
             try: data=self._body()
+            except PayloadTooLarge as e: return self._json(413,{"error":str(e)})
             except ValueError as e: return self._json(400,{"error":str(e)})
             valid={"tool_mode":{"arac","aracsiz"},"temperature":None,"max_new":None,
                    "memory":None,"curiosity":None,"router":{"rules","learned"}}
