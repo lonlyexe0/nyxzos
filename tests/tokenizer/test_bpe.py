@@ -104,6 +104,15 @@ def test_bpe_turkish_roundtrip_100_percent(tmp_path: Path):
     assert report["special_token_leaks"] == 0
 
 
+def test_bpe_python_indentation_tabs_and_line_endings_roundtrip_100_percent(tmp_path: Path):
+    sample = "def solve(value):\n    if value:\n\t\treturn value + 1\r\n    return 0\r"
+    tok = train_bpe([sample, "Türkçe kod girintisi ve satır sonu örneği.\n" * 8],
+                    vocab_size=384, out_dir=tmp_path / "tok_whitespace", min_frequency=1)
+    ids = tok.encode(sample)
+    assert tok.decode(ids) == sample
+    assert tok.decode(tok.encode("    dört boşluk\n\tsekme\r\nsatır sonu")) == "    dört boşluk\n\tsekme\r\nsatır sonu"
+
+
 def test_bpe_hash_changes_on_vocab_tamper_and_special_order_checked(tmp_path: Path):
     out_dir = tmp_path / "tok_hash"
     tok1 = train_bpe(list(iter_texts([TINY_CORPUS])), vocab_size=400, out_dir=out_dir)
