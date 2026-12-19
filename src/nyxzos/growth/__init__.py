@@ -8,6 +8,9 @@
         # eski dilimlerin exp_avg/exp_avg_sq/step'i korunur, yeni dilimler sıfır moment
     check_function_preserved(old, new, batches, atol=1e-5) -> dict   # fp32 maks |Δlogit|
     Her işlem checkpoint state.json growth_history'ye {op, from_cfg, to_cfg, step, max_abs_dlogit} ekler.
+    grow_and_gate(run, op, eval_fn, old_scores, steps=…, stream=…, other_runs=[…], **op_kwargs) -> rapor
+        # büyüt → kısa devam → eval_fn → forgetting_decision: accept (yeni LATEST) | review (ayrı dal) |
+        # rollback (büyüme öncesine dön); diğer uzmanların hash'i değişirse zorla rollback (growth/gate.py)
     protocol.py: eşit-FLOP kol bütçesi c = 6N + 6·L·T·d (ASSUMPTIONS §2), equal_flop_tokens(cfgs, C, T) -> dict
 """
 from nyxzos.growth.ops import add_layers, widen_ffn  # noqa: E402,F401
@@ -19,3 +22,4 @@ from nyxzos.growth.protocol import (  # noqa: E402,F401
     grown_arm_tokens,
 )
 from nyxzos.growth.run import grow_run  # noqa: E402,F401
+from nyxzos.growth.gate import grow_and_gate  # noqa: E402,F401
