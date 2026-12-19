@@ -128,6 +128,18 @@ Aşağıdaki değerler [PLAN.md](PLAN.md) içinde kayıtlı küçük ölçekli y
   v0.5 tarif bayt `%23,8` (`[21,8–25,9]`) · v0.5 tarif BPE (rakam tek token) **`%63,3`**
   (`[60,9–65,6]`); araçlı (SymPy) `1625/1625`; yönlendirme fixture'ı `67/67`.
 
+## Deney sonuçları (M5)
+
+Özet yalnız küçük yerel deneyleri kapsar; ayrıntı ve yöntemler [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md)'de.
+
+- **Urania E6/E7:** Görülmemiş işlenen çiftlerinde ters cevap gösterimi E6'da 3/4/5 basamakta `%100/%100/%99,2`, normal gösterim ablasyonu E7'de `%97,0/%91,6/%90,8` verdi. [ÖLÇÜLDÜ, M5]
+- **Uzunluk genellemesi:** E6 ve E7'nin 6 ve 7 basamak başarımı `%0` kaldı; E9'da 8 haneli sıfır dolgusu ve rastgele RoPE kaydırması (`--pad-width 8`, `--rand-pos-offset 64`) denendi, fakat uzunluk sınırı aşılmadı. [ÖLÇÜLDÜ, M5]
+- **Atlas E8:** Ara adımlı eğitim aile-bazlı val doğruluğunu E5'teki `%45,8`'den `963/1861 = %51,7`'ye (`+5,9` yüzde puanı) çıkardı; koşu `2.681 sn` sürdü. [ÖLÇÜLDÜ, M5]
+- **Gaia E10:** Transformer dünya modeli 20 adımda `0,623 m` konum RMSE ve sabit-hız taban çizgisinin `0,47` katı hata verdi; anormallik kesinliği/duyarlılığı `0,73/0,47` oldu. [ÖLÇÜLDÜ, M5]
+- **Hephaistos E11:** `2.137` eğitim çözüm metninin tamamı benzersizdi; aile içi görülmemiş varyantta `248` görevde `%100`, aile dışı `615` görevde `%0` pass@1 ölçüldü. [ÖLÇÜLDÜ, M5]
+
+Bu M5 sonuçları küçük duman modellerine aittir; gerçek ölçekli model başarımı olarak yorumlanmamalıdır.
+
 ## Belgeler (`docs/`)
 
 - **Ana sözleşmeler:** [docs/SPEC.md](docs/SPEC.md) · [docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md) · [docs/ISIMLER.md](docs/ISIMLER.md) · [docs/README.md](docs/README.md) · [PLAN.md](PLAN.md) · [TASKS.md](TASKS.md)
@@ -164,6 +176,19 @@ python -m nyxzos.ui --config brain.yaml --db runs/ui.db --port 8765
 Arayüzde **İstatistik** paneli sohbet ve uzman yanıt özetlerini gösterir. **Ayarlar** panelinden araç
 kullanımı, sıcaklık, yanıt uzunluğu, bellek ve merak seçenekleri düzenlenebilir. Bellek ve merak
 varsayılan olarak kapalıdır.
+
+### Deney modelleriyle arayüz
+
+`configs/brain_exp.yaml`, M5 deney run'larını yerel arayüze bağlar. Deney yapılandırmasını açmak için:
+
+```bash
+python -m nyxzos.ui --config configs/brain_exp.yaml
+```
+
+`./calistir.sh` varsayılan olarak `runs/demo` duman run'ını kullanır; Colab veya başka bir dil run'ını
+seçmek için `./calistir.sh --model <dil-run-yolu> [--mat <mat-run-yolu>]` kullanılır. Bu kısayol,
+deney YAML'ını kullanmaz; birden fazla/özel uzmanı bağlamak için `python -m nyxzos.ui --config ...`
+yolunu tercih edin.
 
 ### Gönüllü sohbet katkısı
 
