@@ -49,6 +49,9 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
+## Bekleyen onaylar
+- 19.12 ~03:20'den beri: bilis → `pytest -W error::ResourceWarning tests/memory`; guvenlik → `git merge main`. Sahibe bildirildi (19.12 15:45, 16:40, ~17:05).
+
 ## Sıradaki adım (19.12 ~16:55) — DENEY MODU
 - Sahip kuralı: küçük deneyler serbest (tek koşu, ≤30 dk, ≲20M, fixture+küçük örnek). Sonuçlar docs/EXPERIMENTS.md [ÖLÇÜLDÜ, M5].
 - Koşuları LİDER sırayla arka planda yapar (Codex torch koşamaz; Claude kotası).
