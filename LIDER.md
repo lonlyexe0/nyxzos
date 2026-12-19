@@ -54,4 +54,5 @@
 - Koşuları LİDER sırayla arka planda yapar (Codex torch koşamaz; Claude kotası).
 - E1 (koşuyor): Urania mat_smoke --tok bpe --steps 12000 --n-per-stage 20000 → runs/exp1_mat (log runs/exp1.log).
 - Hazırlanıyor: egitim=collect/tr_corpus (repo içi Türkçe derlem); veri=data/sft_synth (programatik Türkçe sohbet).
-- Sırada: E2 Kalliope ön eğitim (tr_corpus, ≲20M, ≤30 dk) + SFT (sft_synth + chat_tiny) → rol taklidi ve örnek çıktılar; E3 büyüme deneyini tekrarla (3 tohum, daha uzun).
+- SAHİP: Kalliope Colab'da eğitiliyor (25k adım) → yerelde Kalliope eğitimi YOK. egitim=Colab checkpoint yükleme + eval/lm.py + ./calistir.sh --model (mesaj kuyrukta).
+- Sırada (yerel deney): E1 Urania (koşuyor) → E3 büyüme tekrarı (3 tohum, daha uzun) → Gaia (world gen + world_model küçük eğitim + eval.world) → Atlas (synth_physics ile ≲20M küçük model, araçsız doğruluk).
