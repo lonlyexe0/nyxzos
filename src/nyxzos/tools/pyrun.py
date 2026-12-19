@@ -15,17 +15,8 @@ from pathlib import Path
 
 _SECURITY_BOOTSTRAP = '''
 import os
-import importlib.abc
 import sys
 _ROOT = @@ROOT@@
-
-class _NoSocket(importlib.abc.MetaPathFinder):
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname in {"socket", "_socket", "ssl"} or fullname.startswith(("socket.", "_socket.")):
-            raise ImportError("socket import engellendi: pyrun ağ erişimi kapalıdır")
-        return None
-
-sys.meta_path.insert(0, _NoSocket())
 
 def _audit(event, args):
     denied = (event == "subprocess.Popen" or event == "os.system" or
@@ -34,6 +25,12 @@ def _audit(event, args):
                         "os.link", "os.symlink"})
     if denied:
         raise PermissionError("pyrun audit blocked: " + event)
+    if event == "import" and args:
+        module = args[0]
+        if isinstance(module, str) and module.split(".", 1)[0] in {
+            "socket", "_socket", "ssl", "ctypes", "_ctypes"
+        }:
+            raise PermissionError("pyrun audit blocked: import " + module + " (socket import engellendi)")
     if event == "open" and args:
         path = args[0]
         mode = args[1] if len(args) > 1 else None

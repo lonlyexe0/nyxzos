@@ -55,6 +55,22 @@ def test_audit_blocks_process_creation_and_ctypes():
         assert "pyrun audit blocked" in result["stderr"]
 
 
+def test_audit_rejects_ctypes_import_before_module_initialization():
+    result = run_python("import ctypes\nprint(ctypes.c_int(7).value)")
+    assert result["ok"] is False
+    assert "pyrun audit blocked: import ctypes" in result["stderr"]
+
+
+def test_audit_rejects_socket_import_after_meta_path_is_rewritten():
+    result = run_python(
+        "import sys\n"
+        "sys.meta_path[:] = [m for m in sys.meta_path if type(m).__name__ != '_NoSocket']\n"
+        "import socket\nprint(socket.AF_INET)"
+    )
+    assert result["ok"] is False
+    assert "pyrun audit blocked: import socket" in result["stderr"]
+
+
 def test_audit_blocks_write_outside_temporary_directory(tmp_path: Path):
     outside = tmp_path / "escape.txt"
     result = run_python(f"open({str(outside)!r}, 'w').write('escaped')")
