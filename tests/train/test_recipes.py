@@ -53,6 +53,14 @@ def test_recipe_short_run(tmp_path, capsys):
         assert set(r["ayrik"]) == {"d2", "d3", "d4", "d5"} and all(v["total"] == 10 for v in r["ayrik"].values())
         assert r["ayrik"]["d3"]["tur"] == "gorulmemis_cift" and r["ayrik"]["d4"]["tur"] == "uzunluk_genellemesi"
     assert "[ÖLÇÜLDÜ]" in (tmp_path / "mr" / "rapor.md").read_text()
+    rows = [json.loads(x) for x in (tmp_path / "mr" / "preds.jsonl").read_text().splitlines()]
+    assert len(rows) == 2 * 5 * 10  # 2 tokenizer × (v04_val + d2..d5) × 10
+    assert {r["set"] for r in rows} == {"v04_val", "d2", "d3", "d4", "d5"} and {r["run"] for r in rows} == {"byte", "bpe"}
+    for k in ("question", "expected", "unit", "output", "raw", "pred", "ok", "reason", "family_id", "kind"):
+        assert k in rows[0]
+    n_ok = sum(r["ok"] is True for r in rows if r["run"] == "byte" and r["set"] == "v04_val")
+    assert n_ok == res["runs"]["byte"]["aracsiz"]["correct"]
+    assert all(len(r["ayrik"][d]["sample_errors"]) <= 5 for r in res["runs"].values() for d in r["ayrik"])
 
 
 def test_dil_sft_smoke_short(tmp_path, capsys):
@@ -74,6 +82,10 @@ def test_atlas_smoke_short(tmp_path):
     oz = json.loads((tmp_path / "a" / "ozet.json").read_text())
     assert oz["recipe"] == "atlas_smoke" and oz["params"] <= 20_000_000 and oz["aracsiz"]["total"] == 8
     assert oz["val"]["families"] >= 1 and "baseline_majority" in oz
+    rows = [json.loads(x) for x in (tmp_path / "a" / "preds.jsonl").read_text().splitlines()]
+    assert len(rows) == 8 and all(r["unit"] and r["kind"] and r["set"] == "val" for r in rows)
+    assert sum(r["ok"] is True for r in rows) == oz["aracsiz"]["correct"]
+    assert len(oz["aracsiz"]["sample_errors"]) <= 5
     assert len(oz["train"]["stages"]) == 3
     # aynı dizine --overwrite olmadan ikinci koşu reddedilir
     with pytest.raises(FileExistsError):
@@ -97,6 +109,27 @@ def test_gaia_smoke_short(tmp_path):
     oz = json.loads((tmp_path / "g" / "ozet.json").read_text())
     assert oz["recipe"] == "gaia_smoke" and oz["horizons"] == [1, 5] and oz["train_loss"]["son"] is not None
     assert oz["rollout"] and (tmp_path / "g" / "eval_world.json").is_file()
+    rows = [json.loads(x) for x in (tmp_path / "g" / "preds.jsonl").read_text().splitlines()]
+    assert rows and {r["horizon"] for r in rows} == {1, 5}
+    assert all("pos_ratio_vs_constant_velocity" in r and "family_id" in r for r in rows)
+
+
+def test_atlas_smoke_steps_format_short(tmp_path):
+    rc = main(["atlas_smoke", "--out", str(tmp_path / "s"), "--steps", "2", "--batch", "2", "--n-per-stage", "120",
+               "--val-limit", "3", "--device", "cpu", "--steps-format", "short"])
+    assert rc == 0
+    oz = json.loads((tmp_path / "s" / "ozet.json").read_text())
+    assert oz["steps_format"] == "short" and oz["seq_len"] == 192
+    rows = [json.loads(x) for x in (tmp_path / "s" / "preds.jsonl").read_text().splitlines()]
+    assert len(rows) == 3
+
+
+def test_encode_problem_with_steps_masks_prompt_only():
+    tok = ByteTokenizer()
+    p = {"question": "F?", "answer": "6", "unit": "N", "steps_lines": ["Hesap: 2·3 = 6"]}
+    ids, mask = encode_problem(tok, p)
+    assert tok.decode(ids[1:]).startswith("Soru: F?\nHesap: 2·3 = 6\nCevap: 6 N")
+    assert tok.decode([i for i, m in zip(ids, mask) if m][:-1]) == "Hesap: 2·3 = 6\nCevap: 6 N"
 
 
 def test_curriculum_stream_drops_problems_longer_than_seq_len():
