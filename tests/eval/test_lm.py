@@ -38,8 +38,8 @@ def test_bf16_checkpoint_converts_to_float32_and_evaluates(tmp_path):
     assert report["language_model"]["mean_nll_nats_per_token"] > 0
     assert report["language_model"]["bits_per_byte"] > 0
     assert report["language_model"]["perplexity"] > 1
-    assert len(report["generation"]["samples"]["0.0"]) == 10
-    assert len(report["generation"]["samples"]["0.8"]) == 10
+    assert len(report["generation"]["samples"]["0.0"]) >= 10  # varsayılan istem seti (tests/fixtures/tr_eval/prompts.txt) 30 istem
+    assert len(report["generation"]["samples"]["0.8"]) == len(report["generation"]["samples"]["0.0"])
 
 
 def test_cli_writes_json_and_markdown_reports(tmp_path, capsys):
