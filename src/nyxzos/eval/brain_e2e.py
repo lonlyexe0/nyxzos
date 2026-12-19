@@ -10,6 +10,7 @@ import argparse
 import json
 import math
 import os
+import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Iterable
@@ -43,6 +44,20 @@ def load_items(path: str | Path) -> list[dict[str, Any]]:
                 raise ValueError(f"JSONL satır {line_no}: bilinmeyen görünen uzman")
             if not isinstance(row["question"], str) or not row["question"].strip():
                 raise ValueError(f"JSONL satır {line_no}: question boş")
+            if row.get("category") == "bellek":
+                steps = row.get("memory_setup")
+                if not isinstance(steps, list) or not steps:
+                    raise ValueError(f"JSONL satır {line_no}: bellek sorusu için memory_setup adımı gerekli")
+                for step in steps:
+                    if not isinstance(step, dict) or not isinstance(step.get("command"), str) or not step["command"].startswith(("/hatirla ", "/hatırla ")):
+                        raise ValueError(f"JSONL satır {line_no}: memory_setup /hatirla <metin> biçiminde olmalı")
+                    if not step["command"].split(maxsplit=1)[-1].strip():
+                        raise ValueError(f"JSONL satır {line_no}: /hatirla metni boş")
+                if not isinstance(row.get("memory_query"), str) or not row["memory_query"].strip():
+                    raise ValueError(f"JSONL satır {line_no}: memory_query eksik")
+            if row.get("category") == "uzman_yok":
+                if not isinstance(row.get("requested_expert"), str) or not row["requested_expert"].strip():
+                    raise ValueError(f"JSONL satır {line_no}: uzman_yok kaydında requested_expert gerekli")
             expected = row["expected_answer"]
             if expected is not None:
                 if not isinstance(expected, dict) or expected.get("type") not in {"number", "code_test"}:
@@ -91,6 +106,57 @@ def _score_answer(result: dict[str, Any], item: dict[str, Any], tool_mode: str) 
     return report.get("ok") is True, report
 
 
+def _available_display_names(brain: Any) -> set[str]:
+    """Brain.available_experts iç anahtarlarını görünen uzman adlarına çevirir."""
+    from nyxzos.common.names import DISPLAY_NAMES
+
+    available = getattr(brain, "available_experts", None)
+    if callable(available):
+        keys = available()
+    else:
+        config = getattr(brain, "config", {}) or {}
+        keys = (config.get("experts") or {}).keys()
+    return {DISPLAY_NAMES.get(str(key), str(key)) for key in keys}
+
+
+def _apply_memory_setup(brain: Any, row: dict[str, Any]) -> None:
+    """Fixture'taki /hatırla adımlarını gerçek bellek deposuna uygula (UI komut semantiği)."""
+    steps = row.get("memory_setup") or []
+    if not steps:
+        return
+    memory = getattr(brain, "memory", None)
+    if memory is None:
+        raise RuntimeError("bellek fixture adımları var ancak Brain.memory yapılandırılmadı")
+    applied = getattr(brain, "_brain_e2e_applied_memory_steps", None)
+    if applied is None:
+        applied = set()
+        setattr(brain, "_brain_e2e_applied_memory_steps", applied)
+    for step in steps:
+        step_id = str(step.get("id") or f"{row['id']}:{step['command']}")
+        if step_id in applied:
+            continue
+        command = step["command"].strip()
+        _cmd, content = command.split(maxsplit=1)
+        memory.add(content, kind="note", source="brain_e2e")
+        applied.add(step_id)
+
+
+def configure_evaluation_memory(brain: Any, items: Iterable[dict[str, Any]], temp_dir: str | Path):
+    """Config'te bellek yoksa geçici SQLite bellek kur; dönen store bu çağırana aittir."""
+    if not any(row.get("memory_setup") for row in items):
+        return None
+    if getattr(brain, "memory", None) is not None:
+        return None
+    from nyxzos.memory import MemoryStore
+
+    config = getattr(brain, "config", {}) or {}
+    configured_path = config.get("memory_db")
+    path = configured_path or (Path(temp_dir) / "brain_e2e_memory.db")
+    store = MemoryStore(path)
+    brain.memory = store
+    return store
+
+
 def evaluate_items(brain: Any, items: Iterable[dict[str, Any]], tool_mode: str) -> dict[str, Any]:
     """Sahte veya gerçek Brain ile tek modda uçtan uca kayıtları değerlendir."""
     if tool_mode not in {"arac", "aracsiz"}:
@@ -103,10 +169,14 @@ def evaluate_items(brain: Any, items: Iterable[dict[str, Any]], tool_mode: str) 
     answer_by_expert: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     route_correct = answer_correct = answer_total = 0
     statuses: Counter[str] = Counter()
+    unavailable_declined = [0, 0]
+    unavailable_by_expert: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    available_names = _available_display_names(brain)
     errors: list[dict[str, Any]] = []
     try:
         for row in rows:
             try:
+                _apply_memory_setup(brain, row)
                 result = brain.answer(row["question"])
                 if not isinstance(result, dict):
                     raise TypeError("Brain.answer dict döndürmeli")
@@ -114,14 +184,34 @@ def evaluate_items(brain: Any, items: Iterable[dict[str, Any]], tool_mode: str) 
                 result = {"answer": "", "speaker": "", "status": None,
                           "evaluation_error": f"{type(exc).__name__}: {exc}"}
             expected_expert = str(row["expected_expert"])
-            routed = result.get("speaker") == expected_expert
-            pair = routing_by_expert[expected_expert]
+            requested_expert = row.get("requested_expert")
+            target_expert = requested_expert or (expected_expert if expected_expert != "Nyx" else None)
+            if target_expert:
+                unavailable = target_expert not in available_names
+                if unavailable:
+                    unavailable_declined[1] += 1
+                    unavailable_pair = unavailable_by_expert[str(target_expert)]
+                    unavailable_pair[1] += 1
+                    correctly_declined = result.get("speaker") == "Nyx" and result.get("status") == "henuz_egitilmedi"
+                    unavailable_declined[0] += int(correctly_declined)
+                    unavailable_pair[0] += int(correctly_declined)
+                    routed = correctly_declined
+                else:
+                    routed = result.get("speaker") == target_expert
+            else:
+                unavailable = False
+                routed = result.get("speaker") == expected_expert
+            route_label = str(target_expert or expected_expert)
+            pair = routing_by_expert[route_label]
             pair[1] += 1
             pair[0] += int(routed)
             route_correct += int(routed)
             statuses[str(result.get("status") or "none")] += 1
 
-            answer_ok, detail = _score_answer(result, row, tool_mode)
+            if unavailable and result.get("speaker") == "Nyx" and result.get("status") == "henuz_egitilmedi":
+                answer_ok, detail = None, {"applicable": False, "reason": "eğitilmemiş uzman doğru biçimde reddedildi"}
+            else:
+                answer_ok, detail = _score_answer(result, row, tool_mode)
             if answer_ok is not None:
                 answer_total += 1
                 answer_correct += int(answer_ok)
@@ -130,7 +220,7 @@ def evaluate_items(brain: Any, items: Iterable[dict[str, Any]], tool_mode: str) 
                 apair[0] += int(answer_ok)
             if (not routed or answer_ok is False or "evaluation_error" in result) and len(errors) < 50:
                 errors.append({"id": row["id"], "question": row["question"],
-                               "expected_expert": expected_expert, "speaker": result.get("speaker"),
+                               "expected_expert": expected_expert, "requested_expert": requested_expert, "speaker": result.get("speaker"),
                                "expected_answer": row["expected_answer"], "answer": result.get("answer"),
                                "answer_correct": answer_ok, "status": result.get("status"),
                                "answer_detail": detail, "error": result.get("evaluation_error")})
@@ -145,10 +235,12 @@ def evaluate_items(brain: Any, items: Iterable[dict[str, Any]], tool_mode: str) 
         "answer_accuracy": _rate(answer_correct, answer_total),
         "answer_applicable": answer_total,
         "status_distribution": dict(sorted(statuses.items())),
+        "untrained_expert_correctly_declined": _rate(*unavailable_declined),
+        "untrained_experts": {name: _rate(*counts) for name, counts in sorted(unavailable_by_expert.items())},
         "by_expert": {
-            expert: {"routing": _rate(*routing_by_expert[expert]),
-                     "answer": _rate(*answer_by_expert[expert])}
-            for expert in sorted(routing_by_expert)
+            expert: {"routing": _rate(*routing_by_expert.get(expert, [0, 0])),
+                     "answer": _rate(*answer_by_expert.get(expert, [0, 0]))}
+            for expert in sorted(set(routing_by_expert) | set(answer_by_expert))
         },
         "sample_errors": errors,
     }
@@ -177,12 +269,15 @@ def write_report(report: dict[str, Any], out_dir: str | Path) -> tuple[Path, Pat
                   f"| Wilson %95 | {route['wilson_95_pct'][0]:.2f}–{route['wilson_95_pct'][1]:.2f}% |",
                   f"| Cevap doğruluğu | {metrics['answer_accuracy']['correct']}/{metrics['answer_accuracy']['total']} "
                   f"({(metrics['answer_accuracy']['accuracy_pct'] or 0):.2f}%) |",
-                  f"| Durumlar | `{json.dumps(metrics['status_distribution'], ensure_ascii=False, sort_keys=True)}` |", "",
-                  "| Beklenen uzman | Yönlendirme | Cevap |", "|---|---:|---:|"]
+                  f"| Durumlar | `{json.dumps(metrics['status_distribution'], ensure_ascii=False, sort_keys=True)}` |",
+                  f"| Eğitilmemiş uzman doğru reddedildi | {metrics['untrained_expert_correctly_declined']['correct']}/{metrics['untrained_expert_correctly_declined']['total']} |", "",
+                  "| Beklenen uzman | Yönlendirme | Cevap | Eğitilmemiş uzman doğru reddedildi |", "|---|---:|---:|---:|"]
         for expert, data in metrics["by_expert"].items():
             rr, ar = data["routing"], data["answer"]
             answer_txt = "—" if ar["total"] == 0 else f"{ar['correct']}/{ar['total']} ({ar['accuracy_pct']:.2f}%)"
-            lines.append(f"| {expert} | {rr['correct']}/{rr['total']} ({rr['accuracy_pct']:.2f}%) | {answer_txt} |")
+            declined = metrics["untrained_experts"].get(expert)
+            declined_txt = "—" if declined is None else f"{declined['correct']}/{declined['total']}"
+            lines.append(f"| {expert} | {rr['correct']}/{rr['total']} ({rr['accuracy_pct']:.2f}%) | {answer_txt} | {declined_txt} |")
         lines.append("")
     md_path.write_text("\n".join(lines), encoding="utf-8")
     return json_path, md_path
@@ -200,7 +295,10 @@ def main(argv: list[str] | None = None) -> int:
     from nyxzos.orchestrator import Brain
 
     brain = Brain.from_config(args.config)
+    temp_memory_dir = tempfile.TemporaryDirectory(prefix="nyxzos-brain-e2e-memory-")
+    owned_memory = None
     try:
+        owned_memory = configure_evaluation_memory(brain, items, temp_memory_dir.name)
         modes = evaluate_brain(brain, items, args.tool_mode)
         config = getattr(brain, "config", {})
         report = {"schema_version": 1, "config": str(args.config), "data": str(args.data),
@@ -209,9 +307,10 @@ def main(argv: list[str] | None = None) -> int:
                   "configured_experts": sorted((config.get("experts") or {}).keys()), "modes": modes}
         json_path, md_path = write_report(report, args.out)
     finally:
-        memory = getattr(brain, "memory", None)
+        memory = owned_memory or getattr(brain, "memory", None)
         if memory is not None and callable(getattr(memory, "close", None)):
             memory.close()
+        temp_memory_dir.cleanup()
     print(json.dumps({"json": str(json_path), "markdown": str(md_path), "dataset_size": len(items)},
                      ensure_ascii=False))
     return 0
