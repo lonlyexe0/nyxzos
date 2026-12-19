@@ -207,6 +207,16 @@ def test_donation_panel_and_api_require_explicit_consent():
         assert field in js
 
 
+def test_selected_chat_export_ui_offers_md_and_json():
+    js = APP_JS.read_text(encoding="utf-8")
+    server = (ROOT / "src" / "nyxzos" / "ui" / "server.py").read_text(encoding="utf-8")
+    assert '[ Disa aktar ]' in js and 'panel:export' in js
+    assert '[ Markdown (.md) ]' in js and '[ JSON (.json) ]' in js
+    assert '"/export?format=" + format' in js
+    assert 'Content-Disposition' in server
+    assert '"md", "json"' in server or '"md", "json"' in server.replace("'", '"')
+
+
 def test_app_js_status_badges_multiline_footer_and_slash_hints():
     html = INDEX_HTML.read_text(encoding="utf-8")
     css = STYLE_CSS.read_text(encoding="utf-8")
