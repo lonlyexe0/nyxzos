@@ -48,7 +48,9 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
-## Sıradaki adım (19.12 ~16:40)
-- main: 811 test, xfail 0. Sohbet dışa aktarma ve CHANGELOG.md birleşti.
-- bilis ve guvenlik ONAY BEKLİYOR (sahibe bildirildi). mimari boşta (Claude kotası). veri/egitim boşta.
-- Yerelde kalan iş azaldı; asıl sıradaki adım sahibin A100 koşuları (defter 03→09). Onaylar gelince bilis (ResourceWarning) ve guvenlik (veri hattı akış) işlerine devam.
+## Sıradaki adım (19.12 ~16:55) — DENEY MODU
+- Sahip kuralı: küçük deneyler serbest (tek koşu, ≤30 dk, ≲20M, fixture+küçük örnek). Sonuçlar docs/EXPERIMENTS.md [ÖLÇÜLDÜ, M5].
+- Koşuları LİDER sırayla arka planda yapar (Codex torch koşamaz; Claude kotası).
+- E1 (koşuyor): Urania mat_smoke --tok bpe --steps 12000 --n-per-stage 20000 → runs/exp1_mat (log runs/exp1.log).
+- Hazırlanıyor: egitim=collect/tr_corpus (repo içi Türkçe derlem); veri=data/sft_synth (programatik Türkçe sohbet).
+- Sırada: E2 Kalliope ön eğitim (tr_corpus, ≲20M, ≤30 dk) + SFT (sft_synth + chat_tiny) → rol taklidi ve örnek çıktılar; E3 büyüme deneyini tekrarla (3 tohum, daha uzun).
