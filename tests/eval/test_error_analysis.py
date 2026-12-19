@@ -13,6 +13,9 @@ from nyxzos.eval.error_analysis import (
     analyze_errors,
     classify_error,
     detect_carry,
+    detect_language,
+    detect_physics_topic,
+    detect_unit_conversion_required,
     load_error_records,
     main as error_analysis_cli_main,
     render_markdown,
@@ -285,3 +288,167 @@ def test_cli_outputs_markdown_json_and_handles_missing_file(tmp_path: Path):
     # Sıfır yanlışlı mükemmel rapor -> temiz mesaj
     empty_md = render_markdown(analyze_errors([], meta={"total_evaluated": 10, "correct": 10, "wrong": 0, "accuracy_pct": 100.0}))
     assert "İncelenecek yanlış cevap bulunamadı." in empty_md
+
+
+def test_physics_topic_language_unit_conversion_and_unit_status():
+    assert detect_physics_topic("A car traveling at 18 km/h accelerates at 3 m/s^2 for 9 s.", None, "m/s") == "kinematik"
+    assert detect_physics_topic("Üzerinden 7 A akım geçen 37 ohm'luk dirençte potansiyel farkı kaç V?", None, "V") == "ohm"
+    assert detect_physics_topic("A 12 kg ball moves at 13 m/s. Find its momentum in kg*m/s.", None, "kg*m/s") == "momentum"
+    assert detect_physics_topic("Serbest düşmeye bırakılan cisim 4 s sonra kaç m/s hız kazanır? (g=9.81)", None, "m/s") == "serbest_dusus"
+    assert detect_physics_topic("cos(θ) = 4/5, sin(θ) = 3/5 ile eğik atılan cismin menzili kaç m?", None, "m") == "egik_atis"
+    assert detect_physics_topic("5 kg kütleye 20 N net kuvvet etki ederse ivme kaç m/s^2?", None, "m/s^2") == "newton"
+    assert detect_physics_topic("4 kg cismin 6 m/s hızdaki kinetik enerjisi kaç J?", None, "J") == "is_enerji"
+    assert detect_physics_topic("72 km/h hızını m/s birimine çevirin.", None, "m/s") == "birim_donusumu"
+    assert detect_physics_topic("anything", "work_energy:ke:en:t0:J", "J") == "is_enerji"
+
+    assert detect_unit_conversion_required("A car at 18 km/h accelerates at 3 m/s^2 for 9 s.", "m/s", "kinematik") is True
+    assert detect_unit_conversion_required("500 g kütleli cisim kaç kg eder?", "kg", "birim_donusumu") is True
+    assert detect_unit_conversion_required("Üzerinden 7 A akım geçen 37 ohm dirençte voltaj kaç V?", "V", "ohm") is False
+    assert detect_unit_conversion_required("A 12 kg ball moves at 13 m/s. Find momentum.", "kg*m/s", "momentum") is False
+
+    assert detect_language("Üzerinden 7 A akım geçen dirençte potansiyel farkı kaç V?", None) == "tr"
+    assert detect_language("A 12 kg ball moves at 13 m/s. Find its momentum.", None) == "en"
+    assert detect_language("x", "ohm:v:tr:t0:V") == "tr"
+    assert detect_language("x", "ohm:v:en:t0:V") == "en"
+
+    # Birim durumu ve göreceli sapma oranı sınıflandırması
+    c_dim = classify_error(
+        {
+            "question": "A 12 kg ball moves at 13 m/s. Find its momentum in kg*m/s.",
+            "expected": "156",
+            "unit": "kg*m/s",
+            "output": "Cevap: 1536 J",
+            "pred": "1536",
+            "ok": False,
+            "unit_ok": False,
+            "reason": "boyut",
+        }
+    )
+    assert c_dim["is_physics"] is True
+    assert c_dim["physics_topic"] == "momentum"
+    assert c_dim["language"] == "en"
+    assert c_dim["unit_conversion_required"] is False
+    assert c_dim["unit_status"] == "yanlis_boyut"
+    assert c_dim["pred_unit"] == "J"
+    assert c_dim["rel_error_pct"] == pytest.approx(884.62, abs=0.05)
+    assert c_dim["rel_error_bucket"] == ">%50"
+
+    c_miss_u = classify_error(
+        {
+            "question": "5 kg cisim 4 m/s hızla giderse kinetik enerjisi kaç J?",
+            "expected": "40",
+            "unit": "J",
+            "output": "Cevap: 40",
+            "pred": "40",
+            "ok": False,
+            "unit_ok": False,
+            "reason": "unit_mismatch",
+        }
+    )
+    assert c_miss_u["unit_status"] == "birim_eksik"
+    assert c_miss_u["rel_error_pct"] == 0.0
+    assert c_miss_u["rel_error_bucket"] == "0"
+
+
+def test_atlas_smoke_ozet_json_physics_analysis_and_markdown(tmp_path: Path):
+    ozet = {
+        "recipe": "atlas_smoke",
+        "params": 4_803_840,
+        "aracsiz": {
+            "correct": 852,
+            "total": 1861,
+            "accuracy_pct": 45.78,
+            "sample_errors": [
+                {
+                    "index": 1,
+                    "question": "A car traveling at 18 km/h accelerates at 3 m/s^2 for 9 s. What is its final speed in m/s?",
+                    "expected": "32",
+                    "unit": "m/s",
+                    "output": "Cevap: 41 m/s",
+                    "pred": "41",
+                    "ok": False,
+                    "unit_ok": True,
+                    "reason": "value_mismatch",
+                },
+                {
+                    "index": 2,
+                    "question": "Üzerinden 7 A akım geçen 37 ohm'luk bir dirençte potansiyel farkı kaç V olur?",
+                    "expected": "259",
+                    "unit": "V",
+                    "output": "Cevap: 239 V",
+                    "pred": "239",
+                    "ok": False,
+                    "unit_ok": True,
+                    "reason": "value_mismatch",
+                },
+                {
+                    "index": 3,
+                    "question": "An object changes velocity from 12 m/s to 23 m/s over 5 s at constant acceleration. Find the acceleration in m/s^2.",
+                    "expected": "2.2",
+                    "unit": "m/s^2",
+                    "output": "Cevap: 33 m/s^2",
+                    "pred": "33",
+                    "ok": False,
+                    "unit_ok": True,
+                    "reason": "value_mismatch",
+                },
+                {
+                    "index": 4,
+                    "question": "İzole sistemde 7 kg kütleli 10 m/s hızlı cisim ile 7 kg kütleli 0 m/s hızlı cisim çarpışıyor. İkinci cismin son hızı kaç m/s olur?",
+                    "expected": "13",
+                    "unit": "m/s",
+                    "output": "Cevap: 17 m/s",
+                    "pred": "17",
+                    "ok": False,
+                    "unit_ok": True,
+                    "reason": "value_mismatch",
+                },
+                {
+                    "index": 5,
+                    "question": "A 12 kg ball moves at 13 m/s. Find its momentum in kg*m/s.",
+                    "expected": "156",
+                    "unit": "kg*m/s",
+                    "output": "Cevap: 1536 J",
+                    "pred": "1536",
+                    "ok": False,
+                    "unit_ok": False,
+                    "reason": "boyut",
+                },
+            ],
+        },
+    }
+    p = tmp_path / "ozet.json"
+    p.write_text(json.dumps(ozet, ensure_ascii=False), encoding="utf-8")
+
+    recs, meta = load_error_records(p)
+    assert meta["recipe"] == "atlas_smoke"
+    assert meta["truncated_sample"] is True
+    assert len(recs) == 5
+
+    analysis = analyze_errors(recs, meta=meta)
+    s = analysis["summary"]
+    assert s["has_physics"] is True
+    assert s["physics_errors"] == 5
+    assert s["unit_correct"] == 4
+    assert s["unit_wrong"] == 1
+    assert s["unit_conversion_required_count"] == 1
+    assert analysis["by_physics_topic"]["kinematik"]["count"] == 2
+    assert analysis["by_physics_topic"]["momentum"]["count"] == 2
+    assert analysis["by_physics_topic"]["ohm"]["count"] == 1
+    assert analysis["by_language"]["tr"]["count"] == 2
+    assert analysis["by_language"]["en"]["count"] == 3
+    assert analysis["by_unit_status"]["dogru"]["count"] == 4
+    assert analysis["by_unit_status"]["yanlis_boyut"]["count"] == 1
+    json.dumps(analysis, allow_nan=False)
+
+    md = render_markdown(analysis)
+    for heading in (
+        "# Atlas Fizik Araçsız Hata Analizi",
+        "### Formül / Konu Dağılımı",
+        "### Birim Dönüşümü Gereksinimi",
+        "### Dil Dağılımı (TR / EN)",
+        "### Göreceli Sapma Oranı (|pred − doğru| / |doğru|)",
+        "### Birim Doğruluğu",
+        "## Fizik Hata Örnekleri",
+    ):
+        assert heading in md, f"Eksik fizik başlığı: {heading}"

@@ -28,6 +28,7 @@ from typing import Any, Mapping, Sequence
 
 from nyxzos.eval.answer import parse_answer
 from nyxzos.eval.suite import rate_with_wilson
+from nyxzos.eval.units import parse_physical_unit, same_dimension
 
 _MINUS_RE = re.compile(r"[\u2212\u2013\u2014]")
 _CEVAP_PREFIX_RE = re.compile(r"(?i)\bcevap\s*:")
@@ -43,6 +44,37 @@ _OP_NAMES = {
     "*": "carpma",
     "/": "bolme",
     "^": "us",
+}
+
+_TR_CHARS_RE = re.compile(r"[çğıöşüÇĞİÖŞÜ]")
+_TR_WORDS_RE = re.compile(
+    r"\b(?:kaç|kac|bir|cisim|olur|eder|nedir|hesapla|kütleli|kutleli|hızlı|hizli|"
+    r"saniye|sonra|direnç|direnc|akım|akim|kuvvet|çarpış|carpis|ivme|hız|hiz|üzerinden|uzerinden)\b",
+    re.IGNORECASE,
+)
+_EN_WORDS_RE = re.compile(
+    r"\b(?:what|find|calculate|object|car|ball|moves|moving|traveling|travelling|"
+    r"accelerates|acceleration|velocity|speed|force|mass|momentum|current|resistor|"
+    r"resistance|voltage|power|energy|work|convert|final|initial|dropped|thrown|from|over|its|the)\b",
+    re.IGNORECASE,
+)
+# Metin içinde sayı sonrası fiziksel birim yakalayıcı (ör. "18 km/h", "3 m/s^2", "37 ohm", "500 g", "7 A")
+_TEXT_UNIT_RE = re.compile(
+    r"(?<![A-Za-z])-?\d+(?:[.,/]\d+)?\s*"
+    r"(km/saat|km/sa|km/h|m/s\^2|m/s²|m/sn\^2|m/sn²|cm/s\^2|cm/s²|kg\*m/s|kg·m/s|N\*s|N·s|N\*m|N·m|N/m\^2|N/m²|J/s|"
+    r"m/s|m/sn|cm/s|kohm|mohm|cohm|ohm|kΩ|mΩ|cΩ|Ω|\u2126|kPa|mPa|cPa|Pa|kN|mN|cN|kJ|mJ|cJ|kW|mW|cW|kV|mV|cV|kA|mA|cA|"
+    r"kg|mg|cg|km|cm|mm|ms|cs|ks|saat|dk|min|g|m|s|h|N|J|W|V|A)\b"
+)
+_PHYSICS_FAMILY_MAP = {
+    "kinematics_accel": "kinematik",
+    "kinematics": "kinematik",
+    "free_fall": "serbest_dusus",
+    "projectile": "egik_atis",
+    "newton": "newton",
+    "work_energy": "is_enerji",
+    "momentum": "momentum",
+    "ohm": "ohm",
+    "unit_conv": "birim_donusumu",
 }
 
 
@@ -296,6 +328,208 @@ def _classify_format_error(output: str, pred_raw: Any, reason: str, unit_ok: Any
     return False, None
 
 
+# ---------------------------------------------------------------------- Fizik Hata Sınıflandırıcıları
+def detect_language(question: str, family: str | None = None) -> str:
+    """Sorunun dilini (`'tr'`, `'en'` veya `'belirsiz'`) belirler."""
+    fam = (family or "").lower()
+    if ":tr:" in fam or fam.endswith(":tr"):
+        return "tr"
+    if ":en:" in fam or fam.endswith(":en"):
+        return "en"
+
+    q = (question or "").strip()
+    if not q:
+        return "belirsiz"
+    has_tr_char = bool(_TR_CHARS_RE.search(q))
+    tr_hits = len(_TR_WORDS_RE.findall(q)) + (2 if has_tr_char else 0)
+    en_hits = len(_EN_WORDS_RE.findall(q))
+    if tr_hits > en_hits and tr_hits > 0:
+        return "tr"
+    if en_hits > tr_hits and en_hits > 0:
+        return "en"
+    if has_tr_char:
+        return "tr"
+    return "belirsiz"
+
+
+def detect_physics_topic(question: str, family: str | None = None, unit: str | None = None) -> str:
+    """Fizik sorusunun formül/konu kategorisini döndürür."""
+    fam_low = (family or "").lower()
+    for pfx, label in _PHYSICS_FAMILY_MAP.items():
+        if fam_low.startswith(pfx):
+            return label
+
+    q_low = (question or "").lower()
+    u_norm = (unit or "").strip().lower()
+
+    # Birim dönüşümü (yalnız saf çevirme soruları; ivme/ohm/çarpışma/kuvvet içermiyorsa)
+    if any(w in q_low for w in ("dönüştür", "donustur", "çevir", "cevir", "convert")):
+        return "birim_donusumu"
+
+    # Ohm / elektrik devreleri
+    if any(
+        w in q_low
+        for w in (
+            "ohm",
+            "ω",
+            "direnç",
+            "direnc",
+            "resistor",
+            "resistance",
+            "akım",
+            "akim",
+            "current",
+            "potansiyel fark",
+            "voltaj",
+            "voltage",
+            "circuit",
+            "devre",
+            "power",
+            "elektrik",
+        )
+    ) or u_norm in ("v", "a", "ohm", "ω", "w"):
+        return "ohm"
+
+    # Momentum / çarpışma
+    if any(
+        w in q_low
+        for w in ("momentum", "çarpış", "carpis", "collision", "izole sistem", "isolated", "impuls", "kg*m/s")
+    ) or u_norm in ("kg*m/s", "kg·m/s", "n*s"):
+        return "momentum"
+
+    # Eğik atış
+    if any(w in q_low for w in ("eğik", "egik", "projectile", "cos(θ)", "sin(θ)", "menzil", "range", "angle", "açı", "aci")):
+        return "egik_atis"
+
+    # Serbest düşüş / düşey atış
+    if any(
+        w in q_low
+        for w in ("serbest düş", "serbest dus", "free fall", "dropped", "bırakılan", "birakilan", "yukarı atılan", "thrown upward")
+    ) or ("9.81" in q_low and any(w in q_low for w in ("yükseklik", "yukseklik", "height", "düş", "dus", "fall", "hız", "speed"))):
+        return "serbest_dusus"
+
+    # İş / enerji
+    if any(
+        w in q_low
+        for w in ("kinetik", "kinetic", "potansiyel enerji", "potential energy", "enerji", "energy", "work", "iş ", "joule")
+    ) or u_norm in ("j", "kj", "mj"):
+        return "is_enerji"
+
+    # Newton yasaları / kuvvet / sürtünme
+    if any(w in q_low for w in ("kuvvet", "force", "sürtünme", "surtunme", "friction", "newton")) or u_norm in ("n", "kn", "mn"):
+        return "newton"
+
+    # Kinematik (ivme, hız, yol)
+    if any(
+        w in q_low
+        for w in ("ivme", "accelerat", "hız", "hiz", "velocity", "speed", "final speed", "m/s^2", "m/s²", "km/h")
+    ) or u_norm in ("m/s", "m/s^2", "m/s²", "km/h"):
+        return "kinematik"
+
+    # Saf birim dönüşümü yedeği (ör. "500 g kaç kg olur?")
+    if u_norm in ("kg", "g", "m", "cm", "km", "s"):
+        found_units = [m.group(1) for m in _TEXT_UNIT_RE.finditer(question or "")]
+        exp_u = parse_physical_unit(unit)
+        if exp_u is not None and len(found_units) == 1:
+            fu = parse_physical_unit(found_units[0])
+            if fu is not None and same_dimension(fu, exp_u) and fu.factor != exp_u.factor:
+                return "birim_donusumu"
+
+    return "diger"
+
+
+def detect_unit_conversion_required(
+    question: str,
+    expected_unit: str | None,
+    topic: str | None = None,
+) -> bool | None:
+    """Sorunun çözümünde SI/birim dönüşümü gerekip gerekmediğini tespit eder."""
+    if topic == "birim_donusumu":
+        return True
+    exp_u = parse_physical_unit(expected_unit)
+    found_raw = [m.group(1) for m in _TEXT_UNIT_RE.finditer(question or "")]
+    parsed_found = [u for raw in found_raw if (u := parse_physical_unit(raw)) is not None]
+
+    if exp_u is None and not parsed_found:
+        return None
+
+    # 1) Sorudaki herhangi bir birim, beklenen birimle aynı boyutta ama farklı katsayıda (ör. km/h -> m/s, g -> kg)
+    if exp_u is not None:
+        for fu in parsed_found:
+            if same_dimension(fu, exp_u) and fu.factor != exp_u.factor:
+                return True
+
+    # 2) Soruda SI-taban-dışı (factor != 1, ör. km/h, cm, g, kJ, mA, dk, h) bir birim var ama hedef SI taban birimiyse
+    #    (veya hedef SI-dışı iken soruda SI taban birimi varsa)
+    has_non_si_input = any(fu.factor != Fraction(1) for fu in parsed_found)
+    exp_is_non_si = exp_u is not None and exp_u.factor != Fraction(1)
+    if has_non_si_input and not exp_is_non_si:
+        return True
+    if exp_is_non_si and parsed_found and any(fu.factor == Fraction(1) for fu in parsed_found):
+        return True
+    return False
+
+
+def _rel_error_bucket(rel_err: Fraction | None, *, exp_is_zero: bool = False) -> str:
+    if rel_err is None:
+        return "sifir_referans" if exp_is_zero else "sayisal_degil"
+    if rel_err == 0:
+        return "0"
+    if rel_err <= Fraction(1, 1000):
+        return "≤%0,1"
+    if rel_err <= Fraction(1, 100):
+        return "%0,1–%1"
+    if rel_err <= Fraction(1, 10):
+        return "%1–%10"
+    if rel_err <= Fraction(1, 2):
+        return "%10–%50"
+    return ">%50"
+
+
+def _classify_unit_status(
+    output: str,
+    expected_unit: str | None,
+    unit_ok: Any,
+    reason: str,
+) -> tuple[str, str | None]:
+    """`(unit_status, pred_unit)` döner."""
+    _, pred_unit = parse_answer(output) if (output or "").strip() else (None, None)
+    if expected_unit is None or not str(expected_unit).strip():
+        return "uygulanamaz", pred_unit
+
+    if unit_ok is True:
+        return "dogru", pred_unit
+
+    r_low = (reason or "").strip().lower()
+    exp_u = parse_physical_unit(expected_unit)
+    pred_u = parse_physical_unit(pred_unit)
+
+    if unit_ok is None:
+        if pred_unit is None:
+            return "birim_eksik", None
+        if exp_u is not None and pred_u is not None:
+            return ("dogru" if same_dimension(pred_u, exp_u) else "yanlis_boyut"), pred_unit
+        return ("dogru" if pred_unit.strip().lower() == str(expected_unit).strip().lower() else "yanlis_birim"), pred_unit
+
+    # unit_ok is False
+    if pred_unit is None:
+        return "birim_eksik", None
+    if r_low == "boyut":
+        return "yanlis_boyut", pred_unit
+    if exp_u is not None and pred_u is not None and not same_dimension(pred_u, exp_u):
+        return "yanlis_boyut", pred_unit
+    return "yanlis_birim", pred_unit
+
+
+def _is_physics_record(question: str, expected_unit: str | None, family: str | None) -> bool:
+    if parse_physical_unit(expected_unit) is not None:
+        return True
+    fam_low = (family or "").lower()
+    if any(fam_low.startswith(pfx) for pfx in _PHYSICS_FAMILY_MAP):
+        return True
+    return False
+
+
 def classify_error(rec: Mapping[str, Any]) -> dict[str, Any]:
     """Tek bir yanlış cevap kaydını tüm hata boyutlarında sınıflandırır."""
     question = str(rec.get("question") or rec.get("soru") or rec.get("prompt") or "")
@@ -308,6 +542,8 @@ def classify_error(rec: Mapping[str, Any]) -> dict[str, Any]:
 
     output = str(rec.get("output") or rec.get("raw_output") or rec.get("response") or "")
     reason = str(rec.get("reason") or rec.get("error_reason") or "")
+    expected_unit = rec.get("unit")
+    expected_unit_str = str(expected_unit).strip() if expected_unit is not None and str(expected_unit).strip() else None
     unit_ok = rec.get("unit_ok")
     family = rec.get("family_id") or rec.get("family") or rec.get("kind")
     family_str = str(family) if family is not None else None
@@ -354,13 +590,34 @@ def classify_error(rec: Mapping[str, Any]) -> dict[str, Any]:
             if sorted(pred_dstr) == sorted(exp_dstr):
                 is_digit_anagram = True
 
-    # Sapma büyüklüğü |pred - doğru|
+    # Sapma büyüklüğü |pred - doğru| ve göreceli sapma oranı |pred - doğru| / |doğru|
     abs_err_frac: Fraction | None = None
     abs_err_float: float | None = None
+    rel_err_frac: Fraction | None = None
+    rel_err_pct: float | None = None
+    exp_is_zero = exp_frac == 0 if exp_frac is not None else False
     if exp_frac is not None and pred_frac is not None:
         abs_err_frac = abs(pred_frac - exp_frac)
         abs_err_float = float(abs_err_frac)
+        if exp_frac != 0:
+            rel_err_frac = abs_err_frac / abs(exp_frac)
+            rel_err_pct = float(rel_err_frac) * 100.0
+        elif pred_frac == 0:
+            rel_err_frac = Fraction(0)
+            rel_err_pct = 0.0
     dev_bucket = _deviation_bucket(abs_err_frac)
+    rel_bucket = _rel_error_bucket(rel_err_frac, exp_is_zero=exp_is_zero and pred_frac is not None)
+
+    # Fizik sınıflandırmaları (formül/konu, birim dönüşümü, dil, birim doğruluğu)
+    is_physics = _is_physics_record(question, expected_unit_str, family_str)
+    physics_topic = detect_physics_topic(question, family_str, expected_unit_str) if is_physics else "uygulanamaz"
+    unit_conv_req = (
+        detect_unit_conversion_required(question, expected_unit_str, physics_topic)
+        if is_physics
+        else None
+    )
+    language = detect_language(question, family_str)
+    unit_status, pred_unit = _classify_unit_status(output, expected_unit_str, unit_ok, reason)
 
     # Son basamak (birler basamağı) doğru/yanlış
     last_digit_match: bool | None = None
@@ -386,10 +643,20 @@ def classify_error(rec: Mapping[str, Any]) -> dict[str, Any]:
         "run": rec.get("_run_key"),
         "question": question,
         "expected": expected_str,
+        "expected_unit": expected_unit_str,
         "pred": pred_str,
+        "pred_unit": pred_unit,
         "output": output,
         "reason": reason,
         "family": family_str,
+        "is_physics": is_physics,
+        "physics_topic": physics_topic,
+        "unit_conversion_required": unit_conv_req,
+        "unit_conversion_label": (
+            "gerekli" if unit_conv_req is True else ("gerekmiyor" if unit_conv_req is False else "belirsiz")
+        ),
+        "language": language,
+        "unit_status": unit_status,
         "operation": operation,
         "operands": list(operands) if operands is not None else None,
         "expected_digits": expected_digits,
@@ -400,6 +667,9 @@ def classify_error(rec: Mapping[str, Any]) -> dict[str, Any]:
         "is_reversed": is_reversed,
         "is_digit_anagram": is_digit_anagram,
         "abs_error": round(abs_err_float, 6) if abs_err_float is not None else None,
+        "rel_error": round(float(rel_err_frac), 6) if rel_err_frac is not None else None,
+        "rel_error_pct": round(rel_err_pct, 2) if rel_err_pct is not None else None,
+        "rel_error_bucket": rel_bucket,
         "deviation_bucket": dev_bucket,
         "last_digit_match": last_digit_match,
         "last_digit_label": (
@@ -534,6 +804,10 @@ def load_error_records(
         return records, meta
 
     # Şema C: Doğrudan `aracsiz` / `arac` alt sözlüğü veya tekil `run_math_eval` sözlüğü
+    if data.get("recipe"):
+        meta["recipe"] = str(data["recipe"])
+    if data.get("params") is not None:
+        meta["params"] = int(data["params"])
     target_blk: Mapping[str, Any] = data
     if mode in data and isinstance(data[mode], Mapping):
         target_blk = data[mode]
@@ -613,11 +887,18 @@ def analyze_errors(
     c_dev: Counter[str] = Counter()
     c_last: Counter[str] = Counter()
     c_fmt: Counter[str] = Counter()
+    c_phys_topic: Counter[str] = Counter()
+    c_unit_conv: Counter[str] = Counter()
+    c_lang: Counter[str] = Counter()
+    c_rel: Counter[str] = Counter()
+    c_unit_st: Counter[str] = Counter()
 
     abs_errors: list[float] = []
+    rel_errors_pct: list[float] = []
     reversed_count = 0
     anagram_count = 0
     format_error_count = 0
+    physics_count = 0
 
     for item in classified:
         c_primary[item["primary_category"]] += 1
@@ -628,9 +909,19 @@ def analyze_errors(
         c_dev[item["deviation_bucket"]] += 1
         c_last[item["last_digit_label"]] += 1
         c_fmt[item["format_error_kind"]] += 1
+        c_lang[item["language"]] += 1
+        c_rel[item["rel_error_bucket"]] += 1
+        c_unit_st[item["unit_status"]] += 1
+
+        if item["is_physics"]:
+            physics_count += 1
+            c_phys_topic[item["physics_topic"]] += 1
+            c_unit_conv[item["unit_conversion_label"]] += 1
 
         if item["abs_error"] is not None:
             abs_errors.append(float(item["abs_error"]))
+        if item["rel_error_pct"] is not None:
+            rel_errors_pct.append(float(item["rel_error_pct"]))
         if item["is_reversed"]:
             reversed_count += 1
         if item["is_digit_anagram"]:
@@ -652,6 +943,19 @@ def analyze_errors(
     else:
         abs_stats = {"count": 0, "min": None, "median": None, "mean": None, "p90": None, "max": None}
 
+    rel_errors_pct.sort()
+    if rel_errors_pct:
+        rel_stats: dict[str, Any] = {
+            "count": len(rel_errors_pct),
+            "min": round(rel_errors_pct[0], 2),
+            "median": round(_percentile(rel_errors_pct, 0.5), 2),
+            "mean": round(sum(rel_errors_pct) / len(rel_errors_pct), 2),
+            "p90": round(_percentile(rel_errors_pct, 0.9), 2),
+            "max": round(rel_errors_pct[-1], 2),
+        }
+    else:
+        rel_stats = {"count": 0, "min": None, "median": None, "mean": None, "p90": None, "max": None}
+
     last_applicable = c_last["dogru"] + c_last["yanlis"]
     last_ok_rw = rate_with_wilson(c_last["dogru"], last_applicable)
     rev_rw = rate_with_wilson(reversed_count, n)
@@ -660,20 +964,31 @@ def analyze_errors(
     carry_known = c_carry["elde_var"] + c_carry["elde_yok"]
     carry_rw = rate_with_wilson(c_carry["elde_var"], carry_known)
 
-    # Örnek seçimi: ters yazım, 10^k elde kayması, biçim hatası, ±1, diğer
+    unit_applicable = n - int(c_unit_st["uygulanamaz"])
+    unit_correct = int(c_unit_st["dogru"])
+    unit_wrong = unit_applicable - unit_correct
+    unit_ok_rw = rate_with_wilson(unit_correct, unit_applicable)
+
+    has_physics = physics_count > 0 or str((meta or {}).get("recipe") or "") == "atlas_smoke"
+
+    # Örnek seçimi: ters yazım, 10^k elde kayması, biçim hatası, birim hatası, en büyük sapma
     lim = max(0, int(max_examples))
     examples: dict[str, list[dict[str, Any]]] = {
         "ters_yazim": [it for it in classified if it["is_reversed"]][:lim],
         "elde_kaymasi_10k": [it for it in classified if it["deviation_bucket"] == "10^k (elde)"][:lim],
         "bicim_hatasi": [it for it in classified if it["format_error"]][:lim],
+        "birim_hatasi": [it for it in classified if it["unit_status"] in ("yanlis_boyut", "yanlis_birim", "birim_eksik")][:lim],
         "en_buyuk_sapma": sorted(
             [it for it in classified if it["abs_error"] is not None],
             key=lambda x: -float(x["abs_error"]),
         )[:lim],
+        "fizik_ornekler": [it for it in classified if it["is_physics"]][:lim],
     }
 
     summary: dict[str, Any] = {
         "analyzed_errors": n,
+        "has_physics": has_physics,
+        "physics_errors": physics_count,
         "format_error_count": format_error_count,
         "format_error_pct": round(fmt_rw["pct"], 2),
         "format_error_wilson_95_pct": [round(fmt_rw["wilson_95_pct"][0], 2), round(fmt_rw["wilson_95_pct"][1], 2)],
@@ -694,7 +1009,19 @@ def analyze_errors(
         "carry_error_count": int(c_carry["elde_var"]),
         "no_carry_error_count": int(c_carry["elde_yok"]),
         "carry_share_among_known_pct": round(carry_rw["pct"], 2) if carry_known > 0 else None,
+        "unit_applicable": unit_applicable,
+        "unit_correct": unit_correct,
+        "unit_wrong": unit_wrong,
+        "unit_correct_pct": round(unit_ok_rw["pct"], 2) if unit_applicable > 0 else None,
+        "unit_correct_wilson_95_pct": (
+            [round(unit_ok_rw["wilson_95_pct"][0], 2), round(unit_ok_rw["wilson_95_pct"][1], 2)]
+            if unit_applicable > 0
+            else None
+        ),
+        "unit_conversion_required_count": int(c_unit_conv["gerekli"]),
+        "unit_conversion_not_required_count": int(c_unit_conv["gerekmiyor"]),
         "abs_error_stats": abs_stats,
+        "rel_error_pct_stats": rel_stats,
     }
 
     out: dict[str, Any] = {
@@ -719,6 +1046,27 @@ def analyze_errors(
             c_fmt,
             n,
             order=("yok", "bos_cevap", "sayi_yok", "cevap_oneki_eksik", "birim_veya_boyut", "ayristirma_veya_zaman_asimi"),
+        ),
+        "by_physics_topic": _bucket_table(
+            c_phys_topic,
+            physics_count,
+            order=("kinematik", "serbest_dusus", "egik_atis", "newton", "is_enerji", "momentum", "ohm", "birim_donusumu", "diger"),
+        ),
+        "by_unit_conversion": _bucket_table(
+            c_unit_conv,
+            physics_count,
+            order=("gerekli", "gerekmiyor", "belirsiz"),
+        ),
+        "by_language": _bucket_table(c_lang, n, order=("tr", "en", "belirsiz")),
+        "by_rel_error": _bucket_table(
+            c_rel,
+            n,
+            order=("0", "≤%0,1", "%0,1–%1", "%1–%10", "%10–%50", ">%50", "sifir_referans", "sayisal_degil"),
+        ),
+        "by_unit_status": _bucket_table(
+            c_unit_st,
+            n,
+            order=("dogru", "yanlis_boyut", "yanlis_birim", "birim_eksik", "uygulanamaz"),
         ),
         "examples": examples,
     }
@@ -747,11 +1095,16 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
     meta = analysis.get("meta") or {}
     s = analysis["summary"]
     n = int(s["analyzed_errors"])
+    has_physics = bool(s.get("has_physics"))
+    all_physics = has_physics and int(s.get("physics_errors", 0)) == n and n > 0
 
-    lines: list[str] = ["# Urania Araçsız Hata Analizi", ""]
+    title = "# Atlas Fizik Araçsız Hata Analizi" if all_physics else "# Urania Araçsız Hata Analizi"
+    lines: list[str] = [title, ""]
     hdr_bits: list[str] = []
     if meta.get("source_path"):
         hdr_bits.append(f"Kaynak: `{meta['source_path']}`")
+    if meta.get("recipe"):
+        hdr_bits.append(f"Tarif: `{meta['recipe']}`")
     if meta.get("mode"):
         hdr_bits.append(f"Mod: `{meta['mode']}`")
     if meta.get("run_key"):
@@ -780,6 +1133,16 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
     lines.append(
         f"- **Biçim hatası:** {s['format_error_count']}/{n} ({s['format_error_pct']:.1f}%)"
     )
+    if has_physics and s.get("unit_applicable", 0) > 0:
+        ulo, uhi = s["unit_correct_wilson_95_pct"]
+        lines.append(
+            f"- **Yanlışlar içinde birim doğru:** {s['unit_correct']}/{s['unit_applicable']} "
+            f"({s['unit_correct_pct']:.1f}%, Wilson [{ulo:.1f}%, {uhi:.1f}%]; yanlış birim/boyut: {s['unit_wrong']})"
+        )
+        lines.append(
+            f"- **Birim dönüşümü gereken hatalar:** {s['unit_conversion_required_count']}/{s['physics_errors']} "
+            f"(gerekmeyen: {s['unit_conversion_not_required_count']})"
+        )
     lines.append(
         f"- **Sayı ters yazımı:** {s['reversed_count']}/{n} ({s['reversed_pct']:.1f}%)"
         + (f" (rakam yer değişimi/anagram: {s['digit_anagram_count']})" if s["digit_anagram_count"] else "")
@@ -798,20 +1161,54 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
     ae = s["abs_error_stats"]
     if ae["count"] > 0:
         lines.append(
-            f"- **Sapma |pred − doğru| (n={ae['count']}):** "
+            f"- **Mutlak sapma |pred − doğru| (n={ae['count']}):** "
             f"medyan={ae['median']}, ortalama={ae['mean']}, p90={ae['p90']}, maks={ae['max']}"
+        )
+    re_s = s.get("rel_error_pct_stats") or {}
+    if has_physics and re_s.get("count", 0) > 0:
+        lines.append(
+            f"- **Göreceli sapma oranı |pred − doğru|/|doğru| (n={re_s['count']}):** "
+            f"medyan=%{re_s['median']}, ortalama=%{re_s['mean']}, p90=%{re_s['p90']}, maks=%{re_s['max']}"
         )
     lines.append("")
 
+    if has_physics:
+        lines.extend(_md_table("Formül / Konu Dağılımı", "Konu", analysis["by_physics_topic"]))
+        lines.extend(_md_table("Birim Dönüşümü Gereksinimi", "Dönüşüm", analysis["by_unit_conversion"]))
+        lines.extend(_md_table("Dil Dağılımı (TR / EN)", "Dil", analysis["by_language"]))
+        lines.extend(_md_table("Göreceli Sapma Oranı (|pred − doğru| / |doğru|)", "Sapma Oranı", analysis["by_rel_error"]))
+        lines.extend(_md_table("Birim Doğruluğu", "Birim Durumu", analysis["by_unit_status"]))
+
     lines.extend(_md_table("Birincil Hata Kategorileri", "Kategori", analysis["by_primary_category"]))
-    lines.extend(_md_table("İşlem Türü Dağılımı", "İşlem", analysis["by_operation"]))
-    lines.extend(_md_table("Basamak Sayısı (Beklenen Sonuç)", "Basamak", analysis["by_digits"]))
-    lines.extend(_md_table("Elde / Borç (Carry) Durumu", "Elde", analysis["by_carry"]))
+    if not all_physics:
+        lines.extend(_md_table("İşlem Türü Dağılımı", "İşlem", analysis["by_operation"]))
+        lines.extend(_md_table("Basamak Sayısı (Beklenen Sonuç)", "Basamak", analysis["by_digits"]))
+        lines.extend(_md_table("Elde / Borç (Carry) Durumu", "Elde", analysis["by_carry"]))
     lines.extend(_md_table("Sapma Büyüklüğü (|pred − doğru|)", "Sapma", analysis["by_deviation"]))
     lines.extend(_md_table("Son Basamak (Birler Basamağı)", "Son Basamak", analysis["by_last_digit"]))
     lines.extend(_md_table("Biçim Hatası Kırılımı", "Biçim", analysis["by_format_error"]))
 
     ex = analysis.get("examples") or {}
+    if has_physics and ex.get("fizik_ornekler"):
+        lines.extend(
+            [
+                "## Fizik Hata Örnekleri",
+                "",
+                "| # | Konu | Dil | Dönüşüm | Beklenen | Tahmin | Sapma (%) | Birim | Soru |",
+                "|---:|---|---|---|---:|---:|---:|---|---|",
+            ]
+        )
+        for r in ex["fizik_ornekler"]:
+            q_s = str(r["question"]).replace("|", "/").replace("\n", " ")[:55]
+            exp_disp = f"{r['expected']} {r['expected_unit']}" if r.get("expected_unit") else str(r["expected"])
+            pred_disp = f"{r['pred']} {r['pred_unit']}" if r.get("pred_unit") else str(r["pred"])
+            rel_s = "—" if r.get("rel_error_pct") is None else f"{r['rel_error_pct']:.1f}%"
+            lines.append(
+                f"| {r.get('index', '—')} | `{r['physics_topic']}` | `{r['language']}` | `{r['unit_conversion_label']}` | "
+                f"`{exp_disp}` | `{pred_disp}` | {rel_s} | `{r['unit_status']}` | {q_s} |"
+            )
+        lines.append("")
+
     shown_any = False
     for grp_key, grp_title in (
         ("ters_yazim", "Ters Yazım Örnekleri"),
