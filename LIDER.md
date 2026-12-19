@@ -52,10 +52,8 @@
 ## Bekleyen onaylar
 - 19.12 ~03:20'den beri: bilis → `pytest -W error::ResourceWarning tests/memory`; guvenlik → `git merge main`. Sahibe bildirildi (19.12 15:45, 16:40, ~17:05). → ~17:10 ÇÖZÜLDÜ (istemler kalktı).
 
-## Sıradaki adım (19.12 ~16:55) — DENEY MODU
-- Sahip kuralı: küçük deneyler serbest (tek koşu, ≤30 dk, ≲20M, fixture+küçük örnek). Sonuçlar docs/EXPERIMENTS.md [ÖLÇÜLDÜ, M5].
-- Koşuları LİDER sırayla arka planda yapar (Codex torch koşamaz; Claude kotası).
-- E1 (koşuyor): Urania mat_smoke --tok bpe --steps 12000 --n-per-stage 20000 → runs/exp1_mat (log runs/exp1.log).
-- Hazırlanıyor: egitim=collect/tr_corpus (repo içi Türkçe derlem); veri=data/sft_synth (programatik Türkçe sohbet).
-- SAHİP: Kalliope Colab'da eğitiliyor (25k adım) → yerelde Kalliope eğitimi YOK. egitim=Colab checkpoint yükleme + eval/lm.py + ./calistir.sh --model (mesaj kuyrukta).
-- Sırada (yerel deney): E1 Urania (koşuyor) → E3 büyüme tekrarı (3 tohum, daha uzun) → Gaia (world gen + world_model küçük eğitim + eval.world) → Atlas (synth_physics ile ≲20M küçük model, araçsız doğruluk).
+## Sıradaki adım (19.12 ~16:10) — DENEY MODU
+- E1 (Urania 12k adım BPE) koşuyor → runs/exp1_mat, log runs/exp1.log; bitince docs/EXPERIMENTS.md'ye yaz + bilis'in eval/error_analysis ile incele.
+- main: 813/815 — guvenlik veri akışı 2 test (hız, near-dedup) → guvenlik'e geri gönderildi.
+- Çalışıyor: mimari=atlas_smoke+gaia_smoke tarifleri; egitim=Colab checkpoint yükleme/eval.lm/calistir --model; veri=data/sft_synth; bilis=eval/error_analysis; guvenlik=akış düzeltmesi.
+- Sıradaki koşular: E3 büyüme tekrarı → Gaia (gaia_smoke) → Atlas (atlas_smoke).
