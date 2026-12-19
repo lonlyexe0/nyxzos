@@ -15,8 +15,16 @@
     python -m nyxzos.eval.run --brain --dil-run R --mat-run R --math val.jsonl --tool-mode ikisi --out rapor.json
     python -m nyxzos.eval.run --memory-eval tests/eval/fixtures/facts.jsonl --out bellek_rapor.json
     python -m nyxzos.eval.world --data runs/world_val.jsonl --model baseline
+    python -m nyxzos.eval.error_analysis --report runs/eval_report.json
 """
 from nyxzos.eval.answer import parse_answer  # noqa: F401
+from nyxzos.eval.error_analysis import (  # noqa: F401
+    analyze_errors,
+    classify_error,
+    detect_carry,
+    load_error_records,
+    render_markdown,
+)
 from nyxzos.eval.forgetting import forgetting_decision  # noqa: F401
 from nyxzos.eval.math_verify import verify  # noqa: F401
 from nyxzos.eval.memory_eval import evaluate_memory_retrieval  # noqa: F401
