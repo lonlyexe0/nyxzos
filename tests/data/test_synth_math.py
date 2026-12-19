@@ -9,9 +9,19 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 
+import pytest
+
 from nyxzos.data import generate_problems
-from nyxzos.data.synth_math import format_problem_text, split_problems_by_family
+from nyxzos.data.synth_math import (
+    decode_formatted_answer,
+    format_answer_value,
+    format_problem_text,
+    format_question_numbers,
+    split_problems_by_family,
+)
 from nyxzos.eval.answer import parse_answer
+from nyxzos.eval.math_verify import verify
+from nyxzos.train.recipes import unreverse_output
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -177,3 +187,140 @@ def test_synth_math_cli_jsonl_txt_and_family_split(tmp_path: Path):
     txt_blocks = [b for b in train_txt.read_text(encoding="utf-8").strip().split("\n\n") if b.strip()]
     assert len(txt_blocks) == len(train_recs)
     assert txt_blocks[0].startswith("Soru: ") and "\nCevap: " in txt_blocks[0]
+
+
+def test_pad_width_operands_answers_and_parse_answer_ignores_leading_zeros():
+    assert format_question_numbers("123 + 45 kaç eder?", pad_width=5) == "00123 + 00045 kaç eder?"
+    assert format_question_numbers("3x + 5 = -10 denkleminde x kaçtır?", pad_width=5) == (
+        "00003x + 00005 = -00010 denkleminde x kaçtır?"
+    )
+    assert format_answer_value("168", pad_width=5) == "00168"
+    assert format_answer_value("0", pad_width=5) == "00000"
+    assert format_answer_value("123456", pad_width=5) == "123456"
+    assert format_answer_value("-42", pad_width=5) == "-00042"
+    assert format_answer_value("3/4", pad_width=5) == "00003/00004"
+
+    with pytest.raises(ValueError, match="pad_width"):
+        generate_problems(5, seed=1, pad_width=-1)
+
+    base = generate_problems(300, seed=55, max_digits=3)
+    padded = generate_problems(300, seed=55, max_digits=3, pad_width=5)
+
+    assert [p["family_id"] for p in base] == [p["family_id"] for p in padded]
+    for p_base, p_pad in zip(base, padded):
+        assert p_pad["raw_answer"] == p_base["answer"]
+        assert p_pad["pad_width"] == 5
+        # Sorudaki tüm sayı parçaları en az 5 hane olmalı
+        q_runs = re.findall(r"\d+", p_pad["question"])
+        assert q_runs and all(len(run) >= 5 for run in q_runs)
+        # Cevaptaki tüm rakam parçaları en az 5 hane olmalı
+        a_runs = re.findall(r"\d+", p_pad["answer"])
+        assert a_runs and all(len(run) >= 5 for run in a_runs)
+
+        # eval.parse_answer ve eval.math_verify baştaki sıfırları doğal olarak yok sayar
+        txt = format_problem_text(p_pad)
+        parsed_val, parsed_unit = parse_answer(txt)
+        assert parsed_val is not None
+        assert Fraction(parsed_val) == Fraction(p_base["answer"])
+        assert parsed_unit == p_base["unit"]
+        assert verify(txt, p_base["answer"], p_base["unit"])["ok"] is True
+
+
+def test_reverse_and_pad_width_combined_and_unreverse_roundtrip():
+    # Önce 5 haneye doldur ('00168' / '00120'), sonra ters çevir ('86100' / '02100')
+    assert format_answer_value("168", pad_width=5, reverse_answer=True) == "86100"
+    assert format_answer_value("120", pad_width=5, reverse_answer=True) == "02100"
+    assert format_answer_value("0", pad_width=5, reverse_answer=True) == "00000"
+    # Negatif ve kesir cevaplar E-EGT-71 kuralına göre ters çevrilmez
+    assert format_answer_value("-42", pad_width=5, reverse_answer=True) == "-00042"
+    assert format_answer_value("3/4", pad_width=5, reverse_answer=True) == "00003/00004"
+
+    # recipes.unreverse_output ile uyumluluk: ' 86100' -> ' 00168' -> 168
+    unrev = unreverse_output(" 86100")
+    assert unrev == " 00168"
+    assert verify(f"Cevap:{unrev}", "168")["ok"] is True
+
+    # 200 problemde ters + doldurma birlikte %100 geri dönüşüm
+    base = generate_problems(200, seed=88, max_digits=3)
+    rev_pad = generate_problems(200, seed=88, max_digits=3, pad_width=5, reverse_answer=True)
+    for p_base, p_rp in zip(base, rev_pad):
+        assert p_rp["family_id"] == p_base["family_id"]
+        txt = format_problem_text(p_rp)
+        decoded = decode_formatted_answer(txt, reverse_answer=True)
+        val, unit = parse_answer(decoded)
+        assert val is not None and Fraction(val) == Fraction(p_base["answer"])
+        assert unit == p_base["unit"]
+        assert verify(decoded, p_base["answer"], p_base["unit"])["ok"] is True
+
+
+def test_digits_sep_combined_with_pad_reverse_and_cli(tmp_path: Path):
+    assert format_question_numbers("123 + 45", digits_sep=True) == "1 2 3 + 4 5"
+    assert format_question_numbers("123 + 45", pad_width=5, digits_sep=True) == "0 0 1 2 3 + 0 0 0 4 5"
+    assert format_answer_value("168", pad_width=5, digits_sep=True) == "0 0 1 6 8"
+    assert format_answer_value("168", pad_width=5, reverse_answer=True, digits_sep=True) == "8 6 1 0 0"
+    assert format_answer_value("-42", pad_width=4, digits_sep=True) == "-0 0 4 2"
+    assert format_answer_value("3/4", pad_width=3, digits_sep=True) == "0 0 3/0 0 4"
+
+    decoded_ex = decode_formatted_answer(
+        "Soru: 0 0 1 2 3 + 0 0 0 4 5\nCevap: 8 6 1 0 0 elma",
+        reverse_answer=True,
+        digits_sep=True,
+    )
+    assert decoded_ex.endswith("Cevap: 00168 elma")
+    assert verify(decoded_ex, "168", "elma")["ok"] is True
+
+    base = generate_problems(150, seed=101, max_digits=3)
+    all_opts = generate_problems(150, seed=101, max_digits=3, pad_width=5, digits_sep=True, reverse_answer=True)
+    for p_base, p_cur in zip(base, all_opts):
+        txt = format_problem_text(p_cur)
+        decoded = decode_formatted_answer(txt, reverse_answer=True, digits_sep=True)
+        val, unit = parse_answer(decoded)
+        assert val is not None and Fraction(val) == Fraction(p_base["answer"])
+        assert unit == p_base["unit"]
+        assert verify(decoded, p_base["answer"], p_base["unit"])["ok"] is True
+
+    # CLI: --pad-width + --digits-sep + --reverse-answer
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    out_jsonl = tmp_path / "padded_math.jsonl"
+    out_txt = tmp_path / "padded_math.txt"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "nyxzos.data.synth_math",
+            "--n",
+            "60",
+            "--seed",
+            "15",
+            "--kinds",
+            "add",
+            "sub",
+            "word_tr",
+            "--pad-width",
+            "5",
+            "--digits-sep",
+            "--reverse-answer",
+            "--val-ratio",
+            "0.2",
+            "--out",
+            str(out_jsonl),
+            "--txt-out",
+            str(out_txt),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    summary = json.loads(proc.stdout)
+    assert summary["pad_width"] == 5
+    assert summary["digits_sep"] is True
+    assert summary["reverse_answer"] is True
+
+    rows = [json.loads(ln) for ln in out_jsonl.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(rows) == 60
+    for r in rows:
+        decoded = decode_formatted_answer(r["text"], reverse_answer=True, digits_sep=True)
+        assert verify(decoded, r["raw_answer"], r["unit"])["ok"] is True
+        # En az bir boşluklu rakam çifti içermeli
+        assert re.search(r"\d \d", r["question"]) and re.search(r"\d \d", r["answer"])
