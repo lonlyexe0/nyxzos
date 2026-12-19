@@ -24,6 +24,7 @@ from nyxzos.eval.error_analysis import (  # noqa: F401
     classify_error,
     detect_carry,
     load_error_records,
+    load_records,
     render_markdown,
 )
 from nyxzos.eval.exp_report import (  # noqa: F401

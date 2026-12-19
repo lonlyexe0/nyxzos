@@ -17,6 +17,7 @@ from nyxzos.eval.error_analysis import (
     detect_physics_topic,
     detect_unit_conversion_required,
     load_error_records,
+    load_records,
     main as error_analysis_cli_main,
     render_markdown,
 )
@@ -452,3 +453,110 @@ def test_atlas_smoke_ozet_json_physics_analysis_and_markdown(tmp_path: Path):
         "## Fizik Hata Örnekleri",
     ):
         assert heading in md, f"Eksik fizik başlığı: {heading}"
+
+
+def test_preds_jsonl_full_physics_accuracy_and_error_breakdown(tmp_path: Path):
+    """<out>/preds.jsonl tüm val tahminleri: hem doğruluk kırılımı hem tüm yanlışlar dağılımı."""
+    rows = [
+        # Ohm (TR): 2/2 doğru
+        {"index": 0, "question": "Üzerinden 5 A akım geçen 10 ohm dirençte voltaj kaç V?", "expected": "50", "unit": "V", "output": "Cevap: 50 V", "pred": "50", "ok": True, "unit_ok": True, "family_id": "ohm:v:tr:t0:V"},
+        {"index": 1, "question": "Üzerinden 3 A akım geçen 20 ohm dirençte voltaj kaç V?", "expected": "60", "unit": "V", "output": "Cevap: 60 V", "pred": "60", "ok": True, "unit_ok": True, "family_id": "ohm:v:tr:t0:V"},
+        # Kinematik (EN): 1 doğru (dönüşümsüz), 2 yanlış (1 dönüşümlü, 1 dönüşümsüz)
+        {"index": 2, "question": "An object accelerates at 2 m/s^2 for 5 s from rest. Find speed in m/s.", "expected": "10", "unit": "m/s", "output": "Cevap: 10 m/s", "pred": "10", "ok": True, "unit_ok": True, "family_id": "kinematics_accel:v:en:t0:m/s"},
+        {"index": 3, "question": "A car traveling at 18 km/h accelerates at 3 m/s^2 for 9 s. What is its final speed in m/s?", "expected": "32", "unit": "m/s", "output": "Cevap: 41 m/s", "pred": "41", "ok": False, "unit_ok": True, "reason": "value_mismatch", "family_id": "kinematics_accel:v:en:t1:m/s"},
+        {"index": 4, "question": "An object changes velocity from 12 m/s to 23 m/s over 5 s. Find acceleration in m/s^2.", "expected": "2.2", "unit": "m/s^2", "output": "Cevap: 33 m/s^2", "pred": "33", "ok": False, "unit_ok": True, "reason": "value_mismatch", "family_id": "kinematics_accel:a:en:t0:m/s^2"},
+        # Momentum (EN): 1 doğru, 1 yanlış (boyut hatası)
+        {"index": 5, "question": "A 4 kg ball moves at 5 m/s. Find its momentum in kg*m/s.", "expected": "20", "unit": "kg*m/s", "output": "Cevap: 20 kg*m/s", "pred": "20", "ok": True, "unit_ok": True, "family_id": "momentum:p:en:t0:kg*m/s"},
+        {"index": 6, "question": "A 12 kg ball moves at 13 m/s. Find its momentum in kg*m/s.", "expected": "156", "unit": "kg*m/s", "output": "Cevap: 1536 J", "pred": "1536", "ok": False, "unit_ok": False, "reason": "boyut", "family_id": "momentum:p:en:t0:kg*m/s"},
+        # Birim dönüşümü (TR): 0/1 doğru
+        {"index": 7, "question": "72 km/h hızını m/s birimine çevirin.", "expected": "20", "unit": "m/s", "output": "Cevap: 72 m/s", "pred": "72", "ok": False, "unit_ok": True, "reason": "value_mismatch", "family_id": "unit_conv:kmh_ms:tr:t0:m/s"},
+    ]
+    preds_path = tmp_path / "preds.jsonl"
+    preds_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+
+    # Dizin verildiğinde otomatik preds.jsonl yüklenmeli
+    all_recs, meta = load_records(tmp_path)
+    assert len(all_recs) == 8
+    assert meta["has_full_predictions"] is True
+    assert meta["truncated_sample"] is False
+    assert meta["correct"] == 4
+    assert meta["wrong"] == 4
+
+    analysis = analyze_errors(all_recs, meta=meta)
+    acc = analysis["accuracy"]
+    assert acc is not None
+    assert acc["overall"]["correct"] == 4
+    assert acc["overall"]["total"] == 8
+    assert acc["overall"]["accuracy_pct"] == 50.0
+    assert acc["unit_overall"]["correct"] == 7
+    assert acc["unit_overall"]["total"] == 8
+
+    # Konu bazında doğruluk
+    assert acc["by_physics_topic"]["ohm"]["correct"] == 2 and acc["by_physics_topic"]["ohm"]["total"] == 2
+    assert acc["by_physics_topic"]["kinematik"]["correct"] == 1 and acc["by_physics_topic"]["kinematik"]["total"] == 3
+    assert acc["by_physics_topic"]["momentum"]["correct"] == 1 and acc["by_physics_topic"]["momentum"]["total"] == 2
+    assert acc["by_physics_topic"]["birim_donusumu"]["correct"] == 0 and acc["by_physics_topic"]["birim_donusumu"]["total"] == 1
+
+    # Birim dönüşümü gereksinimi bazında doğruluk (gerekli: 0/2, gerekmiyor: 4/6)
+    assert acc["by_unit_conversion"]["gerekli"]["correct"] == 0 and acc["by_unit_conversion"]["gerekli"]["total"] == 2
+    assert acc["by_unit_conversion"]["gerekmiyor"]["correct"] == 4 and acc["by_unit_conversion"]["gerekmiyor"]["total"] == 6
+
+    # Dil bazında doğruluk (tr: 2/3, en: 2/5)
+    assert acc["by_language"]["tr"]["correct"] == 2 and acc["by_language"]["tr"]["total"] == 3
+    assert acc["by_language"]["en"]["correct"] == 2 and acc["by_language"]["en"]["total"] == 5
+
+    # Yalnız yanlışlar dağılımı (4 hata)
+    assert analysis["summary"]["analyzed_errors"] == 4
+    assert analysis["by_physics_topic"]["kinematik"]["count"] == 2
+    assert analysis["by_unit_status"]["yanlis_boyut"]["count"] == 1
+    json.dumps(analysis, allow_nan=False)
+
+    # CLI --preds ve Markdown doğruluk + hata bölümleri
+    md_out = tmp_path / "preds_report.md"
+    rc = error_analysis_cli_main(["--preds", str(preds_path), "--out", str(md_out)])
+    assert rc == 0
+    md = md_out.read_text(encoding="utf-8")
+    for heading in (
+        "## Doğruluk Kırılımı (Tüm Örnekler)",
+        "### Formül / Konu Bazında Doğruluk",
+        "### Birim Dönüşümü Gereksinimine Göre Doğruluk",
+        "### Dil Bazında Doğruluk (TR / EN)",
+        "### Aile (family_id) Bazında Doğruluk",
+        "## Hata Dağılımı (Yalnız Yanlış Örnekler)",
+    ):
+        assert heading in md, f"Eksik başlık: {heading}"
+
+
+def test_preds_jsonl_math_accuracy_by_carry_digits_and_split(tmp_path: Path):
+    rows = [
+        {"question": "12 + 34", "expected": "46", "pred": "46", "ok": True, "set": "d2"},
+        {"question": "21 + 15", "expected": "36", "pred": "36", "ok": True, "set": "d2"},
+        {"question": "47 + 38", "expected": "85", "pred": "75", "ok": False, "set": "d2"},
+        {"question": "158 + 267", "expected": "425", "pred": "425", "ok": True, "set": "d3"},
+        {"question": "485 + 379", "expected": "864", "pred": "854", "ok": False, "set": "d3"},
+    ]
+    p = tmp_path / "preds.jsonl"
+    p.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    recs, meta = load_records(p)
+    an = analyze_errors(recs, meta=meta)
+    acc = an["accuracy"]
+    assert acc is not None
+    assert acc["by_carry"]["elde_yok"]["correct"] == 2 and acc["by_carry"]["elde_yok"]["total"] == 2
+    assert acc["by_carry"]["elde_var"]["correct"] == 1 and acc["by_carry"]["elde_var"]["total"] == 3
+    assert acc["by_split"]["d2"]["correct"] == 2 and acc["by_split"]["d2"]["total"] == 3
+    assert acc["by_split"]["d3"]["correct"] == 1 and acc["by_split"]["d3"]["total"] == 2
+
+    # --split filtresi
+    d3_recs, d3_meta = load_records(p, split="d3")
+    assert len(d3_recs) == 2 and d3_meta["correct"] == 1
+
+    # %100 doğru (0 yanlış) preds.jsonl -> doğruluk tabloları + temiz 0-hata mesajı
+    p_ok = tmp_path / "all_ok.jsonl"
+    p_ok.write_text("\n".join(json.dumps(r) for r in rows if r["ok"]) + "\n", encoding="utf-8")
+    ok_recs, ok_meta = load_records(p_ok)
+    ok_an = analyze_errors(ok_recs, meta=ok_meta)
+    assert ok_an["accuracy"]["overall"]["accuracy_pct"] == 100.0
+    ok_md = render_markdown(ok_an)
+    assert "## Doğruluk Kırılımı (Tüm Örnekler)" in ok_md
+    assert "İncelenecek yanlış cevap bulunamadı." in ok_md
