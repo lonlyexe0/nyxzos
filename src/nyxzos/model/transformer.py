@@ -101,6 +101,48 @@ class Block(nn.Module):
         return x + self.drop(self.ffn(self.ffn_norm(x)))
 
 
+def digit_run_positions(idx: torch.Tensor, digit_ids: torch.Tensor) -> torch.Tensor:
+    """Abacus basamak indeksi: her rakam token'ı için bulunduğu kesintisiz rakam dizisindeki 1 tabanlı sıra
+    (soldan, nedensel — yalnız geçmişe bakar), rakam olmayan token 0. idx [B, T] → [B, T] long.
+    Ör. "12+345=" → 1 2 0 1 2 3 0."""
+    d = torch.isin(idx, digit_ids).long()
+    c = d.cumsum(dim=1)
+    reset = torch.where(d == 0, c, torch.zeros_like(c)).cummax(dim=1).values
+    return (c - reset) * d
+
+
+class AbacusEmbedding(nn.Module):
+    """Abacus basamak konumu gömmesi (McLeish vd. 2024, arXiv:2405.17399): sayı içindeki basamak indeksine
+    göre öğrenilmiş gömme, token gömmesine eklenir (RoPE aynen kalır). Satır 0 = rakam olmayan (sıfır, eğitilmez).
+    Eğitimde örnek başına rastgele ofset k (indeks>0 olanlara eklenir) → eğitimde görülenden uzun sayıların
+    indeksleri de eğitilmiş olur. Rakam kimlikleri kalıcı buffer: checkpoint'ten kendini yeniden kurar."""
+
+    def __init__(self, d_model: int, digit_ids, n_positions: int = 128, init_std: float = 0.02):
+        super().__init__()
+        if n_positions < 2:
+            raise ValueError("n_positions ≥ 2")
+        self.emb = nn.Embedding(n_positions, d_model, padding_idx=0)
+        nn.init.normal_(self.emb.weight, 0.0, init_std)
+        with torch.no_grad():
+            self.emb.weight[0].zero_()
+        self.register_buffer("digit_ids", torch.as_tensor(list(digit_ids), dtype=torch.long), persistent=True)
+
+    @property
+    def n_positions(self) -> int:
+        return self.emb.num_embeddings
+
+    def positions(self, idx: torch.Tensor, offset=None) -> torch.Tensor:
+        pos = digit_run_positions(idx, self.digit_ids.to(idx.device))
+        if offset is not None:
+            off = torch.as_tensor(offset, device=idx.device, dtype=torch.long)
+            off = off.reshape(-1, 1) if off.dim() > 0 else off
+            pos = pos + off * (pos > 0)
+        return pos.clamp(max=self.n_positions - 1)  # tablo dışı → son satır (abacus_clamped sayar)
+
+    def forward(self, idx: torch.Tensor, offset=None) -> torch.Tensor:
+        return self.emb(self.positions(idx, offset))
+
+
 class Transformer(nn.Module):
     def __init__(self, cfg: ModelConfig):
         super().__init__()
@@ -114,7 +156,19 @@ class Transformer(nn.Module):
         cos, sin = rope_tables(cfg.max_seq_len, cfg.head_dim, cfg.rope_theta)
         self.register_buffer("rope_cos", cos, persistent=False)
         self.register_buffer("rope_sin", sin, persistent=False)
+        self.abacus: AbacusEmbedding | None = None  # isteğe bağlı; varsayılan kapalı (eski davranış birebir)
         self._init_weights()
+
+    def enable_abacus(self, digit_ids, n_positions: int = 128) -> AbacusEmbedding:
+        """Abacus basamak gömmesini ekler (optimizer'dan ÖNCE çağrılmalı). digit_ids: '0'..'9' token kimlikleri."""
+        if self.abacus is not None:
+            raise ValueError("abacus zaten etkin")
+        ids = [int(i) for i in digit_ids]
+        if len(set(ids)) != len(ids) or not ids or min(ids) < 0 or max(ids) >= self.cfg.vocab_size:
+            raise ValueError(f"geçersiz rakam kimlikleri: {ids}")
+        self.abacus = AbacusEmbedding(self.cfg.d_model, ids, n_positions, self.cfg.init_std).to(
+            self.tok_emb.weight.device)
+        return self.abacus
 
     @torch.no_grad()
     def _init_weights(self) -> None:
@@ -154,11 +208,15 @@ class Transformer(nn.Module):
         return cos, sin
 
     def forward(self, idx: torch.Tensor, targets: torch.Tensor | None = None, *, pos_offset=0,
-                positions: torch.Tensor | None = None):
+                positions: torch.Tensor | None = None, abacus_offset=None):
         b, t = idx.shape
         if t > self.cfg.max_seq_len:
             raise ValueError(f"dizi uzunluğu {t} > max_seq_len {self.cfg.max_seq_len}")
         x = self.tok_emb(idx)
+        if self.abacus is not None:
+            x = x + self.abacus(idx, abacus_offset).to(x.dtype)
+        elif abacus_offset is not None:
+            raise ValueError("abacus_offset verildi ama abacus etkin değil")
         cos, sin = self.rope_for(b, t, pos_offset, positions)
         for blk in self.blocks:
             x = blk(x, cos, sin)

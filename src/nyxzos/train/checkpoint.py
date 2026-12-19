@@ -291,11 +291,29 @@ def latest_checkpoint(root) -> Path | None:
     return None
 
 
+def prepare_model_for_checkpoint(model, path) -> None:
+    """Checkpoint isteğe bağlı modül (abacus) taşıyorsa ve modelde yoksa, şeklini/rakam kimliklerini
+    dosyadan okuyup modele ekler (ModelConfig değişmeden eski yükleyiciler çalışır). Optimizer'dan önce
+    çağrılmalı (train bunu yapar)."""
+    from safetensors import safe_open
+
+    f = Path(path) / CKPT_MODEL
+    if not f.is_file() or not hasattr(model, "enable_abacus") or getattr(model, "abacus", None) is not None:
+        return
+    with safe_open(str(f), framework="pt", device="cpu") as fh:
+        keys = set(fh.keys())
+        if "abacus.emb.weight" in keys and "abacus.digit_ids" in keys:
+            n_pos = int(fh.get_slice("abacus.emb.weight").get_shape()[0])
+            ids = fh.get_tensor("abacus.digit_ids").tolist()
+            model.enable_abacus(ids, n_positions=n_pos)
+
+
 def load_checkpoint(path, model, optimizer=None, map_location="cpu") -> dict:
     """Doğrulanmış nesli modele (ve verilirse optimizer'a) yükler; state.json içeriğini döndürür."""
     path = Path(path)
     if not verify_generation(path):
         raise ValueError(f"geçersiz veya bozuk checkpoint: {path}")
+    prepare_model_for_checkpoint(model, path)
     missing, unexpected = load_model(model, str(path / CKPT_MODEL), strict=True, device="cpu")
     if missing or unexpected:
         raise ValueError(f"checkpoint uyuşmazlığı: eksik={missing} fazla={unexpected}")

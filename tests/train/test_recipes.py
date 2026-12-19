@@ -181,7 +181,7 @@ def test_mat_smoke_max_digits_reverse_short(tmp_path, capsys):
     assert sum(s["batches"] for s in res["train"]["stages"]) == 5
     r = res["runs"]["byte"]
     assert r["ayrik"]["d4"]["tur"] == "gorulmemis_cift" and r["ayrik"]["d5"]["total"] == 6
-    assert json.loads((tmp_path / "mr5" / "byte" / "gosterim.json").read_text()) == {"reverse_answer": True}
+    assert json.loads((tmp_path / "mr5" / "byte" / "gosterim.json").read_text()) == {"reverse_answer": True, "reverse_operands": False}
     assert "Ayrık setler" in (tmp_path / "mr5" / "rapor.md").read_text()
 
 
@@ -345,3 +345,38 @@ def test_split_code_tasks_on_generated_data():
     assert not any(_is_variant_holdout(t) for t in tr)
     assert not ({t["family_id"] for t in tr} & {t["family_id"] for t in vo})
     assert {t["family_id"] for t in vi} <= {t["family_id"] for t in tr}
+
+
+def test_mat_smoke_abacus_reverse_operands_and_eval_only(tmp_path, capsys):
+    from nyxzos.train.recipes import digit_token_ids, reverse_number_runs
+
+    assert reverse_number_runs("12 + 345 kaç eder?") == "21 + 543 kaç eder?"
+    assert digit_token_ids(ByteTokenizer()) == [ByteTokenizer().encode(d)[0] for d in "0123456789"]
+    src = tmp_path / "ab"
+    assert main(["mat_smoke", "--out", str(src), "--tok", "bpe", "--steps", "3", "--batch", "4", "--n-per-stage",
+                 "60", "--val-limit", "3", "--device", "cpu", "--max-digits", "5", "--reverse-answer",
+                 "--reverse-operands", "--abacus", "8", "--abacus-positions", "32"]) == 0
+    res = json.loads((src / "results.json").read_text())
+    assert res["abacus"]["rand_offset"] == 8 and res["reverse_operands"] and "uyari" not in res["abacus"]
+    rows = [json.loads(x) for x in (src / "preds.jsonl").read_text().splitlines()]
+    d6 = [r for r in rows if r["set"] == "d6"][0]
+    a, b = (int(x) for x in reversed_pair(d6["question"]))
+    assert str(a + b) == d6["expected"]  # soru ters yazılmış, beklenen cevap orijinal
+    from safetensors import safe_open
+
+    from nyxzos.train import latest_checkpoint
+
+    with safe_open(str(latest_checkpoint(src / "bpe") / "model.safetensors"), "pt") as fh:
+        assert "abacus.emb.weight" in set(fh.keys())
+    # eval-only: abacus checkpoint'ten, reverse_operands results.json'dan → aynı sonuç
+    assert main(["mat_smoke", "--eval-only", str(src), "--val-limit", "3", "--device", "cpu"]) == 0
+    ev = json.loads((tmp_path / "ab_eval" / "results.json").read_text())
+    assert ev["reverse_operands"] is True
+    for d in ("d2", "d6", "d7"):
+        assert ev["runs"]["bpe"]["ayrik"][d]["correct"] == res["runs"]["bpe"]["ayrik"][d]["correct"]
+
+
+def reversed_pair(q):
+    import re
+
+    return [x[::-1] for x in re.findall(r"\d+", q)[:2]]
