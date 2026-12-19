@@ -29,15 +29,15 @@ _BENCHMARK_TEXT_KEYS: tuple[str, ...] = (
 
 def normalize_for_leakage_tr(text: str) -> str:
     """Türkçe duyarlı tarama anahtarı: NFC + İ→i, I→ı + boşluk birleştirme; rakam ve işaretler korunur."""
-    nfc = unicodedata.normalize("NFC", text)
+    nfc = text if text.isascii() else unicodedata.normalize("NFC", text)
     tr_lower = nfc.replace("İ", "i").replace("I", "ı").lower()
-    return _WS_RE.sub(" ", tr_lower).strip()
+    return " ".join(tr_lower.split())
 
 
 def normalize_for_leakage_unicode(text: str) -> str:
     """Genel Unicode tarama anahtarı (İngilizce I→i dahil): NFC + casefold + boşluk birleştirme."""
-    nfc = unicodedata.normalize("NFC", text)
-    return _WS_RE.sub(" ", nfc.casefold()).strip()
+    nfc = text if text.isascii() else unicodedata.normalize("NFC", text)
+    return " ".join(nfc.casefold().split())
 
 
 def normalize_for_leakage(text: str) -> str:
@@ -47,6 +47,9 @@ def normalize_for_leakage(text: str) -> str:
 
 def _scan_keys(text: str) -> tuple[str, ...]:
     """Türkçe ve genel Unicode anahtarlarını paralel üretir (aynıysa tek kopya)."""
+    if text.isascii() and "I" not in text:
+        k = " ".join(text.lower().split())
+        return (k,) if k else ()
     k_uni = normalize_for_leakage_unicode(text)
     k_tr = normalize_for_leakage_tr(text)
     if k_tr == k_uni:
@@ -148,6 +151,8 @@ class LeakageFilter:
             for c in self.canaries
         )
         self._ngram_index: set[bytes] = set()
+        self._ngram_first_words: set[str] = set()
+        self._ngram_first_bigrams: set[tuple[str, str]] = set()
         self._short_exact: set[str] = set()
         self.benchmark_count = 0
 
@@ -160,6 +165,9 @@ class LeakageFilter:
                 if len(w) >= self.ngram_size:
                     for i in range(len(w) - self.ngram_size + 1):
                         self._ngram_index.add(_ngram_digest(w[i : i + self.ngram_size]))
+                        self._ngram_first_words.add(w[i])
+                        if self.ngram_size >= 2:
+                            self._ngram_first_bigrams.add((w[i], w[i + 1]))
                 elif norm:
                     self._short_exact.add(norm)
 
@@ -205,10 +213,19 @@ class LeakageFilter:
 
             if self._ngram_index:
                 w = _words(norm)
-                if len(w) >= self.ngram_size:
-                    for i in range(len(w) - self.ngram_size + 1):
-                        if _ngram_digest(w[i : i + self.ngram_size]) in self._ngram_index:
-                            return LeakageMatch(blocked=True, reason=f"{self.ngram_size}gram_overlap")
+                n_ng = self.ngram_size
+                if len(w) >= n_ng:
+                    first_words = self._ngram_first_words
+                    first_bigrams = self._ngram_first_bigrams
+                    use_bi = n_ng >= 2
+                    for i in range(len(w) - n_ng + 1):
+                        wi = w[i]
+                        if wi not in first_words:
+                            continue
+                        if use_bi and (wi, w[i + 1]) not in first_bigrams:
+                            continue
+                        if _ngram_digest(w[i : i + n_ng]) in self._ngram_index:
+                            return LeakageMatch(blocked=True, reason=f"{n_ng}gram_overlap")
 
         return LeakageMatch(blocked=False)
 

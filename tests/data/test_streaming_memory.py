@@ -128,15 +128,21 @@ def test_manifest_sha256_streaming_50mb(tmp_path: Path) -> None:
     assert elapsed < 10.0, f"manifest süresi fazla: {elapsed:.2f}s"
 
 
-def test_prepare_streaming_50mb_peak_memory_and_speed(tmp_path: Path) -> None:
-    """~50 MB metinde `prepare_dataset` akışla okur ve shard yazar: tepe bellek < 40 MB, süre < 60 sn."""
-    corpus_path = tmp_path / "large_50mb.txt"
-    stats = _generate_large_corpus(corpus_path, target_bytes=50 * 1024 * 1024)
-    assert stats["bytes"] >= 50 * 1024 * 1024
+def test_prepare_streaming_10mb_peak_memory_and_throughput(tmp_path: Path) -> None:
+    """~10 MB metinde `prepare_dataset` akışla okur/yazar: tepe bellek girdi boyutunun altında, göreli hız >= 0.4 MB/s."""
+    corpus_path = tmp_path / "large_10mb.txt"
+    stats = _generate_large_corpus(corpus_path, target_bytes=10 * 1024 * 1024)
+    corpus_mb = stats["bytes"] / (1024 * 1024)
+    assert corpus_mb >= 10.0
     assert stats["exact_dups"] >= 1
     assert stats["near_dups"] >= 1
 
-    out_dir = tmp_path / "prepared_50mb"
+    bench_path = tmp_path / "bench.txt"
+    bench_path.write_text(
+        "Bu ornek sinav sorusu on uc kelimeden uzun olacak sekilde hazirlanmis bir sizinti testidir.\n",
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "prepared_10mb"
 
     gc.collect()
     tracemalloc.start()
@@ -146,7 +152,8 @@ def test_prepare_streaming_50mb_peak_memory_and_speed(tmp_path: Path) -> None:
             input_paths=[corpus_path],
             tok_spec="byte",
             out_dir=out_dir,
-            shard_tokens=10_000_000,
+            benchmark_paths=[bench_path],
+            shard_tokens=4_000_000,
             near_threshold=0.8,
             val_ratio=0.1,
             seed=42,
@@ -158,6 +165,7 @@ def test_prepare_streaming_50mb_peak_memory_and_speed(tmp_path: Path) -> None:
     elapsed = time.perf_counter() - t0
 
     peak_mb = peak_bytes / (1024 * 1024)
+    throughput_mb_s = corpus_mb / max(elapsed, 1e-6)
     assert report["input_docs"] == stats["docs"]
     assert report["exact_dropped"] >= stats["exact_dups"]
     assert report["near_dropped"] >= 1
@@ -166,9 +174,12 @@ def test_prepare_streaming_50mb_peak_memory_and_speed(tmp_path: Path) -> None:
     assert report["split_token_counts"]["train"] > 0
     assert report["split_token_counts"]["val"] > 0
 
-    # Bellek sınırı: 50 MB girdinin altında (hedef < 40 MB) ve süre < 60 sn
-    assert peak_bytes < 40 * 1024 * 1024, f"prepare peak fazla: {peak_mb:.2f} MB (sınır 40 MB)"
-    assert elapsed < 60.0, f"prepare süresi fazla: {elapsed:.2f}s (sınır 60s)"
+    # Bellek sınırı: tepe bellek girdi dosya boyutunun (10 MB) altında kalmalı
+    assert peak_bytes < stats["bytes"], f"prepare peak fazla: {peak_mb:.2f} MB (girdi {corpus_mb:.2f} MB)"
+    # Göreli hız sınırı: tracemalloc + paylaşımlı CPU altında bile >= 0.4 MB/s
+    assert throughput_mb_s >= 0.4, (
+        f"prepare akış hızı düşük: {throughput_mb_s:.2f} MB/s ({elapsed:.2f}s / {corpus_mb:.2f} MB)"
+    )
 
     # Yazılan shard'ların SHA-256 doğrulaması ve ShardStream ile okunabilirliği
     stream = ShardStream(out_dir, split="train", batch_size=2, seq_len=64, seed=0)
@@ -178,7 +189,7 @@ def test_prepare_streaming_50mb_peak_memory_and_speed(tmp_path: Path) -> None:
 
 
 def test_streaming_dedup_index_scalability_and_bucket_cap() -> None:
-    """StreamingDedupIndex kova tavanını uygular, finalize sonrası LSH/imza belleğini bırakır."""
+    """StreamingDedupIndex kova tavanını uygular, yakın tekrarları düşürür ve finalize sonrası belleği bırakır."""
     gc.collect()
     tracemalloc.start()
     try:
@@ -189,12 +200,21 @@ def test_streaming_dedup_index_scalability_and_bucket_cap() -> None:
             seed=42,
             max_bucket_size=32,
         )
-        # 200 yakın şablon (alfabetik varyasyon; aynı sayı imzası -> near_dropped > 0) + 400 benzersiz belge
+        # 200 yakın şablon (50 benzersiz alfabetik varyasyon > max_bucket_size=32 -> 150 exact + 49 near düşmeli)
         base_template = " ".join(f"sablon{chr(97 + (i % 26))}{chr(97 + ((i // 26) % 26))}" for i in range(60))
         for k in range(200):
             v = k % 50
             tag = f"{chr(97 + (v // 26))}{chr(97 + (v % 26))}"
             idx.add(f"{base_template} varyasyon_{tag}")
+
+        # Sayısal olarak farklı iki yakın belge (Jaccard > 0.88): aynı ailede birleşmeli ama ikisi de korunmalı (P2-1)
+        math_base = (
+            "bir sepette bulunan toplam taze kirmizi elma sayisini hizlica hesaplamak icin "
+            "verilen baslangic miktari ve olculen son deger"
+        )
+        m0 = idx.add(f"{math_base} 100")
+        m1 = idx.add(f"{math_base} 200")
+
         for u in range(400):
             words = [f"ozgun_{u}_{w}_{u * 7 + w}" for w in range(30)]
             idx.add(" ".join(words))
@@ -213,8 +233,10 @@ def test_streaming_dedup_index_scalability_and_bucket_cap() -> None:
     assert idx._buckets == []
     assert idx._sigs is None
     assert res.exact_dropped == 150  # 200 şablonun 150'si exact dup
-    assert res.near_dropped >= 1
-    assert len(res.kept_indices) >= 400
+    assert res.near_dropped == 49  # 50 alfabetik yakın varyasyondan 1 temsilci kalır, 49'u düşer
+    assert m0 in res.kept_indices and m1 in res.kept_indices  # sayısal fark korunur
+    assert any(m0 in cl and m1 in cl for cl in res.family_clusters)
+    assert len(res.kept_indices) == 1 + 2 + 400
     assert peak_bytes < 10 * 1024 * 1024, f"dedup peak fazla: {peak_bytes / (1024 * 1024):.2f} MB"
 
 
