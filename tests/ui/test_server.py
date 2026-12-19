@@ -1,4 +1,5 @@
 import json
+import http.client
 import threading
 import urllib.error
 import urllib.request
@@ -55,6 +56,38 @@ def test_http_errors_and_static_traversal(tmp_path):
     except urllib.error.HTTPError as e: assert e.code==400
     assert request(base+"/static/%2e%2e/secret")[0]==404
     app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_request_body_and_text_length_limits(tmp_path):
+    app,thread,base=start(tmp_path)
+    try:
+        status,_,body=request(base+"/api/chats", "POST", {"title":"t"*201})
+        assert status==400 and "200 karakter" in json.loads(body)["error"]
+
+        chat=json.loads(request(base+"/api/chats", "POST", {})[2])["id"]
+        status,_,body=request(base+f"/api/chats/{chat}/messages", "POST", {"content":"x"*20_001})
+        assert status==400 and "20.000 karakter" in json.loads(body)["error"]
+
+        req=urllib.request.Request(base+"/api/settings", data=b"{}", method="PUT",
+                                   headers={"Content-Type":"text/plain"})
+        try:
+            urllib.request.urlopen(req)
+            assert False, "JSON olmayan gövde kabul edilmemeli"
+        except urllib.error.HTTPError as exc:
+            assert exc.code==400
+
+        host,port=base.removeprefix("http://").split(":")
+        conn=http.client.HTTPConnection(host,int(port),timeout=2)
+        conn.request("PUT", "/api/settings", headers={"Content-Type":"application/json","Content-Length":"1000001"})
+        assert conn.getresponse().status==413
+        conn.close()
+
+        conn=http.client.HTTPConnection(host,int(port),timeout=2)
+        conn.request("PUT", "/api/settings", headers={"Content-Type":"application/json","Content-Length":"-1"})
+        assert conn.getresponse().status==400
+        conn.close()
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
 
 def test_settings_validation(tmp_path):
