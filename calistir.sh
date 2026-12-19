@@ -3,15 +3,16 @@
 #   ./calistir.sh            → gerekirse duman eğitimi (runs/demo), sonra yerel web arayüzü (tarayıcı açar, Ctrl+C ile durur)
 #   ./calistir.sh --plain    → eski terminal sohbeti (ana beyin + yönlendirici/doğrulayıcı)
 #   ./calistir.sh egit       → runs/demo'yu sıfırdan eğit
+#   ./calistir.sh --model RUN [--mat MAT] [--plain] → Colab dil run'ını yükle ve aç
 #   ./calistir.sh test       → pytest + uçtan uca kesinti/devam testi
 #   ./calistir.sh dur        → arka planda kalan eğitim ve arayüz sunucusu süreçlerini durdur
 set -euo pipefail
 cd "$(dirname "$0")"
 
-if [ -x ".venv/bin/python" ]; then
-  P=".venv/bin/python"
-elif [ -n "${NYXZOS_PYTHON:-}" ] && [ -x "$NYXZOS_PYTHON" ]; then
+if [ -n "${NYXZOS_PYTHON:-}" ] && [ -x "$NYXZOS_PYTHON" ]; then
   P="$NYXZOS_PYTHON"
+elif [ -x ".venv/bin/python" ]; then
+  P=".venv/bin/python"
 else
   echo "Hata: .venv/bin/python bulunamadı. Kurulum için README.md'ye bakın." >&2
   exit 1
@@ -86,6 +87,83 @@ ui() {
   fi
 }
 
+validate_run() {
+  local label="$1" path="$2" latest generation
+  if [ ! -d "$path" ]; then
+    echo "Hata: $label run dizini bulunamadı: $path" >&2
+    return 1
+  fi
+  path="$(cd "$path" && pwd -P)"
+  if [ ! -f "$path/tokenizer/tokenizer.json" ]; then
+    echo "Hata: $label run tokenizer/tokenizer.json içermiyor: $path" >&2
+    return 1
+  fi
+  if [ ! -f "$path/LATEST" ]; then
+    echo "Hata: $label run içinde LATEST checkpoint işaretçisi yok: $path" >&2
+    return 1
+  fi
+  latest="$(tr -d '\r\n' < "$path/LATEST")"
+  if [[ ! "$latest" =~ ^gen-[A-Za-z0-9_-]+$ ]]; then
+    echo "Hata: $label run LATEST bozuk: $path/LATEST" >&2
+    return 1
+  fi
+  generation="$path/$latest"
+  if [ ! -f "$generation/COMPLETE" ] || [ ! -f "$generation/manifest.sha256" ] || \
+     [ ! -f "$generation/state.json" ] || [ ! -f "$generation/model.safetensors" ]; then
+    echo "Hata: $label run checkpoint eksik veya tamamlanmamış: $generation" >&2
+    return 1
+  fi
+  printf '%s\n' "$path"
+}
+
+model_mode() {
+  local model_run="" mat_run="runs/demo" plain=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --model)
+        [ "$#" -ge 2 ] || { echo "Hata: --model için run yolu gerekli." >&2; return 2; }
+        model_run="$2"; shift 2 ;;
+      --mat)
+        [ "$#" -ge 2 ] || { echo "Hata: --mat için run yolu gerekli." >&2; return 2; }
+        mat_run="$2"; shift 2 ;;
+      --plain) plain=1; shift ;;
+      -h|--help|help) sed -n '2,10p' "$0"; return 0 ;;
+      *) echo "Hata: --model kullanımı bilinmiyor: $1" >&2; return 2 ;;
+    esac
+  done
+  [ -n "$model_run" ] || { echo "Hata: --model <run_yolu> gerekli." >&2; return 2; }
+  model_run="$(validate_run 'Dil' "$model_run")" || return $?
+  mat_run="$(validate_run 'Mat' "$mat_run")" || return $?
+  mkdir -p runs
+  if [ "$plain" -eq 1 ]; then
+    exec "$P" -m nyxzos.cli.chat --brain --dil-run "$model_run" --mat-run "$mat_run" \
+      --memory runs/demo_mem.db --device auto
+  fi
+
+  TEMP_BRAIN_CFG="$(mktemp "${TMPDIR:-/tmp}/nyxzos-brain.XXXXXX")"
+  trap 'rm -f "$TEMP_BRAIN_CFG"' EXIT
+  "$P" - "$TEMP_BRAIN_CFG" "$model_run" "$mat_run" "$PWD/runs/demo_mem.db" <<'PY'
+import json, pathlib, sys
+config, dil, mat, memory = map(pathlib.Path, sys.argv[1:])
+config.write_text(
+    "dil_run: " + json.dumps(str(dil)) + "\n" +
+    "mat_run: " + json.dumps(str(mat)) + "\n" +
+    "tool_mode: arac\n" + "memory_db: " + json.dumps(str(memory)) + "\n" +
+    "curiosity: true\n",
+    encoding="utf-8",
+)
+PY
+  if ! check_port_free; then
+    echo "Hata: 127.0.0.1:${UI_PORT} portu dolu (başka bir NYXZOS arayüzü veya uygulama çalışıyor olabilir)." >&2
+    echo "  Durdurmak için:    ./calistir.sh dur" >&2
+    echo "  Farklı port için:  NYXZOS_UI_PORT=8766 ./calistir.sh --model '$model_run'" >&2
+    echo "  Terminal sohbeti:  ./calistir.sh --model '$model_run' --plain" >&2
+    return 1
+  fi
+  echo "NYXZOS Colab run arayüzü açılıyor: http://127.0.0.1:${UI_PORT}/ (durdurmak için Ctrl+C)"
+  "$P" -m nyxzos.ui --config "$TEMP_BRAIN_CFG" --db "$UI_DB" --port "$UI_PORT" --open
+}
+
 case "${1:-}" in
   dur)
     dur
@@ -99,6 +177,9 @@ case "${1:-}" in
   --plain)
     [ -f "$RUN/LATEST" ] || egit
     "$P" -m nyxzos.cli.chat --brain --dil-run "$RUN" --mat-run "$RUN"
+    ;;
+  --model)
+    model_mode "$@"
     ;;
   -h|--help|help)
     sed -n '2,7p' "$0"
