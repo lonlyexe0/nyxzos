@@ -15,6 +15,9 @@ brain.yaml:
     budget: {max_calls: 4, max_calls_per_expert: 2, max_tokens: 1024}
     device: auto                 # isteğe bağlı
     generation: {max_new_tokens: 64, temperature: 0.0, top_k: null, seed: 0}   # isteğe bağlı
+    # Sayı gösterimi (orchestrator/representation): run'daki gosterim.json/results.json'dan OTOMATİK okunur
+    # (reverse_answer, reverse_operands, pad_width, answer_pad); geçersiz kılmak için:
+    #   experts: {mat: {run: runs/mat, gosterim: {reverse_answer: false}}}   veya   mat_gosterim: {...}
 Göreli yollar YAML dosyasının dizinine göre çözülür.
 """
 from __future__ import annotations
@@ -26,8 +29,8 @@ import yaml
 
 from nyxzos.orchestrator.budget import Budget
 
-KNOWN = {"dil_run", "mat_run", "dil_ckpt", "mat_ckpt", "experts", "tool_mode", "memory_db", "curiosity", "budget",
-         "device", "generation"}
+KNOWN = {"dil_run", "mat_run", "dil_ckpt", "mat_ckpt", "dil_gosterim", "mat_gosterim", "experts", "tool_mode",
+         "memory_db", "curiosity", "budget", "device", "generation"}
 GEN_KEYS = {"max_new_tokens", "temperature", "top_k", "seed"}
 CURIOSITY_STEPS = 100
 
@@ -67,14 +70,17 @@ def load_brain_config(path: str | Path) -> dict[str, Any]:
         if key not in allowed:
             raise BrainConfigError(f"experts: bilinmeyen uzman {key!r} (geçerli: {sorted(allowed)})")
         spec = {"run": spec} if isinstance(spec, str) else dict(spec or {})
-        if set(spec) - {"run", "ckpt"} or not spec.get("run"):
-            raise BrainConfigError(f"experts.{key}: {{run: yol, ckpt?: nesil}} biçiminde olmalı")
+        if set(spec) - {"run", "ckpt", "gosterim"} or not spec.get("run"):
+            raise BrainConfigError(f"experts.{key}: {{run: yol, ckpt?: nesil, gosterim?: {{...}}}} biçiminde olmalı")
         specs[key] = spec
     for key in ("dil", "mat"):  # eski alanlar (geri uyum)
         if cfg.get(f"{key}_run"):
             if key in specs:
                 raise BrainConfigError(f"{key} hem {key}_run hem experts.{key} ile verilmiş")
-            specs[key] = {"run": cfg[f"{key}_run"], "ckpt": cfg.get(f"{key}_ckpt")}
+            specs[key] = {"run": cfg[f"{key}_run"], "ckpt": cfg.get(f"{key}_ckpt"),
+                          "gosterim": cfg.get(f"{key}_gosterim")}
+        elif cfg.get(f"{key}_gosterim") is not None:
+            raise BrainConfigError(f"{key}_gosterim yalnız {key}_run ile; experts.{key}.gosterim kullanın")
 
     def check(key, spec):
         run = _resolve(base, spec["run"])
@@ -103,7 +109,13 @@ def load_brain_config(path: str | Path) -> dict[str, Any]:
         if err:
             skipped[key] = err  # isteğe bağlı uzman: atlanır → available_experts'te yok → 'henüz eğitilmedi'
             continue
-        experts[key] = {"run": run, "ckpt": spec.get("ckpt")}
+        gos = spec.get("gosterim")
+        if gos is not None:
+            from nyxzos.orchestrator.representation import KEYS
+
+            if not isinstance(gos, dict) or set(gos) - set(KEYS):
+                raise BrainConfigError(f"{key}: gosterim {{{', '.join(KEYS)}}} alanlı sözlük olmalı")
+        experts[key] = {"run": run, "ckpt": spec.get("ckpt"), "gosterim": gos}
     cfg["_experts"], cfg["skipped_experts"] = experts, skipped
     cfg["dil_run"], cfg["mat_run"] = experts["dil"]["run"], experts["mat"]["run"]
     tm = cfg.get("tool_mode", "arac")
@@ -130,13 +142,18 @@ def build_brain(path: str | Path, brain_cls):
 
     dev = cfg.get("device") or "auto"
     gen = {"max_new_tokens": 64, "temperature": 0.0, "top_k": None, "seed": 0} | cfg["generation"]
-    experts, counters = {}, {}
+    from nyxzos.orchestrator.representation import read_representation, wrap_expert
+
+    experts, counters, reps = {}, {}, {}
     for i, (name, spec) in enumerate(cfg["_experts"].items()):
         loaded = load_run(spec["run"], ckpt=spec.get("ckpt"), device=dev)
         counters[name] = (lambda text, _t=loaded.tokenizer: len(_t.encode(text)))  # gerçek token sayısı
         seed = None if gen["seed"] is None else gen["seed"] + i
-        experts[name] = make_expert_callable(loaded, max_new_tokens=gen["max_new_tokens"],
-                                             temperature=gen["temperature"], top_k=gen["top_k"], seed=seed)
+        fn = make_expert_callable(loaded, max_new_tokens=gen["max_new_tokens"],
+                                  temperature=gen["temperature"], top_k=gen["top_k"], seed=seed)
+        rep = read_representation(spec["run"], spec.get("gosterim"))  # run gösterimi (ters/dolgu) → istem/çıktı
+        reps[name] = rep
+        experts[name] = wrap_expert(fn, rep)
     memory = None
     if cfg["memory_db"] is not None:
         from nyxzos.memory import MemoryStore
@@ -151,5 +168,6 @@ def build_brain(path: str | Path, brain_cls):
     brain = brain_cls(experts, tool_mode=cfg["tool_mode"], memory=memory, curiosity=curiosity,
                       budget_factory=lambda: Budget(**budget_kw), token_counter=counters)
     brain.config = {k: (str(v) if isinstance(v, Path) else v) for k, v in cfg.items() if k != "_experts"}
-    brain.config["experts"] = {k: {"run": str(v["run"]), "ckpt": v.get("ckpt")} for k, v in cfg["_experts"].items()}
+    brain.config["experts"] = {k: {"run": str(v["run"]), "ckpt": v.get("ckpt"), "gosterim": reps.get(k)}
+                               for k, v in cfg["_experts"].items()}
     return brain
