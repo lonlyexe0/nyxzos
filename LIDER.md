@@ -47,6 +47,8 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
-## Sıradaki adım (19.12 ~16:00)
-- main: 804 test, xfail 0 — güvenlik açıklarının hepsi kapandı (pyrun P1, server P2, app.js P3).
-- bilis ve guvenlik ONAY BEKLİYOR (sahibe bildirildi). mimari: kota/bağlam için iş verilmedi.
+## Sıradaki adım (19.12 ~16:20)
+- main: 809 test, xfail 0. Sohbet bağışla (/donate) ve tools/code_eval birleşti.
+- Çalışıyor: veri=sohbet dışa aktarma; egitim=CHANGELOG.md.
+- bilis ve guvenlik ONAY BEKLİYOR (sahibe bildirildi). mimari boşta (kota).
+- Bekleyen dış iş: A100 defterleri 03→09 sahibinde.
