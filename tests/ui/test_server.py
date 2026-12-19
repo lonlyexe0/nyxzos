@@ -90,6 +90,52 @@ def test_request_body_and_text_length_limits(tmp_path):
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
 
+def test_chat_donation_requires_consent_masks_pii_and_separates_origins(tmp_path, monkeypatch):
+    from nyxzos.collect import donations
+
+    def fake_cleaner(text, *, mask_pii_enabled):
+        assert mask_pii_enabled is True
+        masked = text.replace("private@example.test", "[EMAIL]")
+        return masked, {"email": int(masked != text)}
+
+    class DonationBrain:
+        donation_path = tmp_path / "out" / "bagis.jsonl"
+        def answer(self, text):
+            return {"answer":"model private@example.test", "speaker":"Kalliope", "speaker_key":"dil",
+                    "route":["dil"], "verified":None}
+
+    monkeypatch.setattr(donations, "_get_cleaner", lambda: fake_cleaner)
+    app,thread,base=start(tmp_path,DonationBrain)
+    try:
+        cid=json.loads(request(base+"/api/chats", "POST", {})[2])["id"]
+        request(base+f"/api/chats/{cid}/messages", "POST", {"content":"kullanici private@example.test"})
+
+        status,_,body=request(base+f"/api/chats/{cid}/donate", "POST", {"consent":False,"author":"Yazar","topic":"deneme"})
+        assert status==400 and "consent: true" in json.loads(body)["error"]
+        assert not DonationBrain.donation_path.exists()
+        status,_,_=request(base+f"/api/chats/{cid}/donate", "POST", {"author":"Yazar","topic":"deneme"})
+        assert status==400
+
+        status,_,body=request(base+f"/api/chats/{cid}/donate", "POST", {
+            "consent":True,"author":"Yazar","topic":"saglik private@example.test"})
+        result=json.loads(body)
+        assert status==200 and result["human_turns"]==1 and result["model_turns"]==1
+        assert result["pii_masked"]>=2
+        human=json.loads(DonationBrain.donation_path.read_text(encoding="utf-8").splitlines()[0])
+        model_path=DonationBrain.donation_path.with_name("bagis.model.jsonl")
+        model=json.loads(model_path.read_text(encoding="utf-8").splitlines()[0])
+        assert human["meta"]["consent"] is True and human["meta"]["license"]=="CC BY 4.0"
+        assert human["meta"]["origin"]=="human" and human["meta"]["human_only"] is True
+        assert human["meta"]["topic"]=="saglik [EMAIL]"
+        assert all(turn["role"]=="user" for turn in human["messages"])
+        assert "private@example.test" not in json.dumps(human)
+        assert model["meta"]["origin"]=="model"
+        assert all(turn["role"]=="assistant" for turn in model["messages"])
+        assert "private@example.test" not in json.dumps(model)
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
 def test_settings_validation(tmp_path):
     app,thread,base=start(tmp_path)
     assert request(base+"/api/settings","PUT",{"tool_mode":"arac"})[0]==200

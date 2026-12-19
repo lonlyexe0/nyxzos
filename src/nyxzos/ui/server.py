@@ -18,10 +18,15 @@ class PayloadTooLarge(ValueError):
     """Request body exceeded the UI server's bounded JSON payload size."""
 
 
-def create_app(db_path, brain_factory, static_dir, *, port=8765):
+def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=None):
     initial_settings = {"router": "rules"} | (getattr(brain_factory, "ui_settings", None) or {})
     store = Store(db_path, initial_settings=initial_settings)
     memory_path=getattr(brain_factory,"memory_db_path",None)
+    donation_path = Path(donation_path or getattr(
+        brain_factory, "donation_path", Path(db_path).parent / "bagis.jsonl"
+    )).expanduser()
+    model_donation_path = donation_path.with_name(donation_path.stem + ".model" + donation_path.suffix)
+    donation_lock = threading.Lock()
     resource_lock = threading.RLock()
     expert_status_lock = threading.Lock()
     expert_status_cache = None
@@ -120,6 +125,67 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                 if str(e) in ("Content-Length negatif olamaz", "İstek gövdesi application/json olmalı"):
                     raise
                 raise ValueError("Geçersiz JSON isteği") from e
+        def _donate_chat(self, chat_id, data):
+            if data.get("consent") is not True:
+                return self._json(400, {"error": "Açık bağış izni için consent: true gerekli"})
+            author = data.get("author")
+            topic = data.get("topic")
+            if not isinstance(author, str) or not author.strip():
+                return self._json(400, {"error": "Takma ad gerekli"})
+            if not isinstance(topic, str) or not topic.strip():
+                return self._json(400, {"error": "Konu gerekli"})
+            if len(author) > 200 or len(topic) > 200:
+                return self._json(400, {"error": "Takma ad ve konu en fazla 200 karakter olabilir"})
+            if not store.get_chat(chat_id):
+                return self._json(404, {"error": "Sohbet bulunamadı"})
+
+            try:
+                from nyxzos.collect.donations import _get_cleaner
+                cleaner = getattr(brain_factory, "donation_cleaner", None) or _get_cleaner()
+                clean_author, author_pii = cleaner(author.strip(), mask_pii_enabled=True)
+                clean_topic, topic_pii = cleaner(topic.strip(), mask_pii_enabled=True)
+                if not clean_author.strip() or not clean_topic.strip():
+                    return self._json(400, {"error": "PII temizliği sonrası takma ad veya konu boş kaldı"})
+
+                human_turns, model_turns = [], []
+                pii_masked = sum(int(value) for value in author_pii.values()) + sum(int(value) for value in topic_pii.values())
+                for message in store.messages(chat_id):
+                    role = message.get("role")
+                    content = message.get("content")
+                    if role not in ("user", "assistant") or not isinstance(content, str) or not content.strip():
+                        continue
+                    clean_content, counts = cleaner(content, mask_pii_enabled=True)
+                    pii_masked += sum(int(value) for value in counts.values())
+                    if not clean_content.strip():
+                        continue
+                    item = {"role": role, "content": clean_content}
+                    (human_turns if role == "user" else model_turns).append(item)
+                if not human_turns:
+                    return self._json(400, {"error": "Bağışlanacak kullanıcı mesajı bulunamadı"})
+
+                from datetime import date
+                human_record = {
+                    "messages": human_turns,
+                    "meta": {"author_alias": clean_author.strip(), "license": "CC BY 4.0", "consent": True,
+                             "topic": clean_topic.strip(), "date": date.today().isoformat(), "origin": "human",
+                             "source": "ui_chat", "source_chat_id": chat_id, "human_only": True},
+                }
+                records = [(donation_path, human_record)]
+                if model_turns:
+                    records.append((model_donation_path, {
+                        "messages": model_turns,
+                        "meta": {"topic": clean_topic.strip(), "date": date.today().isoformat(),
+                                 "origin": "model", "source": "ui_chat", "source_chat_id": chat_id},
+                    }))
+                with donation_lock:
+                    for path, record in records:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        with path.open("a", encoding="utf-8") as output:
+                            output.write(json.dumps(record, ensure_ascii=False) + "\n")
+                return self._json(200, {"status": "ok", "human_turns": len(human_turns),
+                                        "model_turns": len(model_turns), "pii_masked": pii_masked})
+            except Exception as exc:
+                return self._json(500, {"error": f"Sohbet bağışı kaydedilemedi: {exc}"})
         def do_GET(self):
             path = urlsplit(self.path).path
             if path == "/":
@@ -225,6 +291,8 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                 if not isinstance(content,str) or not content.strip(): return self._json(400,{"error":"content metin olmalı"})
                 if len(content) > 20_000: return self._json(400,{"error":"content en fazla 20.000 karakter olabilir"})
                 return self._stream(cid,content)
+            if len(parts)==4 and parts[0]=="api" and parts[1]=="chats" and parts[3]=="donate":
+                return self._donate_chat(parts[2], data)
             return self._json(404,{"error":"Bulunamadı"})
         def do_PATCH(self):
             path=urlsplit(self.path).path; parts=path.strip("/").split("/")

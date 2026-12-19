@@ -194,6 +194,19 @@ def test_html_escape_covers_both_quote_types_before_inner_html_rendering():
     assert ".replace(/'/g, \"&#39;\")" in esc_fn
 
 
+def test_donation_panel_and_api_require_explicit_consent():
+    js = APP_JS.read_text(encoding="utf-8")
+    server = (ROOT / "src" / "nyxzos" / "ui" / "server.py").read_text(encoding="utf-8")
+    assert '"/donate"' in js or '"/donate"' in server
+    assert '"/api/chats/" + encodeURIComponent(id) + "/donate"' in js
+    assert 'consent: true' in js and 'author: appState.donationAlias.trim()' in js
+    assert "CC BY 4.0" in js and '"origin": "model"' in server
+    assert 'consent: true gerekli' in server
+    assert '[ Bagisla ]' in js and 'donation:submit' in js
+    for field in ('donation-alias', 'donation-topic', 'onayliyorum'):
+        assert field in js
+
+
 def test_app_js_status_badges_multiline_footer_and_slash_hints():
     html = INDEX_HTML.read_text(encoding="utf-8")
     css = STYLE_CSS.read_text(encoding="utf-8")

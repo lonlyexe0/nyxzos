@@ -71,7 +71,7 @@
     const allowedTags = new Set(["span", "button", "input", "label"]);
     const allowedAttrs = new Set([
       "type", "class", "data-action", "data-id", "title", "aria-label", "aria-expanded",
-      "placeholder", "value", "style", "id", "for",
+      "aria-pressed", "placeholder", "value", "style", "id", "for", "disabled",
     ]);
     const decode = (value) => String(value)
       .replace(/&amp;/g, "&")
@@ -559,6 +559,11 @@
         return { enabled: true, stats: { total_items: state.curiosity.length }, items: state.curiosity.slice(),
           parked: state.curiosity.filter((item) => item.status === "parked_unlearnable"), logs: [] };
       },
+      async donateChat(id, payload) {
+        const messages = state.messages[id] || [];
+        return { status: "ok", human_turns: messages.filter((item) => item.role === "user").length,
+          model_turns: messages.filter((item) => item.role === "assistant").length, pii_masked: 0 };
+      },
       async putSettings(next) {
         state.settings = Object.assign({}, state.settings, next);
         return Object.assign({}, state.settings);
@@ -702,6 +707,13 @@
       getCuriosity() {
         return jsonFetch("/api/curiosity");
       },
+      donateChat(id, payload) {
+        return jsonFetch("/api/chats/" + encodeURIComponent(id) + "/donate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+      },
     };
   }
 
@@ -736,6 +748,10 @@
     },
     memoryRecords: [],
     memoryQuery: "",
+    donationAlias: "",
+    donationTopic: "",
+    donationConsent: false,
+    donationResult: null,
     curiosity: { enabled: false, stats: null, items: [], parked: [], logs: [] },
     activePanel: null, // null | 'stats' | 'settings' | 'memory' | 'curiosity' | 'help'
     renamingChatId: null,
@@ -795,6 +811,7 @@
     const statusCls = appState.bannerErr ? "err" : "m";
 
     const btnLabels = ["[ İstatistik ]", "[ Ayarlar ]", "[ Mnemosyne ]", "[ Pandora ]", "[ ? ]"];
+    if (appState.currentChatId) btnLabels.push("[ Bagisla ]");
     const btnBlockLen = btnLabels.join("  ").length;
     const compactHeader = W < btnBlockLen + 12;
     const maxStatusLen = Math.max(0, W - 2 - btnBlockLen - 4);
@@ -806,8 +823,8 @@
     const bMe = B(btnLabels[2], "panel:memory", ' aria-expanded="' + String(appState.activePanel === "memory") + '"');
     const bPa = B(btnLabels[3], "panel:curiosity", ' aria-expanded="' + String(appState.activePanel === "curiosity") + '"');
     const bHp = B(btnLabels[4], "panel:help", ' aria-expanded="' + String(appState.activePanel === "help") + '"');
-
-    const menuHtml = [bSt, bAy, bMe, bPa, bHp].join("  ");
+    const bDo = appState.currentChatId ? B("[ Bagisla ]", "panel:donate", ' aria-label="Secili sohbeti bagisla"') : "";
+    const menuHtml = [bSt, bAy, bMe, bPa, bHp, ...(bDo ? [bDo] : [])].join("  ");
     if (compactHeader) {
       const menuPlain = btnLabels.join("  ");
       lines.push(F("|") + '<span class="' + statusCls + '">' + esc(truncVis(statusText, W - 4)) + "</span>" + F("|"));
@@ -1133,6 +1150,38 @@
         for (const wl of wrapText(hl, inner)) {
           rows.push(renderPanelRow(esc(wl), visLen(wl), W));
         }
+      }
+    } else if (appState.activePanel === "donate") {
+      const title = "SOHBET BAGISI (CC BY 4.0)";
+      const closeBtn = B("[ Kapat ]", "panel:close");
+      const gap = Math.max(1, inner - visLen(title) - 9);
+      rows.push(renderPanelRow('<span class="n">' + esc(title) + "</span>" + " ".repeat(gap) + closeBtn,
+        visLen(title) + gap + 9, W));
+      rows.push(F("+" + "-".repeat(W - 2) + "+"));
+      const consentText = "CC BY 4.0: Paylasim ve uyarlama serbest; uygun atif, lisans baglantisi ve degisiklik belirtimi gerekir.";
+      const donationScope = "Yalniz kullanici turlari insan verisi olur; model yanitlari ayri dosyada origin=model kaydedilir.";
+      for (const line of wrapText(consentText, inner)) rows.push(renderPanelRow(esc(line), visLen(line), W));
+      for (const line of wrapText(donationScope, inner)) rows.push(renderPanelRow(esc(line), visLen(line), W));
+      const aliasLabel = "Takma ad: ";
+      rows.push(renderPanelRow(F(aliasLabel) + '<label class="sr-only" for="donation-alias">Yazar takma adi</label>' +
+        '<input id="donation-alias" class="ascii-input panel-search" type="text" aria-label="Yazar takma adi" value="' +
+        esc(appState.donationAlias) + '" placeholder="takma ad" style="width:24ch">', visLen(aliasLabel) + 24, W));
+      const topicLabel = "Konu: ";
+      rows.push(renderPanelRow(F(topicLabel) + '<label class="sr-only" for="donation-topic">Bagis konusu</label>' +
+        '<input id="donation-topic" class="ascii-input panel-search" type="text" aria-label="Bagis konusu" value="' +
+        esc(appState.donationTopic) + '" placeholder="konu" style="width:32ch">', visLen(topicLabel) + 32, W));
+      const consentLabel = appState.donationConsent ? "[x] onayliyorum" : "[ ] onayliyorum";
+      rows.push(renderPanelRow(B(consentLabel, "donation:consent", ' aria-pressed="' + String(appState.donationConsent) + '"'),
+        visLen(consentLabel), W));
+      rows.push(renderPanelRow(B("[ Bagisi gonder ]", "donation:submit", appState.donationConsent ? "" : " disabled"),
+        visLen("[ Bagisi gonder ]"), W));
+      if (appState.panelError) {
+        for (const line of wrapText(appState.panelError, inner)) rows.push(renderPanelRow('<span class="err">' + esc(line) + "</span>", visLen(line), W));
+      }
+      if (appState.donationResult) {
+        const result = "Kaydedildi: kullanici " + appState.donationResult.human_turns +
+          " tur, model " + appState.donationResult.model_turns + " tur.";
+        for (const line of wrapText(result, inner)) rows.push(renderPanelRow('<span class="ok">' + esc(line) + "</span>", visLen(line), W));
       }
     }
 
@@ -1716,6 +1765,12 @@
     } else if (action === "panel:help") {
       appState.activePanel = appState.activePanel === "help" ? null : "help";
       renderAll();
+    } else if (action === "panel:donate" && appState.currentChatId) {
+      appState.activePanel = appState.activePanel === "donate" ? null : "donate";
+      appState.donationConsent = false;
+      appState.donationResult = null;
+      appState.panelError = null;
+      renderAll();
     } else if (action === "panel:close") {
       appState.activePanel = null;
       appState.panelNotice = null;
@@ -1799,6 +1854,30 @@
       startRename(id);
     } else if (action === "chat:delete" && id) {
       await handleDeleteChat(id);
+    } else if (action === "donation:consent") {
+      appState.donationConsent = !appState.donationConsent;
+      renderPanel();
+    } else if (action === "donation:submit") {
+      if (!appState.currentChatId) return;
+      const alias = document.getElementById("donation-alias");
+      const topic = document.getElementById("donation-topic");
+      appState.donationAlias = alias ? alias.value : appState.donationAlias;
+      appState.donationTopic = topic ? topic.value : appState.donationTopic;
+      if (!appState.donationConsent) {
+        appState.panelError = "Bagis izni vermek icin onay kutusunu secin.";
+      } else if (!appState.donationAlias.trim() || !appState.donationTopic.trim()) {
+        appState.panelError = "Takma ad ve konu gerekli.";
+      } else {
+        try {
+          appState.donationResult = await api.donateChat(appState.currentChatId, {
+            consent: true, author: appState.donationAlias.trim(), topic: appState.donationTopic.trim(),
+          });
+          appState.panelError = null;
+        } catch (err) {
+          appState.panelError = "Bagis kaydedilemedi: " + err.message;
+        }
+      }
+      renderPanel();
     }
   });
 
@@ -1884,6 +1963,8 @@
       appState.chatFilter = ev.target.value;
       renderBody();
     }
+    if (ev.target && ev.target.id === "donation-alias") appState.donationAlias = ev.target.value;
+    if (ev.target && ev.target.id === "donation-topic") appState.donationTopic = ev.target.value;
   });
 
   nxEl.addEventListener("focusout", (ev) => {
