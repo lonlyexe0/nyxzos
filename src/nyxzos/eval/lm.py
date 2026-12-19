@@ -126,6 +126,21 @@ def _distinct_2(texts: list[str]) -> float:
     return len(set(bigrams)) / len(bigrams) if bigrams else 0.0
 
 
+def _default_eval_paths() -> tuple[Path, Path | None]:
+    root = Path(__file__).resolve().parents[3]
+    fixture_dir = root / "tests" / "fixtures" / "tr_eval"
+    if fixture_dir.is_dir():
+        text_candidates = [fixture_dir / name for name in ("val.txt", "text.txt", "validation.txt")]
+        text_candidates.extend(sorted(p for p in fixture_dir.glob("*.txt") if "prompt" not in p.name.lower()))
+        prompt_candidates = [fixture_dir / name for name in ("prompts.txt", "prompts.jsonl")]
+        prompt_candidates.extend(sorted(p for p in fixture_dir.glob("*prompt*") if p.suffix.lower() in {".txt", ".jsonl"}))
+        text_path = next((p for p in text_candidates if p.is_file()), None)
+        prompts_path = next((p for p in prompt_candidates if p.is_file()), None)
+        if text_path is not None:
+            return text_path, prompts_path
+    return root / "tests" / "fixtures" / "tiny_corpus.txt", None
+
+
 def evaluate_run(
     run: str | Path,
     *,
@@ -135,8 +150,11 @@ def evaluate_run(
     device: str = "auto",
 ) -> dict[str, Any]:
     loaded = load_eval_run(run, device=device)
+    default_text, default_prompts = _default_eval_paths()
     if text_path is None:
-        text_path = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "tiny_corpus.txt"
+        text_path = default_text
+    if prompts_path is None:
+        prompts_path = default_prompts
     text = text_path.read_text(encoding="utf-8")
     prompts = _read_prompts(prompts_path)
     if not prompts:
@@ -156,6 +174,7 @@ def evaluate_run(
         "device": str(loaded.device),
         "evaluation_dtype": str(next(loaded.model.parameters()).dtype),
         "tokenizer_kind": getattr(loaded.tokenizer, "kind", type(loaded.tokenizer).__name__),
+        "tokenizer_hash": getattr(loaded.tokenizer, "hash", None),
         "text_source": str(text_path),
         "prompts_source": str(prompts_path) if prompts_path else "built_in_10_tr_prompts",
         "language_model": lm,
@@ -169,8 +188,78 @@ def evaluate_run(
             "samples": generations,
         },
         "limitations": ["Token sayısı ceil(chars/4) değildir; NLL gerçek tokenizer tokenları üzerindedir.",
-                        "Varsayılan metin tests/fixtures/tiny_corpus.txt; gerçek val için --text verin."],
+                        "Varsayılan tests/fixtures/tr_eval/ kullanılır; yoksa tiny_corpus fixture'ına dönülür."],
     }
+
+
+def compare_runs(
+    runs: list[str | Path],
+    *,
+    text_path: Path | None = None,
+    prompts_path: Path | None = None,
+    max_new: int = 80,
+    device: str = "auto",
+) -> dict[str, Any]:
+    if len(runs) < 2:
+        raise ValueError("karşılaştırma için en az iki --compare run yolu gerekli")
+    default_text, default_prompts = _default_eval_paths()
+    if text_path is None:
+        text_path = default_text
+    if prompts_path is None:
+        prompts_path = default_prompts
+    reports = [evaluate_run(run, text_path=text_path, prompts_path=prompts_path,
+                            max_new=max_new, device=device) for run in runs]
+    tokenizers = {(report["tokenizer_kind"], report.get("tokenizer_hash")) for report in reports}
+    tokenizer_warning = None
+    if len(tokenizers) > 1:
+        tokenizer_warning = (
+            "Tokenizerlar farklı: listelenen ölçümler içinde farklı tokenizer'lar arasında doğrudan "
+            "karşılaştırılabilir tek metrik bits-per-byte'tır; NLL ve perplexity token bölünmesine bağlıdır."
+        )
+    return {
+        "comparison": True,
+        "shared_text": str(text_path),
+        "shared_prompts": str(prompts_path) if prompts_path else "built_in_10_tr_prompts",
+        "tokenizer_warning": tokenizer_warning,
+        "runs": reports,
+    }
+
+
+def _comparison_markdown(report: dict[str, Any]) -> str:
+    runs = report["runs"]
+    lines = ["# Dil modeli run karşılaştırması", ""]
+    if report["tokenizer_warning"]:
+        lines.extend([f"> Uyarı: {report['tokenizer_warning']}", ""])
+    lines.extend([
+        f"- Ortak metin: `{report['shared_text']}`",
+        f"- Ortak istemler: `{report['shared_prompts']}`", "",
+        "## Ölçümler", "",
+        "| Run | Tokenizer | Bits/byte | NLL (nat/token) | Perplexity | distinct-2 | Rol taklidi (temp 0 / 0.8) |",
+        "|---|---|---:|---:|---:|---:|---:|",
+    ])
+    for item in runs:
+        lm, gen = item["language_model"], item["generation"]
+        role0, role8 = gen["role_imitation"]["0.0"], gen["role_imitation"]["0.8"]
+        role_text = f"{role0['count']}/{role0['total']} ({role0['rate']:.1%}) / {role8['count']}/{role8['total']} ({role8['rate']:.1%})"
+        label = str(item["run"]).replace("|", "\\|")
+        lines.append(
+            f"| `{label}` | {item['tokenizer_kind']} | {lm['bits_per_byte']:.4f} | "
+            f"{lm['mean_nll_nats_per_token']:.4f} | {lm['perplexity']:.4f} | "
+            f"{gen['distinct_2_temperature_0_8']:.4f} | {role_text} |"
+        )
+    lines.extend(["", "## İstem başına üretimler", ""])
+    headers = ["İstem"] + [str(Path(item["run"]).name) for item in runs]
+    lines.append("| " + " | ".join(headers) + " |")
+    lines.append("|" + "|".join(["---"] * len(headers)) + "|")
+    for prompt_index, first in enumerate(runs[0]["generation"]["samples"]["0.0"]):
+        cells = [first["prompt"]]
+        for item in runs:
+            deterministic = item["generation"]["samples"]["0.0"][prompt_index]["answer"]
+            sampled = item["generation"]["samples"]["0.8"][prompt_index]["answer"]
+            cells.append(f"temp 0: {deterministic} <br> temp 0.8: {sampled}")
+        cells = [str(cell).replace("|", "\\|").replace("\n", " ") for cell in cells]
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines) + "\n"
 
 
 def _markdown(report: dict[str, Any]) -> str:
@@ -199,7 +288,9 @@ def _markdown(report: dict[str, Any]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Colab run'ını yerelde ölç ve Türkçe istemlerle örnekle")
-    parser.add_argument("--run", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--run", type=Path)
+    mode.add_argument("--compare", type=Path, nargs="+")
     parser.add_argument("--text", type=Path)
     parser.add_argument("--prompts", type=Path)
     parser.add_argument("--max-new", type=int, default=80)
@@ -209,14 +300,19 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.max_new < 1:
             raise ValueError("--max-new pozitif olmalı")
-        report = evaluate_run(args.run, text_path=args.text, prompts_path=args.prompts,
-                              max_new=args.max_new, device=args.device)
+        report = (compare_runs(args.compare, text_path=args.text, prompts_path=args.prompts,
+                               max_new=args.max_new, device=args.device)
+                  if args.compare else evaluate_run(args.run, text_path=args.text, prompts_path=args.prompts,
+                                                    max_new=args.max_new, device=args.device))
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        (args.out / "report.md").write_text(_markdown(report), encoding="utf-8")
+        markdown = _comparison_markdown(report) if report.get("comparison") else _markdown(report)
+        (args.out / "report.md").write_text(markdown, encoding="utf-8")
+        summary = ({"runs": [{"run": r["run"], "language_model": r["language_model"]} for r in report["runs"]],
+                    "tokenizer_warning": report["tokenizer_warning"]}
+                   if report.get("comparison") else {"language_model": report["language_model"]})
         print(json.dumps({"report_json": str(args.out / "report.json"),
-                          "report_markdown": str(args.out / "report.md"),
-                          "language_model": report["language_model"]}, ensure_ascii=False, indent=2))
+                          "report_markdown": str(args.out / "report.md"), **summary}, ensure_ascii=False, indent=2))
         return 0
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"hata: {exc}", file=sys.stderr)
