@@ -295,10 +295,6 @@ def test_sse_html_js_payload_and_frontend_app_js_static_xss_checks(tmp_path: Pat
     assert "esc(c.id)" in js
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="AÇIK (TASKS.md İstekler → bilis): app.js esc() henüz tek tırnağı (') kaçışlamıyor ve bodyEl/panelEl için innerHTML kullanıyor",
-)
 def test_frontend_app_js_escapes_single_quote_and_avoids_innerhtml_for_messages():
     js = APP_JS.read_text(encoding="utf-8")
     esc_block = js[js.index("function esc(") : js.index("function visLen(")]
