@@ -17,6 +17,10 @@ from typing import Any, Iterable
 
 TOOL_MODES = {"arac": ("arac",), "aracsiz": ("aracsiz",), "ikisi": ("arac", "aracsiz")}
 EXPECTED_EXPERTS = {"Urania", "Atlas", "Hephaistos", "Kalliope", "Mnemosyne", "Nyx"}
+ATLAS_E8_SEEN_FAMILIES = {"kinematics_accel", "free_fall", "projectile", "newton", "work_energy", "momentum", "ohm", "unit_conv"}
+ATLAS_BE2_NEW_FAMILIES = {"pressure", "density", "power_work", "energy_conversion", "average_speed_multi", "circular_motion", "resistance_network"}
+HEPHAISTOS_BE2_TRAIN_FAMILIES = {"list_sum", "list_unique", "list_max", "number_even", "number_factorial", "string_word_count"}
+HEPHAISTOS_BE2_HELDOUT_FAMILIES = {"string_vowel_count", "string_initials", "list_filter_range", "dict_frequency", "string_replace", "list_running_total"}
 
 
 def load_items(path: str | Path) -> list[dict[str, Any]]:
@@ -42,6 +46,28 @@ def load_items(path: str | Path) -> list[dict[str, Any]]:
                 raise ValueError(f"JSONL satır {line_no}: language tr/en olmalı")
             if row["expected_expert"] not in EXPECTED_EXPERTS:
                 raise ValueError(f"JSONL satır {line_no}: bilinmeyen görünen uzman")
+            if row["expected_expert"] in {"Atlas", "Hephaistos", "Urania"}:
+                subset = row.get("evaluation_subset")
+                family = row.get("family_id")
+                if not isinstance(subset, str) or not isinstance(family, str) or not family:
+                    raise ValueError(f"JSONL satır {line_no}: {row['expected_expert']} için evaluation_subset/family_id gerekli")
+                if row["expected_expert"] == "Atlas":
+                    family_kind = family.split(":", 1)[0]
+                    expected_subset = "egitim_ailesi" if family_kind in ATLAS_E8_SEEN_FAMILIES else "aile_disi"
+                    allowed = ATLAS_E8_SEEN_FAMILIES | ATLAS_BE2_NEW_FAMILIES
+                    if family_kind not in allowed or subset != expected_subset:
+                        raise ValueError(f"JSONL satır {line_no}: Atlas aile etiketi BE2/E8 aile kapsamıyla uyumsuz")
+                elif row["expected_expert"] == "Hephaistos":
+                    family_split = row.get("family_split")
+                    expected_subset = "egitim_ailesi" if family_split == "train" else "aile_disi"
+                    source_family = family in HEPHAISTOS_BE2_TRAIN_FAMILIES | HEPHAISTOS_BE2_HELDOUT_FAMILIES
+                    family_matches_split = (family_split == "train" and family in HEPHAISTOS_BE2_TRAIN_FAMILIES) or (family_split in {"dev", "test"} and family in HEPHAISTOS_BE2_HELDOUT_FAMILIES)
+                    if not source_family or not family_matches_split or subset != expected_subset:
+                        raise ValueError(f"JSONL satır {line_no}: Hephaistos source family/split etiketi uyumsuz (code_tasks seed=21)")
+                else:
+                    expected_subset = "toplama" if family.split(":", 1)[0] == "add" else "diger_islemler"
+                    if family.split(":", 1)[0] not in {"add", "sub", "mul", "div", "mixed"} or subset != expected_subset:
+                        raise ValueError(f"JSONL satır {line_no}: Urania işlem ailesi/split uyuşmuyor")
             if not isinstance(row["question"], str) or not row["question"].strip():
                 raise ValueError(f"JSONL satır {line_no}: question boş")
             if row.get("category") == "bellek":
@@ -171,6 +197,7 @@ def evaluate_items(brain: Any, items: Iterable[dict[str, Any]], tool_mode: str) 
     statuses: Counter[str] = Counter()
     unavailable_declined = [0, 0]
     unavailable_by_expert: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    subset_counts: dict[tuple[str, str], dict[str, Any]] = {}
     available_names = _available_display_names(brain)
     errors: list[dict[str, Any]] = []
     try:
@@ -203,6 +230,13 @@ def evaluate_items(brain: Any, items: Iterable[dict[str, Any]], tool_mode: str) 
                 routed = result.get("speaker") == expected_expert
             route_label = str(target_expert or expected_expert)
             pair = routing_by_expert[route_label]
+            evaluation_subset = row.get("evaluation_subset")
+            subset_key = (expected_expert, str(evaluation_subset)) if evaluation_subset else None
+            if subset_key is not None:
+                bucket = subset_counts.setdefault(subset_key, {"routing": [0, 0], "answer": [0, 0], "families": set()})
+                bucket["routing"][1] += 1
+                bucket["routing"][0] += int(routed)
+                bucket["families"].add(str(row["family_id"]))
             pair[1] += 1
             pair[0] += int(routed)
             route_correct += int(routed)
@@ -218,6 +252,9 @@ def evaluate_items(brain: Any, items: Iterable[dict[str, Any]], tool_mode: str) 
                 apair = answer_by_expert[expected_expert]
                 apair[1] += 1
                 apair[0] += int(answer_ok)
+                if subset_key is not None:
+                    subset_counts[subset_key]["answer"][1] += 1
+                    subset_counts[subset_key]["answer"][0] += int(answer_ok)
             if (not routed or answer_ok is False or "evaluation_error" in result) and len(errors) < 50:
                 errors.append({"id": row["id"], "question": row["question"],
                                "expected_expert": expected_expert, "requested_expert": requested_expert, "speaker": result.get("speaker"),
@@ -237,6 +274,14 @@ def evaluate_items(brain: Any, items: Iterable[dict[str, Any]], tool_mode: str) 
         "status_distribution": dict(sorted(statuses.items())),
         "untrained_expert_correctly_declined": _rate(*unavailable_declined),
         "untrained_experts": {name: _rate(*counts) for name, counts in sorted(unavailable_by_expert.items())},
+        "by_evaluation_subset": {
+            expert: {
+                subset: {"routing": _rate(*bucket["routing"]), "answer": _rate(*bucket["answer"]),
+                         "family_ids": sorted(bucket["families"])}
+                for (owner, subset), bucket in sorted(subset_counts.items()) if owner == expert
+            }
+            for expert in sorted({owner for owner, _subset in subset_counts})
+        },
         "by_expert": {
             expert: {"routing": _rate(*routing_by_expert.get(expert, [0, 0])),
                      "answer": _rate(*answer_by_expert.get(expert, [0, 0]))}
@@ -278,6 +323,16 @@ def write_report(report: dict[str, Any], out_dir: str | Path) -> tuple[Path, Pat
             declined = metrics["untrained_experts"].get(expert)
             declined_txt = "—" if declined is None else f"{declined['correct']}/{declined['total']}"
             lines.append(f"| {expert} | {rr['correct']}/{rr['total']} ({rr['accuracy_pct']:.2f}%) | {answer_txt} | {declined_txt} |")
+        if metrics.get("by_evaluation_subset"):
+            lines += ["", "### Aile/işlem alt kümeleri", "",
+                      "| Uzman | Alt küme | Kaynak aile kimlikleri | Yönlendirme | Cevap |",
+                      "|---|---|---|---:|---:|"]
+            for expert, subsets in metrics["by_evaluation_subset"].items():
+                for subset, data in subsets.items():
+                    rr, ar = data["routing"], data["answer"]
+                    answer_txt = "—" if ar["total"] == 0 else f"{ar['correct']}/{ar['total']} ({ar['accuracy_pct']:.2f}%)"
+                    lines.append(f"| {expert} | {subset} | `{', '.join(data['family_ids'])}` | "
+                                 f"{rr['correct']}/{rr['total']} ({rr['accuracy_pct']:.2f}%) | {answer_txt} |")
         lines.append("")
     md_path.write_text("\n".join(lines), encoding="utf-8")
     return json_path, md_path

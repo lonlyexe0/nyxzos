@@ -31,6 +31,12 @@ def test_fixture_is_bilingual_original_and_covers_six_speakers():
     assert all(row["expected_answer"] is None for row in items if row["category"] in {"sohbet", "bellek", "uzman_yok"})
     assert all(row["expected_answer"]["unit"] is not None for row in items
                if row["category"] == "fizik")
+    for expert in ("Atlas", "Hephaistos"):
+        subsets = {row["evaluation_subset"] for row in items if row["expected_expert"] == expert}
+        assert subsets == {"egitim_ailesi", "aile_disi"}
+        assert all(row.get("family_id") for row in items if row["expected_expert"] == expert)
+    urania_subsets = {row["evaluation_subset"] for row in items if row["expected_expert"] == "Urania"}
+    assert urania_subsets == {"toplama", "diger_islemler"}
 
 
 class FakeMemory:
@@ -118,6 +124,14 @@ def test_fake_brain_scores_routing_answers_status_and_wilson():
     assert report["untrained_experts"]["Hephaistos"]["correct"] == 24
     assert report["untrained_experts"]["Gaia"]["correct"] == 24
     assert report["by_expert"]["Gaia"]["routing"]["correct"] == 24
+    groups = report["by_evaluation_subset"]
+    assert groups["Atlas"]["egitim_ailesi"]["routing"]["total"] == 12
+    assert groups["Atlas"]["aile_disi"]["routing"]["total"] == 12
+    assert groups["Hephaistos"]["egitim_ailesi"]["routing"]["total"] == 12
+    assert groups["Hephaistos"]["aile_disi"]["routing"]["total"] == 12
+    assert groups["Urania"]["toplama"]["routing"]["total"] == 4
+    assert groups["Urania"]["diger_islemler"]["routing"]["total"] == 20
+    assert groups["Atlas"]["aile_disi"]["family_ids"] == sorted(groups["Atlas"]["aile_disi"]["family_ids"])
 
 
 def test_both_tool_modes_exclude_unexecuted_code_tests_and_keep_separate_statuses():
@@ -141,6 +155,7 @@ def test_report_writer_creates_json_and_markdown(tmp_path: Path):
     assert "# Brain uçtan uca değerlendirmesi" in text
     assert "Wilson %95" in text and "Hephaistos" in text
     assert "Eğitilmemiş uzman doğru reddedildi" in text and "Gaia" in text
+    assert "Aile/işlem alt kümeleri" in text and "diger_islemler" in text
 
 
 
@@ -188,3 +203,18 @@ def test_gaia_fixture_prompts_are_explicit_unavailable_expert_requests():
         decision = route(row["question"], available={"brain", "dil", "mat", "bellek", "merak"})
         assert decision.intent == "not_yet"
         assert decision.target == "dunya"
+
+
+def test_family_and_math_operation_subsets_report_independently_for_loaded_experts():
+    items = load_items(FIXTURE)
+    brain = FakeBrain(items)
+    brain._available.update({"fizik", "kod"})
+    report = evaluate_items(brain, items, "arac")
+    groups = report["by_evaluation_subset"]
+    for expert in ("Atlas", "Hephaistos"):
+        assert groups[expert]["egitim_ailesi"]["answer"]["total"] == 12
+        assert groups[expert]["aile_disi"]["answer"]["total"] == 12
+        assert groups[expert]["egitim_ailesi"]["answer"]["correct"] == 12
+        assert groups[expert]["aile_disi"]["answer"]["correct"] == 12
+    assert groups["Urania"]["toplama"]["answer"]["total"] == 4
+    assert groups["Urania"]["diger_islemler"]["answer"]["total"] == 20
