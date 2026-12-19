@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 import time
 from fractions import Fraction
-from typing import Callable
+from typing import Any, Callable
 
 from nyxzos.common.names import display, not_yet_message
 from nyxzos.eval import parse_answer
@@ -100,6 +100,52 @@ def _num_eq(a: str | None, b: str | None) -> bool:
         return a.strip() == b.strip()
 
 
+_FENCE = re.compile(r"```[ \t]*([A-Za-z0-9_+-]*)[^\n]*\n(.*?)```", re.S)
+
+
+def extract_python_block(text: str) -> str | None:
+    """İlk ```python (veya dil etiketsiz ```) kod bloğu; çit yoksa metnin tamamı geçerli Python ise o."""
+    for m in _FENCE.finditer(text or ""):
+        lang = m.group(1).lower()
+        if lang in ("python", "py", "python3", ""):
+            return m.group(2).strip("\n")
+    import ast
+
+    body = (text or "").strip()
+    if body:
+        try:
+            ast.parse(body)
+            if re.search(r"\b(def|return|print|import|for|while|class|=)\b", body):
+                return body
+        except SyntaxError:
+            pass
+    return None
+
+
+def extract_tests(request: str) -> str | None:
+    """İstekteki testler: assert içeren kod blokları + 'assert …' satırları + '<ifade> == <değer>' örnek satırları."""
+    parts: list[str] = []
+    for m in _FENCE.finditer(request or ""):
+        if "assert" in m.group(2):
+            parts.append(m.group(2).strip("\n"))
+    outside = _FENCE.sub(" ", request or "")
+    for line in re.split(r"[\n;]", outside):
+        line = line.strip()
+        m = re.search(r"\bassert\s+(.+)$", line)
+        if m:  # satır içindeki 'assert …' de alınır ("… yaz. assert f(1) == 2")
+            parts.append("assert " + m.group(1).strip().rstrip("."))
+        elif re.match(r"^[A-Za-z_][\w.]*\(.*\)\s*==\s*.+$", line):
+            parts.append(f"assert {line.rstrip('.')}")
+    return "\n".join(parts) if parts else None
+
+
+def _error_summary(stderr: str) -> str:
+    lines = [ln.strip() for ln in stderr.splitlines() if ln.strip() and not ln.startswith("NYXZOS_PYRUN")]
+    last = next((ln for ln in reversed(lines) if re.match(r"^[A-Za-z_][\w.]*(Error|Exception)\b", ln)), None)
+    msg = last or (lines[-1] if lines else "hata")
+    return msg[:200]
+
+
 def _unit_eq(a: str | None, b: str | None) -> bool:
     norm = (lambda u: " ".join(u.lower().split()) if u else None)
     return norm(a) == norm(b)
@@ -123,7 +169,8 @@ def _lang(text: str) -> str:
 class Brain:
     def __init__(self, experts: dict[str, Callable[[str], str]], verifier=_DEFAULT,
                  budget_factory: Callable[[], Budget] = Budget, tool_mode: str = "arac", memory=None,
-                 curiosity=None, token_counter=None, router: str = "rules", learned_router=None):
+                 curiosity=None, token_counter=None, router: str = "rules", learned_router=None,
+                 code_timeout: float = 5.0):
         if tool_mode not in TOOL_MODES:
             raise ValueError(f"tool_mode {TOOL_MODES} olmalı")
         if router not in ("rules", "learned"):
@@ -136,6 +183,7 @@ class Brain:
 
                 learned_router = LearnedRouter.load(learned_router)
         self.router = router  # varsayılan kural tabanlı (E-MIM-21 kararı verilene kadar)
+        self.code_timeout = float(code_timeout)  # Hephaistos araçlı modu: pyrun zaman aşımı (sn)
         self.learned_router = learned_router
         self.tool_mode = tool_mode
         self.experts = experts
@@ -308,11 +356,13 @@ class Brain:
                 res["answer"] = dec.clarify_question
             elif dec.intent == "out_of_scope":
                 res["answer"] = OUT_OF_SCOPE
-            elif dec.intent in ("code", "expert"):  # kod (veya kayıtlı başka) uzmanı: doğrudan, doğrulamasız
+            elif dec.intent in ("code", "expert"):  # kod (veya kayıtlı başka) uzmanı
                 ex = dec.experts[0]
                 out = self._call(task_id, ex, text, trace, budget)
                 res["answer"] = out if out is not None else "Şu an yanıt üretemedim."
                 res["_speaker"] = ex if out is not None else "brain"
+                if out is not None and ex == "kod" and self.tool_mode == "arac":
+                    self._run_code(text, out, res)  # Hephaistos araçlı modu: pyrun ile çalıştır/test et
             elif dec.intent == "chat":
                 prompt, mem_ids = self._with_memory(text, res)
                 out = self._call(task_id, "dil", prompt, trace, budget, memory_ids=mem_ids)
@@ -337,10 +387,46 @@ class Brain:
                 res["status"] = "dogrulandi"
             else:
                 res["status"] = "dogrulanamadi"
+        elif res.get("intent") == "code" and "code_run" in res:
+            v = res.get("verified")
+            res["status"] = "dogrulandi" if v is True else ("dogrulanamadi" if v is False else None)
         else:
             res["status"] = None
         self._mark_unverified(res)
         return res
+
+    def _run_code(self, request: str, out: str, res: dict) -> None:
+        """Uzman çıktısındaki ilk Python kod bloğunu nyxzos.tools.pyrun.run_python ile çalıştırır; istekte
+        test/örnek (assert veya `ifade == değer` satırları, ya da assert içeren kod bloğu) varsa onlarla.
+        verified: testler geçti → True · hata/zaman aşımı/kod yok → False (kısa özet cevaba eklenir) ·
+        test yok ve hatasız çalıştı → None (çalışmak doğrulama sayılmaz)."""
+        code = extract_python_block(out)
+        tests = extract_tests(request)
+        run: dict[str, Any] = {"tests_given": tests is not None, "timeout_s": self.code_timeout}
+        res["code_run"] = run
+        if code is None:
+            run.update(ok=False, reason="kod bloğu bulunamadı")
+            res["verified"] = False
+            res["answer"] = f"{res['answer'].rstrip()}\n[doğrulanamadı: kod bloğu bulunamadı]"
+            return
+        try:
+            from nyxzos.tools.pyrun import run_python
+
+            r = run_python(code, tests, timeout=self.code_timeout)
+        except Exception as e:  # noqa: BLE001 - araç yoksa/hata verirse cevap engellenmez
+            run.update(ok=False, reason=f"araç hatası: {type(e).__name__}: {e}")
+            res["verified"] = False
+            res["answer"] = f"{res['answer'].rstrip()}\n[doğrulanamadı: araç çalıştırılamadı]"
+            return
+        run.update({k: r.get(k) for k in ("ok", "tests_passed", "timed_out", "returncode")})
+        if r.get("ok") and (tests is None or r.get("tests_passed")):
+            res["verified"] = True if tests is not None else None
+            return
+        summary = (f"zaman aşımı ({self.code_timeout:g} sn)" if r.get("timed_out")
+                   else _error_summary(str(r.get("stderr") or "")))
+        run["error"] = summary
+        res["verified"] = False
+        res["answer"] = f"{res['answer'].rstrip()}\n[doğrulanamadı: {summary}]"
 
     @staticmethod
     def _mark_unverified(res: dict) -> None:
