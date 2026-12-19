@@ -12,7 +12,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Sequence
 
-DEFAULT_KINDS: tuple[str, ...] = ("add", "sub", "mul", "div", "mixed", "word_tr", "word_en", "linear")
+DEFAULT_KINDS: tuple[str, ...] = ("add", "sub", "mul", "div", "mixed", "word_tr", "word_en", "word2", "linear")
 VALID_KINDS: frozenset[str] = frozenset(DEFAULT_KINDS)
 
 _TR_UNITS: tuple[str, ...] = ("elma", "kalem", "TL", "kitap", "litre", "sayfa")
@@ -285,6 +285,136 @@ def _gen_word_en(rng: random.Random, max_digits: int) -> dict[str, Any]:
     }
 
 
+
+_WORD2_TR_ITEMS: tuple[str, ...] = ("elma", "kalem", "kitap", "bisküvi")
+_WORD2_EN_ITEMS: tuple[str, ...] = ("apples", "pencils", "books", "biscuits")
+_WORD2_NAMES_TR: tuple[str, ...] = ("Ali", "Ece", "Mert", "Zeynep")
+_WORD2_NAMES_EN: tuple[str, ...] = ("Alex", "Sam", "Jordan", "Taylor")
+_WORD2_ORDERS: tuple[str, ...] = ("mul_sub", "mul_add", "add_mul", "sub_mul")
+
+
+def _gen_word2(rng: random.Random, max_digits: int) -> dict[str, Any]:
+    """İki işlemli, tam sayı cevaplı ve ara işlemleri kaydedilmiş TR/EN sözel problem."""
+    language = rng.choice(("tr", "en"))
+    template_id = rng.randrange(4)
+    order = rng.choice(_WORD2_ORDERS)
+    limit = (10**max_digits) - 1
+    if order == "sub_mul":
+        a = rng.randint(2, max(2, limit))
+        b = rng.randint(1, a - 1)
+    else:
+        a = rng.randint(1, max(1, limit))
+        b = rng.randint(1, max(1, limit))
+    if order == "mul_sub":
+        c = rng.randint(1, max(1, a * b - 1))
+        answer = a * b - c
+    elif order == "mul_add":
+        c = rng.randint(1, max(1, limit))
+        answer = a * b + c
+    elif order == "add_mul":
+        c = rng.randint(1, max(1, limit))
+        answer = (a + b) * c
+    else:
+        c = rng.randint(1, max(1, limit))
+        answer = (a - b) * c
+
+    if language == "tr":
+        name = rng.choice(_WORD2_NAMES_TR)
+        item = rng.choice(_WORD2_TR_ITEMS)
+        if template_id == 0:
+            group = f"{a} kutusu" if a == 1 else f"{a} kutusu"
+            if order == "mul_sub":
+                question = f"{name}'nin {group} var; her kutuda {b} {item} bulunuyor. {name} {c} {item} yerse kaç {item} kalır?"
+            elif order == "mul_add":
+                question = f"{name}'nin {group} var; her kutuda {b} {item} bulunuyor. Ayrıca {c} {item} daha alırsa toplam kaç {item} olur?"
+            elif order == "add_mul":
+                question = f"{name}'nin {a} kutusu ve {b} kutusu daha var. Her kutuda {c} {item} varsa toplam kaç {item} eder?"
+            else:
+                question = f"{name}'nin {a} kutusu vardı, {b} kutuyu verdi. Kalan her kutuda {c} {item} varsa kaç {item} kalır?"
+        elif template_id == 1:
+            if order == "mul_sub":
+                question = f"Bir rafta {a} sıra, her sırada {b} {item} var. {c} {item} satılırsa rafta kaç {item} kalır?"
+            elif order == "mul_add":
+                question = f"Bir rafta {a} sıra ve her sırada {b} {item} var. Rafta ayrıca {c} {item} varsa toplam kaç {item} vardır?"
+            elif order == "add_mul":
+                question = f"Bir depoya önce {a}, sonra {b} koli konuyor. Her kolide {c} {item} varsa toplam kaç {item} olur?"
+            else:
+                question = f"Depodaki {a} koliden {b} tanesi çıkarılıyor. Her kalan kolide {c} {item} varsa kaç {item} kalır?"
+        elif template_id == 2:
+            if order == "mul_sub":
+                question = f"Bir sınıfta {a} öğrenciye kişi başı {b} {item} dağıtılıyor. {c} {item} artarsa dağıtılan kaç {item} olur?"
+                # Artan miktar verildiği için dağıtılan miktar toplamdan çıkarılır.
+                answer = a * b - c
+            elif order == "mul_add":
+                question = f"Bir sınıfta {a} öğrenciye kişi başı {b} {item} veriliyor; sonra {c} {item} daha ekleniyor. Toplam kaç {item} olur?"
+            elif order == "add_mul":
+                question = f"Etkinliğe {a} kişi, ardından {b} kişi daha katılıyor. Herkese {c} {item} verilirse kaç {item} gerekir?"
+            else:
+                question = f"Başta {a} paket vardı, {b} paket kullanıldı. Her pakette {c} {item} varsa kaç {item} kalır?"
+        else:
+            if order == "mul_sub":
+                question = f"{a} sepette {b}'şer {item} bulunuyor. {c} {item} tüketilirse kaç {item} kalır?"
+            elif order == "mul_add":
+                question = f"{a} sepette {b}'şer {item} var. Sepetlere toplam {c} {item} daha eklenirse kaç {item} olur?"
+            elif order == "add_mul":
+                question = f"{a} mavi ve {b} kırmızı kutunun her birinde {c} {item} var. Toplam kaç {item} vardır?"
+            else:
+                question = f"{a} kutudan {b} tanesi ayrılıyor; kalan her kutuya {c} {item} konuyor. Kaç {item} gerekir?"
+        unit = item
+    else:
+        name = rng.choice(_WORD2_NAMES_EN)
+        item = rng.choice(_WORD2_EN_ITEMS)
+        if template_id == 0:
+            if order == "mul_sub":
+                question = f"{name} has {a} boxes with {b} {item} in each box and eats {c}. How many {item} remain?"
+            elif order == "mul_add":
+                question = f"{name} has {a} boxes with {b} {item} in each, then gets {c} more. How many {item} are there?"
+            elif order == "add_mul":
+                question = f"{name} has {a} boxes and gets {b} more. Each box holds {c} {item}. How many {item} are there?"
+            else:
+                question = f"{name} had {a} boxes, gave away {b}, and each remaining box holds {c} {item}. How many {item} remain?"
+        elif template_id == 1:
+            if order == "mul_sub":
+                question = f"A shelf has {a} rows of {b} {item}. If {c} {item} are sold, how many remain?"
+            elif order == "mul_add":
+                question = f"A shelf has {a} rows with {b} {item} each, plus {c} extra {item}. How many {item} are there?"
+            elif order == "add_mul":
+                question = f"A store packs {a} boxes and then {b} more, with {c} {item} in each box. How many {item} are packed?"
+            else:
+                question = f"A store had {a} boxes, removed {b}, and kept {c} {item} in each remaining box. How many {item} remain?"
+        elif template_id == 2:
+            if order == "mul_sub":
+                question = f"{name} gives {b} {item} to each of {a} students, but {c} are spoiled. How many usable {item} remain?"
+            elif order == "mul_add":
+                question = f"{name} gives {b} {item} to each of {a} students and adds {c} more {item}. How many {item} are there?"
+            elif order == "add_mul":
+                question = f"There are {a} children and {b} visitors. If each gets {c} {item}, how many {item} are needed?"
+            else:
+                question = f"There were {a} packets, {b} were used, and each remaining packet has {c} {item}. How many {item} remain?"
+        else:
+            if order == "mul_sub":
+                question = f"There are {a} baskets with {b} {item} each. After {c} {item} are eaten, how many are left?"
+            elif order == "mul_add":
+                question = f"There are {a} baskets with {b} {item} each, and {c} extra {item}. How many are there altogether?"
+            elif order == "add_mul":
+                question = f"There are {a} blue and {b} red boxes, each containing {c} {item}. How many {item} are there?"
+            else:
+                question = f"Of {a} boxes, {b} are set aside. Each remaining box holds {c} {item}. How many {item} remain?"
+        unit = item
+
+    return {
+        "question": question,
+        "answer": str(answer),
+        "unit": unit,
+        "kind": "word2",
+        "subkind": order,
+        "language": language,
+        "template_id": template_id,
+        "params": {"a": a, "b": b, "c": c, "order": order},
+        "origin": "programatik",
+        "family_id": f"word2:{language}:t{template_id}:{order}",
+    }
+
 def _gen_linear(rng: random.Random, max_digits: int) -> dict[str, Any]:
     """Doğrusal denklem: ax + b = c veya ax - b = c; tüm sabitler <= 10^max_digits - 1."""
     max_val = (10**max_digits) - 1
@@ -349,6 +479,7 @@ _GENERATORS = {
     "mixed": _gen_mixed,
     "word_tr": _gen_word_tr,
     "word_en": _gen_word_en,
+    "word2": _gen_word2,
     "linear": _gen_linear,
 }
 
@@ -523,12 +654,53 @@ def generate_problems(
     return problems
 
 
+def build_math_steps(
+    problem: dict[str, Any],
+    *,
+    steps_format: str = "none",
+    pad_width: int | None = None,
+    reverse_answer: bool | None = None,
+) -> list[str]:
+    """word2 için isteğe bağlı ara işlemler; reverse-answer yalnız hedef cevap satırını kodlar."""
+    if steps_format not in ("none", "short", "full"):
+        raise ValueError(f"Geçersiz steps_format: {steps_format!r} (geçerli: ('none', 'short', 'full'))")
+    if steps_format == "none" or problem.get("kind") != "word2":
+        return []
+    params = problem["params"]
+    a, b, c = (int(params[k]) for k in ("a", "b", "c"))
+    order = str(problem["subkind"])
+    pad = int(problem.get("pad_width", 0) if pad_width is None else pad_width)
+    # Ara hesaplar matematiksel olarak okunabilir kalır; ters gösterim sadece Cevap
+    # alanına uygulanır. Pad ise soru/cevap ve adım değerlerinde ortak genişliği korur.
+    def shown(value: int) -> str:
+        return format_answer_value(str(value), pad_width=pad, reverse_answer=False)
+
+    if order in {"mul_sub", "mul_add"}:
+        first = a * b
+        symbol = "−" if order == "mul_sub" else "+"
+        second = first - c if order == "mul_sub" else first + c
+        line1 = f"Adım 1: {shown(a)} × {shown(b)} = {shown(first)}"
+        line2 = f"Adım 2: {shown(first)} {symbol} {shown(c)} = {shown(second)}"
+    elif order == "add_mul":
+        first = a + b
+        second = first * c
+        line1 = f"Adım 1: {shown(a)} + {shown(b)} = {shown(first)}"
+        line2 = f"Adım 2: {shown(first)} × {shown(c)} = {shown(second)}"
+    else:
+        first = a - b
+        second = first * c
+        line1 = f"Adım 1: {shown(a)} − {shown(b)} = {shown(first)}"
+        line2 = f"Adım 2: {shown(first)} × {shown(c)} = {shown(second)}"
+    return [line1, line2] if steps_format == "short" else [f"İşlem sırası: {order}", line1, line2]
+
+
 def format_problem_text(
     problem: dict[str, Any],
     *,
     pad_width: int = 0,
     digits_sep: bool = False,
     reverse_answer: bool = False,
+    steps_format: str = "none",
 ) -> str:
     """`ASSUMPTIONS.md` §6 biçimi: `Soru: ...\\nCevap: <değer> [birim]`."""
     pw = _validate_pad_width(pad_width)
@@ -543,7 +715,10 @@ def format_problem_text(
         )
     unit = problem.get("unit")
     ans_line = f"Cevap: {problem['answer']} {unit}" if unit else f"Cevap: {problem['answer']}"
-    return f"Soru: {problem['question']}\n{ans_line}"
+    lines = [f"Soru: {problem['question']}"]
+    lines.extend(build_math_steps(problem, steps_format=steps_format))
+    lines.append(ans_line)
+    return "\n".join(lines)
 
 
 def split_problems_by_family(
@@ -606,16 +781,16 @@ def split_problems_by_family(
     return splits
 
 
-def _write_output(problems: Sequence[dict[str, Any]], path: Path, fmt: str) -> None:
+def _write_output(problems: Sequence[dict[str, Any]], path: Path, fmt: str, *, steps_format: str = "none") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
     if fmt == "txt":
-        body = "\n\n".join(format_problem_text(p) for p in problems)
+        body = "\n\n".join(format_problem_text(p, steps_format=steps_format) for p in problems)
         tmp.write_text(body + ("\n" if body else ""), encoding="utf-8")
     elif fmt == "jsonl":
         with tmp.open("w", encoding="utf-8") as fh:
             for p in problems:
-                rec = {**p, "text": format_problem_text(p)}
+                rec = {**p, "steps_format": steps_format, "steps": build_math_steps(p, steps_format=steps_format), "text": format_problem_text(p, steps_format=steps_format)}
                 fh.write(json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n")
     else:
         raise ValueError(f"Desteklenmeyen çıktı biçimi: {fmt!r}")
@@ -650,6 +825,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Negatif olmayan tamsayı cevap rakamlarını ters yazar (doldurma varsa önce doldurup sonra ters çevirir)",
     )
+    parser.add_argument("--steps-format", choices=("none", "short", "full"), default="none", help="word2 ara adımları: none, short veya full")
     parser.add_argument("--out", required=True, help="Ana çıktı yolu (.jsonl veya .txt)")
     parser.add_argument("--format", choices=("auto", "jsonl", "txt"), default="auto", help="Çıktı biçimi")
     parser.add_argument("--txt-out", default=None, help="İsteğe bağlı ek düz metin (.txt) çıktı yolu")
@@ -684,23 +860,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             if not sp_items:
                 continue
             sp_path = out_path.with_name(f"{out_path.stem}.{sp_name}{out_path.suffix}")
-            _write_output(sp_items, sp_path, fmt)
+            _write_output(sp_items, sp_path, fmt, steps_format=args.steps_format)
             written_files[sp_name] = str(sp_path)
             if args.txt_out:
                 tp = Path(args.txt_out)
                 sp_txt = tp.with_name(f"{tp.stem}.{sp_name}{tp.suffix}")
-                _write_output(sp_items, sp_txt, "txt")
+                _write_output(sp_items, sp_txt, "txt", steps_format=args.steps_format)
                 written_files[f"{sp_name}_txt"] = str(sp_txt)
             for item in sp_items:
                 tagged.append({**item, "split": sp_name})
-        _write_output(tagged, out_path, fmt)
+        _write_output(tagged, out_path, fmt, steps_format=args.steps_format)
         written_files["all"] = str(out_path)
         split_counts = {k: len(v) for k, v in splits.items()}
     else:
-        _write_output(problems, out_path, fmt)
+        _write_output(problems, out_path, fmt, steps_format=args.steps_format)
         written_files["all"] = str(out_path)
         if args.txt_out:
-            _write_output(problems, Path(args.txt_out), "txt")
+            _write_output(problems, Path(args.txt_out), "txt", steps_format=args.steps_format)
             written_files["txt"] = str(Path(args.txt_out))
         split_counts = {"train": len(problems), "val": 0, "test": 0}
 
@@ -711,6 +887,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "pad_width": args.pad_width,
         "digits_sep": bool(args.digits_sep),
         "reverse_answer": bool(args.reverse_answer),
+        "steps_format": args.steps_format,
         "kinds": dict(Counter(p["kind"] for p in problems)),
         "unique_families": len({p["family_id"] for p in problems}),
         "split_counts": split_counts,
