@@ -343,6 +343,59 @@ def test_stats_uses_brain_available_experts_for_dynamic_status(tmp_path):
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
 
+def test_stats_experts_include_parameter_count_and_run_path_from_checkpoint_json(tmp_path):
+    run = tmp_path / "kalliope-run"
+    generation = run / "gen-00000007"
+    generation.mkdir(parents=True)
+    (run / "LATEST").write_text("gen-00000007\n", encoding="utf-8")
+    (generation / "state.json").write_text(json.dumps({"model_config": {
+        "vocab_size": 100, "d_model": 16, "n_layers": 1, "d_ff": 32,
+    }}), encoding="utf-8")
+
+    class BrainWithRun:
+        config = {"experts": {"dil": {"run": str(run)}}}
+
+        def available_experts(self):
+            return {"brain", "dil", "mat"}
+
+        def answer(self, text):
+            return {"answer": "ok"}
+
+    app, thread, base = start(tmp_path, BrainWithRun)
+    try:
+        stats = json.loads(request(base + "/api/stats")[2])
+        by_key = {expert["key"]: expert for expert in stats["experts"]}
+        assert by_key["dil"]["params"] == 4208
+        assert by_key["dil"]["run_dir"] == str(run.resolve())
+        assert by_key["mat"]["params"] is None and by_key["mat"]["run_dir"] is None
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_stats_missing_or_invalid_checkpoint_metadata_returns_optional_nulls(tmp_path):
+    run = tmp_path / "no-model-metadata"
+    run.mkdir()
+    (run / "LATEST").write_text("gen-00000001\n", encoding="utf-8")
+
+    class BrainWithRun:
+        config = {"experts": {"kod": {"run": str(run)}}}
+
+        def available_experts(self):
+            return {"brain", "dil", "mat", "kod"}
+
+        def answer(self, text):
+            return {"answer": "ok"}
+
+    app, thread, base = start(tmp_path, BrainWithRun)
+    try:
+        stats = json.loads(request(base + "/api/stats")[2])
+        code = next(expert for expert in stats["experts"] if expert["key"] == "kod")
+        assert code["params"] is None
+        assert code["run_dir"] == str(run.resolve())
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
 def test_model_summary_uses_short_public_names_for_both_runs(tmp_path):
     from nyxzos.ui.__main__ import _model_summary
     run=tmp_path/"demo"; gen=run/"gen-00000001"
