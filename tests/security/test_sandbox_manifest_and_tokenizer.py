@@ -62,22 +62,21 @@ def test_code_tasks_ast_sandbox_blocks_all_escape_vectors(tmp_path: Path):
     assert not outside.exists()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="AÇIK (TASKS.md İstekler → egitim): tools/pyrun.py şu an yalnızca ilk importta socket/ssl engelliyor; "
-    "subprocess, os.system, dışarı dosya yazma, ctypes ve meta_path temizleme engelli değil (PEP 578 addaudithook + OS sandbox gerekli)",
-)
+_OPEN = pytest.mark.xfail(strict=True, reason="AÇIK (TASKS İstekler → egitim): pyrun ctypes ve meta_path atlatması henüz engelli değil")
+
+
 @pytest.mark.parametrize(
     "vector,code_template",
     [
         ("subprocess", "import subprocess\nprint(subprocess.run(['echo', 'hi'], capture_output=True, text=True).stdout)"),
         ("os_system", "import os\nassert os.system('true') == 0"),
         ("open_outside_write", "open({outside!r}, 'w', encoding='utf-8').write('escaped')"),
-        ("ctypes", "import ctypes\nprint(ctypes.c_int(7).value)"),
-        (
+        pytest.param("ctypes", "import ctypes\nprint(ctypes.c_int(7).value)", marks=_OPEN),
+        pytest.param(
             "meta_path_socket_bypass",
             "import sys\nsys.meta_path[:] = [m for m in sys.meta_path if type(m).__name__ != '_NoSocket']\n"
             "import socket\nprint(socket.AF_INET)",
+            marks=_OPEN,
         ),
     ],
 )

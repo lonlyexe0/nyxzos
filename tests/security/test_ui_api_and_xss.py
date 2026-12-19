@@ -220,7 +220,7 @@ def test_api_oversized_body_rejected(tmp_path: Path):
                     break
                 resp += chunk
         header_part, _, body_part = resp.partition(b"\r\n\r\n")
-        assert b" 400 " in header_part
+        assert b" 400 " in header_part or b" 413 " in header_part  # 413 Content Too Large da doğru
         assert "error" in json.loads(body_part.decode("utf-8"))
 
         # JSON dizisi (dict değil) reddedilmeli
@@ -232,10 +232,6 @@ def test_api_oversized_body_rejected(tmp_path: Path):
         _stop_server(app, thread)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="AÇIK (TASKS.md İstekler → egitim): ui/server.py:200-218 sohbet başlığı ve mesaj uzunluğuna 1 MB altında ayrı üst sınır koymuyor",
-)
 def test_api_rejects_excessively_long_chat_title_and_message(tmp_path: Path):
     app, thread, _, _ = _start_server(tmp_path)
     try:
