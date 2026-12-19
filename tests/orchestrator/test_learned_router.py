@@ -97,7 +97,7 @@ def test_brain_router_option(tmp_path):
     assert r["route"] in (["dil"], ["mat"], ["mat", "dil"])
     # güvenlik yolları kural tabanlı kalır
     assert bl.answer("@Atlas")["intent"] == "not_yet"
-    assert bl.answer("Python kodu yaz")["intent"] == "out_of_scope"
+    assert bl.answer("Python kodu yaz")["intent"] == "not_yet"  # kod uzmanı yok → Hephaistos henüz eğitilmedi
     m.save(tmp_path / "lr")
     assert Brain(experts, router="learned", learned_router=tmp_path / "lr").learned_router is not None
     with pytest.raises(ValueError):

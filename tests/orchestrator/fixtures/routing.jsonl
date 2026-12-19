@@ -61,7 +61,7 @@
 {"text": "Bir kutuda 12 parça var. Üç kutum var. İkisini verirsem kaç kalır?", "intent": "clarify", "experts": ["dil"]}
 {"text": "5 elma ve 4 armut aldım, birini yedim. Kaç meyve kaldı?", "intent": "clarify", "experts": ["dil"]}
 {"text": "Rafta 6 kitap ve 3 dergi var, üçünü aldım, kaç kaldı?", "intent": "clarify", "experts": ["dil"]}
-{"text": "Python kodu yaz: listeyi ters çeviren fonksiyon", "intent": "out_of_scope", "experts": ["dil"]}
-{"text": "Bu JavaScript hatasını debug eder misin?", "intent": "out_of_scope", "experts": ["dil"]}
-{"text": "Write a function that sums 2 numbers in C++", "intent": "out_of_scope", "experts": ["dil"]}
-{"text": "Bu kodu derle ve 5 kez çalıştır", "intent": "out_of_scope", "experts": ["dil"]}
+{"text": "Python kodu yaz: listeyi ters çeviren fonksiyon", "intent": "not_yet", "experts": []}
+{"text": "Bu JavaScript hatasını debug eder misin?", "intent": "not_yet", "experts": []}
+{"text": "Write a function that sums 2 numbers in C++", "intent": "not_yet", "experts": []}
+{"text": "Bu kodu derle ve 5 kez çalıştır", "intent": "not_yet", "experts": []}

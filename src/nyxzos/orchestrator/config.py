@@ -1,8 +1,12 @@
 """Brain'i YAML yapılandırmasından kurma (Brain.from_config) ve doğrulama.
 
 brain.yaml:
-    dil_run: runs/dil            # zorunlu: run dizini (tokenizer/ + gen-*/ + LATEST)
-    mat_run: runs/mat            # zorunlu
+    dil_run: runs/dil            # zorunlu (eski biçim; experts.dil.run ile de verilebilir)
+    mat_run: runs/mat            # zorunlu (eski biçim)
+    experts:                     # yeni biçim: herhangi bir uzman (common.names anahtarları)
+      fizik: {run: runs/fizik, ckpt: null}
+      kod:   {run: runs/kod}
+      # dil/mat burada da verilebilir; isteğe bağlı uzmanın run'ı geçersizse atlanır (skipped_experts)
     dil_ckpt: gen-00001500       # isteğe bağlı (yoksa LATEST'in gösterdiği geçerli nesil)
     mat_ckpt: null
     tool_mode: arac              # arac | aracsiz
@@ -22,7 +26,7 @@ import yaml
 
 from nyxzos.orchestrator.budget import Budget
 
-KNOWN = {"dil_run", "mat_run", "dil_ckpt", "mat_ckpt", "tool_mode", "memory_db", "curiosity", "budget",
+KNOWN = {"dil_run", "mat_run", "dil_ckpt", "mat_ckpt", "experts", "tool_mode", "memory_db", "curiosity", "budget",
          "device", "generation"}
 GEN_KEYS = {"max_new_tokens", "temperature", "top_k", "seed"}
 CURIOSITY_STEPS = 100
@@ -52,22 +56,56 @@ def load_brain_config(path: str | Path) -> dict[str, Any]:
     base = path.parent
     from nyxzos.train.checkpoint import latest_checkpoint, verify_generation
 
-    for key in ("dil_run", "mat_run"):
-        if not cfg.get(key):
-            raise BrainConfigError(f"'{key}' zorunlu (uzman run dizini)")
-        run = _resolve(base, cfg[key])
+    from nyxzos.common.names import DISPLAY_NAMES
+
+    allowed = set(DISPLAY_NAMES) - {"brain", "bellek", "merak"}
+    specs: dict[str, dict] = {}
+    raw_experts = cfg.get("experts") or {}
+    if not isinstance(raw_experts, dict):
+        raise BrainConfigError("experts bir sözlük olmalı: {anahtar: {run, ckpt?}}")
+    for key, spec in raw_experts.items():
+        if key not in allowed:
+            raise BrainConfigError(f"experts: bilinmeyen uzman {key!r} (geçerli: {sorted(allowed)})")
+        spec = {"run": spec} if isinstance(spec, str) else dict(spec or {})
+        if set(spec) - {"run", "ckpt"} or not spec.get("run"):
+            raise BrainConfigError(f"experts.{key}: {{run: yol, ckpt?: nesil}} biçiminde olmalı")
+        specs[key] = spec
+    for key in ("dil", "mat"):  # eski alanlar (geri uyum)
+        if cfg.get(f"{key}_run"):
+            if key in specs:
+                raise BrainConfigError(f"{key} hem {key}_run hem experts.{key} ile verilmiş")
+            specs[key] = {"run": cfg[f"{key}_run"], "ckpt": cfg.get(f"{key}_ckpt")}
+
+    def check(key, spec):
+        run = _resolve(base, spec["run"])
         if not run.is_dir():
-            raise BrainConfigError(f"{key}: run dizini bulunamadı: {run}")
+            return run, f"{key}: run dizini bulunamadı: {run}"
         if not (run / "tokenizer" / "tokenizer.json").is_file():
-            raise BrainConfigError(f"{key}: tokenizer yok: {run / 'tokenizer'}")
-        ck = cfg.get(key.replace("_run", "_ckpt"))
+            return run, f"{key}: tokenizer yok: {run / 'tokenizer'}"
+        ck = spec.get("ckpt")
         if ck:
             g = run / ck if not Path(ck).is_absolute() else Path(ck)
             if not verify_generation(g):
-                raise BrainConfigError(f"{key}: checkpoint geçersiz veya bozuk: {g}")
+                return run, f"{key}: checkpoint geçersiz veya bozuk: {g}"
         elif latest_checkpoint(run) is None:
-            raise BrainConfigError(f"{key}: geçerli checkpoint (COMPLETE + manifest) bulunamadı: {run}")
-        cfg[key] = run
+            return run, f"{key}: geçerli checkpoint (COMPLETE + manifest) bulunamadı: {run}"
+        return run, None
+
+    experts: dict[str, dict] = {}
+    skipped: dict[str, str] = {}
+    for key in ("dil", "mat"):
+        if key not in specs:
+            raise BrainConfigError(f"'{key}_run' (veya experts.{key}) zorunlu (uzman run dizini)")
+    for key, spec in specs.items():
+        run, err = check(key, spec)
+        if err and key in ("dil", "mat"):
+            raise BrainConfigError(err)
+        if err:
+            skipped[key] = err  # isteğe bağlı uzman: atlanır → available_experts'te yok → 'henüz eğitilmedi'
+            continue
+        experts[key] = {"run": run, "ckpt": spec.get("ckpt")}
+    cfg["_experts"], cfg["skipped_experts"] = experts, skipped
+    cfg["dil_run"], cfg["mat_run"] = experts["dil"]["run"], experts["mat"]["run"]
     tm = cfg.get("tool_mode", "arac")
     if tm not in ("arac", "aracsiz"):
         raise BrainConfigError("tool_mode 'arac' veya 'aracsiz' olmalı")
@@ -93,8 +131,8 @@ def build_brain(path: str | Path, brain_cls):
     dev = cfg.get("device") or "auto"
     gen = {"max_new_tokens": 64, "temperature": 0.0, "top_k": None, "seed": 0} | cfg["generation"]
     experts, counters = {}, {}
-    for i, name in enumerate(("dil", "mat")):
-        loaded = load_run(cfg[f"{name}_run"], ckpt=cfg.get(f"{name}_ckpt"), device=dev)
+    for i, (name, spec) in enumerate(cfg["_experts"].items()):
+        loaded = load_run(spec["run"], ckpt=spec.get("ckpt"), device=dev)
         counters[name] = (lambda text, _t=loaded.tokenizer: len(_t.encode(text)))  # gerçek token sayısı
         seed = None if gen["seed"] is None else gen["seed"] + i
         experts[name] = make_expert_callable(loaded, max_new_tokens=gen["max_new_tokens"],
@@ -112,5 +150,6 @@ def build_brain(path: str | Path, brain_cls):
     budget_kw = dict(cfg["budget"])
     brain = brain_cls(experts, tool_mode=cfg["tool_mode"], memory=memory, curiosity=curiosity,
                       budget_factory=lambda: Budget(**budget_kw), token_counter=counters)
-    brain.config = {k: (str(v) if isinstance(v, Path) else v) for k, v in cfg.items()}
+    brain.config = {k: (str(v) if isinstance(v, Path) else v) for k, v in cfg.items() if k != "_experts"}
+    brain.config["experts"] = {k: {"run": str(v["run"]), "ckpt": v.get("ckpt")} for k, v in cfg["_experts"].items()}
     return brain
