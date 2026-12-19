@@ -12,6 +12,7 @@ Rapor: docs/SURUM_1.md. 517 test.
 
 ## İstekler (ortak sözleşme değişikliği)
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
+- [AÇIK 19.12] [mimari] `tests/data/test_synth_physics.py` main'de de 2 kırmızı (mimari değişikliğinden bağımsız): `resistance_network/series` için bağımsız hesap 7 bekliyor, üretilen 14 (R1=6 Ω + R2=8 Ω seri = 14 Ω → testteki bağımsız hesap paralel formülü kullanıyor gibi) ve ikinci testte 151/5 ↔ 5/151 ters kesir (iletkenlik/direnç karışıklığı?). Sahibi: synth_physics (veri/guvenlik).
 - [ÇÖZÜLDÜ 19.12 — main birleştirmesinden sonra tam pytest yeşil] [mimari] `tests/data/test_streaming_memory.py` (guvenlik, 9fecd9c): main birleştirmesinden sonra mimari dalında 2 kırmızı — `test_prepare_streaming_50mb_peak_memory_and_speed` (prepare 217,7 sn > 60 sn sınırı; makine E3 koşusuyla yüklüyken, load ~3,5) ve `test_streaming_dedup_index_scalability_and_bucket_cap` (`near_dropped` 0, ≥1 bekleniyor — zamanlamadan bağımsız görünüyor). Mimari değişikliği bu dosyalara dokunmuyor. Ayrıca bu dosya tek başına ~3,7 dk: kural 3'teki <60 sn/görev sınırını aşıyor.
 ### Tur 1 — işlendi (lider, ASSUMPTIONS güncellendi)
 - [mimari] Küçük model merdiveni + Dil-P pilot → §4'e eklendi.
