@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import random
+import re
 from collections import Counter
 from fractions import Fraction
 from pathlib import Path
@@ -16,6 +17,9 @@ VALID_KINDS: frozenset[str] = frozenset(DEFAULT_KINDS)
 
 _TR_UNITS: tuple[str, ...] = ("elma", "kalem", "TL", "kitap", "litre", "sayfa")
 _EN_UNITS: tuple[str, ...] = ("apples", "books", "pencils", "dollars", "pages", "liters")
+_DIGIT_RUN_RE = re.compile(r"\d+")
+_DIGIT_SPACE_RE = re.compile(r"(?<=\d) (?=\d)")
+_CEVAP_PREFIX_RE = re.compile(r"(?i)\bcevap\s*:\s*")
 
 
 def _fmt_fraction(val: Fraction) -> str:
@@ -312,17 +316,152 @@ _GENERATORS = {
 }
 
 
+def _validate_pad_width(pad_width: int) -> int:
+    if pad_width < 0:
+        raise ValueError("pad_width >= 0 olmalı")
+    return int(pad_width)
+
+
+def _format_digits_str(digits: str, *, pad_width: int = 0, reverse: bool = False, digits_sep: bool = False) -> str:
+    out = digits.zfill(pad_width) if pad_width > 0 else digits
+    if reverse:
+        out = out[::-1]
+    if digits_sep:
+        out = " ".join(out)
+    return out
+
+
+def format_question_numbers(
+    question: str,
+    *,
+    pad_width: int = 0,
+    digits_sep: bool = False,
+) -> str:
+    """Soru metnindeki tüm işlenen sayıları `pad_width` ve `digits_sep` ile biçimler.
+
+    Örnek: `'123 + 45'` → `pad_width=5`: `'00123 + 00045'`; `digits_sep=True`: `'0 0 1 2 3 + 0 0 0 4 5'`.
+    """
+    pw = _validate_pad_width(pad_width)
+    if pw == 0 and not digits_sep:
+        return question
+    return _DIGIT_RUN_RE.sub(
+        lambda m: _format_digits_str(m.group(0), pad_width=pw, reverse=False, digits_sep=digits_sep),
+        question,
+    )
+
+
+def format_answer_value(
+    answer: str,
+    *,
+    pad_width: int = 0,
+    reverse_answer: bool = False,
+    digits_sep: bool = False,
+) -> str:
+    """Cevap değerini uzunluk genellemesi için biçimler (önce doldur → sonra ters çevir → sonra ayır).
+
+    - Negatif olmayan tamsayı (`'120'`, `pad_width=5`, `reverse_answer=True`): `'00120'` → `'02100'`.
+    - Negatif tamsayı (`'-42'`) ve kesir (`'3/4'`): basamaklar doldurulur/ayrılır, ters çevrilmez
+      (E-EGT-71 `reverse_digits` sözleşmesiyle birebir uyumlu).
+    """
+    pw = _validate_pad_width(pad_width)
+    if pw == 0 and not reverse_answer and not digits_sep:
+        return answer
+
+    raw = str(answer).strip()
+    neg = raw.startswith("-")
+    body = raw[1:] if neg else raw
+
+    if "/" in body:
+        num, den = body.split("/", 1)
+        f_num = _format_digits_str(num.strip(), pad_width=pw, reverse=False, digits_sep=digits_sep)
+        f_den = _format_digits_str(den.strip(), pad_width=pw, reverse=False, digits_sep=digits_sep)
+        formatted = f"{f_num}/{f_den}"
+    elif body.isdigit():
+        formatted = _format_digits_str(
+            body,
+            pad_width=pw,
+            reverse=bool(reverse_answer and not neg),
+            digits_sep=digits_sep,
+        )
+    else:
+        return answer
+
+    return f"-{formatted}" if neg else formatted
+
+
+def decode_formatted_answer(
+    text: str,
+    *,
+    reverse_answer: bool = False,
+    digits_sep: bool = False,
+) -> str:
+    """`digits_sep` ve/veya `reverse_answer` ile üretilen cevabı `eval.parse_answer`'a hazırlar.
+
+    Baştaki sıfırlar `eval.parse_answer` ve `eval.math_verify.verify` tarafından doğal olarak yok sayılır.
+    """
+    if not text:
+        return text
+
+    def _decode_segment(seg: str) -> str:
+        out = _DIGIT_SPACE_RE.sub("", seg) if digits_sep else seg
+        if reverse_answer:
+            # Yalnız işaret taşımayan ilk tam sayı rakam dizisini ters çevir (kesir ve negatiflere dokunma)
+            m = re.search(r"(?<![-/\d])\d+(?![/\d])", out)
+            if m is not None:
+                out = out[: m.start()] + m.group(0)[::-1] + out[m.end() :]
+        return out
+
+    matches = list(_CEVAP_PREFIX_RE.finditer(text))
+    if matches:
+        last = matches[-1]
+        return text[: last.end()] + _decode_segment(text[last.end() :])
+    return _decode_segment(text)
+
+
+def apply_representation(
+    problem: dict[str, Any],
+    *,
+    pad_width: int = 0,
+    digits_sep: bool = False,
+    reverse_answer: bool = False,
+) -> dict[str, Any]:
+    """Probleme `pad_width`, `digits_sep` ve `reverse_answer` dönüşümünü `family_id`'yi koruyarak uygular."""
+    pw = _validate_pad_width(pad_width)
+    if pw == 0 and not digits_sep and not reverse_answer:
+        return dict(problem)
+
+    raw_answer = str(problem.get("raw_answer", problem["answer"]))
+    out = dict(problem)
+    out["question"] = format_question_numbers(str(problem["question"]), pad_width=pw, digits_sep=digits_sep)
+    out["answer"] = format_answer_value(
+        raw_answer,
+        pad_width=pw,
+        reverse_answer=reverse_answer,
+        digits_sep=digits_sep,
+    )
+    out["raw_answer"] = raw_answer
+    out["pad_width"] = pw
+    out["digits_sep"] = bool(digits_sep)
+    out["reverse_answer"] = bool(reverse_answer)
+    return out
+
+
 def generate_problems(
     n: int,
     seed: int = 0,
     kinds: Sequence[str] = DEFAULT_KINDS,
     max_digits: int = 3,
+    *,
+    pad_width: int = 0,
+    digits_sep: bool = False,
+    reverse_answer: bool = False,
 ) -> list[dict[str, Any]]:
     """`n` adet deterministik programatik matematik problemi üretir (`Fraction` ile tam cevap)."""
     if n < 0:
         raise ValueError("n >= 0 olmalı")
     if max_digits < 1:
         raise ValueError("max_digits >= 1 olmalı")
+    pw = _validate_pad_width(pad_width)
     kind_list = list(kinds)
     if not kind_list:
         raise ValueError("kinds boş olamaz")
@@ -332,14 +471,39 @@ def generate_problems(
 
     rng = random.Random(seed)
     problems: list[dict[str, Any]] = []
+    transform = pw > 0 or digits_sep or reverse_answer
     for i in range(n):
         kind = kind_list[i % len(kind_list)]
-        problems.append(_GENERATORS[kind](rng, max_digits))
+        prob = _GENERATORS[kind](rng, max_digits)
+        if transform:
+            prob = apply_representation(
+                prob,
+                pad_width=pw,
+                digits_sep=digits_sep,
+                reverse_answer=reverse_answer,
+            )
+        problems.append(prob)
     return problems
 
 
-def format_problem_text(problem: dict[str, Any]) -> str:
+def format_problem_text(
+    problem: dict[str, Any],
+    *,
+    pad_width: int = 0,
+    digits_sep: bool = False,
+    reverse_answer: bool = False,
+) -> str:
     """`ASSUMPTIONS.md` §6 biçimi: `Soru: ...\\nCevap: <değer> [birim]`."""
+    pw = _validate_pad_width(pad_width)
+    if (pw > 0 or digits_sep or reverse_answer) and not (
+        problem.get("pad_width") or problem.get("digits_sep") or problem.get("reverse_answer")
+    ):
+        problem = apply_representation(
+            problem,
+            pad_width=pw,
+            digits_sep=digits_sep,
+            reverse_answer=reverse_answer,
+        )
     unit = problem.get("unit")
     ans_line = f"Cevap: {problem['answer']} {unit}" if unit else f"Cevap: {problem['answer']}"
     return f"Soru: {problem['question']}\n{ans_line}"
@@ -433,6 +597,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=42, help="Deterministik tohum")
     parser.add_argument("--kinds", nargs="+", default=list(DEFAULT_KINDS), help="Problem türleri")
     parser.add_argument("--max-digits", type=int, default=3, help="En büyük basamak sayısı")
+    parser.add_argument(
+        "--pad-width",
+        type=int,
+        default=0,
+        help="İşlenenler ve cevap N haneye sıfırla doldurulur (0=kapalı, ör. 5 -> '00123 + 00045')",
+    )
+    parser.add_argument(
+        "--digits-sep",
+        action="store_true",
+        help="Rakamlar arasına tek boşluk koyar (ör. '0 0 1 2 3')",
+    )
+    parser.add_argument(
+        "--reverse-answer",
+        action="store_true",
+        help="Negatif olmayan tamsayı cevap rakamlarını ters yazar (doldurma varsa önce doldurup sonra ters çevirir)",
+    )
     parser.add_argument("--out", required=True, help="Ana çıktı yolu (.jsonl veya .txt)")
     parser.add_argument("--format", choices=("auto", "jsonl", "txt"), default="auto", help="Çıktı biçimi")
     parser.add_argument("--txt-out", default=None, help="İsteğe bağlı ek düz metin (.txt) çıktı yolu")
@@ -445,6 +625,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         seed=args.seed,
         kinds=args.kinds,
         max_digits=args.max_digits,
+        pad_width=args.pad_width,
+        digits_sep=args.digits_sep,
+        reverse_answer=args.reverse_answer,
     )
 
     out_path = Path(args.out)
@@ -488,6 +671,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "n": len(problems),
         "seed": args.seed,
         "format": fmt,
+        "pad_width": args.pad_width,
+        "digits_sep": bool(args.digits_sep),
+        "reverse_answer": bool(args.reverse_answer),
         "kinds": dict(Counter(p["kind"] for p in problems)),
         "unique_families": len({p["family_id"] for p in problems}),
         "split_counts": split_counts,
