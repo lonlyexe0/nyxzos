@@ -50,6 +50,8 @@
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
 ## Bekleyen onaylar
+- 19.12 19:05: bilis → PYTHONPATH=src python -c '...' (analiz komutu). Sahibe bildirildi.
+- Antigravity (bilis, guvenlik) haftalık kota 22 Ara 21:10'a kadar dolu → işleri Codex'e: guvenlik fizik aileleri → veri.
 - 19.12 ~03:20'den beri: bilis → `pytest -W error::ResourceWarning tests/memory`; guvenlik → `git merge main`. Sahibe bildirildi (19.12 15:45, 16:40, ~17:05). → ~17:10 ÇÖZÜLDÜ (istemler kalktı).
 
 ## Sıradaki adım (19.12 ~16:10) — DENEY MODU
