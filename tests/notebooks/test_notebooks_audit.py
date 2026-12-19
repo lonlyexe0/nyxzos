@@ -79,9 +79,14 @@ def _extract_python_m_commands(code: str) -> list[tuple[str, list[str]]]:
                 commands.append(found)
         # subprocess.run([sys.executable, '-m', 'nyxzos.xxx', ...])
         elif isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Attribute) and node.func.attr == "extend":
+            if isinstance(node.func, ast.Attribute) and node.func.attr in {"extend", "append"}:
                 if isinstance(node.func.value, ast.Name) and node.func.value.id in var_to_cmd_idx and node.args:
-                    extra_flags = [t for t in _str_literals(node.args[0]) if t.startswith("--")]
+                    if node.func.attr == "extend":
+                        extra_flags = [t for t in _str_literals(node.args[0]) if t.startswith("--")]
+                    elif isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                        extra_flags = [node.args[0].value] if node.args[0].value.startswith("--") else []
+                    else:
+                        extra_flags = []
                     idx = var_to_cmd_idx[node.func.value.id]
                     commands[idx] = (commands[idx][0], commands[idx][1] + extra_flags)
             elif node.args:
@@ -295,7 +300,7 @@ def test_nb06_uses_parameterized_growth_experiment_cli_and_nb03_measure_note():
 
 
 def test_nb05_m5_mat_recipe_summary_and_cli_arguments():
-    """E6/E7 ölçümleri ve opt-in Mat tarifinin gerçek CLI bayrakları belgede tutulur."""
+    """E6/E7/E12–E15 ölçümleri ve opt-in E15 Mat tarifinin bayrakları belgede tutulur."""
     path = ROOT / "notebooks" / "05_t0_t1_egitim.ipynb"
     nb = json.loads(path.read_text(encoding="utf-8"))
     full = "\n\n".join("".join(c.get("source", [])) for c in nb["cells"])
@@ -310,12 +315,24 @@ def test_nb05_m5_mat_recipe_summary_and_cli_arguments():
         "497/500 (%99,4)",
         "488/500",
         "RUN_M5_MAT_RECIPE = False",
+        "E12’de `--abacus 32`",
+        "E14’te `--nope`",
+        "E15 tarifi",
+        "6 basamakta %10,0 (50/500)",
+        "500/500’ünde 7 haneli",
+        "cevap uzunluğunda durma sorunu çözüldü",
+        "MAT_M5_REVERSE_ANSWER = True",
+        "MAT_M5_REVERSE_OPERANDS = True",
+        "MAT_M5_ABACUS = 32",
+        "MAT_M5_NOPE = True",
+        "MAT_M5_PAD_RANDOM = 4",
+        "MAT_M5_SEQ_LEN = 96",
     ):
         assert marker in full, f"05_t0_t1_egitim.ipynb içinde eksik: {marker}"
     code = "\n\n".join(_code_cells(path))
     commands = _extract_python_m_commands(code)
     recipe_commands = [(module, flags) for module, flags in commands if module == "nyxzos.train.recipes"]
-    assert recipe_commands, "E6 mat_smoke CLI komutu bulunamadı"
+    assert recipe_commands, "E15 mat_smoke CLI komutu bulunamadı"
     flags = set().union(*(set(cmd_flags) for _, cmd_flags in recipe_commands))
-    for flag in ("--out", "--tok", "--steps", "--n-per-stage", "--max-digits", "--reverse-answer", "--heldout-n", "--device"):
-        assert flag in flags, f"E6 komutunda eksik bayrak: {flag}"
+    for flag in ("--out", "--tok", "--steps", "--n-per-stage", "--max-digits", "--reverse-answer", "--reverse-operands", "--abacus", "--nope", "--pad-random", "--seq-len", "--heldout-n", "--device"):
+        assert flag in flags, f"E15 komutunda eksik bayrak: {flag}"
