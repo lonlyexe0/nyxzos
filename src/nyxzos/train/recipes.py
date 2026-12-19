@@ -28,6 +28,12 @@ mat_smoke — ≤5M Mat duman modeli, programatik toplama müfredatı (1 → 2 �
     İndeks soldan sayıldığından basamak değeriyle hizalanması için sayıların en düşük basamak önce
     yazılması gerekir: --reverse-answer --reverse-operands (veya sabit --pad-width).
     Eğitimde başlangıç indeksi 1..K+1 rastgele, testte 1 — makaledeki β ~ U[1,k], test β=1 ile aynı.
+  * --kinds add,sub,mul,div,mixed|all (varsayılan add = eski davranış birebir): synth_math türleri; müfredat
+    türleri sırayla karıştırır. Ayrık setler tür × basamak ("d4" toplama, "sub_d4", "mul_d4", …): sub/mixed
+    tüm işlenenler d basamak, div bölünen d basamak, mul a=d × b=min(d,2) (synth_math çarpması 3×2 ile
+    sınırlı → 4+ basamak çarpma setleri aynı şablonlarla bu dosyada üretilir; "uzunluk" eşiği mul için 3).
+    İşlenen kümesi (problem_key; toplama/çarpmada sırasız) tüm aşamalardan çıkarılır. mixed: işlem önceliği /
+    parantez ("a + b × c", "(a + b) × c").
   * --nope: RoPE kapalı. E12 denetimi: RoPE, 'Cevap:'tan beri üretilen token sayısını kesin verir; eğitimde
     en uzun cevap 6 rakam olduğundan model "6 rakamdan sonra EOS" ezberleyebilir (abacus ofseti bu sayacı
     bozmaz). NoPE'de durma kararı için yalnız abacus indeks karşılaştırması kalır. Alternatif:
@@ -102,9 +108,44 @@ def operand_pair(p: dict) -> tuple[int, int]:
     return (a, b) if a <= b else (b, a)
 
 
-def gen_add(n: int, seed: int, max_digits: int, pad_width: int | None = None) -> list[dict]:
-    """synth_math.generate_problems(kinds=("add",)); pad_width verilirse (guvenlik'in eklediği seçenek)
-    iletilir — synth_math desteklemiyorsa açık hata."""
+MAT_KINDS = ("add", "sub", "mul", "div", "mixed")
+_KIND_SEED = {"add": 0, "sub": 1, "mul": 2, "div": 3, "mixed": 4}  # add=0 → eski ayrık setler birebir
+_COMMUTATIVE = {"add", "mul"}
+
+
+def parse_kinds(spec) -> tuple[str, ...]:
+    """'add' | 'add,sub' | 'all' → MAT_KINDS içinden sıralı, tekrarsız tuple."""
+    items = [spec] if isinstance(spec, str) else list(spec)
+    out: list[str] = []
+    for it in items:
+        for k in str(it).split(","):
+            k = k.strip()
+            if not k:
+                continue
+            for kk in (MAT_KINDS if k == "all" else (k,)):
+                if kk not in MAT_KINDS:
+                    raise ValueError(f"bilinmeyen işlem türü {kk!r} (geçerli: {', '.join(MAT_KINDS)}, all)")
+                if kk not in out:
+                    out.append(kk)
+    if not out:
+        raise ValueError("kinds boş olamaz")
+    return tuple(out)
+
+
+def problem_key(p: dict):
+    """Ayrık set dışlama kimliği: (tür, işlenenler); toplama/çarpmada sırasız. Toplamada operand_pair ile aynı."""
+    kind = p.get("kind", "add")
+    nums = tuple(int(x) for x in _INT_RE.findall(p["question"])[:3 if kind == "mixed" else 2])
+    return kind, (tuple(sorted(nums)) if kind in _COMMUTATIVE else nums)
+
+
+def trained_max_digits(kind: str, max_digits: int) -> int:
+    """Müfredatta görülen en uzun işlenen (synth_math çarpması 3×2 ile sınırlı)."""
+    return min(max_digits, 3) if kind == "mul" else max_digits
+
+
+def gen_math(n: int, seed: int, max_digits: int, pad_width: int | None = None, kinds=("add",)) -> list[dict]:
+    """synth_math.generate_problems(kinds); pad_width verilirse iletilir — desteklenmiyorsa açık hata."""
     import inspect
 
     from nyxzos.data.synth_math import generate_problems
@@ -114,7 +155,33 @@ def gen_add(n: int, seed: int, max_digits: int, pad_width: int | None = None) ->
         if "pad_width" not in inspect.signature(generate_problems).parameters:
             raise ValueError("synth_math.generate_problems pad_width desteklemiyor (guvenlik eklemesi bekleniyor)")
         kw["pad_width"] = pad_width
-    return generate_problems(n, seed=seed, kinds=("add",), max_digits=max_digits, **kw)
+    return generate_problems(n, seed=seed, kinds=tuple(kinds), max_digits=max_digits, **kw)
+
+
+def gen_add(n: int, seed: int, max_digits: int, pad_width: int | None = None) -> list[dict]:
+    return gen_math(n, seed, max_digits, pad_width, ("add",))
+
+
+def _mul_problem(a: int, b: int, tmpl: int, pad_width: int | None) -> dict:
+    """synth_math çarpma şablonlarıyla (aynı metin) keyfi uzunlukta çarpma — üreteç 3×2 ile sınırlı olduğundan
+    uzunluk genellemesi setleri için."""
+    q = (f"{a} × {b} kaç eder?", f"{a} ile {b} sayılarının çarpımı kaçtır?", f"What is {a} * {b}?")[tmpl]
+    p = {"question": q, "answer": str(a * b), "unit": None, "kind": "mul", "origin": "programatik",
+         "family_id": f"mul:d{len(str(a))}_d{len(str(b))}"}
+    if pad_width:
+        from nyxzos.data.synth_math import apply_representation
+
+        p = apply_representation(p, pad_width=pad_width)
+    return p
+
+
+def _heldout_ok(p: dict, d: int) -> bool:
+    kind, nums = problem_key(p)
+    if kind == "div":
+        return len(str(nums[0])) == d  # bölünen d basamak (bölen synth_math'te 1–2 basamak)
+    if kind == "mul":  # a = d, b = min(d, 2) basamak (problem_key çarpmada sıralı)
+        return sorted(len(str(x)) for x in nums) == sorted([d, min(d, 2)])
+    return all(len(str(x)) == d for x in nums)
 
 
 def heldout_sets(digits=(2, 3, 4, 5), n: int = 500, seed: int = 2, pad_width: int | None = None
@@ -145,6 +212,67 @@ def heldout_sets(digits=(2, 3, 4, 5), n: int = 500, seed: int = 2, pad_width: in
     return out
 
 
+def heldout_set_name(kind: str, d: int) -> str:
+    return f"d{d}" if kind == "add" else f"{kind}_d{d}"
+
+
+def set_name_parts(name: str) -> tuple[str, int]:
+    kind, _, d = name.rpartition("d")
+    return (kind.rstrip("_") or "add"), int(d)
+
+
+def heldout_sets_by_kind(kinds=("add",), digits=(2, 3, 4, 5), n: int = 500, seed: int = 2,
+                         pad_width: int | None = None) -> dict[str, list[dict]]:
+    """{set adı: n soru} işlem türü × basamak. add → heldout_sets ile birebir ("d4"); diğerleri "sub_d4" …
+    d basamak: sub/mixed tüm işlenenler, div bölünen, mul a=d × b=min(d,2) basamak (çarpma kendi üreticimizle,
+    synth_math şablonlarıyla). İşlenen kümesi (problem_key) benzersiz; belirlenimci. Uzay n'den küçükse
+    (yeni benzersiz problem çıkmıyor) set gözlenen kümenin ¼'üne kısılır (results.json heldout.*.n gerçek sayı)."""
+    out: dict[str, list[dict]] = {}
+    for kind in parse_kinds(kinds):
+        if kind == "add":
+            for d, items in heldout_sets(digits, n, seed, pad_width).items():
+                out[heldout_set_name("add", d)] = items
+            continue
+        for d in digits:
+            got, seen, k, stale = [], set(), 0, 0
+            while len(got) < n:
+                before = len(got)
+                base = seed * 1000 + d * 100 + k + _KIND_SEED[kind] * 100_000
+                if kind == "mul":
+                    rng = random.Random(base)
+                    db = min(d, 2)
+                    cands = [_mul_problem(rng.randint(10 ** (d - 1), 10 ** d - 1),
+                                          rng.randint(10 ** (db - 1), 10 ** db - 1), rng.randrange(3), pad_width)
+                             for _ in range(n * 2)]
+                else:
+                    draws = max(400, 4 * n * d ** (3 if kind == "mixed" else 2))
+                    cands = gen_math(draws, base, d, pad_width, (kind,))
+                valid = 0
+                for p in cands:
+                    key = problem_key(p)
+                    if not _heldout_ok(p, d):
+                        continue
+                    valid += 1
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    got.append(p)
+                    if len(got) == n:
+                        break
+                k += 1
+                # tükenme = uygun adaylar geldi ama hepsi tekrar (seyrek süzgeç tükenme sayılmaz)
+                stale = stale + 1 if (valid > 0 and len(got) == before) else 0
+                if k > 50 and not got:
+                    raise RuntimeError(f"heldout: {kind} {d} basamakta problem üretilemedi")
+                if stale >= 3 or k > 50:
+                    # küçük uzay (ör. 2 basamaklı bölme ~birkaç yüz çift): hepsini ayırmak eğitimden o yapıyı
+                    # tamamen çıkarırdı → gözlenen benzersiz kümenin en fazla ¼'ü ayrılır
+                    got = got[:max(1, len(got) // 4)]
+                    break
+            out[heldout_set_name(kind, d)] = got
+    return out
+
+
 def default_heldout_digits(max_digits: int) -> tuple[int, ...]:
     """2..5 (E1/E6 ile karşılaştırılabilir) + eğitim dışı uzunluk: müfredat üst sınırı +1, +2."""
     return tuple(sorted({2, 3, 4, 5, max_digits + 1, max_digits + 2}))
@@ -159,17 +287,21 @@ def stage_digits_and_fracs(max_digits: int) -> tuple[list[int], list[float]]:
 
 
 def curriculum_problems(n_per_stage: int, val: list[dict], seed: int = 100, max_digits: int = 3,
-                        banned_pairs: set | None = None, pad_width: int | None = None) -> list[list[dict]]:
-    """Aşama i: max_digits=i+1 toplama. Çıkarılanlar: val aileleri ve soruları + banned_pairs (sırasız çift)."""
+                        banned_pairs: set | None = None, pad_width: int | None = None, kinds=("add",)
+                        ) -> list[list[dict]]:
+    """Aşama i: max_digits=i+1, kinds (synth_math sırayla döner). Çıkarılanlar: val aileleri ve soruları +
+    banned_pairs: toplamada sırasız çift (operand_pair) veya problem_key kimlikleri."""
+    kinds = parse_kinds(kinds)
 
     banned_fams = {p["family_id"] for p in val}
     banned_q = {p["question"] for p in val}
     banned_pairs = banned_pairs or set()
     stages = []
     for i, digits in enumerate(stage_digits_and_fracs(max_digits)[0]):
-        ps = gen_add(n_per_stage * 3, seed + i, digits, pad_width)
+        ps = gen_math(n_per_stage * 3, seed + i, digits, pad_width, kinds)
         ps = [p for p in ps if p["family_id"] not in banned_fams and p["question"] not in banned_q
-              and operand_pair(p) not in banned_pairs]
+              and problem_key(p) not in banned_pairs and (p.get("kind", "add") != "add"
+                                                         or operand_pair(p) not in banned_pairs)]
         stages.append(ps[:n_per_stage])
     return stages
 
@@ -191,8 +323,13 @@ def digit_token_ids(tok) -> list[int]:
 
 
 def reverse_digits(ans: str) -> str:
-    """E-EGT-71 ters yazım: yalnız negatif olmayan tamsayı cevaplar ("120" → "021"); diğerleri aynen."""
-    return ans[::-1] if ans.isdigit() else ans
+    """E-EGT-71 ters yazım: tamsayı cevapların rakamları ("120" → "021", "-53" → "-35"; işaret başta kalır);
+    tamsayı olmayanlar aynen. unreverse_output ilk rakam dizisini geri çevirdiğinden negatifler de tutarlı."""
+    if ans.isdigit():
+        return ans[::-1]
+    if ans.startswith("-") and ans[1:].isdigit():
+        return "-" + ans[1:][::-1]
+    return ans
 
 
 def unreverse_output(text: str) -> str:
@@ -345,21 +482,33 @@ def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str, reverse:
     return r | {"istem_tasan": over, "max_seq_len": T}
 
 
-def evaluate_mat_sets(run_dir: Path, val: list[dict], heldout: dict[int, list[dict]], device: str,
+def heldout_tur(name: str, max_digits: int) -> str:
+    kind, d = set_name_parts(name)
+    return "uzunluk_genellemesi" if d > trained_max_digits(kind, max_digits) else "gorulmemis_cift"
+
+
+def _set_sort_key(name: str):
+    kind, d = set_name_parts(name)
+    return MAT_KINDS.index(kind) if kind in MAT_KINDS else 99, d
+
+
+def evaluate_mat_sets(run_dir: Path, val: list[dict], heldout: dict, device: str,
                       max_digits: int, reverse: bool = False, preds: list | None = None,
                       extra: dict | None = None) -> dict:
-    """v0.4 val (geriye dönük) + ayrık setler. max_new: en uzun cevap (d+1 rakam) + pay.
-    preds: set adları "v04_val", "d2".."d5"."""
+    """v0.4 val (geriye dönük) + ayrık setler ({ad: sorular}; eski {d: sorular} da kabul). max_new: en uzun
+    beklenen cevap + pay. preds set adları: "v04_val", "d2".. (toplama), "sub_d2".. (diğer türler)."""
     from nyxzos.cli.common import load_run
 
+    heldout = {(k if isinstance(k, str) else heldout_set_name("add", k)): v for k, v in heldout.items()}
     loaded = load_run(run_dir, device=device)
-    mx = max([max_digits, *heldout.keys()]) + 1
-    kw = {"max_new_tokens": max(8, mx + 4), "loaded": loaded, "preds": preds, "extra": extra}
+    longest = max([len(str(p["answer"])) for items in [val, *heldout.values()] for p in items] + [max_digits + 1])
+    kw = {"max_new_tokens": max(8, longest + 4), "loaded": loaded, "preds": preds, "extra": extra}
     out = {"v04_val": evaluate_brain_aracsiz(run_dir, val, device, reverse, set_name="v04_val", **kw)}
-    for d, items in sorted(heldout.items()):
-        r = evaluate_brain_aracsiz(run_dir, items, device, reverse, set_name=f"d{d}", **kw)
-        r["tur"] = "uzunluk_genellemesi" if d > max_digits else "gorulmemis_cift"
-        out[f"d{d}"] = r
+    for name in sorted(heldout, key=_set_sort_key):
+        r = evaluate_brain_aracsiz(run_dir, heldout[name], device, reverse, set_name=name, **kw)
+        r["tur"] = heldout_tur(name, max_digits)
+        r["islem"] = set_name_parts(name)[0]
+        out[name] = r
     return out
 
 
@@ -378,7 +527,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
               overwrite: bool = False, max_digits: int = 3, reverse_answer: bool = False,
               heldout_digits=None, heldout_n: int = 500, rand_pos_offset: int = 0, rand_pos_mode: str = "offset",
               pad_width: int | None = None, abacus: int | None = None, abacus_positions: int = 128,
-              reverse_operands: bool = False, nope: bool = False) -> dict:
+              reverse_operands: bool = False, nope: bool = False, kinds="add") -> dict:
+    kinds = parse_kinds(kinds)
     out = prepare_output_dir(out, "mat_smoke", overwrite)
     if heldout_digits is None:
         heldout_digits = default_heldout_digits(max_digits)
@@ -388,12 +538,13 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         val = val[:val_limit]
     if val_limit:
         heldout_n = min(heldout_n, val_limit)  # test/duman: ayrık setler de küçülür
-    heldout = heldout_sets(heldout_digits, heldout_n, pad_width=pad_width)
-    banned_pairs = {operand_pair(p) for items in heldout.values() for p in items}
+    heldout = heldout_sets_by_kind(kinds, heldout_digits, heldout_n, pad_width=pad_width)
+    banned_pairs = {problem_key(p) for items in heldout.values() for p in items}
+    banned_pairs |= {operand_pair(p) for items in heldout.values() for p in items if p.get("kind", "add") == "add"}
     stages = curriculum_problems(n_per_stage, val, max_digits=max_digits, banned_pairs=banned_pairs,
-                                 pad_width=pad_width)
+                                 pad_width=pad_width, kinds=kinds)
     assert not ({p["family_id"] for p in val} & {p["family_id"] for st in stages for p in st})
-    assert not (banned_pairs & {operand_pair(p) for st in stages for p in st})
+    assert not (banned_pairs & {problem_key(p) for st in stages for p in st})
     digits, fracs = stage_digits_and_fracs(max_digits)
     if stage_fracs is not None:
         if len(stage_fracs) != len(digits):
@@ -412,10 +563,11 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         val = [p | {"question": reverse_number_runs(p["question"])} for p in val]
         heldout = {d: [p | {"question": reverse_number_runs(p["question"])} for p in v] for d, v in heldout.items()}
     res: dict[str, Any] = {
-        "recipe": "mat_smoke", "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı", "device": dev,
+        "recipe": "mat_smoke", "kinds": list(kinds), "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı", "device": dev,
         "val": {"n": len(val), "families": sorted({p["family_id"] for p in val}), "kaynak": "v0.4 ile birebir"},
-        "heldout": {f"d{d}": {"n": len(items), "tur": "uzunluk_genellemesi" if d > max_digits else "gorulmemis_cift",
-                              "kaynak": "işlenen çifti (sırasız) eğitimden çıkarıldı"} for d, items in heldout.items()},
+        "heldout": {name: {"n": len(items), "tur": heldout_tur(name, max_digits), "islem": set_name_parts(name)[0],
+                           "kaynak": "işlenen kümesi eğitimden çıkarıldı (toplama/çarpmada sırasız)"}
+                    for name, items in sorted(heldout.items(), key=lambda kv: _set_sort_key(kv[0]))},
         "max_digits": max_digits, "gosterim": "ters (E-EGT-71)" if reverse_answer else "normal",
         "pad_width": pad_width, "reverse_operands": reverse_operands, "nope": nope,
         "abacus": ({"rand_offset": abacus, "positions": abacus_positions, "eval_offset": 0,
@@ -429,7 +581,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
                   **({"uyari": "RoPE göreli: batch başına sabit kaydırma dikkat skorlarını yalnız kayan nokta hatası "
                                "kadar değiştirir; göreli mesafe çeşitliliği için rand_pos_mode='sorted'"}
                      if rand_pos_offset and rand_pos_mode == "offset" else {})},
-        "train": {"stages": [{"max_digits": d, "n": len(st), "batches": b}
+        "train": {"stages": [{"max_digits": d, "n": len(st), "batches": b,
+                              "kinds": dict(collections.Counter(p.get("kind", "add") for p in st))}
                              for d, st, b in zip(digits, stages, per_stage)]},
         "v04_referans": V04_REF, "baseline_majority": majority_baseline(val, stages), "preds": "preds.jsonl",
         "runs": {},
@@ -495,7 +648,7 @@ def _resolve_eval_runs(run: Path) -> dict[str, Path]:
 
 def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: bool | None = None,
                   heldout_n: int = 500, heldout_digits=None, val_limit: int | None = None, device: str = "auto",
-                  overwrite: bool = False, pad_width: int | None = None) -> dict:
+                  overwrite: bool = False, pad_width: int | None = None, kinds=None) -> dict:
     """Eğitimsiz: mevcut run(lar)ı v0.4 val + ayrık setlerde değerlendirir (tek değişkenli ablasyon / E6'yı
     6–7 basamakta yeniden eğitmeden ölçmek). Ayrık setler belirlenimci → d2..d5 eğitimdekiyle birebir aynı.
     max_digits: verilmezse <run>/results.json veya <run>/../results.json 'max_digits', yoksa 3.
@@ -515,7 +668,8 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
         heldout_n = min(heldout_n, val_limit)
     hd = tuple(heldout_digits) if heldout_digits else default_heldout_digits(md)
     pw = pad_width if pad_width is not None else meta.get("pad_width")
-    heldout = heldout_sets(hd, heldout_n, pad_width=pw)
+    kinds = parse_kinds(kinds if kinds is not None else meta.get("kinds", ["add"]))
+    heldout = heldout_sets_by_kind(kinds, hd, heldout_n, pad_width=pw)
     rev_ops = bool(meta.get("reverse_operands"))
     if rev_ops:
         val = [p | {"question": reverse_number_runs(p["question"])} for p in val]
@@ -523,12 +677,12 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
     dev = pick_device(device)
     res: dict[str, Any] = {"recipe": "mat_eval_only", "label": "[ÖLÇÜLDÜ] — mevcut run'ın değerlendirmesi (eğitim yok)",
                            "kaynak_run": str(run), "device": dev, "max_digits": md, "pad_width": pw,
-                           "reverse_operands": rev_ops,
+                           "reverse_operands": rev_ops, "kinds": list(kinds),
                            "max_digits_kaynak": "argüman" if max_digits is not None else (
                                "results.json" if "max_digits" in meta else "varsayılan"),
                            "val": {"n": len(val), "kaynak": "v0.4 ile birebir"},
-                           "heldout": {f"d{d}": {"n": len(v), "tur": "uzunluk_genellemesi" if d > md
-                                                 else "gorulmemis_cift"} for d, v in heldout.items()},
+                           "heldout": {name: {"n": len(v), "tur": heldout_tur(name, md),
+                                              "islem": set_name_parts(name)[0]} for name, v in heldout.items()},
                            "preds": "preds.jsonl", "runs": {}}
     first = True
     for kind, rdir in runs.items():
@@ -568,10 +722,11 @@ def render(res: dict) -> str:
         L.append(f"| tarif, {kind} (V={r['vocab']}, {r['steps']} adım, eğitim {r['train_saniye']:.0f} sn) | "
                  f"{r['params'] / 1e6:.2f}M | {a['correct']}/{a['total']} | {a['accuracy_pct']:.1f} | {w_s} |")
     if any(r.get("ayrik") for r in res["runs"].values()):
-        keys = sorted({k for r in res["runs"].values() for k in r.get("ayrik", {})}, key=lambda k: int(k[1:]))
+        keys = sorted({k for r in res["runs"].values() for k in r.get("ayrik", {})}, key=_set_sort_key)
         L += ["", f"Ayrık setler (işlenen çifti eğitimde hiç görülmemiş; müfredat üst sınırı {res.get('max_digits', 3)} "
               f"basamak, gösterim {res.get('gosterim', 'normal')}):", "",
-              "| Kurulum | " + " | ".join(f"{k[1:]} basamak ({res['heldout'][k]['tur']})" for k in keys) + " |",
+              "| Kurulum | " + " | ".join(f"{set_name_parts(k)[0]} {set_name_parts(k)[1]} bsm "
+                                         f"({res['heldout'][k]['tur']})" for k in keys) + " |",
               "|---|" + "---:|" * len(keys)]
         for kind, r in res["runs"].items():
             cells = []
@@ -1105,6 +1260,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--abacus-positions", type=int, default=128, help="mat_smoke: Abacus tablo boyu")
     ap.add_argument("--reverse-operands", action="store_true",
                     help="mat_smoke: sorudaki sayılar ters (en düşük basamak önce; --abacus ile önerilir)")
+    ap.add_argument("--kinds", default="add",
+                    help="mat_smoke: işlem türleri, virgüllü: add,sub,mul,div,mixed veya all (varsayılan add)")
     ap.add_argument("--nope", action="store_true",
                     help="mat_smoke: RoPE kapalı (NoPE) — RoPE'nin token sayacıyla EOS ezberini kaldırır")
     ap.add_argument("--eval-only", type=Path, default=None, metavar="RUN",
@@ -1153,7 +1310,7 @@ def main(argv: list[str] | None = None) -> int:
         out = a.out if out_given else Path(str(a.eval_only).rstrip("/") + "_eval")
         r = mat_eval_only(a.eval_only, out, max_digits=a.max_digits, reverse=a.reverse_answer,
                           heldout_n=a.heldout_n, val_limit=a.val_limit, device=a.device, overwrite=a.overwrite,
-                          pad_width=a.pad_width)
+                          pad_width=a.pad_width, kinds=a.kinds if a.kinds != "add" else None)
         print(json.dumps({k: {"v04": v["aracsiz"]["accuracy_pct"], "gosterim": v["gosterim"],
                               **{d: x["accuracy_pct"] for d, x in v["ayrik"].items()}} for k, v in r["runs"].items()}
                          | {"max_digits": r["max_digits"], "sonuc": str(out / "results.json")}, ensure_ascii=False))
@@ -1162,7 +1319,7 @@ def main(argv: list[str] | None = None) -> int:
                     overwrite=a.overwrite, max_digits=a.max_digits or 3, reverse_answer=bool(a.reverse_answer),
                     heldout_n=a.heldout_n, rand_pos_offset=a.rand_pos_offset, rand_pos_mode=a.rand_pos_mode,
                     pad_width=a.pad_width, abacus=a.abacus, abacus_positions=a.abacus_positions,
-                    reverse_operands=a.reverse_operands, nope=a.nope)
+                    reverse_operands=a.reverse_operands, nope=a.nope, kinds=a.kinds)
     print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"],
                           **{d: r["accuracy_pct"] for d, r in v["ayrik"].items()}} for k, v in res["runs"].items()}
                      | {"baseline_majority": res["baseline_majority"]["accuracy_pct"], "v04": 8.8,

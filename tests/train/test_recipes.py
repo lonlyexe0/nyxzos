@@ -394,3 +394,62 @@ def test_mat_smoke_nope_flag_persists(tmp_path, capsys):
     assert json.loads((src / "results.json").read_text())["nope"] is True
     with safe_open(str(latest_checkpoint(src / "byte") / "model.safetensors"), "pt") as fh:
         assert {"nope_flag", "abacus.emb.weight"} <= set(fh.keys())
+
+
+def test_parse_kinds_and_problem_key():
+    from nyxzos.train.recipes import parse_kinds, problem_key
+
+    assert parse_kinds("add") == ("add",) and parse_kinds("mul, add,mul") == ("mul", "add")
+    assert parse_kinds("all") == ("add", "sub", "mul", "div", "mixed")
+    with pytest.raises(ValueError):
+        parse_kinds("pow")
+    assert problem_key({"kind": "add", "question": "34 + 12 kaç eder?"}) == ("add", (12, 34))
+    assert problem_key({"kind": "sub", "question": "34 - 12 kaç eder?"}) == ("sub", (34, 12))
+    assert problem_key({"kind": "mul", "question": "What is 7 * 30?"}) == ("mul", (7, 30))
+    assert problem_key({"kind": "mixed", "question": "(5 + 3) × 2"}) == ("mixed", (5, 3, 2))
+
+
+def test_reverse_digits_negative_roundtrip():
+    assert reverse_digits("-53") == "-35" and unreverse_output("-35") == "-53"
+    assert reverse_digits("120") == "021" and reverse_digits("3/4") == "3/4"
+
+
+def test_heldout_sets_by_kind_shapes_unique_and_add_unchanged():
+    from nyxzos.train.recipes import heldout_sets_by_kind, problem_key, set_name_parts
+
+    ho = heldout_sets_by_kind(("add", "sub", "mul", "div", "mixed"), (2, 4), n=30)
+    assert set(ho) == {"d2", "d4", "sub_d2", "sub_d4", "mul_d2", "mul_d4", "div_d2", "div_d4", "mixed_d2", "mixed_d4"}
+    assert ho["d2"] == heldout_sets((2,), n=30)[2]  # toplama eskisiyle birebir
+    for name, items in ho.items():
+        kind, d = set_name_parts(name)
+        keys = [problem_key(p) for p in items]
+        assert len(items) == 30 and len(set(keys)) == 30 and all(k[0] == kind for k in keys)
+        for p, (_, nums) in zip(items, keys):
+            if kind == "div":
+                assert len(str(nums[0])) == d and int(p["answer"]) * nums[1] == nums[0]
+            elif kind == "mul":
+                assert sorted(len(str(x)) for x in nums) == sorted([d, min(d, 2)])
+                assert int(p["answer"]) == nums[0] * nums[1]
+            else:
+                assert all(len(str(x)) == d for x in nums)
+    assert heldout_sets_by_kind(("mul",), (4,), n=30) == {"mul_d4": ho["mul_d4"]}  # belirlenimci
+
+
+def test_mat_smoke_kinds_short(tmp_path, capsys):
+    from nyxzos.train.recipes import problem_key
+
+    out = tmp_path / "k"
+    assert main(["mat_smoke", "--out", str(out), "--tok", "byte", "--steps", "3", "--batch", "4", "--n-per-stage",
+                 "60", "--val-limit", "2", "--device", "cpu", "--kinds", "add,sub,mul,div,mixed",
+                 "--seq-len", "96"]) == 0
+    res = json.loads((out / "results.json").read_text())
+    assert res["kinds"] == ["add", "sub", "mul", "div", "mixed"]
+    ay = res["runs"]["byte"]["ayrik"]
+    assert {"d2", "d5", "sub_d2", "mul_d3", "div_d4", "mixed_d5"} <= set(ay)
+    assert ay["mul_d4"]["tur"] == "uzunluk_genellemesi" and ay["mul_d3"]["tur"] == "gorulmemis_cift"
+    assert ay["sub_d4"]["tur"] == "uzunluk_genellemesi" and ay["sub_d3"]["tur"] == "gorulmemis_cift"
+    assert all(len(v["sample_errors"]) <= 5 and v["total"] == 2 for v in ay.values())
+    assert set(res["train"]["stages"][-1]["kinds"]) == {"add", "sub", "mul", "div", "mixed"}
+    rows = [json.loads(x) for x in (out / "preds.jsonl").read_text().splitlines()]
+    assert {r["kind"] for r in rows if r["set"] != "v04_val"} == {"add", "sub", "mul", "div", "mixed"}
+    assert "mixed" in (out / "rapor.md").read_text()
