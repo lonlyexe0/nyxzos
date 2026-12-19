@@ -39,6 +39,7 @@ VALID_KINDS: frozenset[str] = frozenset(DEFAULT_KINDS)
 VALID_UNITS: frozenset[str] = frozenset(
     {"m", "s", "m/s", "m/s^2", "km/h", "kg", "g", "N", "J", "kg*m/s", "V", "A", "ohm", "W"}
 )
+VALID_STEPS_FORMATS: tuple[str, ...] = ("none", "short", "full")
 
 # Eğik atış için kesin rasyonel (cos_theta, sin_theta) Pisagor üçlüleri
 _PYTHAGOREAN_ANGLES: tuple[tuple[Fraction, Fraction, str], ...] = (
@@ -802,12 +803,310 @@ def generate_physics_problems(
     return problems
 
 
-def format_physics_text(problem: dict[str, Any]) -> str:
-    """`Soru: ...\\nCevap: <değer> <birim>` biçimi (fizik problemlerinde birim zorunludur)."""
+def _fmt_factor(val: Fraction) -> str:
+    """Negatif veya kesirli ifadeyi işlem önceliği belirsizliği olmadan biçimler."""
+    s = format_exact_value(val)
+    if "/" in s or s.startswith("-"):
+        return f"({s})"
+    return s
+
+
+def build_physics_steps(problem: dict[str, Any], steps_format: str = "full") -> list[str]:
+    """Problem için `Fraction` ile kesin hesaplanan ara adım satırlarını üretir.
+
+    - `none`: boş liste (`[]`)
+    - `short`: varsa `Dönüşüm:` + tek satır `Hesap:`
+    - `full`: varsa `Dönüşüm:` + `Formül:` + ara sonuçlu `Hesap:`
+    """
+    if steps_format not in VALID_STEPS_FORMATS:
+        raise ValueError(f"Geçersiz steps_format: {steps_format!r} (geçerli: {VALID_STEPS_FORMATS})")
+    if steps_format == "none":
+        return []
+
+    kind = str(problem["kind"])
+    sub = str(problem["subkind"])
+    params = problem["params"]
+    ans_expected = Fraction(str(problem["answer"]))
+    fval = format_exact_value
+    ffac = _fmt_factor
+
+    conversions: list[str] = []
+    formula = ""
+    short_calc = ""
+    full_calc = ""
+
+    if kind == "kinematics_accel":
+        if sub == "v_final":
+            v0, a, t = Fraction(params["v0"]), Fraction(params["a"]), Fraction(params["t"])
+            at = a * t
+            ans = v0 + at
+            formula = "v = v0 + a·t"
+            short_calc = f"{fval(v0)} + {fval(a)}·{fval(t)} = {fval(ans)}"
+            full_calc = f"{fval(v0)} + {fval(a)}·{fval(t)} = {fval(v0)} + {fval(at)} = {fval(ans)}"
+        elif sub == "displacement":
+            v0, a, t = Fraction(params["v0"]), Fraction(params["a"]), Fraction(params["t"])
+            term1 = v0 * t
+            term2 = Fraction(1, 2) * a * t * t
+            ans = term1 + term2
+            formula = "x = v0·t + (1/2)·a·t^2"
+            short_calc = f"{fval(v0)}·{fval(t)} + (1/2)·{fval(a)}·{fval(t)}^2 = {fval(ans)}"
+            full_calc = f"{fval(v0)}·{fval(t)} + (1/2)·{fval(a)}·{fval(t)}^2 = {fval(term1)} + {fval(term2)} = {fval(ans)}"
+        elif sub == "accel":
+            v0, v1, t = Fraction(params["v0"]), Fraction(params["v1"]), Fraction(params["t"])
+            dv = v1 - v0
+            ans = dv / t
+            formula = "a = (v1 - v0) / t"
+            short_calc = f"({fval(v1)} - {fval(v0)}) / {fval(t)} = {fval(ans)}"
+            full_calc = f"({fval(v1)} - {fval(v0)}) / {fval(t)} = {fval(dv)} / {fval(t)} = {fval(ans)}"
+        elif sub == "v_final_kmh":
+            v0_kmh, a, t = Fraction(params["v0_kmh"]), Fraction(params["a"]), Fraction(params["t"])
+            v0_ms = v0_kmh * Fraction(5, 18)
+            at = a * t
+            ans = v0_ms + at
+            conversions.append(f"Dönüşüm: {fval(v0_kmh)} km/h = {fval(v0_ms)} m/s")
+            formula = "v = v0 + a·t"
+            short_calc = f"{fval(v0_ms)} + {fval(a)}·{fval(t)} = {fval(ans)}"
+            full_calc = f"{fval(v0_ms)} + {fval(a)}·{fval(t)} = {fval(v0_ms)} + {fval(at)} = {fval(ans)}"
+        else:
+            raise ValueError(f"Bilinmeyen kinematik alt türü: {sub!r}")
+
+    elif kind == "free_fall":
+        if sub == "fall_speed":
+            t = Fraction(params["t"])
+            ans = G_EXACT * t
+            formula = "v = g·t"
+            short_calc = f"9.81·{fval(t)} = {fval(ans)}"
+            full_calc = short_calc
+        elif sub == "fall_height":
+            t = Fraction(params["t"])
+            t2 = t * t
+            ans = Fraction(1, 2) * G_EXACT * t2
+            formula = "h = (1/2)·g·t^2"
+            short_calc = f"(1/2)·9.81·{fval(t)}^2 = {fval(ans)}"
+            full_calc = f"(1/2)·9.81·{fval(t)}^2 = (1/2)·9.81·{fval(t2)} = {fval(ans)}"
+        elif sub == "vertical_peak":
+            v0 = Fraction(params["v0"])
+            v02 = v0 * v0
+            two_g = Fraction(2) * G_EXACT
+            ans = v02 / two_g
+            formula = "H = v0^2 / (2·g)"
+            short_calc = f"{fval(v0)}^2 / (2·9.81) = {fval(ans)}"
+            full_calc = f"{fval(v0)}^2 / (2·9.81) = {fval(v02)} / {fval(two_g)} = {fval(ans)}"
+        else:
+            raise ValueError(f"Bilinmeyen serbest düşme alt türü: {sub!r}")
+
+    elif kind == "projectile":
+        v0 = Fraction(params["v0"])
+        cos_t = Fraction(str(params["cos"]))
+        sin_t = Fraction(str(params["sin"]))
+        vx0 = v0 * cos_t
+        vy0 = v0 * sin_t
+        if sub == "flight_time":
+            num = Fraction(2) * vy0
+            ans = num / G_EXACT
+            conversions.append(f"Dönüşüm: vy0 = {fval(v0)}·({sin_t}) = {fval(vy0)} m/s")
+            formula = "T = (2·vy0) / g"
+            short_calc = f"(2·{fval(vy0)}) / 9.81 = {fval(ans)}"
+            full_calc = f"(2·{fval(vy0)}) / 9.81 = {fval(num)} / 9.81 = {fval(ans)}"
+        elif sub == "max_height":
+            vy02 = vy0 * vy0
+            two_g = Fraction(2) * G_EXACT
+            ans = vy02 / two_g
+            conversions.append(f"Dönüşüm: vy0 = {fval(v0)}·({sin_t}) = {fval(vy0)} m/s")
+            formula = "H = vy0^2 / (2·g)"
+            short_calc = f"{fval(vy0)}^2 / (2·9.81) = {fval(ans)}"
+            full_calc = f"{fval(vy0)}^2 / (2·9.81) = {fval(vy02)} / {fval(two_g)} = {fval(ans)}"
+        elif sub == "range":
+            num = Fraction(2) * vx0 * vy0
+            ans = num / G_EXACT
+            conversions.append(f"Dönüşüm: vx0 = {fval(v0)}·({cos_t}) = {fval(vx0)} m/s")
+            conversions.append(f"Dönüşüm: vy0 = {fval(v0)}·({sin_t}) = {fval(vy0)} m/s")
+            formula = "R = (2·vx0·vy0) / g"
+            short_calc = f"(2·{fval(vx0)}·{fval(vy0)}) / 9.81 = {fval(ans)}"
+            full_calc = f"(2·{fval(vx0)}·{fval(vy0)}) / 9.81 = {fval(num)} / 9.81 = {fval(ans)}"
+        else:
+            raise ValueError(f"Bilinmeyen eğik atış alt türü: {sub!r}")
+
+    elif kind == "newton":
+        if sub == "force":
+            m, a = Fraction(params["m"]), Fraction(params["a"])
+            ans = m * a
+            formula = "F = m·a"
+            short_calc = f"{fval(m)}·{fval(a)} = {fval(ans)}"
+            full_calc = short_calc
+        elif sub == "accel":
+            f, m = Fraction(params["F"]), Fraction(params["m"])
+            ans = f / m
+            formula = "a = F / m"
+            short_calc = f"{fval(f)} / {fval(m)} = {fval(ans)}"
+            full_calc = short_calc
+        elif sub == "mass":
+            f, a = Fraction(params["F"]), Fraction(params["a"])
+            ans = f / a
+            formula = "m = F / a"
+            short_calc = f"{fval(f)} / {fval(a)} = {fval(ans)}"
+            full_calc = short_calc
+        elif sub == "force_grams":
+            m_g, a = Fraction(params["m_g"]), Fraction(params["a"])
+            m_kg = m_g / Fraction(1000)
+            ans = m_kg * a
+            conversions.append(f"Dönüşüm: {fval(m_g)} g = {fval(m_kg)} kg")
+            formula = "F = m·a"
+            short_calc = f"{ffac(m_kg)}·{fval(a)} = {fval(ans)}"
+            full_calc = short_calc
+        else:
+            raise ValueError(f"Bilinmeyen Newton alt türü: {sub!r}")
+
+    elif kind == "work_energy":
+        if sub == "work":
+            f, d = Fraction(params["F"]), Fraction(params["d"])
+            ans = f * d
+            formula = "W = F·d"
+            short_calc = f"{fval(f)}·{fval(d)} = {fval(ans)}"
+            full_calc = short_calc
+        elif sub == "kinetic":
+            m, v = Fraction(params["m"]), Fraction(params["v"])
+            v2 = v * v
+            ans = Fraction(1, 2) * m * v2
+            formula = "Ek = (1/2)·m·v^2"
+            short_calc = f"(1/2)·{fval(m)}·{fval(v)}^2 = {fval(ans)}"
+            full_calc = f"(1/2)·{fval(m)}·{fval(v)}^2 = (1/2)·{fval(m)}·{fval(v2)} = {fval(ans)}"
+        elif sub == "kinetic_kmh":
+            m, v_kmh = Fraction(params["m"]), Fraction(params["v_kmh"])
+            v_ms = v_kmh * Fraction(5, 18)
+            v2 = v_ms * v_ms
+            ans = Fraction(1, 2) * m * v2
+            conversions.append(f"Dönüşüm: {fval(v_kmh)} km/h = {fval(v_ms)} m/s")
+            formula = "Ek = (1/2)·m·v^2"
+            short_calc = f"(1/2)·{fval(m)}·{fval(v_ms)}^2 = {fval(ans)}"
+            full_calc = f"(1/2)·{fval(m)}·{fval(v_ms)}^2 = (1/2)·{fval(m)}·{fval(v2)} = {fval(ans)}"
+        elif sub == "potential":
+            m, h = Fraction(params["m"]), Fraction(params["h"])
+            mh = m * h
+            ans = m * G_EXACT * h
+            formula = "Ep = m·g·h"
+            short_calc = f"{fval(m)}·9.81·{fval(h)} = {fval(ans)}"
+            full_calc = f"{fval(m)}·9.81·{fval(h)} = {fval(mh)}·9.81 = {fval(ans)}"
+        else:
+            raise ValueError(f"Bilinmeyen iş/enerji alt türü: {sub!r}")
+
+    elif kind == "momentum":
+        if sub == "single_p":
+            m, v = Fraction(params["m"]), Fraction(params["v"])
+            ans = m * v
+            formula = "p = m·v"
+            short_calc = f"{fval(m)}·{fval(v)} = {fval(ans)}"
+            full_calc = short_calc
+        elif sub == "inelastic_merge":
+            m1, v1 = Fraction(params["m1"]), Fraction(params["v1"])
+            m2, v2 = Fraction(params["m2"]), Fraction(params["v2"])
+            p_tot = m1 * v1 + m2 * v2
+            m_tot = m1 + m2
+            ans = p_tot / m_tot
+            formula = "v = (m1·v1 + m2·v2) / (m1 + m2)"
+            short_calc = f"({fval(m1)}·{fval(v1)} + {fval(m2)}·{ffac(v2)}) / ({fval(m1)} + {fval(m2)}) = {fval(ans)}"
+            full_calc = (
+                f"({fval(m1)}·{fval(v1)} + {fval(m2)}·{ffac(v2)}) / ({fval(m1)} + {fval(m2)}) "
+                f"= {fval(p_tot)} / {fval(m_tot)} = {fval(ans)}"
+            )
+        elif sub == "collision_v2":
+            m1, v1 = Fraction(params["m1"]), Fraction(params["v1"])
+            m2, v2 = Fraction(params["m2"]), Fraction(params["v2"])
+            v1_after = Fraction(params["v1_after"])
+            p2_after = m1 * v1 + m2 * v2 - m1 * v1_after
+            ans = p2_after / m2
+            formula = "v2' = (m1·v1 + m2·v2 - m1·v1') / m2"
+            short_calc = (
+                f"({fval(m1)}·{fval(v1)} + {fval(m2)}·{ffac(v2)} - {fval(m1)}·{ffac(v1_after)}) / {fval(m2)} = {fval(ans)}"
+            )
+            full_calc = (
+                f"({fval(m1)}·{fval(v1)} + {fval(m2)}·{ffac(v2)} - {fval(m1)}·{ffac(v1_after)}) / {fval(m2)} "
+                f"= {fval(p2_after)} / {fval(m2)} = {fval(ans)}"
+            )
+        else:
+            raise ValueError(f"Bilinmeyen momentum alt türü: {sub!r}")
+
+    elif kind == "ohm":
+        if sub == "voltage":
+            i_val, r_val = Fraction(params["I"]), Fraction(params["R"])
+            ans = i_val * r_val
+            formula = "V = I·R"
+            short_calc = f"{fval(i_val)}·{fval(r_val)} = {fval(ans)}"
+            full_calc = short_calc
+        elif sub == "current":
+            v_val, r_val = Fraction(params["V"]), Fraction(params["R"])
+            ans = v_val / r_val
+            formula = "I = V / R"
+            short_calc = f"{fval(v_val)} / {fval(r_val)} = {fval(ans)}"
+            full_calc = short_calc
+        elif sub == "resistance":
+            v_val, i_val = Fraction(params["V"]), Fraction(params["I"])
+            ans = v_val / i_val
+            formula = "R = V / I"
+            short_calc = f"{fval(v_val)} / {fval(i_val)} = {fval(ans)}"
+            full_calc = short_calc
+        elif sub == "power":
+            v_val, i_val = Fraction(params["V"]), Fraction(params["I"])
+            ans = v_val * i_val
+            formula = "P = V·I"
+            short_calc = f"{fval(v_val)}·{fval(i_val)} = {fval(ans)}"
+            full_calc = short_calc
+        else:
+            raise ValueError(f"Bilinmeyen Ohm alt türü: {sub!r}")
+
+    elif kind == "unit_conv":
+        if sub == "kmh_to_ms":
+            v_kmh = Fraction(params["v_kmh"])
+            ans = v_kmh * Fraction(5, 18)
+            formula = "v(m/s) = v(km/h)·(5/18)"
+            short_calc = f"{fval(v_kmh)}·(5/18) = {fval(ans)}"
+            full_calc = short_calc
+        elif sub == "ms_to_kmh":
+            v_ms = Fraction(params["v_ms"])
+            ans = v_ms * Fraction(18, 5)
+            formula = "v(km/h) = v(m/s)·(18/5)"
+            short_calc = f"{fval(v_ms)}·(18/5) = {fval(ans)}"
+            full_calc = short_calc
+        elif sub == "g_to_kg":
+            m_g = Fraction(params["m_g"])
+            ans = m_g / Fraction(1000)
+            formula = "m(kg) = m(g) / 1000"
+            short_calc = f"{fval(m_g)} / 1000 = {fval(ans)}"
+            full_calc = short_calc
+        elif sub == "kg_to_g":
+            m_kg = Fraction(str(params["m_kg"]))
+            ans = m_kg * Fraction(1000)
+            formula = "m(g) = m(kg)·1000"
+            short_calc = f"{ffac(m_kg)}·1000 = {fval(ans)}"
+            full_calc = short_calc
+        else:
+            raise ValueError(f"Bilinmeyen birim dönüşüm alt türü: {sub!r}")
+    else:
+        raise ValueError(f"Bilinmeyen fizik türü: {kind!r}")
+
+    if ans != ans_expected:
+        raise AssertionError(f"Ara adım hesabı cevaptan saptı ({kind}/{sub}): {ans} != {ans_expected}")
+
+    lines: list[str] = list(conversions)
+    if steps_format == "short":
+        lines.append(f"Hesap: {short_calc}")
+    else:
+        lines.append(f"Formül: {formula}")
+        lines.append(f"Hesap: {full_calc}")
+    return lines
+
+
+def format_physics_text(problem: dict[str, Any], *, steps_format: str = "none") -> str:
+    """`Soru: ...\\n[ara adımlar]\\nCevap: <değer> <birim>` biçimi (fizik problemlerinde birim zorunludur)."""
+    if steps_format not in VALID_STEPS_FORMATS:
+        raise ValueError(f"Geçersiz steps_format: {steps_format!r} (geçerli: {VALID_STEPS_FORMATS})")
     unit = problem.get("unit")
     if not unit or not str(unit).strip():
         raise ValueError(f"Fizik probleminde birim zorunludur: {problem!r}")
-    return f"Soru: {problem['question']}\nCevap: {problem['answer']} {unit}"
+    lines = [f"Soru: {problem['question']}"]
+    lines.extend(build_physics_steps(problem, steps_format=steps_format))
+    lines.append(f"Cevap: {problem['answer']} {unit}")
+    return "\n".join(lines)
 
 
 def split_physics_by_family(
@@ -864,16 +1163,30 @@ def split_physics_by_family(
     return splits
 
 
-def _write_output(problems: Sequence[dict[str, Any]], path: Path, fmt: str) -> None:
+def _write_output(
+    problems: Sequence[dict[str, Any]],
+    path: Path,
+    fmt: str,
+    *,
+    steps_format: str = "none",
+) -> None:
+    if steps_format not in VALID_STEPS_FORMATS:
+        raise ValueError(f"Geçersiz steps_format: {steps_format!r} (geçerli: {VALID_STEPS_FORMATS})")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
     if fmt == "txt":
-        body = "\n\n".join(format_physics_text(p) for p in problems)
+        body = "\n\n".join(format_physics_text(p, steps_format=steps_format) for p in problems)
         tmp.write_text(body + ("\n" if body else ""), encoding="utf-8")
     elif fmt == "jsonl":
         with tmp.open("w", encoding="utf-8") as fh:
             for p in problems:
-                rec = {**p, "text": format_physics_text(p)}
+                steps = build_physics_steps(p, steps_format=steps_format)
+                rec = {
+                    **p,
+                    "steps_format": steps_format,
+                    "steps": steps,
+                    "text": format_physics_text(p, steps_format=steps_format),
+                }
                 fh.write(json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n")
     else:
         raise ValueError(f"Desteklenmeyen çıktı biçimi: {fmt!r}")
@@ -895,6 +1208,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--kinds", nargs="+", default=list(DEFAULT_KINDS), choices=DEFAULT_KINDS, help="Fizik konu türleri")
     parser.add_argument("--out", required=True, help="Ana çıktı yolu (.jsonl veya .txt)")
     parser.add_argument("--format", choices=("auto", "jsonl", "txt"), default="auto", help="Çıktı biçimi")
+    parser.add_argument(
+        "--steps-format",
+        choices=VALID_STEPS_FORMATS,
+        default="none",
+        help="Cevaptan önceki ara adım biçimi: none (yalnız cevap), short (dönüşüm+hesap), full (dönüşüm+formül+hesap)",
+    )
     parser.add_argument("--txt-out", default=None, help="İsteğe bağlı ek düz metin (.txt) çıktı yolu")
     parser.add_argument("--val-ratio", type=float, default=0.0, help=">0 ise aile bazlı train/val bölmesi yazar")
     parser.add_argument("--test-ratio", type=float, default=0.0, help=">0 ise aile bazlı test bölmesi yazar")
@@ -903,6 +1222,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     problems = generate_physics_problems(n=args.n, seed=args.seed, kinds=args.kinds)
     out_path = Path(args.out)
     fmt = _resolve_format(out_path, args.format)
+    steps_fmt = str(args.steps_format)
     written_files: dict[str, str] = {}
 
     if args.val_ratio > 0.0 or args.test_ratio > 0.0:
@@ -918,23 +1238,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             if not sp_items:
                 continue
             sp_path = out_path.with_name(f"{out_path.stem}.{sp_name}{out_path.suffix}")
-            _write_output(sp_items, sp_path, fmt)
+            _write_output(sp_items, sp_path, fmt, steps_format=steps_fmt)
             written_files[sp_name] = str(sp_path)
             if args.txt_out:
                 tp = Path(args.txt_out)
                 sp_txt = tp.with_name(f"{tp.stem}.{sp_name}{tp.suffix}")
-                _write_output(sp_items, sp_txt, "txt")
+                _write_output(sp_items, sp_txt, "txt", steps_format=steps_fmt)
                 written_files[f"{sp_name}_txt"] = str(sp_txt)
             for item in sp_items:
                 tagged.append({**item, "split": sp_name})
-        _write_output(tagged, out_path, fmt)
+        _write_output(tagged, out_path, fmt, steps_format=steps_fmt)
         written_files["all"] = str(out_path)
         split_counts = {k: len(v) for k, v in splits.items()}
     else:
-        _write_output(problems, out_path, fmt)
+        _write_output(problems, out_path, fmt, steps_format=steps_fmt)
         written_files["all"] = str(out_path)
         if args.txt_out:
-            _write_output(problems, Path(args.txt_out), "txt")
+            _write_output(problems, Path(args.txt_out), "txt", steps_format=steps_fmt)
             written_files["txt"] = str(Path(args.txt_out))
         split_counts = {"train": len(problems), "val": 0, "test": 0}
 
@@ -942,6 +1262,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "n": len(problems),
         "seed": args.seed,
         "format": fmt,
+        "steps_format": steps_fmt,
         "origin": "programatik",
         "g_constant": "9.81 m/s^2",
         "kinds": dict(sorted(Counter(p["kind"] for p in problems).items())),
