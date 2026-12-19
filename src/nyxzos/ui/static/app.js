@@ -137,6 +137,22 @@
     return "[" + "#".repeat(filled) + "-".repeat(n - filled) + "]";
   }
 
+  function currentExperts() {
+    return Array.isArray(appState.stats.experts) && appState.stats.experts.length
+      ? appState.stats.experts
+      : DEFAULT_EXPERTS;
+  }
+
+  function readyExpertNames() {
+    return currentExperts().filter((expert) => expert.status === "hazir").map((expert) => expert.name || expert.key);
+  }
+
+  function expertStatusSummary() {
+    return currentExperts().map((expert) =>
+      String(expert.name || expert.key) + (expert.status === "hazir" ? "[+]" : "[-]")
+    ).join(" ");
+  }
+
   function fmtTime(isoOrSec) {
     if (!isoOrSec) return "";
     let d;
@@ -1155,6 +1171,10 @@
       for (const l of wrapText(hint1, bw)) {
         rows.push([" " + '<span class="m">' + esc(l) + "</span>", 1 + visLen(l)]);
       }
+      const greeting = "Uzmanlar: " + expertStatusSummary();
+      for (const l of wrapText(greeting, bw)) {
+        rows.push([" " + '<span class="m">' + esc(l) + "</span>", 1 + visLen(l)]);
+      }
       return rows;
     }
 
@@ -1264,9 +1284,11 @@
     const tokS = Number(st.tok_s_last || st.avg_tok_s || 0);
     const speedPct = Math.min(100, Math.round((tokS / 100) * 100));
     const speedBar = asciiBar(speedPct, 10);
+    const expertLabel = "uzmanlar: " + expertStatusSummary();
 
     const segs = [
       { html: ' aktif <span class="n">[' + esc(spk) + "]</span> ", plain: " aktif [" + spk + "] " },
+      { html: " " + esc(expertLabel) + " ", plain: " " + expertLabel + " " },
       { html: " Mnemosyne " + esc(memCount) + " kayit ", plain: " Mnemosyne " + memCount + " kayit " },
       { html: " model: " + esc(modelName) + " ", plain: " model: " + modelName + " " },
       { html: " " + esc(tokS.toFixed(1)) + " tok/s " + esc(speedBar) + " ", plain: " " + tokS.toFixed(1) + " tok/s " + speedBar + " " },
@@ -1328,6 +1350,8 @@
       const st = await api.getStats();
       if (st && typeof st === "object") {
         appState.stats = st;
+        const ready = readyExpertNames();
+        appState.bannerNote = (IS_MOCK ? "mock=1 · " : "") + "hazir uzmanlar: " + (ready.join(", ") || "yok");
       }
     } catch (_err) {
       // durum çubuğu son değerini korur
