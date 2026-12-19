@@ -47,8 +47,6 @@
 - Drive'daki 743 GB rakamı doğrulanmadı (Colab'da sayım gerekir; connector ile 1000+ dosya sayımı pratik değil).
 - transfer-v2.jsonl okunamadı (mime). veri görevi Colab envanter defteri tasarlasın.
 
-## Sıradaki adım (19.12 ~05:40)
-- main: 676 test. Birleşenler: train.measure (CUDA zamanlama/MFU), defter 03/06 güncel, UI Mnemosyne/Pandora panelleri, python -m nyxzos şemsiye komut.
-- Çalışıyor: mimari=dinamik uzman kaydı (experts: yaml, available_experts, fizik/kod niyeti); bilis=fizik birim doğrulayıcı (sürüyor); guvenlik=notebooks/09_atlas_hephaistos; veri=UI dinamik uzman listesi; egitim=src/nyxzos/tools/pyrun güvenli çalıştırıcı.
-- 03:10: bilis fizik birim doğrulayıcı main'de (720 test, lider topladı); bilis → curiosity/research.py (Pandora araştırma döngüsü v0); guvenlik'e 'devam' gönderildi.
-- Bu tur bitince: kısa ara rapor (v1.1 adayı) + ekip bildir.
+## Sıradaki adım (19.12 ~06:10)
+- main: 753 test; PLAN.md 'v1.1 ara durum' yazıldı, bildirildi.
+- Çalışıyor: mimari=growth/gate (unutma kapısı); bilis=curiosity/world_link (Gaia şaşırma→Pandora); guvenlik=tests/security; veri=UI klavye/erişilebilirlik; egitim=collect bagis (UI sohbetlerinden izinli bağış; model cevapları ayrı).
