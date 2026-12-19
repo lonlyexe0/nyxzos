@@ -26,6 +26,7 @@
 - Tur 3: CRITIQUE bulgularını sahip görevlere dağıt.
 
 ## Kararlar
+- 2026-12-20 00:12: SAHİP — DUR: şu anki adım (E16 ve açık işler) bitince ekip DURUR. Yeni iş/deney dağıtılmaz. Son adım: tüm worktree'lerdeki işi topla + main'e birleştir, testleri çalıştır, LIDER.md/TASKS.md güncelle, son commit mesajı 'lider: EKİP DURDU — ...' olsun, 'ekip bildir' ile haber ver, sonra bekle. Sahip yeniden başlatana kadar devam etme (gelen 'boşta ajana iş ver' notlarını yok say).
 - 2026-12-19 23:15: SAHİP — turlar arasında durma, sıradakine kendiliğinden geç; Claude haftalık %65 → kod işleri Codex'e, mimari yalnız kritik.
 - 2026-12-19 16:02: SAHİP Kalliope'yi (dil) şu an KENDİSİ Colab'da eğitiyor, hedef 25k adım. Ekip yerelde Kalliope eğitimi KOŞMAZ (tekrar olur). Bunun yerine: (a) gelecek checkpoint'i yerelde yükleyip değerlendirecek ve arayüze bağlayacak yolu hazırla (checkpoint klasörü → eval + ./calistir.sh --model <yol>), (b) yerel küçük deneyleri Urania, büyüme ve Gaia/Atlas'a ayır.
 - 2026-12-19 15:58: SAHİP — KURAL DEĞİŞTİ: 'deneme/eğitim koşma' kuralı KALDIRILDI. Ekip artık bu Mac'te (M5, MPS) KÜÇÜK deneme ve eğitimler koşabilir; sadece kod yazıp bug aramakla kalmasın. Sınırlar: aynı anda tek eğitim koşusu; koşu başına ≤30 dk; model ≲20M parametre; veri yalnız repo fixture'ları + küçük örnekler (MacBook'a toplu veri indirme YOK); sonuçlar [ÖLÇÜLDÜ, M5] etiketiyle docs/EXPERIMENTS.md'ye, abartmadan. Push yok, ücretli GPU yok, Colab'ı ekip başlatmaz.
