@@ -15,6 +15,13 @@ _INVISIBLE_CHARS = frozenset(
     }
 )
 
+# Tüm Unicode "Cc" kontrol karakterleri (\n ve \t hariç) + görünmez karakterler için C-hızlı çeviri tablosu
+_STRIP_TABLE: dict[int, None] = {
+    **{c: None for c in range(0x00, 0x20) if c not in (0x09, 0x0A)},
+    **{c: None for c in range(0x7F, 0xA0)},
+    **{ord(ch): None for ch in _INVISIBLE_CHARS},
+}
+
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 
 # Ülke koduna göre resmi ISO 13616 IBAN uzunlukları (yaygın Avrupa/TR kodları)
@@ -55,21 +62,11 @@ def normalize_text(text: str, *, normalize_newlines: bool = True) -> str:
     """
     if not text:
         return ""
-    if normalize_newlines:
+    if normalize_newlines and "\r" in text:
         text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = unicodedata.normalize("NFC", text)
-
-    out: list[str] = []
-    for ch in text:
-        if ch in _INVISIBLE_CHARS:
-            continue
-        if ch in ("\n", "\t"):
-            out.append(ch)
-            continue
-        if unicodedata.category(ch) == "Cc":
-            continue
-        out.append(ch)
-    return "".join(out)
+    if not text.isascii():
+        text = unicodedata.normalize("NFC", text)
+    return text.translate(_STRIP_TABLE)
 
 
 def is_valid_tckn(candidate: str) -> bool:
@@ -144,7 +141,8 @@ def mask_pii(text: str) -> tuple[str, dict[str, int]]:
         counts["email"] += 1
         return "<EMAIL>"
 
-    text = _EMAIL_RE.sub(_sub_email, text)
+    if "@" in text:
+        text = _EMAIL_RE.sub(_sub_email, text)
 
     def _sub_tckn(m: re.Match[str]) -> str:
         raw = m.group(0)
@@ -173,7 +171,8 @@ def mask_pii(text: str) -> tuple[str, dict[str, int]]:
             return "<PHONE>"
         return raw
 
-    text = _INTL_PHONE_RE.sub(_sub_intl_phone, text)
+    if "+" in text:
+        text = _INTL_PHONE_RE.sub(_sub_intl_phone, text)
 
     return text, counts
 

@@ -228,7 +228,7 @@ def prepare_dataset(
         res_raw = leak_filter.check(item.text)
         if res_raw.blocked:
             leaked_clean_reasons[clean_idx] = res_raw.reason or "leakage"
-        else:
+        elif cleaned != item.text:
             res_clean = leak_filter.check(cleaned)
             if res_clean.blocked:
                 leaked_clean_reasons[clean_idx] = res_clean.reason or "leakage"
