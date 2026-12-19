@@ -22,6 +22,7 @@ from nyxzos.eval.answer import parse_answer  # noqa: F401
 from nyxzos.eval.error_analysis import (  # noqa: F401
     analyze_digit_error_positions,
     analyze_errors,
+    analyze_step_trace,
     carry_chain_length,
     classify_error,
     compare_analyses,
