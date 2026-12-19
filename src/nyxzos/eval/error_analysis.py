@@ -329,8 +329,12 @@ def _classify_format_error(output: str, pred_raw: Any, reason: str, unit_ok: Any
 
 
 # ---------------------------------------------------------------------- Fizik Hata Sınıflandırıcıları
-def detect_language(question: str, family: str | None = None) -> str:
+def detect_language(question: str, family: str | None = None, *, lang_hint: str | None = None) -> str:
     """Sorunun dilini (`'tr'`, `'en'` veya `'belirsiz'`) belirler."""
+    if lang_hint:
+        lh = str(lang_hint).strip().lower()
+        if lh in ("tr", "en"):
+            return lh
     fam = (family or "").lower()
     if ":tr:" in fam or fam.endswith(":tr"):
         return "tr"
@@ -352,8 +356,18 @@ def detect_language(question: str, family: str | None = None) -> str:
     return "belirsiz"
 
 
-def detect_physics_topic(question: str, family: str | None = None, unit: str | None = None) -> str:
+def detect_physics_topic(
+    question: str,
+    family: str | None = None,
+    unit: str | None = None,
+    *,
+    kind_hint: str | None = None,
+) -> str:
     """Fizik sorusunun formül/konu kategorisini döndürür."""
+    if kind_hint:
+        kh = str(kind_hint).strip().lower()
+        if kh in _PHYSICS_FAMILY_MAP:
+            return _PHYSICS_FAMILY_MAP[kh]
     fam_low = (family or "").lower()
     for pfx, label in _PHYSICS_FAMILY_MAP.items():
         if fam_low.startswith(pfx):
@@ -547,6 +561,10 @@ def classify_error(rec: Mapping[str, Any]) -> dict[str, Any]:
     unit_ok = rec.get("unit_ok")
     family = rec.get("family_id") or rec.get("family") or rec.get("kind")
     family_str = str(family) if family is not None else None
+    kind_hint = str(rec["kind"]) if rec.get("kind") is not None else None
+    lang_hint = str(rec["lang"]) if rec.get("lang") is not None else None
+    split_val = rec.get("set") if rec.get("set") is not None else rec.get("split")
+    split_str = str(split_val) if split_val is not None else None
 
     pred_raw = rec.get("pred")
     if pred_raw is None and output.strip():
@@ -609,14 +627,20 @@ def classify_error(rec: Mapping[str, Any]) -> dict[str, Any]:
     rel_bucket = _rel_error_bucket(rel_err_frac, exp_is_zero=exp_is_zero and pred_frac is not None)
 
     # Fizik sınıflandırmaları (formül/konu, birim dönüşümü, dil, birim doğruluğu)
-    is_physics = _is_physics_record(question, expected_unit_str, family_str)
-    physics_topic = detect_physics_topic(question, family_str, expected_unit_str) if is_physics else "uygulanamaz"
+    is_physics = _is_physics_record(question, expected_unit_str, family_str) or (
+        kind_hint is not None and kind_hint.lower() in _PHYSICS_FAMILY_MAP
+    )
+    physics_topic = (
+        detect_physics_topic(question, family_str, expected_unit_str, kind_hint=kind_hint)
+        if is_physics
+        else "uygulanamaz"
+    )
     unit_conv_req = (
         detect_unit_conversion_required(question, expected_unit_str, physics_topic)
         if is_physics
         else None
     )
-    language = detect_language(question, family_str)
+    language = detect_language(question, family_str, lang_hint=lang_hint)
     unit_status, pred_unit = _classify_unit_status(output, expected_unit_str, unit_ok, reason)
 
     # Son basamak (birler basamağı) doğru/yanlış
@@ -641,6 +665,8 @@ def classify_error(rec: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "index": rec.get("index"),
         "run": rec.get("_run_key"),
+        "ok": rec.get("ok"),
+        "split": split_str,
         "question": question,
         "expected": expected_str,
         "expected_unit": expected_unit_str,
@@ -682,16 +708,35 @@ def classify_error(rec: Mapping[str, Any]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------- Rapor Yükleme
-def load_error_records(
+def _resolve_report_path(report_path: str | Path) -> Path:
+    path = Path(report_path)
+    if path.is_dir():
+        for cand in ("preds.jsonl", "ozet.json", "results.json", "eval_report.json"):
+            p = path / cand
+            if p.is_file():
+                return p
+        raise FileNotFoundError(
+            f"Dizinde bilinen rapor dosyası (preds.jsonl / ozet.json / results.json) bulunamadı: {path}"
+        )
+    if not path.is_file():
+        raise FileNotFoundError(f"Rapor dosyası bulunamadı: {path}")
+    return path
+
+
+def load_records(
     report_path: str | Path,
     *,
     mode: str = "aracsiz",
     run_key: str | None = None,
+    include_correct: bool = True,
+    split: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """`eval.run`, `run_math_eval`, `mat_recipe results.json` veya JSONL'den yanlış kayıtları yükler."""
-    path = Path(report_path)
-    if not path.is_file():
-        raise FileNotFoundError(f"Rapor dosyası bulunamadı: {path}")
+    """`preds.jsonl`, `eval.run`, `run_math_eval`, `mat_smoke`/`atlas_smoke` dosyalarından kayıtları yükler.
+
+    `include_correct=True` iken `preds.jsonl` veya tam tahmin listelerindeki doğru (`ok=True`)
+    kayıtlar da korunur ve `analyze_errors()` tüm örnekler üzerinden doğruluk kırılımı üretir.
+    """
+    path = _resolve_report_path(report_path)
 
     text = path.read_text(encoding="utf-8").strip()
     if not text:
@@ -702,7 +747,7 @@ def load_error_records(
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
-        # JSONL yedeği
+        # JSONL yedeği (preds.jsonl dahil)
         rows: list[dict[str, Any]] = []
         for ln_no, line in enumerate(text.splitlines(), start=1):
             s = line.strip()
@@ -721,30 +766,49 @@ def load_error_records(
         "source_path": str(path),
         "mode": mode,
         "run_key": run_key,
+        "split_filter": split,
         "total_evaluated": None,
         "correct": None,
         "wrong": None,
         "accuracy_pct": None,
         "truncated_sample": False,
+        "has_full_predictions": False,
     }
 
-    def _extract_from_eval_block(block: Mapping[str, Any], tag: str | None = None) -> list[dict[str, Any]]:
-        for key in ("errors", "all_errors", "items", "records", "results", "sample_errors"):
+    def _filter_split(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if split is None:
+            return items
+        return [r for r in items if str(r.get("set") if r.get("set") is not None else (r.get("split") or "")) == split]
+
+    def _extract_from_eval_block(block: Mapping[str, Any], tag: str | None = None) -> tuple[list[dict[str, Any]], bool]:
+        full_keys = ("predictions", "preds", "all_results", "items", "records", "results")
+        err_keys = ("errors", "all_errors", "sample_errors")
+        for key in (*full_keys, *err_keys):
             val = block.get(key)
             if isinstance(val, list):
                 items = [dict(r, _run_key=tag) if tag else dict(r) for r in val if isinstance(r, Mapping)]
-                return [r for r in items if r.get("ok") is not True]
-        return []
+                items = _filter_split(items)
+                is_full = key in full_keys or any(r.get("ok") is True for r in items)
+                if not include_correct:
+                    items = [r for r in items if r.get("ok") is not True]
+                return items, is_full
+        return [], False
 
     records: list[dict[str, Any]] = []
 
     if isinstance(data, list):
-        meta["total_evaluated"] = len(data)
-        meta["correct"] = sum(1 for r in data if isinstance(r, Mapping) and r.get("ok") is True)
-        records = [dict(r) for r in data if isinstance(r, Mapping) and r.get("ok") is not True]
-        meta["wrong"] = len(records)
-        if meta["total_evaluated"] > 0:
-            meta["accuracy_pct"] = round(100.0 * meta["correct"] / meta["total_evaluated"], 2)
+        all_rows = _filter_split([dict(r) for r in data if isinstance(r, Mapping)])
+        n_all = len(all_rows)
+        n_cor = sum(1 for r in all_rows if r.get("ok") is True)
+        n_wrg = sum(1 for r in all_rows if r.get("ok") is not True)
+        has_ok_field = any("ok" in r for r in all_rows)
+        meta["total_evaluated"] = n_all
+        meta["correct"] = n_cor
+        meta["wrong"] = n_wrg
+        meta["has_full_predictions"] = bool(has_ok_field and n_all > 0)
+        if n_all > 0:
+            meta["accuracy_pct"] = round(100.0 * n_cor / n_all, 2)
+        records = all_rows if include_correct else [r for r in all_rows if r.get("ok") is not True]
         return records, meta
 
     if not isinstance(data, dict):
@@ -757,6 +821,7 @@ def load_error_records(
         tot_sum = 0
         cor_sum = 0
         wrg_sum = 0
+        any_full = False
         for mk in chosen_modes:
             sub = math_blk.get(mk)
             if not isinstance(sub, Mapping):
@@ -764,13 +829,17 @@ def load_error_records(
             tot_sum += int(sub.get("total") or 0)
             cor_sum += int(sub.get("correct") or 0)
             wrg_sum += int(sub.get("wrong") or (int(sub.get("total") or 0) - int(sub.get("correct") or 0)))
-            records.extend(_extract_from_eval_block(sub, tag=mk if len(chosen_modes) > 1 else None))
+            sub_recs, is_full = _extract_from_eval_block(sub, tag=mk if len(chosen_modes) > 1 else None)
+            any_full = any_full or is_full
+            records.extend(sub_recs)
         meta["total_evaluated"] = tot_sum or None
         meta["correct"] = cor_sum
         meta["wrong"] = wrg_sum
+        meta["has_full_predictions"] = any_full
         if tot_sum > 0:
             meta["accuracy_pct"] = round(100.0 * cor_sum / tot_sum, 2)
-        meta["truncated_sample"] = bool(wrg_sum > len(records))
+        n_wrong_loaded = sum(1 for r in records if r.get("ok") is not True)
+        meta["truncated_sample"] = bool(wrg_sum > n_wrong_loaded)
         return records, meta
 
     # Şema B: `train.recipes mat_smoke` -> {"runs": {"byte": {"aracsiz": {...}}, ...}}
@@ -780,6 +849,7 @@ def load_error_records(
         tot_sum = 0
         cor_sum = 0
         wrg_sum = 0
+        any_full = False
         for rk in selected_keys:
             if rk not in runs_blk:
                 raise ValueError(f"run_key={rk!r} bulunamadı (mevcut: {sorted(runs_blk.keys())})")
@@ -794,16 +864,20 @@ def load_error_records(
             tot_sum += t_n
             cor_sum += c_n
             wrg_sum += int(sub.get("wrong") or max(0, t_n - c_n))
-            records.extend(_extract_from_eval_block(sub, tag=str(rk)))
+            sub_recs, is_full = _extract_from_eval_block(sub, tag=str(rk))
+            any_full = any_full or is_full
+            records.extend(sub_recs)
         meta["total_evaluated"] = tot_sum or None
         meta["correct"] = cor_sum
         meta["wrong"] = wrg_sum
+        meta["has_full_predictions"] = any_full
         if tot_sum > 0:
             meta["accuracy_pct"] = round(100.0 * cor_sum / tot_sum, 2)
-        meta["truncated_sample"] = bool(wrg_sum > len(records))
+        n_wrong_loaded = sum(1 for r in records if r.get("ok") is not True)
+        meta["truncated_sample"] = bool(wrg_sum > n_wrong_loaded)
         return records, meta
 
-    # Şema C: Doğrudan `aracsiz` / `arac` alt sözlüğü veya tekil `run_math_eval` sözlüğü
+    # Şema C: Doğrudan `aracsiz` / `arac` alt sözlüğü veya tekil `run_math_eval` / `atlas_smoke ozet.json`
     if data.get("recipe"):
         meta["recipe"] = str(data["recipe"])
     if data.get("params") is not None:
@@ -814,7 +888,8 @@ def load_error_records(
     elif "eval" in data and isinstance(data["eval"], Mapping):
         target_blk = data["eval"]
 
-    records = _extract_from_eval_block(target_blk)
+    records, is_full = _extract_from_eval_block(target_blk)
+    meta["has_full_predictions"] = is_full
     t_n = target_blk.get("total")
     c_n = target_blk.get("correct")
     w_n = target_blk.get("wrong")
@@ -829,8 +904,19 @@ def load_error_records(
     if meta["total_evaluated"] and meta["correct"] is not None:
         meta["accuracy_pct"] = round(100.0 * meta["correct"] / meta["total_evaluated"], 2)
     if meta["wrong"] is not None:
-        meta["truncated_sample"] = bool(meta["wrong"] > len(records))
+        n_wrong_loaded = sum(1 for r in records if r.get("ok") is not True)
+        meta["truncated_sample"] = bool(meta["wrong"] > n_wrong_loaded)
     return records, meta
+
+
+def load_error_records(
+    report_path: str | Path,
+    *,
+    mode: str = "aracsiz",
+    run_key: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """`eval.run`, `run_math_eval`, `mat_recipe results.json` veya JSONL'den yalnız yanlış kayıtları yükler."""
+    return load_records(report_path, mode=mode, run_key=run_key, include_correct=False)
 
 
 # ---------------------------------------------------------------------- Toplulaştırma ve Markdown Rapor
@@ -867,6 +953,53 @@ def _percentile(sorted_vals: Sequence[float], q: float) -> float:
     return float(sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac)
 
 
+def _accuracy_table(
+    items: Sequence[Mapping[str, Any]],
+    field: str,
+    *,
+    order: Sequence[str] | None = None,
+    skip_values: Sequence[str] = (),
+) -> dict[str, dict[str, Any]]:
+    """Tüm örnekler (doğru + yanlış) üzerinden kategori bazlı doğruluk + Wilson %95 tablosu üretir."""
+    skip = set(skip_values)
+    buckets: dict[str, list[int]] = {}  # key -> [correct, wrong, uncertain]
+    for it in items:
+        raw = it.get(field)
+        if raw is None:
+            continue
+        k = str(raw)
+        if k in skip:
+            continue
+        b = buckets.setdefault(k, [0, 0, 0])
+        ok = it.get("ok")
+        if ok is True:
+            b[0] += 1
+        elif ok is None:
+            b[2] += 1
+        else:
+            b[1] += 1
+
+    if order is not None:
+        keys = [k for k in order if k in buckets] + [k for k in sorted(buckets) if k not in order]
+    else:
+        keys = sorted(buckets.keys(), key=lambda k: (-(buckets[k][0] + buckets[k][1] + buckets[k][2]), k))
+
+    out: dict[str, dict[str, Any]] = {}
+    for k in keys:
+        cor, wrg, unc = buckets[k]
+        tot = cor + wrg + unc
+        rw = rate_with_wilson(cor, tot)
+        out[k] = {
+            "correct": cor,
+            "wrong": wrg,
+            "uncertain": unc,
+            "total": tot,
+            "accuracy_pct": round(rw["pct"], 2),
+            "wilson_95_pct": [round(rw["wilson_95_pct"][0], 2), round(rw["wilson_95_pct"][1], 2)],
+        }
+    return out
+
+
 def analyze_errors(
     records: Sequence[Mapping[str, Any]],
     *,
@@ -874,9 +1007,13 @@ def analyze_errors(
     max_examples: int = 5,
     include_items: bool = False,
 ) -> dict[str, Any]:
-    """Yanlış cevap kayıt listesini tüm kategorilerde toplulaştırır."""
-    wrong_recs = [r for r in records if r.get("ok") is not True]
-    classified = [classify_error(r) for r in wrong_recs]
+    """Yanlış cevapları kategorize eder; tam tahminler (`preds.jsonl`, `ok=True` dahil) verildiyse
+    tüm örnekler üzerinden doğruluk kırılımını (`accuracy`) da üretir."""
+    has_full = bool((meta or {}).get("has_full_predictions")) or any(r.get("ok") is True for r in records)
+    all_classified = [classify_error(r) for r in records] if has_full else []
+    classified = [it for it in all_classified if it["ok"] is not True] if has_full else [
+        classify_error(r) for r in records if r.get("ok") is not True
+    ]
     n = len(classified)
 
     c_primary: Counter[str] = Counter()
@@ -969,7 +1106,75 @@ def analyze_errors(
     unit_wrong = unit_applicable - unit_correct
     unit_ok_rw = rate_with_wilson(unit_correct, unit_applicable)
 
-    has_physics = physics_count > 0 or str((meta or {}).get("recipe") or "") == "atlas_smoke"
+    all_physics_count = sum(1 for it in all_classified if it["is_physics"]) if has_full else physics_count
+    has_physics = (
+        physics_count > 0
+        or all_physics_count > 0
+        or str((meta or {}).get("recipe") or "") == "atlas_smoke"
+    )
+
+    accuracy_block: dict[str, Any] | None = None
+    if has_full and all_classified:
+        tot_all = len(all_classified)
+        cor_all = sum(1 for it in all_classified if it["ok"] is True)
+        unc_all = sum(1 for it in all_classified if it["ok"] is None)
+        wrg_all = tot_all - cor_all - unc_all
+        ov_rw = rate_with_wilson(cor_all, tot_all)
+
+        all_unit_app = [it for it in all_classified if it["unit_status"] != "uygulanamaz"]
+        all_unit_cor = sum(1 for it in all_unit_app if it["unit_status"] == "dogru")
+        all_unit_rw = rate_with_wilson(all_unit_cor, len(all_unit_app))
+
+        phys_items = [it for it in all_classified if it["is_physics"]]
+        accuracy_block = {
+            "overall": {
+                "correct": cor_all,
+                "wrong": wrg_all,
+                "uncertain": unc_all,
+                "total": tot_all,
+                "accuracy_pct": round(ov_rw["pct"], 2),
+                "wilson_95_pct": [round(ov_rw["wilson_95_pct"][0], 2), round(ov_rw["wilson_95_pct"][1], 2)],
+            },
+            "unit_overall": {
+                "correct": all_unit_cor,
+                "total": len(all_unit_app),
+                "accuracy_pct": round(all_unit_rw["pct"], 2) if all_unit_app else None,
+                "wilson_95_pct": (
+                    [round(all_unit_rw["wilson_95_pct"][0], 2), round(all_unit_rw["wilson_95_pct"][1], 2)]
+                    if all_unit_app
+                    else None
+                ),
+            },
+            "by_physics_topic": _accuracy_table(
+                phys_items,
+                "physics_topic",
+                order=("kinematik", "serbest_dusus", "egik_atis", "newton", "is_enerji", "momentum", "ohm", "birim_donusumu", "diger"),
+                skip_values=("uygulanamaz",),
+            ),
+            "by_unit_conversion": _accuracy_table(
+                phys_items,
+                "unit_conversion_label",
+                order=("gerekli", "gerekmiyor", "belirsiz"),
+            ),
+            "by_language": _accuracy_table(
+                all_classified,
+                "language",
+                order=("tr", "en", "belirsiz"),
+            ),
+            "by_operation": _accuracy_table(all_classified, "operation"),
+            "by_digits": _accuracy_table(
+                all_classified,
+                "digit_bucket",
+                order=("1", "2", "3", "4+", "diger"),
+            ),
+            "by_carry": _accuracy_table(
+                all_classified,
+                "carry_label",
+                order=("elde_var", "elde_yok", "belirsiz"),
+            ),
+            "by_family": _accuracy_table(all_classified, "family"),
+            "by_split": _accuracy_table(all_classified, "split"),
+        }
 
     # Örnek seçimi: ters yazım, 10^k elde kayması, biçim hatası, birim hatası, en büyük sapma
     lim = max(0, int(max_examples))
@@ -1027,6 +1232,7 @@ def analyze_errors(
     out: dict[str, Any] = {
         "meta": dict(meta or {}),
         "summary": summary,
+        "accuracy": accuracy_block,
         "by_primary_category": _bucket_table(
             c_primary,
             n,
@@ -1090,13 +1296,30 @@ def _md_table(title: str, col_label: str, table: Mapping[str, Mapping[str, Any]]
     return lines
 
 
+def _md_accuracy_table(title: str, col_label: str, table: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    if not table:
+        return []
+    lines = [f"### {title}", "", f"| {col_label} | Doğru | Toplam | Doğruluk (%) | Wilson %95 |", "|---|---:|---:|---:|---|"]
+    for k, row in table.items():
+        if row["total"] == 0:
+            continue
+        lo, hi = row["wilson_95_pct"]
+        lines.append(f"| `{k}` | {row['correct']} | {row['total']} | {row['accuracy_pct']:.1f}% | [{lo:.1f}%, {hi:.1f}%] |")
+    lines.append("")
+    return lines
+
+
 def render_markdown(analysis: Mapping[str, Any]) -> str:
     """Analiz sözlüğünden okunaklı Markdown rapor ve tablolar üretir."""
     meta = analysis.get("meta") or {}
     s = analysis["summary"]
+    acc = analysis.get("accuracy")
     n = int(s["analyzed_errors"])
     has_physics = bool(s.get("has_physics"))
-    all_physics = has_physics and int(s.get("physics_errors", 0)) == n and n > 0
+    all_physics = has_physics and (
+        (n > 0 and int(s.get("physics_errors", 0)) == n)
+        or (n == 0 and isinstance(acc, Mapping) and bool(acc.get("by_physics_topic")))
+    )
 
     title = "# Atlas Fizik Araçsız Hata Analizi" if all_physics else "# Urania Araçsız Hata Analizi"
     lines: list[str] = [title, ""]
@@ -1109,11 +1332,27 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
         hdr_bits.append(f"Mod: `{meta['mode']}`")
     if meta.get("run_key"):
         hdr_bits.append(f"Kol: `{meta['run_key']}`")
+    if meta.get("split_filter"):
+        hdr_bits.append(f"Split: `{meta['split_filter']}`")
     if hdr_bits:
         lines.append(" · ".join(hdr_bits))
         lines.append("")
 
-    if meta.get("total_evaluated"):
+    if isinstance(acc, Mapping) and isinstance(acc.get("overall"), Mapping):
+        ov = acc["overall"]
+        lo, hi = ov["wilson_95_pct"]
+        lines.append(
+            f"- **Genel doğruluk (tüm tahminler):** {ov['correct']}/{ov['total']} "
+            f"(%{ov['accuracy_pct']:.1f}, Wilson [{lo:.1f}%, {hi:.1f}%]) · **Toplam yanlış:** {ov['wrong']}"
+        )
+        uo = acc.get("unit_overall") or {}
+        if has_physics and uo.get("total"):
+            ulo, uhi = uo["wilson_95_pct"]
+            lines.append(
+                f"- **Genel birim doğruluğu (tüm tahminler):** {uo['correct']}/{uo['total']} "
+                f"(%{uo['accuracy_pct']:.1f}, Wilson [{ulo:.1f}%, {uhi:.1f}%])"
+            )
+    elif meta.get("total_evaluated"):
         lines.append(
             f"- **Genel doğruluk:** {meta.get('correct', 0)}/{meta['total_evaluated']} "
             f"({meta.get('accuracy_pct', 0.0):.1f}%) · **Toplam yanlış:** {meta.get('wrong', n)}"
@@ -1122,12 +1361,31 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
     if meta.get("truncated_sample"):
         lines.append(
             f"- **Not:** Rapor tüm yanlışlar yerine örneklem (`{n}`/{meta.get('wrong')}) içeriyor; "
-            "tam kırılım için değerlendirmede tüm hataları kaydedin."
+            "tam kırılım için değerlendirmede tüm hataları (`preds.jsonl`) kaydedin."
         )
+
+    # Tüm tahminler (preds.jsonl) varsa önce doğruluk kırılımı tablolarını göster
+    if isinstance(acc, Mapping):
+        lines.extend(["", "## Doğruluk Kırılımı (Tüm Örnekler)", ""])
+        if acc.get("by_split"):
+            lines.extend(_md_accuracy_table("Set / Split Bazında Doğruluk", "Split", acc["by_split"]))
+        if has_physics:
+            lines.extend(_md_accuracy_table("Formül / Konu Bazında Doğruluk", "Konu", acc["by_physics_topic"]))
+            lines.extend(_md_accuracy_table("Birim Dönüşümü Gereksinimine Göre Doğruluk", "Dönüşüm", acc["by_unit_conversion"]))
+            lines.extend(_md_accuracy_table("Dil Bazında Doğruluk (TR / EN)", "Dil", acc["by_language"]))
+        else:
+            lines.extend(_md_accuracy_table("İşlem Türü Bazında Doğruluk", "İşlem", acc["by_operation"]))
+            lines.extend(_md_accuracy_table("Basamak Sayısı Bazında Doğruluk", "Basamak", acc["by_digits"]))
+            lines.extend(_md_accuracy_table("Elde / Borç (Carry) Bazında Doğruluk", "Elde", acc["by_carry"]))
+        if acc.get("by_family"):
+            lines.extend(_md_accuracy_table("Aile (family_id) Bazında Doğruluk", "Aile", acc["by_family"]))
 
     if n == 0:
         lines.extend(["", "İncelenecek yanlış cevap bulunamadı.", ""])
         return "\n".join(lines)
+
+    if isinstance(acc, Mapping):
+        lines.extend(["## Hata Dağılımı (Yalnız Yanlış Örnekler)", ""])
 
     # Hızlı bulgular özeti
     lines.append(
@@ -1252,12 +1510,16 @@ def _atomic_write_text(path: Path, text: str) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="NYXZOS Urania araçsız hata analizi aracı (tablo + Markdown özet)"
+        description="NYXZOS Urania/Atlas araçsız hata ve doğruluk analizi aracı (tablo + Markdown özet)"
     )
-    parser.add_argument(
+    src_group = parser.add_mutually_exclusive_group(required=True)
+    src_group.add_argument(
         "--report",
-        required=True,
-        help="eval.run JSON raporu, mat_recipe results.json veya JSONL hata dosyası",
+        help="preds.jsonl, eval.run JSON raporu, mat_smoke/atlas_smoke ozet/results.json veya çıktı dizini",
+    )
+    src_group.add_argument(
+        "--preds",
+        help="Tüm val tahminlerini içeren preds.jsonl dosya yolu (--report takma adı)",
     )
     parser.add_argument(
         "--mode",
@@ -1270,13 +1532,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="mat_recipe results.json içindeki belirli bir koşu kolu (ör. byte, bpe)",
     )
+    parser.add_argument(
+        "--split",
+        default=None,
+        help="preds.jsonl içinde belirli bir set/split filtresi (ör. v04_val, d3)",
+    )
     parser.add_argument("--max-examples", type=int, default=5, help="Kategori başına örnek satır sayısı")
     parser.add_argument("--out", default=None, help="İsteğe bağlı Markdown çıktı dosyası (.md)")
     parser.add_argument("--json", dest="json_out", default=None, help="İsteğe bağlı JSON çıktı dosyası (.json)")
     args = parser.parse_args(argv)
 
+    target = args.preds or args.report
     try:
-        records, meta = load_error_records(args.report, mode=args.mode, run_key=args.run_key)
+        records, meta = load_records(
+            target,
+            mode=args.mode,
+            run_key=args.run_key,
+            include_correct=True,
+            split=args.split,
+        )
     except (FileNotFoundError, ValueError) as exc:
         print(f"Hata: {exc}", file=sys.stderr)
         return 2
