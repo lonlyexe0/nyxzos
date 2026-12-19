@@ -61,6 +61,7 @@
 - E6 BİTTİ: görülmemiş çiftler 2–5 basamak %99–100 (4–5 eğitimdeydi; uzunluk genellemesi henüz ölçülmedi → mimari 6–7 basamak + --eval-only).
 - E7 BİTTİ (ters yok): d3 97 / d4 91,6 / d5 90,8 — ters gösterim (E6) belirgin üstün.
 - Uzunluk testi BİTTİ: 6–7 basamak iki modelde %0 (öğrenilmiş uzunluk sınırı).
+- 18:05: egitim eval.lm --compare, guvenlik tr_eval seti, bilis uzunluk hata analizi main'de (869 test). mimari=--rand-pos-offset, guvenlik=--pad-width (uzunluk genellemesi E9 için).
 - E8 Atlas --steps-format short koşuyor → runs/exp8_atlas (E5 ile tek değişken).
 - (eski) uzunluk testi koşuyordu → runs/exp6_len, runs/exp7_len.
 - (eski) E7 koşuyordu → runs/exp7_mat.
