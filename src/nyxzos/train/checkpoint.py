@@ -298,11 +298,13 @@ def prepare_model_for_checkpoint(model, path) -> None:
     from safetensors import safe_open
 
     f = Path(path) / CKPT_MODEL
-    if not f.is_file() or not hasattr(model, "enable_abacus") or getattr(model, "abacus", None) is not None:
+    if not f.is_file() or not hasattr(model, "enable_abacus"):
         return
     with safe_open(str(f), framework="pt", device="cpu") as fh:
         keys = set(fh.keys())
-        if "abacus.emb.weight" in keys and "abacus.digit_ids" in keys:
+        if "nope_flag" in keys and not getattr(model, "nope", False):
+            model.disable_rope()
+        if "abacus.emb.weight" in keys and "abacus.digit_ids" in keys and getattr(model, "abacus", None) is None:
             n_pos = int(fh.get_slice("abacus.emb.weight").get_shape()[0])
             ids = fh.get_tensor("abacus.digit_ids").tolist()
             model.enable_abacus(ids, n_positions=n_pos)

@@ -170,7 +170,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
           tokenizer_hash: str = "", resume: bool = True, stop_after: int | None = None,
           init_from=None, peak_tflops: float = 312.0, timing_warmup: int = 3, rand_pos_offset: int = 0,
           rand_pos_mode: str = "offset", abacus_digit_ids=None, abacus_positions: int = 128,
-          abacus_rand_offset: int = 0) -> dict:
+          abacus_rand_offset: int = 0, nope: bool = False) -> dict:
     """init_from: ince ayar için ebeveyn run dizini veya gen-* nesli. Yalnız `out_dir`'de devam
     edilecek checkpoint YOKSA kullanılır: ağırlıklar (ve mimari) ebeveynden, optimizer/adım/veri
     imleci sıfırdan; state.json'a "parent" kaydı ve ebeveynin growth_history'si yazılır.
@@ -182,7 +182,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     Rastgelelik (seed, adım)'dan türetilir → devam (resume) belirlenimci; global RNG'ye dokunmaz.
     abacus_digit_ids (rakam token kimlikleri) verilirse modele Abacus basamak gömmesi eklenir
     (abacus_positions satır); abacus_rand_offset K > 0 → eğitim adımlarında örnek başına 0..K basamak
-    indeksi ofseti (eval'de 0). Devam/ebeveyn checkpoint'i abacus taşıyorsa kendiliğinden kurulur."""
+    indeksi ofseti (eval'de 0). Devam/ebeveyn checkpoint'i abacus taşıyorsa kendiliğinden kurulur.
+    nope=True → RoPE kapalı (model.disable_rope; checkpoint'ten de kurulur)."""
     if rand_pos_offset < 0 or rand_pos_mode not in ("offset", "sorted"):
         raise ValueError("rand_pos_offset ≥ 0 ve rand_pos_mode ∈ {offset, sorted}")
     out = Path(out_dir)
@@ -222,6 +223,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     model = Transformer(model_cfg).to(device)
     if abacus_digit_ids is not None:
         model.enable_abacus(abacus_digit_ids, n_positions=abacus_positions)
+    if nope:
+        model.disable_rope()
     for src in (parent_ckpt, ckpt):  # optimizer'dan önce: checkpoint'teki isteğe bağlı modüller
         if src is not None:
             prepare_model_for_checkpoint(model, src)

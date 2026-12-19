@@ -27,6 +27,11 @@ mat_smoke — ≤5M Mat duman modeli, programatik toplama müfredatı (1 → 2 �
     0..K rastgele indeks ofseti, değerlendirmede 0 (--abacus-positions tablo boyu, varsayılan 128).
     İndeks soldan sayıldığından basamak değeriyle hizalanması için sayıların en düşük basamak önce
     yazılması gerekir: --reverse-answer --reverse-operands (veya sabit --pad-width).
+    Eğitimde başlangıç indeksi 1..K+1 rastgele, testte 1 — makaledeki β ~ U[1,k], test β=1 ile aynı.
+  * --nope: RoPE kapalı. E12 denetimi: RoPE, 'Cevap:'tan beri üretilen token sayısını kesin verir; eğitimde
+    en uzun cevap 6 rakam olduğundan model "6 rakamdan sonra EOS" ezberleyebilir (abacus ofseti bu sayacı
+    bozmaz). NoPE'de durma kararı için yalnız abacus indeks karşılaştırması kalır. Alternatif:
+    --rand-pos-offset K --rand-pos-mode sorted (aralıklı konumlar sayacı bulanıklaştırır).
     Kaynaklar: McLeish vd., "Transformers Can Do Arithmetic with the Right Embeddings", arXiv:2405.17399
     (NeurIPS 2024) — Abacus gömmesi, 20 basamak eğitim → 100+ basamak toplama; Cho vd., "Position
     Coupling: Improving Length Generalization of Arithmetic Transformers Using Task Structure",
@@ -373,7 +378,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
               overwrite: bool = False, max_digits: int = 3, reverse_answer: bool = False,
               heldout_digits=None, heldout_n: int = 500, rand_pos_offset: int = 0, rand_pos_mode: str = "offset",
               pad_width: int | None = None, abacus: int | None = None, abacus_positions: int = 128,
-              reverse_operands: bool = False) -> dict:
+              reverse_operands: bool = False, nope: bool = False) -> dict:
     out = prepare_output_dir(out, "mat_smoke", overwrite)
     if heldout_digits is None:
         heldout_digits = default_heldout_digits(max_digits)
@@ -412,7 +417,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         "heldout": {f"d{d}": {"n": len(items), "tur": "uzunluk_genellemesi" if d > max_digits else "gorulmemis_cift",
                               "kaynak": "işlenen çifti (sırasız) eğitimden çıkarıldı"} for d, items in heldout.items()},
         "max_digits": max_digits, "gosterim": "ters (E-EGT-71)" if reverse_answer else "normal",
-        "pad_width": pad_width, "reverse_operands": reverse_operands,
+        "pad_width": pad_width, "reverse_operands": reverse_operands, "nope": nope,
         "abacus": ({"rand_offset": abacus, "positions": abacus_positions, "eval_offset": 0,
                     "kaynak": "arXiv:2405.17399",
                     **({} if reverse_operands or pad_width else
@@ -458,7 +463,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         ab_kw = ({"abacus_digit_ids": digit_token_ids(tok), "abacus_positions": abacus_positions,
                   "abacus_rand_offset": abacus} if abacus is not None else {})
         summ = train(mcfg, tcfg, stream, rdir, tokenizer_hash=tok.hash, rand_pos_offset=rand_pos_offset,
-                     rand_pos_mode=rand_pos_mode, **ab_kw)
+                     rand_pos_mode=rand_pos_mode, nope=nope, **ab_kw)
         train_s = time.perf_counter() - t1
         preds: list = []
         evs = evaluate_mat_sets(rdir, val, heldout, dev, max_digits, reverse_answer, preds=preds,
@@ -1100,6 +1105,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--abacus-positions", type=int, default=128, help="mat_smoke: Abacus tablo boyu")
     ap.add_argument("--reverse-operands", action="store_true",
                     help="mat_smoke: sorudaki sayılar ters (en düşük basamak önce; --abacus ile önerilir)")
+    ap.add_argument("--nope", action="store_true",
+                    help="mat_smoke: RoPE kapalı (NoPE) — RoPE'nin token sayacıyla EOS ezberini kaldırır")
     ap.add_argument("--eval-only", type=Path, default=None, metavar="RUN",
                     help="mat_smoke: eğitim YOK — mevcut run'ı (veya byte/bpe içeren çıktı dizinini) ayrık setlerde "
                          "değerlendir; max_digits/gösterim run'dan okunur (argüman verilirse o geçer)")
@@ -1155,7 +1162,7 @@ def main(argv: list[str] | None = None) -> int:
                     overwrite=a.overwrite, max_digits=a.max_digits or 3, reverse_answer=bool(a.reverse_answer),
                     heldout_n=a.heldout_n, rand_pos_offset=a.rand_pos_offset, rand_pos_mode=a.rand_pos_mode,
                     pad_width=a.pad_width, abacus=a.abacus, abacus_positions=a.abacus_positions,
-                    reverse_operands=a.reverse_operands)
+                    reverse_operands=a.reverse_operands, nope=a.nope)
     print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"],
                           **{d: r["accuracy_pct"] for d, r in v["ayrik"].items()}} for k, v in res["runs"].items()}
                      | {"baseline_majority": res["baseline_majority"]["accuracy_pct"], "v04": 8.8,

@@ -57,8 +57,8 @@ def grow_run(src_run, dst_run, op: str, check_batches=None, atol: float = FP32_A
     from nyxzos.train.checkpoint import prepare_model_for_checkpoint
 
     prepare_model_for_checkpoint(old, src)
-    if old.abacus is not None:
-        raise NotImplementedError("Abacus basamak gömmeli modelde büyüme henüz desteklenmiyor")
+    if old.abacus is not None or old.nope:
+        raise NotImplementedError("Abacus/NoPE'li modelde büyüme henüz desteklenmiyor")
     old_opt = make_optimizer(old, tcfg)
     state = load_checkpoint(src, old, old_opt)
 
