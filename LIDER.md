@@ -50,4 +50,5 @@
 ## Sıradaki adım (19.12 ~05:40)
 - main: 676 test. Birleşenler: train.measure (CUDA zamanlama/MFU), defter 03/06 güncel, UI Mnemosyne/Pandora panelleri, python -m nyxzos şemsiye komut.
 - Çalışıyor: mimari=dinamik uzman kaydı (experts: yaml, available_experts, fizik/kod niyeti); bilis=fizik birim doğrulayıcı (sürüyor); guvenlik=notebooks/09_atlas_hephaistos; veri=UI dinamik uzman listesi; egitim=src/nyxzos/tools/pyrun güvenli çalıştırıcı.
+- 03:10: bilis fizik birim doğrulayıcı main'de (720 test, lider topladı); bilis → curiosity/research.py (Pandora araştırma döngüsü v0); guvenlik'e 'devam' gönderildi.
 - Bu tur bitince: kısa ara rapor (v1.1 adayı) + ekip bildir.
