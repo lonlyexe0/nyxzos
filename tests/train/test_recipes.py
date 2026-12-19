@@ -243,3 +243,49 @@ def test_mat_smoke_rand_pos_and_pad_width_passthrough(tmp_path, capsys):
         with pytest.raises(ValueError, match="pad_width"):
             main(["mat_smoke", "--out", str(tmp_path / "pw"), "--tok", "byte", "--steps", "1", "--batch", "2",
                   "--n-per-stage", "20", "--val-limit", "2", "--device", "cpu", "--pad-width", "6"])
+
+
+def test_hephaistos_smoke_short(tmp_path, capsys):
+    from nyxzos.train.recipes import split_code_by_family
+
+    rc = main(["hephaistos_smoke", "--out", str(tmp_path / "h"), "--steps", "3", "--batch", "4", "--n-tasks", "60",
+               "--val-limit", "4", "--device", "cpu"])
+    assert rc == 0
+    oz = json.loads((tmp_path / "h" / "ozet.json").read_text())
+    assert oz["recipe"] == "hephaistos_smoke" and oz["params"] <= 20_000_000
+    assert not set(oz["train"]["families"]) & set(oz["val"]["families"])
+    k = oz["kod"]
+    assert k["total"] == 4 and 0 <= k["pass_at_1"] <= 1 and len(k["wilson_95_pct"]) == 2
+    assert sum(k["errors"].values()) + k["passed"] == 4 and len(k["sample_errors"]) <= 5
+    rows = [json.loads(x) for x in (tmp_path / "h" / "preds.jsonl").read_text().splitlines()]
+    assert len(rows) == 4 and sum(r["ok"] for r in rows) == k["passed"]
+    for key in ("question", "expected", "output", "pred", "ok", "reason", "family_id", "kind", "tests"):
+        assert key in rows[0]
+    from nyxzos.collect.code_tasks import generate_tasks
+
+    tasks = generate_tasks(60, seed=21)
+    tr, va = split_code_by_family(tasks, 0.2, seed=21)
+    assert va and tr and not ({t["family_id"] for t in tr} & {t["family_id"] for t in va})
+
+
+def test_code_eval_scores_reference_solution_as_pass(tmp_path):
+    """Değerlendirme yolu doğru: referans çözümü üreten sahte uzman pass@1 = 1 alır."""
+    from nyxzos.collect.code_tasks import generate_tasks
+    from nyxzos.tools.code_eval import evaluate_tasks
+
+    t = generate_tasks(3, seed=21)
+    for i, task in enumerate(t):
+        out = f"```python\n{task['solution']}\n```"
+        assert evaluate_tasks([task | {"task_id": i}], [{"task_id": i, "answer": out}])["passed"] == 1
+        bad = "```python\ndef solve(x):\n    return None\n```"
+        assert evaluate_tasks([task | {"task_id": i}], [{"task_id": i, "answer": bad}])["passed"] == 0
+
+
+def test_encode_code_task_keeps_indentation_and_masks_prompt():
+    from nyxzos.train.recipes import encode_code_task
+
+    tok = ByteTokenizer()
+    t = {"instruction": "Topla.", "solution": "def solve(v):\n    return sum(v)"}
+    ids, mask = encode_code_task(tok, t)
+    tgt = tok.decode([i for i, m in zip(ids, mask) if m][:-1])
+    assert tgt == "```python\ndef solve(v):\n    return sum(v)\n```" and ids[-1] == EOS_ID
