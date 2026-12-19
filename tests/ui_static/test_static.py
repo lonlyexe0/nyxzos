@@ -162,6 +162,31 @@ def test_welcome_and_status_bar_use_stats_expert_availability():
     assert '"hazir uzmanlar: "' in stats_refresh
 
 
+def test_keyboard_shortcuts_accessible_focus_and_scroll_policy():
+    js = APP_JS.read_text(encoding="utf-8")
+    css = STYLE_CSS.read_text(encoding="utf-8")
+
+    for shortcut in ('key === "n"', 'key === "k"', 'key === "l"'):
+        assert shortcut in js
+    assert 'ev.key === "ArrowUp"' in js
+    assert 'ev.key === "Escape"' in js
+    assert 'B(newLabel, "chat:new")' in js
+    assert 'id="chat-filter"' in js and 'aria-label="Sohbet ara ve filtrele"' in js
+    assert 'appState.chatFilter = ev.target.value' in js
+    assert 'button.b:focus-visible::before' in css and 'content: ">"' in css
+    assert "button.b:focus-visible" in css
+
+    # Ctrl+L yalnızca görünür mesaj dizisini boşaltır; sohbet silme API'si çağrılmaz.
+    clear_branch = js.split('if (key === "l")', 1)[1].split('if (ev.key === "ArrowUp")', 1)[0]
+    assert "appState.messages = []" in clear_branch
+    assert "deleteChat" not in clear_branch
+
+    # Akış sırasında da otomatik kaydırma sadece render öncesinde altta olma koşuluna bağlıdır.
+    render_body = js.split("function renderBody()", 1)[1].split("function renderInputRow()", 1)[0]
+    assert "if (wasAtBottom)" in render_body
+    assert "|| appState.streaming" not in render_body
+
+
 def test_app_js_status_badges_multiline_footer_and_slash_hints():
     html = INDEX_HTML.read_text(encoding="utf-8")
     css = STYLE_CSS.read_text(encoding="utf-8")

@@ -667,6 +667,7 @@
     L: 22,
     R: 59,
     chats: [],
+    chatFilter: "",
     currentChatId: null,
     messages: [],
     stats: {
@@ -1078,7 +1079,8 @@
         "Uzmanlara dogrudan seslen: 'Urania, 12*7 kac?', 'Kalliope, ...', 'Mnemosyne, ...'",
         "Bellek komutlari (Mnemosyne): /hatirla <metin> · /unut <id> · /bellek <sorgu>",
         "Sohbet: soldan sec, cift tik veya [r] ile yeniden adlandir, [x] ile sil.",
-        "Kisayollar: Enter gonderir · Esc acik paneli/yeniden adlandirmayi kapatir.",
+        "Kisayollar: Ctrl+N yeni · Ctrl+K sohbet ara · Esc panel kapat.",
+        "Ctrl+L ekrani temizler (gecmis kalir) · giris bosken ↑ son mesaji getirir.",
         "Gelistirme sahte veri modu: URL sonuna ?mock=1 ekleyin.",
       ];
       for (const hl of helpLines) {
@@ -1104,13 +1106,28 @@
     rows.push([F("sohbetler"), 9]);
     rows.push([F("~~~~~~~~~"), 9]);
 
+    const filterW = Math.max(8, innerL - 1);
+    rows.push([
+      '<label class="sr-only" for="chat-filter">Sohbet ara ve filtrele</label>' +
+      '<input id="chat-filter" class="ascii-input" type="search" aria-label="Sohbet ara ve filtrele" ' +
+      'placeholder="ara..." value="' + esc(appState.chatFilter) + '" style="width:' + filterW + 'ch">',
+      filterW,
+    ]);
+
     if (!appState.chats.length) {
       const emptyTxt = "(henuz sohbet yok)";
       rows.push(['<span class="m">' + esc(truncVis(emptyTxt, innerL)) + "</span>", Math.min(visLen(emptyTxt), innerL)]);
       return rows;
     }
 
-    for (const c of appState.chats) {
+    const filter = appState.chatFilter.trim().toLocaleLowerCase("tr");
+    const visibleChats = appState.chats.filter((c) => String(c.title || "Yeni sohbet").toLocaleLowerCase("tr").includes(filter));
+    if (!visibleChats.length) {
+      const emptyTxt = filter ? "(eslesme yok)" : "(henuz sohbet yok)";
+      rows.push(['<span class="m">' + esc(truncVis(emptyTxt, innerL)) + "</span>", Math.min(visLen(emptyTxt), innerL)]);
+    }
+
+    for (const c of visibleChats) {
       const isCur = c.id === appState.currentChatId;
       if (appState.renamingChatId === c.id) {
         const inpW = Math.max(6, innerL - 2);
@@ -1253,10 +1270,19 @@
       lines.push(F("| ") + a[0] + " ".repeat(padA) + F(" |") + b[0] + " ".repeat(padB) + F("|"));
     }
 
+    const filterHadFocus = document.activeElement && document.activeElement.id === "chat-filter";
+    const filterSelection = filterHadFocus ? document.activeElement.selectionStart : null;
     const wasAtBottom = bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight < 40;
     bodyEl.innerHTML = lines.join("\n");
-    if (wasAtBottom || appState.streaming) {
+    if (wasAtBottom) {
       bodyEl.scrollTop = bodyEl.scrollHeight;
+    }
+    if (filterHadFocus) {
+      const filterInput = document.getElementById("chat-filter");
+      if (filterInput) {
+        filterInput.focus();
+        if (filterSelection !== null) filterInput.setSelectionRange(filterSelection, filterSelection);
+      }
     }
 
     midSepEl.innerHTML = F("+" + "-".repeat(L) + "+" + "-".repeat(R) + "+");
@@ -1737,6 +1763,41 @@
 
   // Satır içi yeniden adlandırma klavye desteği
   nxEl.addEventListener("keydown", async (ev) => {
+    if (ev.ctrlKey && !ev.altKey && !ev.shiftKey) {
+      const key = ev.key.toLowerCase();
+      if (key === "n") {
+        ev.preventDefault();
+        await handleNewChat();
+        return;
+      }
+      if (key === "k") {
+        ev.preventDefault();
+        const filter = document.getElementById("chat-filter");
+        if (filter) {
+          filter.focus();
+          filter.select();
+        }
+        return;
+      }
+      if (key === "l") {
+        ev.preventDefault();
+        if (!appState.streaming) {
+          appState.messages = [];
+          renderAll();
+        }
+        return;
+      }
+    }
+    if (ev.key === "ArrowUp" && ev.target === inpEl && !inpEl.value && !appState.streaming) {
+      const lastUser = [...appState.messages].reverse().find((message) => message.role === "user");
+      if (lastUser) {
+        ev.preventDefault();
+        inpEl.value = lastUser.content || "";
+        inpEl.focus();
+        inpEl.setSelectionRange(inpEl.value.length, inpEl.value.length);
+      }
+      return;
+    }
     if (ev.target && ev.target.id === "memory-query" && ev.key === "Enter") {
       ev.preventDefault();
       await refreshMemory(ev.target.value);
@@ -1767,6 +1828,13 @@
     ) {
       ev.preventDefault();
       startRename(ev.target.dataset.id);
+    }
+  });
+
+  nxEl.addEventListener("input", (ev) => {
+    if (ev.target && ev.target.id === "chat-filter") {
+      appState.chatFilter = ev.target.value;
+      renderBody();
     }
   });
 

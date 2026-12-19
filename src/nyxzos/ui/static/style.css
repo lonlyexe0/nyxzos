@@ -142,6 +142,13 @@ button.b:focus-visible {
   color: var(--surface-1);
 }
 
+button.b:focus-visible::before {
+  content: ">";
+  color: var(--text-accent);
+  background: var(--surface-1);
+  font-weight: bold;
+}
+
 button.b:disabled {
   color: var(--text-muted);
   cursor: default;
