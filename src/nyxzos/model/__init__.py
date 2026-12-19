@@ -11,5 +11,8 @@
         # aynı örnekleme/determinizm, token token (int); eos_id üretilirse verilir ve biter
     İsteğe bağlı (eklemeli; varsayılanlar eski davranış): m(idx, targets, pos_offset=0, positions=None) ve
     generate/generate_stream(..., pos_offset=0) — RoPE konum başlangıcı / keyfi konumlar (uzunluk genellemesi).
+    m.enable_abacus(digit_ids, n_positions=128) + m(..., abacus_offset=None): isteğe bağlı Abacus basamak
+    konumu gömmesi (arXiv:2405.17399); kapalıyken eski davranış birebir. Checkpoint'ten otomatik kurulur
+    (train.load_checkpoint). param_count(cfg) abacus parametrelerini içermez.
 """
 from nyxzos.model.transformer import Transformer, generate, generate_stream  # noqa: F401

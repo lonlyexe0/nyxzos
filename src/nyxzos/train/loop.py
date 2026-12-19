@@ -26,6 +26,7 @@ from nyxzos.train.checkpoint import (
     capture_rng,
     latest_checkpoint,
     load_checkpoint,
+    prepare_model_for_checkpoint,
     restore_rng,
     save_checkpoint,
     verify_generation,
@@ -138,6 +139,12 @@ def random_position_kwargs(batches, k: int, mode: str, seed: int, step: int) -> 
     return out
 
 
+def abacus_offset_kwargs(batches, k: int, seed: int, step: int) -> list[dict]:
+    """Mikro-batch başına {"abacus_offset": LongTensor[B] ∈ [0, k]} — (seed, adım)'dan belirlenimci."""
+    g = torch.Generator().manual_seed(int(seed) * 2_000_029 + int(step) + 17)
+    return [{"abacus_offset": torch.randint(0, k + 1, (x.shape[0],), generator=g)} for x, _ in batches]
+
+
 def accumulate_step(model, batches, device: str, autocast, pos_kwargs: list[dict] | None = None
                     ) -> tuple[float | None, int]:
     """Gradyan birikimi: kayıp toplamları birikir, gradyan TOPLAM geçerli hedef sayısına bölünür
@@ -162,7 +169,8 @@ def accumulate_step(model, batches, device: str, autocast, pos_kwargs: list[dict
 def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_stream=None,
           tokenizer_hash: str = "", resume: bool = True, stop_after: int | None = None,
           init_from=None, peak_tflops: float = 312.0, timing_warmup: int = 3, rand_pos_offset: int = 0,
-          rand_pos_mode: str = "offset") -> dict:
+          rand_pos_mode: str = "offset", abacus_digit_ids=None, abacus_positions: int = 128,
+          abacus_rand_offset: int = 0) -> dict:
     """init_from: ince ayar için ebeveyn run dizini veya gen-* nesli. Yalnız `out_dir`'de devam
     edilecek checkpoint YOKSA kullanılır: ağırlıklar (ve mimari) ebeveynden, optimizer/adım/veri
     imleci sıfırdan; state.json'a "parent" kaydı ve ebeveynin growth_history'si yazılır.
@@ -171,7 +179,10 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 sabit kaydırma dikkat skorlarını yalnız kayan nokta hatası kadar değiştirir (≈1e-5).
       "sorted": satır başına [0, T+K) aralığından T farklı konum, sıralı (rastgele aralıklı konumlar,
                 Ruoss ve ark. 2023) — göreli mesafeleri gerçekten değiştirir.
-    Rastgelelik (seed, adım)'dan türetilir → devam (resume) belirlenimci; global RNG'ye dokunmaz."""
+    Rastgelelik (seed, adım)'dan türetilir → devam (resume) belirlenimci; global RNG'ye dokunmaz.
+    abacus_digit_ids (rakam token kimlikleri) verilirse modele Abacus basamak gömmesi eklenir
+    (abacus_positions satır); abacus_rand_offset K > 0 → eğitim adımlarında örnek başına 0..K basamak
+    indeksi ofseti (eval'de 0). Devam/ebeveyn checkpoint'i abacus taşıyorsa kendiliğinden kurulur."""
     if rand_pos_offset < 0 or rand_pos_mode not in ("offset", "sorted"):
         raise ValueError("rand_pos_offset ≥ 0 ve rand_pos_mode ∈ {offset, sorted}")
     out = Path(out_dir)
@@ -209,6 +220,15 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 raise ValueError("checkpoint model_config'i verilen yapılandırmayla uyuşmuyor (büyüme kaydı yok)")
             model_cfg = model_config_from_dict(saved_cfg)
     model = Transformer(model_cfg).to(device)
+    if abacus_digit_ids is not None:
+        model.enable_abacus(abacus_digit_ids, n_positions=abacus_positions)
+    for src in (parent_ckpt, ckpt):  # optimizer'dan önce: checkpoint'teki isteğe bağlı modüller
+        if src is not None:
+            prepare_model_for_checkpoint(model, src)
+    if abacus_rand_offset and model.abacus is None:
+        raise ValueError("abacus_rand_offset için abacus_digit_ids gerekli")
+    if model.abacus is not None and abacus_rand_offset >= model.abacus.n_positions:
+        raise ValueError("abacus_rand_offset < abacus_positions olmalı")
     if parent_ckpt is not None:
         load_checkpoint(parent_ckpt, model, None)  # yalnız ağırlıklar; optimizer taze
     optimizer = make_optimizer(model, train_cfg)
@@ -288,6 +308,9 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             tok_count += step_tokens
             pos_kw = (random_position_kwargs(batches, rand_pos_offset, rand_pos_mode, train_cfg.seed, step)
                       if rand_pos_offset > 0 else None)
+            if abacus_rand_offset > 0:
+                ab = abacus_offset_kwargs(batches, abacus_rand_offset, train_cfg.seed, step)
+                pos_kw = [a | b for a, b in zip(pos_kw, ab)] if pos_kw else ab
             loss_val, n_valid = accumulate_step(model, batches, device, autocast, pos_kw)
             if n_valid == 0:
                 # tamamen maskeli adım: optimizer (momentum/weight decay) ve adım sayacı ilerlemez

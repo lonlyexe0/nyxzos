@@ -20,6 +20,18 @@ mat_smoke — ≤5M Mat duman modeli, programatik toplama müfredatı (1 → 2 �
   * --max-digits N: müfredat 1 → … → N basamak (kesirler 0.2 + 0.8/(N-1) eşit; N=3 → 0.2/0.4/0.4).
   * --reverse-answer (E-EGT-71): cevap rakamları ters yazılır (120 → "021"); tokenizer değişmez.
     Değerlendirmede uzman çıktısındaki ilk rakam dizisi geri çevrilir, sonra aynı Brain/math_verify yolu.
+  * --reverse-operands: sorudaki her rakam dizisi ters yazılır (eğitim ve değerlendirme; ayrık set çiftleri
+    ters çevirmeden önce hesaplanır) → tüm sayılar en düşük basamak önce, Abacus makalesinin düzeni.
+  * --abacus K (uzunluk genellemesi): model'e Abacus basamak konumu gömmesi — her rakam token'ına sayı
+    içindeki (soldan, nedensel) 1 tabanlı indeksine göre öğrenilmiş gömme eklenir; eğitimde örnek başına
+    0..K rastgele indeks ofseti, değerlendirmede 0 (--abacus-positions tablo boyu, varsayılan 128).
+    İndeks soldan sayıldığından basamak değeriyle hizalanması için sayıların en düşük basamak önce
+    yazılması gerekir: --reverse-answer --reverse-operands (veya sabit --pad-width).
+    Kaynaklar: McLeish vd., "Transformers Can Do Arithmetic with the Right Embeddings", arXiv:2405.17399
+    (NeurIPS 2024) — Abacus gömmesi, 20 basamak eğitim → 100+ basamak toplama; Cho vd., "Position
+    Coupling: Improving Length Generalization of Arithmetic Transformers Using Task Structure",
+    arXiv:2405.20671 (NeurIPS 2024) — ilgili basamaklara aynı konum kimliği (benzer basamak-indeks yöntemi,
+    burada uygulanmadı).
 Sonuç <out>/results.json ve <out>/rapor.md'ye yazılır; değerler gerçek koşunun çıktısıdır [ÖLÇÜLDÜ].
 """
 from __future__ import annotations
@@ -155,6 +167,22 @@ def curriculum_problems(n_per_stage: int, val: list[dict], seed: int = 100, max_
               and operand_pair(p) not in banned_pairs]
         stages.append(ps[:n_per_stage])
     return stages
+
+
+def reverse_number_runs(text: str) -> str:
+    """Metindeki her rakam dizisini ters çevirir ("12 + 345" → "21 + 543"); --reverse-operands."""
+    return _INT_RE.sub(lambda m: m.group()[::-1], text)
+
+
+def digit_token_ids(tok) -> list[int]:
+    """'0'..'9' için tek token kimlikleri (Abacus); rakam tek token değilse hata."""
+    ids = []
+    for d in "0123456789":
+        e = tok.encode(d)
+        if len(e) != 1:
+            raise ValueError(f"rakam {d!r} tek token değil: {e}")
+        ids.append(e[0])
+    return ids
 
 
 def reverse_digits(ans: str) -> str:
@@ -344,7 +372,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
               stage_fracs=None, bpe_vocab: int = 512, val_limit: int | None = None,
               overwrite: bool = False, max_digits: int = 3, reverse_answer: bool = False,
               heldout_digits=None, heldout_n: int = 500, rand_pos_offset: int = 0, rand_pos_mode: str = "offset",
-              pad_width: int | None = None) -> dict:
+              pad_width: int | None = None, abacus: int | None = None, abacus_positions: int = 128,
+              reverse_operands: bool = False) -> dict:
     out = prepare_output_dir(out, "mat_smoke", overwrite)
     if heldout_digits is None:
         heldout_digits = default_heldout_digits(max_digits)
@@ -373,13 +402,23 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
     dev = pick_device(device)
     train_stages = ([[p | {"answer": reverse_digits(p["answer"])} for p in st] for st in stages]
                     if reverse_answer else stages)
+    if reverse_operands:  # çift kimlikleri/dışlama yukarıda orijinal yazımla hesaplandı
+        train_stages = [[p | {"question": reverse_number_runs(p["question"])} for p in st] for st in train_stages]
+        val = [p | {"question": reverse_number_runs(p["question"])} for p in val]
+        heldout = {d: [p | {"question": reverse_number_runs(p["question"])} for p in v] for d, v in heldout.items()}
     res: dict[str, Any] = {
         "recipe": "mat_smoke", "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı", "device": dev,
         "val": {"n": len(val), "families": sorted({p["family_id"] for p in val}), "kaynak": "v0.4 ile birebir"},
         "heldout": {f"d{d}": {"n": len(items), "tur": "uzunluk_genellemesi" if d > max_digits else "gorulmemis_cift",
                               "kaynak": "işlenen çifti (sırasız) eğitimden çıkarıldı"} for d, items in heldout.items()},
         "max_digits": max_digits, "gosterim": "ters (E-EGT-71)" if reverse_answer else "normal",
-        "pad_width": pad_width,
+        "pad_width": pad_width, "reverse_operands": reverse_operands,
+        "abacus": ({"rand_offset": abacus, "positions": abacus_positions, "eval_offset": 0,
+                    "kaynak": "arXiv:2405.17399",
+                    **({} if reverse_operands or pad_width else
+                       {"uyari": "işlenenler en yüksek basamak önce: soldan basamak indeksi basamak değeriyle "
+                                 "hizalanmaz; --reverse-operands (veya --pad-width) önerilir"})}
+                   if abacus is not None else None),
         "konum": {"rand_pos_offset": rand_pos_offset, "rand_pos_mode": rand_pos_mode if rand_pos_offset else None,
                   "eval": "konum 0'dan (bitişik)",
                   **({"uyari": "RoPE göreli: batch başına sabit kaydırma dikkat skorlarını yalnız kayan nokta hatası "
@@ -412,10 +451,14 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         stream = CurriculumProblemStream(tok, train_stages, bounds, batch, seq_len, seed=seed)
         rdir.mkdir(parents=True)
         tok.save(rdir / "tokenizer")
-        (rdir / "gosterim.json").write_text(json.dumps({"reverse_answer": reverse_answer}) + "\n", encoding="utf-8")
+        (rdir / "gosterim.json").write_text(json.dumps({"reverse_answer": reverse_answer,
+                                                        "reverse_operands": reverse_operands}) + "\n",
+                                            encoding="utf-8")
         t1 = time.perf_counter()
+        ab_kw = ({"abacus_digit_ids": digit_token_ids(tok), "abacus_positions": abacus_positions,
+                  "abacus_rand_offset": abacus} if abacus is not None else {})
         summ = train(mcfg, tcfg, stream, rdir, tokenizer_hash=tok.hash, rand_pos_offset=rand_pos_offset,
-                     rand_pos_mode=rand_pos_mode)
+                     rand_pos_mode=rand_pos_mode, **ab_kw)
         train_s = time.perf_counter() - t1
         preds: list = []
         evs = evaluate_mat_sets(rdir, val, heldout, dev, max_digits, reverse_answer, preds=preds,
@@ -468,9 +511,14 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
     hd = tuple(heldout_digits) if heldout_digits else default_heldout_digits(md)
     pw = pad_width if pad_width is not None else meta.get("pad_width")
     heldout = heldout_sets(hd, heldout_n, pad_width=pw)
+    rev_ops = bool(meta.get("reverse_operands"))
+    if rev_ops:
+        val = [p | {"question": reverse_number_runs(p["question"])} for p in val]
+        heldout = {d: [p | {"question": reverse_number_runs(p["question"])} for p in v] for d, v in heldout.items()}
     dev = pick_device(device)
     res: dict[str, Any] = {"recipe": "mat_eval_only", "label": "[ÖLÇÜLDÜ] — mevcut run'ın değerlendirmesi (eğitim yok)",
                            "kaynak_run": str(run), "device": dev, "max_digits": md, "pad_width": pw,
+                           "reverse_operands": rev_ops,
                            "max_digits_kaynak": "argüman" if max_digits is not None else (
                                "results.json" if "max_digits" in meta else "varsayılan"),
                            "val": {"n": len(val), "kaynak": "v0.4 ile birebir"},
@@ -1047,6 +1095,11 @@ def main(argv: list[str] | None = None) -> int:
                          "[0,T+K)'dan sıralı rastgele konumlar (göreli mesafeleri değiştirir)")
     ap.add_argument("--pad-width", type=int, default=None,
                     help="mat_smoke: synth_math'e iletilir (sıfır dolgulu yazım; guvenlik)")
+    ap.add_argument("--abacus", type=int, default=None, metavar="K",
+                    help="mat_smoke: Abacus basamak gömmesi (arXiv:2405.17399), eğitimde 0..K rastgele indeks ofseti")
+    ap.add_argument("--abacus-positions", type=int, default=128, help="mat_smoke: Abacus tablo boyu")
+    ap.add_argument("--reverse-operands", action="store_true",
+                    help="mat_smoke: sorudaki sayılar ters (en düşük basamak önce; --abacus ile önerilir)")
     ap.add_argument("--eval-only", type=Path, default=None, metavar="RUN",
                     help="mat_smoke: eğitim YOK — mevcut run'ı (veya byte/bpe içeren çıktı dizinini) ayrık setlerde "
                          "değerlendir; max_digits/gösterim run'dan okunur (argüman verilirse o geçer)")
@@ -1101,7 +1154,8 @@ def main(argv: list[str] | None = None) -> int:
     res = mat_smoke(a.out, kinds, a.steps or 1500, a.batch, a.seq_len, a.n_per_stage, a.device, val_limit=a.val_limit,
                     overwrite=a.overwrite, max_digits=a.max_digits or 3, reverse_answer=bool(a.reverse_answer),
                     heldout_n=a.heldout_n, rand_pos_offset=a.rand_pos_offset, rand_pos_mode=a.rand_pos_mode,
-                    pad_width=a.pad_width)
+                    pad_width=a.pad_width, abacus=a.abacus, abacus_positions=a.abacus_positions,
+                    reverse_operands=a.reverse_operands)
     print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"],
                           **{d: r["accuracy_pct"] for d, r in v["ayrik"].items()}} for k, v in res["runs"].items()}
                      | {"baseline_majority": res["baseline_majority"]["accuracy_pct"], "v04": 8.8,
