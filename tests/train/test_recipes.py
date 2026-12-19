@@ -253,12 +253,16 @@ def test_hephaistos_smoke_short(tmp_path, capsys):
     assert rc == 0
     oz = json.loads((tmp_path / "h" / "ozet.json").read_text())
     assert oz["recipe"] == "hephaistos_smoke" and oz["params"] <= 20_000_000
-    assert not set(oz["train"]["families"]) & set(oz["val"]["families"])
-    k = oz["kod"]
-    assert k["total"] == 4 and 0 <= k["pass_at_1"] <= 1 and len(k["wilson_95_pct"]) == 2
-    assert sum(k["errors"].values()) + k["passed"] == 4 and len(k["sample_errors"]) <= 5
+    assert not set(oz["train"]["families"]) & set(oz["val"]["aile_disi"]["families"])
+    assert set(oz["val"]["aile_ici"]["families"]) <= set(oz["train"]["families"])
+    assert ("uyari" in oz) == (oz["train"]["benzersiz_oran"] < 0.5)
     rows = [json.loads(x) for x in (tmp_path / "h" / "preds.jsonl").read_text().splitlines()]
-    assert len(rows) == 4 and sum(r["ok"] for r in rows) == k["passed"]
+    for name in ("aile_ici", "aile_disi"):
+        k = oz["kod"][name]
+        assert k["total"] == oz["val"][name]["n"] > 0 and 0 <= k["pass_at_1"] <= 1 and len(k["wilson_95_pct"]) == 2
+        assert sum(k["errors"].values()) + k["passed"] == k["total"] and len(k["sample_errors"]) <= 5
+        sub = [r for r in rows if r["set"] == name]
+        assert len(sub) == k["total"] and sum(r["ok"] for r in sub) == k["passed"]
     for key in ("question", "expected", "output", "pred", "ok", "reason", "family_id", "kind", "tests"):
         assert key in rows[0]
     from nyxzos.collect.code_tasks import generate_tasks
@@ -266,6 +270,23 @@ def test_hephaistos_smoke_short(tmp_path, capsys):
     tasks = generate_tasks(60, seed=21)
     tr, va = split_code_by_family(tasks, 0.2, seed=21)
     assert va and tr and not ({t["family_id"] for t in tr} & {t["family_id"] for t in va})
+
+
+def test_split_code_variants_holds_out_unseen_variants_and_keeps_every_family():
+    from nyxzos.collect.code_tasks import generate_tasks
+    from nyxzos.train.recipes import code_variant_key, split_code_families, split_code_variants
+
+    tasks = generate_tasks(200, seed=21)
+    fam_tr, out = split_code_families(tasks)
+    assert {t["split"] for t in fam_tr} == {"train"} and {t["split"] for t in out} == {"dev", "test"}
+    tr, va = split_code_variants(fam_tr, 0.2, seed=21)
+    assert va and not ({code_variant_key(t) for t in tr} & {code_variant_key(t) for t in va})
+    assert {t["family_id"] for t in tr} == {t["family_id"] for t in fam_tr}  # hiçbir aile eğitimden düşmez
+    assert split_code_variants(fam_tr, 0.2, seed=21) == (tr, va)
+    # variant_id varsa o kullanılır
+    a = {"instruction": "x", "solution": "s", "family_id": "f", "variant_id": 1}
+    b = {"instruction": "y", "solution": "s", "family_id": "f", "variant_id": 1}
+    assert code_variant_key(a) == code_variant_key(b)
 
 
 def test_code_eval_scores_reference_solution_as_pass(tmp_path):

@@ -777,6 +777,41 @@ def split_code_by_family(tasks: list[dict], val_ratio: float = 0.2, seed: int = 
     return [t for t in tasks if t["family_id"] not in val_f], [t for t in tasks if t["family_id"] in val_f]
 
 
+def code_variant_key(t: dict):
+    """Aile içi varyant kimliği: veri 'variant_id' taşıyorsa o, yoksa (talimat, çözüm) metni."""
+    return t["variant_id"] if t.get("variant_id") is not None else (t["instruction"], t["solution"])
+
+
+def split_code_families(tasks: list[dict], val_ratio: float = 0.2, seed: int = 21) -> tuple[list[dict], list[dict]]:
+    """(eğitim aileleri, aile dışı val). Veri 'split' alanı taşıyorsa (code_tasks: aile bazlı train/dev/test)
+    ona uyulur (train ↔ dev+test); yoksa split_code_by_family."""
+    if tasks and all("split" in t for t in tasks) and any(t["split"] != "train" for t in tasks):
+        return [t for t in tasks if t["split"] == "train"], [t for t in tasks if t["split"] != "train"]
+    return split_code_by_family(tasks, val_ratio, seed)
+
+
+def split_code_variants(tasks: list[dict], val_ratio: float = 0.2, seed: int = 21) -> tuple[list[dict], list[dict]]:
+    """Eğitim aileleri içinde görülmemiş varyant ayrımı: tüm varyant kimliklerinin ~val_ratio'su val'e ayrılır,
+    her aile en az bir varyantı eğitimde tutar (tek varyantlı aileden ayrılmaz). Ayrılan varyantın TÜM
+    örnekleri eğitimden çıkar. Belirlenimci."""
+    by_fam: dict[str, list] = {}
+    for t in tasks:
+        k = code_variant_key(t)
+        lst = by_fam.setdefault(t["family_id"], [])
+        if k not in lst:
+            lst.append(k)
+    rng = random.Random(seed)
+    cand = []  # (aile, kimlik) — her aileden en fazla k-1 aday
+    for fam in sorted(by_fam):
+        keys = list(by_fam[fam])
+        rng.shuffle(keys)
+        cand += [(fam, k) for k in keys[:len(keys) - 1]]
+    rng.shuffle(cand)
+    total_keys = sum(len(v) for v in by_fam.values())
+    held = {k for _, k in cand[:round(val_ratio * total_keys)]}
+    return [t for t in tasks if code_variant_key(t) not in held], [t for t in tasks if code_variant_key(t) in held]
+
+
 def evaluate_code_expert(run_dir: Path, tasks: list[dict], device: str, max_new_tokens: int = 160,
                          timeout: float = 2.0, preds: list | None = None, set_name: str = "val") -> dict:
     """Uzmana eğitim biçimiyle sorar; nyxzos.tools.code_eval.evaluate_tasks (pyrun ile testler) görev başına
@@ -820,18 +855,21 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     eğitimde yok), yalnız-kod kaybı. Değerlendirme: uzman doğrudan "Görev: …\nKod:\n" → code_eval
     (extract_python_block + pyrun testleri) → pass@1 + Wilson. Çıktı <out>/ozet.json + <out>/preds.jsonl.
     Not: code_tasks'ta her aile tek çözüm + tr/en iki talimat taşır (örnekler yalnız testlerde ayrışır) →
-    eğitimde benzersiz metin sayısı küçüktür (ozet "benzersiz_egitim_metni"); val ailesi ölçümü görülmemiş
-    talimat → kod genellemesidir."""
+    eğitimde benzersiz metin sayısı küçüktür (ozet "benzersiz_egitim_metni", oran < %50 → "uyari").
+    İki val: aile_ici (eğitim ailesinin eğitimde hiç görülmemiş varyantı; "cozumu_egitimde_gorulen" çözüm
+    metninin başka talimatla görülüp görülmediğini sayar) ve aile_disi (veri split alanı dev+test)."""
     from nyxzos.collect.code_tasks import generate_tasks
     from nyxzos.tokenizer import train_bpe
 
     out = prepare_output_dir(out, "hephaistos_smoke", overwrite)
     t0 = time.perf_counter()
     tasks = generate_tasks(n_tasks, seed=21)
-    train_t, val = split_code_by_family(tasks, val_ratio, seed=21)
+    fam_train, val_out = split_code_families(tasks, val_ratio, seed=21)
+    train_t, val_in = split_code_variants(fam_train, val_ratio, seed=21)
     if val_limit:
-        val = val[:val_limit]
-    assert not ({t["family_id"] for t in train_t} & {t["family_id"] for t in val})
+        val_out, val_in = val_out[:val_limit], val_in[:val_limit]
+    assert not ({t["family_id"] for t in train_t} & {t["family_id"] for t in val_out})
+    assert not ({code_variant_key(t) for t in train_t} & {code_variant_key(t) for t in val_in})
     texts = [code_prompt(t["instruction"]) + f"```python\n{t['solution']}\n```" for t in train_t]
     tok = train_bpe(texts, bpe_vocab, out / "bpe_tok")
     bad = sum(tok.decode(tok.encode(x)) != x for x in set(texts))
@@ -852,14 +890,28 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     stream = CodeTaskStream(tok, train_t, batch, seq_len, seed=seed)
     summ = train(mcfg, tcfg, stream, rdir, tokenizer_hash=tok.hash)
     preds: list = []
-    ev = evaluate_code_expert(rdir, val, dev, max_new_tokens=max_new_tokens, preds=preds)
+    ev_in = evaluate_code_expert(rdir, val_in, dev, max_new_tokens=max_new_tokens, preds=preds, set_name="aile_ici")
+    ev_out = evaluate_code_expert(rdir, val_out, dev, max_new_tokens=max_new_tokens, preds=preds,
+                                  set_name="aile_disi")
     write_preds(out / "preds.jsonl", preds)
+    train_solutions = {t["solution"] for t in train_t}
+    oran = len(set(texts)) / max(len(train_t), 1)
     ozet = {"recipe": "hephaistos_smoke", "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı (yalnız lider koşar)",
             "device": dev, "params": n_params, "vocab": tok.vocab_size, "steps": steps, "seq_len": seq_len,
             "train": {"n": len(train_t), "families": sorted({t["family_id"] for t in train_t}),
-                      "benzersiz_egitim_metni": len(set(texts)), "uzun_atilan": stream.dropped[0]},
-            "val": {"n": len(val), "families": sorted({t["family_id"] for t in val}), "kaynak": "aile bazlı ayrılmış"},
-            "train_loss_son": summ["train_loss"], "kod": ev, "preds": "preds.jsonl",
+                      "benzersiz_egitim_metni": len(set(texts)), "benzersiz_oran": oran,
+                      "uzun_atilan": stream.dropped[0]},
+            "val": {"aile_ici": {"n": len(val_in), "families": sorted({t["family_id"] for t in val_in}),
+                                 "varyant": len({code_variant_key(t) for t in val_in}),
+                                 "cozumu_egitimde_gorulen": sum(t["solution"] in train_solutions for t in val_in),
+                                 "kaynak": "eğitim ailesi, görülmemiş varyant (talimat+çözüm metni / variant_id)"},
+                    "aile_disi": {"n": len(val_out), "families": sorted({t["family_id"] for t in val_out}),
+                                  "kaynak": "aile bazlı ayrılmış (veri split alanı: dev+test)"}},
+            "train_loss_son": summ["train_loss"], "kod": {"aile_ici": ev_in, "aile_disi": ev_out},
+            "preds": "preds.jsonl",
+            **({"uyari": f"benzersiz eğitim metni oranı %{100 * oran:.1f} (< %50): eğitim örnekleri büyük ölçüde "
+                         f"tekrar; aile içi sonuç ezberi, aile dışı sonuç gerçek genellemeyi ölçer"}
+               if oran < 0.5 else {}),
             "toplam_saniye": time.perf_counter() - t0}
     (out / "ozet.json").write_text(json.dumps(ozet, ensure_ascii=False, indent=1), encoding="utf-8")
     return ozet
@@ -981,8 +1033,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.recipe == "hephaistos_smoke":
         r = hephaistos_smoke(a.out, steps=a.steps or 1500, batch=a.batch if a.batch != 64 else 32,
                              n_tasks=a.n_tasks, device=a.device, val_limit=a.val_limit, overwrite=a.overwrite)
-        print(json.dumps({"pass_at_1_pct": r["kod"]["pass_at_1_pct"], "wilson_95_pct": r["kod"]["wilson_95_pct"],
-                          "params": r["params"], "ozet": str(a.out / "ozet.json")}, ensure_ascii=False))
+        print(json.dumps({k: {"pass_at_1_pct": v["pass_at_1_pct"], "wilson_95_pct": v["wilson_95_pct"], "n": v["total"]}
+                          for k, v in r["kod"].items()} | {"params": r["params"], "uyari": r.get("uyari"),
+                                                           "ozet": str(a.out / "ozet.json")}, ensure_ascii=False))
         return 0
     if a.recipe == "gaia_smoke":
         r = gaia_smoke(a.out, steps=a.steps or 200, episodes=a.episodes, ep_steps=a.ep_steps, arch=a.arch,
