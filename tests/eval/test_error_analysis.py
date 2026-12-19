@@ -10,8 +10,11 @@ from pathlib import Path
 import pytest
 
 from nyxzos.eval.error_analysis import (
+    analyze_digit_error_positions,
     analyze_errors,
+    carry_chain_length,
     classify_error,
+    compare_analyses,
     detect_carry,
     detect_language,
     detect_physics_topic,
@@ -19,6 +22,7 @@ from nyxzos.eval.error_analysis import (
     load_error_records,
     load_records,
     main as error_analysis_cli_main,
+    render_comparison_markdown,
     render_markdown,
 )
 
@@ -560,3 +564,189 @@ def test_preds_jsonl_math_accuracy_by_carry_digits_and_split(tmp_path: Path):
     ok_md = render_markdown(ok_an)
     assert "## Doğruluk Kırılımı (Tüm Örnekler)" in ok_md
     assert "İncelenecek yanlış cevap bulunamadı." in ok_md
+
+
+def test_carry_chain_length_verbal_operands_and_digit_error_positions():
+    # Elde ve borç zinciri uzunlukları
+    assert carry_chain_length((12, 34), "+") == 0
+    assert carry_chain_length((17, 25), "+") == 1
+    assert carry_chain_length((99, 1), "+") == 2
+    assert carry_chain_length((25916, 79753), "+") == 3
+    assert carry_chain_length((92433, 57669), "+") == 5
+    assert carry_chain_length((1000, 1), "-") == 3
+    assert carry_chain_length((54, 21), "-") == 0
+    assert carry_chain_length((14, 3), "*") == 1
+    assert carry_chain_length((11, 11), "*") == 0
+    assert carry_chain_length(None, "+") is None
+
+    # Türkçe / İngilizce sözel toplam/fark ifadelerinden operand çıkarımı
+    c_tr = classify_error(
+        {
+            "question": "92433 ile 57669 sayılarının toplamı kaçtır?",
+            "expected": "150102",
+            "pred": "160102",
+            "ok": False,
+        }
+    )
+    assert c_tr["operation"] == "toplama"
+    assert c_tr["operands"] == [92433, 57669]
+    assert c_tr["has_carry"] is True
+    assert c_tr["carry_chain_len"] == 5
+    assert c_tr["carry_chain_bucket"] == "4+"
+    assert c_tr["digits_x_carry_chain"] == "d5 × zincir=4+"
+    assert c_tr["error_position_label"] == "onbinler (10^4)"
+    assert c_tr["first_error_lsb"] == 4
+    assert c_tr["length_status"] == "esit"
+
+    c_en = classify_error(
+        {
+            "question": "What is the sum of 195 and 514?",
+            "expected": "709",
+            "pred": "609",
+            "ok": False,
+        }
+    )
+    assert c_en["operation"] == "toplama"
+    assert c_en["operands"] == [195, 514]
+    assert c_en["carry_chain_len"] == 1
+    assert c_en["error_position_label"] == "yüzler (10^2)"
+
+    # Basamak hata konumu kenar durumları
+    p_single = analyze_digit_error_positions("105669", "104669")
+    assert p_single["length_status"] == "esit"
+    assert p_single["error_positions_lsb"] == [3]
+    assert p_single["error_position_label"] == "binler (10^3)"
+
+    p_multi = analyze_digit_error_positions("140660", "149760")
+    assert p_multi["error_positions_lsb"] == [2, 3]
+    assert p_multi["first_error_lsb"] == 2
+    assert p_multi["highest_error_lsb"] == 3
+    assert p_multi["error_position_label"] == "coklu_basamak (2)"
+
+    p_short = analyze_digit_error_positions("1144623", "48393")
+    assert p_short["length_status"] == "kisa"
+    assert p_short["error_position_label"] == "uzunluk_kisa"
+    assert p_short["first_error_lsb"] == 1  # birler (3==3) doğru, onlar (2!=9) ilk fark
+
+    p_long = analyze_digit_error_positions("999", "1009")
+    assert p_long["length_status"] == "uzun"
+    assert p_long["error_position_label"] == "uzunluk_uzun"
+
+    p_none = analyze_digit_error_positions("100", None)
+    assert p_none["length_status"] == "uygulanamaz"
+    assert p_none["error_position_label"] == "sayisal_degil"
+
+
+def test_ayrik_results_json_loading_and_compare_cli(tmp_path: Path):
+    # 1) results.json içinde ayrik (d2..d5) yükleme ve split filtresi
+    res_a = {
+        "recipe": "mat_smoke",
+        "runs": {
+            "bpe": {
+                "gosterim": "ters (E-EGT-71)",
+                "aracsiz": {"correct": 10, "total": 10, "sample_errors": []},
+                "ayrik": {
+                    "d3": {"correct": 10, "total": 10, "sample_errors": [], "tur": "gorulmemis_cift"},
+                    "d5": {
+                        "correct": 9,
+                        "total": 10,
+                        "tur": "gorulmemis_cift",
+                        "sample_errors": [
+                            {
+                                "question": "25916 + 79753 kaç eder?",
+                                "expected": "105669",
+                                "pred": "104669",
+                                "ok": False,
+                                "reason": "value_mismatch",
+                            }
+                        ],
+                    },
+                },
+            }
+        },
+    }
+    p_res = tmp_path / "exp_ters_results.json"
+    p_res.write_text(json.dumps(res_a, ensure_ascii=False), encoding="utf-8")
+
+    recs, meta = load_records(p_res)
+    assert meta["gosterim"] == "ters (E-EGT-71)"
+    assert meta["total_evaluated"] == 30
+    assert meta["correct"] == 29
+    assert meta["wrong"] == 1
+    assert meta["truncated_sample"] is False
+    assert set(meta["ayrik_summary"].keys()) == {"v04_val", "d3", "d5"}
+    assert len(recs) == 1 and recs[0]["set"] == "d5"
+
+    an = analyze_errors(recs, meta=meta)
+    assert an["by_carry_chain"]["3"]["count"] == 1
+    assert an["by_digits_x_carry_chain"]["d5 × zincir=3"]["count"] == 1
+    assert an["by_error_position"]["binler (10^3)"]["count"] == 1
+    md = render_markdown(an)
+    assert "### Set / Split Bazında Doğruluk" in md
+    assert "### Elde Zinciri Uzunluğu (Yanlışlar)" in md
+    assert "### Basamak × Elde Zinciri (Yanlışlar)" in md
+    assert "### Hata Konumu — Hangi Basamakta" in md
+
+    # --split d3 filtresi: 10/10, 0 hata
+    recs_d3, meta_d3 = load_records(p_res, split="d3")
+    assert meta_d3["total_evaluated"] == 10 and meta_d3["wrong"] == 0 and len(recs_d3) == 0
+
+    # 2) İki tam preds.jsonl dosyasını karşılaştırma (--compare)
+    preds_ters = [
+        {"set": "d3", "question": "120 + 230", "expected": "350", "pred": "350", "ok": True},
+        {"set": "d3", "question": "763 + 530", "expected": "1293", "pred": "1293", "ok": True},
+        {"set": "d5", "question": "25916 + 79753", "expected": "105669", "pred": "104669", "ok": False},
+        {"set": "d6", "question": "661239 + 483384", "expected": "1144623", "pred": "48393", "ok": False},
+    ]
+    preds_norm = [
+        {"set": "d3", "question": "120 + 230", "expected": "350", "pred": "350", "ok": True},
+        {"set": "d3", "question": "763 + 530", "expected": "1293", "pred": "1393", "ok": False},
+        {"set": "d5", "question": "25916 + 79753", "expected": "105669", "pred": "104669", "ok": False},
+        {"set": "d6", "question": "661239 + 483384", "expected": "1144623", "pred": "44562", "ok": False},
+    ]
+    p_a = tmp_path / "ters.jsonl"
+    p_b = tmp_path / "norm.jsonl"
+    p_a.write_text("\n".join(json.dumps(r) for r in preds_ters) + "\n", encoding="utf-8")
+    p_b.write_text("\n".join(json.dumps(r) for r in preds_norm) + "\n", encoding="utf-8")
+
+    ra, ma = load_records(p_a)
+    rb, mb = load_records(p_b)
+    an_a = analyze_errors(ra, meta=ma)
+    an_b = analyze_errors(rb, meta=mb)
+    comp = compare_analyses(an_a, an_b, label_a="ters", label_b="normal")
+    assert comp["overall"]["delta_pct_pts"] == 25.0
+    assert comp["by_split"]["d3"]["delta_pct_pts"] == 50.0
+    assert comp["by_split"]["d6"]["delta_pct_pts"] == 0.0
+    assert comp["errors_by_position"]["yüzler (10^2)"]["count_b"] == 1
+    assert comp["errors_by_first_error_lsb"]["birler (10^0)"]["count_b"] == 1
+    assert comp["errors_by_first_error_lsb"]["birler (10^0)"]["count_a"] == 0
+
+    comp_md = render_comparison_markdown(comp)
+    assert "# Hata Analizi Karşılaştırması: ters vs normal" in comp_md
+    assert "### Basamak × Elde Zinciri Bazında Doğruluk" in comp_md
+    assert "### Hata Konumu — Hangi Basamakta" in comp_md
+
+    # CLI --compare + --out + --json
+    out_md = tmp_path / "cmp.md"
+    out_js = tmp_path / "cmp.json"
+    rc = error_analysis_cli_main(
+        [
+            "--report",
+            str(p_a),
+            "--compare",
+            str(p_b),
+            "--label-a",
+            "exp6",
+            "--label-b",
+            "exp7",
+            "--out",
+            str(out_md),
+            "--json",
+            str(out_js),
+        ]
+    )
+    assert rc == 0
+    assert out_md.is_file() and out_js.is_file()
+    saved = json.loads(out_js.read_text(encoding="utf-8"))
+    assert saved["label_a"] == "exp6" and saved["label_b"] == "exp7"
+    assert saved["overall"]["delta_pct_pts"] == 25.0

@@ -176,6 +176,19 @@ def _detect_operation_and_operands(
             return _OP_NAMES.get(op, "diger"), None, op
         return "cok_adimli", None, None
 
+    # Sözel Türkçe/İngilizce ikili işlem şablonlarından operand çıkar (ör. "92433 ile 57669 sayılarının toplamı")
+    q_low = q_norm.lower()
+    for pat, op_name, op_sym in (
+        (r"(-?\d+)\s+(?:ile|ve)\s+(-?\d+)\s+(?:sayılarının\s+|sayilarinin\s+)?toplam", "toplama", "+"),
+        (r"sum\s+of\s+(-?\d+)\s+and\s+(-?\d+)", "toplama", "+"),
+        (r"add\s+(-?\d+)\s+and\s+(-?\d+)", "toplama", "+"),
+        (r"(-?\d+)\s+(?:ile|ve)\s+(-?\d+)\s+(?:sayılarının\s+|sayilarinin\s+)?fark", "cikarma", "-"),
+        (r"(-?\d+)\s+(?:ile|ve)\s+(-?\d+)\s+(?:sayılarının\s+|sayilarinin\s+)?(?:çarpım|carpim)", "carpma", "*"),
+    ):
+        m_v = re.search(pat, q_low)
+        if m_v:
+            return op_name, (int(m_v.group(1)), int(m_v.group(2))), op_sym
+
     # family_id / kind ipuçları (ör. "add:t0:d1_d1", "sub:...", "mul:...", "div:...")
     for prefix, name in (
         ("add", "toplama"),
@@ -262,6 +275,139 @@ def detect_carry(operands: tuple[int, int] | None, op_symbol: str | None) -> boo
     if op_symbol == "*":
         return _has_mul_carry(a, b)
     return None
+
+
+def carry_chain_length(operands: tuple[int, int] | None, op_symbol: str | None) -> int | None:
+    """En uzun ardışık elde (toplama) veya borç (çıkarma) zinciri uzunluğunu döndürür.
+
+    Örnekler:
+    - `12 + 34` -> `0` (elde yok)
+    - `17 + 25` -> `1` (birler -> onlar)
+    - `99 + 1`  -> `2` (birler -> onlar -> yüzler)
+    - `92433 + 57669` -> `5` (tüm 5 basamaktan kesintisiz elde zinciri)
+    """
+    if operands is None or op_symbol is None:
+        return None
+    a, b = operands
+    if op_symbol == "+":
+        if a < 0 or b < 0:
+            return carry_chain_length((max(abs(a), abs(b)), min(abs(a), abs(b))), "-")
+        carry = 0
+        cur = 0
+        best = 0
+        x, y = a, b
+        while x > 0 or y > 0:
+            s = (x % 10) + (y % 10) + carry
+            if s >= 10:
+                carry = 1
+                cur += 1
+                if cur > best:
+                    best = cur
+            else:
+                carry = 0
+                cur = 0
+            x //= 10
+            y //= 10
+        return best
+    if op_symbol == "-":
+        if a < 0 or b < 0:
+            return carry_chain_length((abs(a), abs(b)), "+")
+        hi, lo = (a, b) if a >= b else (b, a)
+        borrow = 0
+        cur = 0
+        best = 0
+        while hi > 0 or lo > 0:
+            da = (hi % 10) - borrow
+            db = lo % 10
+            if da < db:
+                borrow = 1
+                cur += 1
+                if cur > best:
+                    best = cur
+            else:
+                borrow = 0
+                cur = 0
+            hi //= 10
+            lo //= 10
+        return best
+    if op_symbol == "*":
+        return 1 if _has_mul_carry(a, b) else 0
+    return None
+
+
+def _carry_chain_bucket(chain_len: int | None) -> str:
+    if chain_len is None:
+        return "belirsiz"
+    if chain_len <= 0:
+        return "0"
+    if chain_len <= 3:
+        return str(chain_len)
+    return "4+"
+
+
+_LSB_POS_NAMES = {
+    0: "birler (10^0)",
+    1: "onlar (10^1)",
+    2: "yüzler (10^2)",
+    3: "binler (10^3)",
+    4: "onbinler (10^4)",
+    5: "yüzbinler (10^5)",
+}
+
+
+def _lsb_pos_label(pos: int) -> str:
+    return _LSB_POS_NAMES.get(pos, f"10^{pos}")
+
+
+def analyze_digit_error_positions(expected_str: str, pred_str: str | None) -> dict[str, Any]:
+    """İki tam sayı arasındaki basamak fark konumlarını (sağdan 0=birler) ve uzunluk durumunu analiz eder."""
+    exp_d = _extract_raw_digit_str(expected_str)
+    pred_d = _extract_raw_digit_str(pred_str)
+    if exp_d is None or pred_d is None:
+        return {
+            "length_status": "uygulanamaz",
+            "error_positions_lsb": [],
+            "first_error_lsb": None,
+            "highest_error_lsb": None,
+            "error_digit_count": None,
+            "error_position_label": "sayisal_degil",
+        }
+
+    if len(pred_d) < len(exp_d):
+        length_status = "kisa"
+    elif len(pred_d) > len(exp_d):
+        length_status = "uzun"
+    else:
+        length_status = "esit"
+
+    # Sağdan sola hizalayıp (LSB=0 birler) farklı olan tüm basamak konumlarını bul
+    max_len = max(len(exp_d), len(pred_d))
+    exp_pad = exp_d.zfill(max_len)
+    pred_pad = pred_d.zfill(max_len)
+    diff_lsb = [
+        pos for pos in range(max_len) if exp_pad[max_len - 1 - pos] != pred_pad[max_len - 1 - pos]
+    ]
+
+    if not diff_lsb:
+        # Değer aynı (doğru tahmin veya yalnızca işaret/birim farkı)
+        pos_label = "yok"
+    elif length_status == "kisa":
+        pos_label = "uzunluk_kisa"
+    elif length_status == "uzun":
+        pos_label = "uzunluk_uzun"
+    elif len(diff_lsb) == 1:
+        pos_label = _lsb_pos_label(diff_lsb[0])
+    else:
+        pos_label = f"coklu_basamak ({len(diff_lsb)})"
+
+    return {
+        "length_status": length_status,
+        "error_positions_lsb": diff_lsb,
+        "first_error_lsb": diff_lsb[0] if diff_lsb else None,
+        "highest_error_lsb": diff_lsb[-1] if diff_lsb else None,
+        "error_digit_count": len(diff_lsb),
+        "error_position_label": pos_label,
+    }
 
 
 def _is_power_of_ten_multiple(val: Fraction) -> bool:
@@ -579,6 +725,9 @@ def classify_error(rec: Mapping[str, Any]) -> dict[str, Any]:
 
     operation, operands, op_sym = _detect_operation_and_operands(question, family_str)
     has_carry = detect_carry(operands, op_sym)
+    chain_len = carry_chain_length(operands, op_sym)
+    chain_bucket = _carry_chain_bucket(chain_len)
+    pos_info = analyze_digit_error_positions(expected_str, pred_str)
 
     # Basamak sayısı: beklenen tam sayı (yoksa ham rakam sayısı)
     if exp_int is not None:
@@ -590,6 +739,10 @@ def classify_error(rec: Mapping[str, Any]) -> dict[str, Any]:
     max_operand_digits: int | None = None
     if operands is not None:
         max_operand_digits = max(len(str(abs(operands[0]))), len(str(abs(operands[1]))))
+    op_digit_tag = (
+        f"d{max_operand_digits}" if max_operand_digits is not None else (split_str if (split_str and re.fullmatch(r"d\d+", split_str)) else None)
+    )
+    digits_x_chain = f"{op_digit_tag} × zincir={chain_bucket}" if (op_digit_tag and chain_bucket != "belirsiz") else "belirsiz"
 
     # Biçim hatası
     format_error, format_error_kind = _classify_format_error(output, pred_str, reason, unit_ok)
@@ -688,8 +841,18 @@ def classify_error(rec: Mapping[str, Any]) -> dict[str, Any]:
         "expected_digits": expected_digits,
         "digit_bucket": _digit_bucket(expected_digits),
         "max_operand_digits": max_operand_digits,
+        "operand_digits_tag": op_digit_tag,
         "has_carry": has_carry,
         "carry_label": "elde_var" if has_carry is True else ("elde_yok" if has_carry is False else "belirsiz"),
+        "carry_chain_len": chain_len,
+        "carry_chain_bucket": chain_bucket,
+        "digits_x_carry_chain": digits_x_chain,
+        "length_status": pos_info["length_status"],
+        "error_positions_lsb": pos_info["error_positions_lsb"],
+        "first_error_lsb": pos_info["first_error_lsb"],
+        "highest_error_lsb": pos_info["highest_error_lsb"],
+        "error_digit_count": pos_info["error_digit_count"],
+        "error_position_label": pos_info["error_position_label"],
         "is_reversed": is_reversed,
         "is_digit_anagram": is_digit_anagram,
         "abs_error": round(abs_err_float, 6) if abs_err_float is not None else None,
@@ -842,31 +1005,127 @@ def load_records(
         meta["truncated_sample"] = bool(wrg_sum > n_wrong_loaded)
         return records, meta
 
-    # Şema B: `train.recipes mat_smoke` -> {"runs": {"byte": {"aracsiz": {...}}, ...}}
+    # Şema B: `train.recipes mat_smoke` / `mat_eval_only` -> {"runs": {"bpe": {"aracsiz": {...}, "ayrik": {...}}, ...}}
     if isinstance(data.get("runs"), Mapping):
+        if data.get("recipe"):
+            meta["recipe"] = str(data["recipe"])
         runs_blk = data["runs"]
         selected_keys = [run_key] if run_key is not None else list(runs_blk.keys())
         tot_sum = 0
         cor_sum = 0
         wrg_sum = 0
         any_full = False
+        ayrik_summary: dict[str, dict[str, Any]] = {}
+        gosterimler: set[str] = set()
         for rk in selected_keys:
             if rk not in runs_blk:
                 raise ValueError(f"run_key={rk!r} bulunamadı (mevcut: {sorted(runs_blk.keys())})")
             r_obj = runs_blk[rk]
             if not isinstance(r_obj, Mapping):
                 continue
+            if r_obj.get("gosterim"):
+                gosterimler.add(str(r_obj["gosterim"]))
+            ayrik_blk = r_obj.get("ayrik") if isinstance(r_obj.get("ayrik"), Mapping) else None
             sub = r_obj.get(mode) if isinstance(r_obj.get(mode), Mapping) else r_obj
-            if not isinstance(sub, Mapping):
-                continue
-            t_n = int(sub.get("total") or 0)
-            c_n = int(sub.get("correct") or 0)
-            tot_sum += t_n
-            cor_sum += c_n
-            wrg_sum += int(sub.get("wrong") or max(0, t_n - c_n))
-            sub_recs, is_full = _extract_from_eval_block(sub, tag=str(rk))
-            any_full = any_full or is_full
-            records.extend(sub_recs)
+            if isinstance(sub, Mapping) and (split is None or split == "v04_val"):
+                t_n = int(sub.get("total") or 0)
+                c_n = int(sub.get("correct") or 0)
+                w_n = int(sub.get("wrong") or max(0, t_n - c_n))
+                tot_sum += t_n
+                cor_sum += c_n
+                wrg_sum += w_n
+                sub_recs, is_full = _extract_from_eval_block(sub, tag=str(rk))
+                if ayrik_blk is not None:
+                    for sr in sub_recs:
+                        sr.setdefault("set", "v04_val")
+                    if t_n > 0:
+                        rw_v = rate_with_wilson(c_n, t_n)
+                        prev = ayrik_summary.get("v04_val")
+                        if prev is None:
+                            ayrik_summary["v04_val"] = {
+                                "correct": c_n,
+                                "wrong": w_n,
+                                "total": t_n,
+                                "accuracy_pct": round(rw_v["pct"], 2),
+                                "wilson_95_pct": [round(rw_v["wilson_95_pct"][0], 2), round(rw_v["wilson_95_pct"][1], 2)],
+                                "tur": "v04_val",
+                            }
+                        else:
+                            nc = prev["correct"] + c_n
+                            nt = prev["total"] + t_n
+                            nw = prev["wrong"] + w_n
+                            rw_m = rate_with_wilson(nc, nt)
+                            ayrik_summary["v04_val"] = {
+                                "correct": nc,
+                                "wrong": nw,
+                                "total": nt,
+                                "accuracy_pct": round(rw_m["pct"], 2),
+                                "wilson_95_pct": [round(rw_m["wilson_95_pct"][0], 2), round(rw_m["wilson_95_pct"][1], 2)],
+                                "tur": "v04_val",
+                            }
+                any_full = any_full or is_full
+                records.extend(sub_recs)
+
+            if ayrik_blk is not None:
+                for dk, dblk in ayrik_blk.items():
+                    if not isinstance(dblk, Mapping):
+                        continue
+                    dk_s = str(dk)
+                    if split is not None and dk_s != split:
+                        continue
+                    t_d = int(dblk.get("total") or 0)
+                    c_d = int(dblk.get("correct") or 0)
+                    w_d = int(dblk.get("wrong") or max(0, t_d - c_d))
+                    tot_sum += t_d
+                    cor_sum += c_d
+                    wrg_sum += w_d
+                    # _extract_from_eval_block filtrelemesini geçici olarak atlamamak için
+                    # her öğeye set=dk_s ekleyelim
+                    raw_items: list[dict[str, Any]] = []
+                    is_full_d = False
+                    for key in ("predictions", "preds", "all_results", "items", "records", "results", "errors", "all_errors", "sample_errors"):
+                        val = dblk.get(key)
+                        if isinstance(val, list):
+                            raw_items = [dict(r, _run_key=str(rk)) for r in val if isinstance(r, Mapping)]
+                            for sr in raw_items:
+                                sr.setdefault("set", dk_s)
+                            is_full_d = key in ("predictions", "preds", "all_results", "items", "records", "results") or any(
+                                r.get("ok") is True for r in raw_items
+                            )
+                            if not include_correct:
+                                raw_items = [r for r in raw_items if r.get("ok") is not True]
+                            break
+                    any_full = any_full or is_full_d
+                    records.extend(raw_items)
+                    if t_d > 0:
+                        prev = ayrik_summary.get(dk_s)
+                        if prev is None:
+                            rw_d = rate_with_wilson(c_d, t_d)
+                            ayrik_summary[dk_s] = {
+                                "correct": c_d,
+                                "wrong": w_d,
+                                "total": t_d,
+                                "accuracy_pct": round(rw_d["pct"], 2),
+                                "wilson_95_pct": [round(rw_d["wilson_95_pct"][0], 2), round(rw_d["wilson_95_pct"][1], 2)],
+                                "tur": dblk.get("tur"),
+                            }
+                        else:
+                            nc = prev["correct"] + c_d
+                            nt = prev["total"] + t_d
+                            nw = prev["wrong"] + w_d
+                            rw_m = rate_with_wilson(nc, nt)
+                            ayrik_summary[dk_s] = {
+                                "correct": nc,
+                                "wrong": nw,
+                                "total": nt,
+                                "accuracy_pct": round(rw_m["pct"], 2),
+                                "wilson_95_pct": [round(rw_m["wilson_95_pct"][0], 2), round(rw_m["wilson_95_pct"][1], 2)],
+                                "tur": dblk.get("tur") or prev.get("tur"),
+                            }
+        if len(gosterimler) == 1:
+            meta["gosterim"] = next(iter(gosterimler))
+        if ayrik_summary:
+            meta["ayrik_summary"] = ayrik_summary
         meta["total_evaluated"] = tot_sum or None
         meta["correct"] = cor_sum
         meta["wrong"] = wrg_sum
@@ -1000,6 +1259,47 @@ def _accuracy_table(
     return out
 
 
+_CHAIN_ORDER = ("0", "1", "2", "3", "4+", "belirsiz")
+_CHAIN_RANK = {k: i for i, k in enumerate(_CHAIN_ORDER)}
+_ERR_POS_ORDER = (
+    "birler (10^0)",
+    "onlar (10^1)",
+    "yüzler (10^2)",
+    "binler (10^3)",
+    "onbinler (10^4)",
+    "yüzbinler (10^5)",
+    "uzunluk_kisa",
+    "uzunluk_uzun",
+    "sayisal_degil",
+)
+_LEN_STATUS_ORDER = ("esit", "kisa", "uzun", "uygulanamaz")
+_SPLIT_D_RE = re.compile(r"^d(\d+)$")
+_DXC_RE = re.compile(r"^d(\d+)\s*×\s*zincir=(\S+)$")
+
+
+def _natural_split_sort_key(k: str) -> tuple[int, int, str]:
+    if k == "v04_val":
+        return (0, 0, k)
+    m = _SPLIT_D_RE.match(k)
+    if m:
+        return (1, int(m.group(1)), k)
+    return (2, 0, k)
+
+
+def _natural_dxc_sort_key(k: str) -> tuple[int, int, int, str]:
+    m = _DXC_RE.match(k)
+    if m:
+        return (0, int(m.group(1)), _CHAIN_RANK.get(m.group(2), 99), k)
+    return (1, 0, 99, k)
+
+
+def _natural_lsb_label_sort_key(k: str) -> tuple[int, str]:
+    m = re.search(r"10\^(\d+)", k)
+    if m:
+        return (int(m.group(1)), k)
+    return (999, k)
+
+
 def analyze_errors(
     records: Sequence[Mapping[str, Any]],
     *,
@@ -1019,7 +1319,14 @@ def analyze_errors(
     c_primary: Counter[str] = Counter()
     c_digits: Counter[str] = Counter()
     c_op_digits: Counter[str] = Counter()
+    c_op_digits_exact: Counter[str] = Counter()
     c_carry: Counter[str] = Counter()
+    c_carry_chain: Counter[str] = Counter()
+    c_digits_x_chain: Counter[str] = Counter()
+    c_err_pos: Counter[str] = Counter()
+    c_first_lsb: Counter[str] = Counter()
+    c_len_status: Counter[str] = Counter()
+    c_split_err: Counter[str] = Counter()
     c_op: Counter[str] = Counter()
     c_dev: Counter[str] = Counter()
     c_last: Counter[str] = Counter()
@@ -1041,7 +1348,18 @@ def analyze_errors(
         c_primary[item["primary_category"]] += 1
         c_digits[item["digit_bucket"]] += 1
         c_op_digits[_digit_bucket(item["max_operand_digits"])] += 1
+        if item.get("operand_digits_tag"):
+            c_op_digits_exact[str(item["operand_digits_tag"])] += 1
         c_carry[item["carry_label"]] += 1
+        c_carry_chain[item["carry_chain_bucket"]] += 1
+        if item["digits_x_carry_chain"] != "belirsiz":
+            c_digits_x_chain[item["digits_x_carry_chain"]] += 1
+        c_err_pos[item["error_position_label"]] += 1
+        if item["first_error_lsb"] is not None:
+            c_first_lsb[_lsb_pos_label(int(item["first_error_lsb"]))] += 1
+        c_len_status[item["length_status"]] += 1
+        if item.get("split"):
+            c_split_err[str(item["split"])] += 1
         c_op[item["operation"]] += 1
         c_dev[item["deviation_bucket"]] += 1
         c_last[item["last_digit_label"]] += 1
@@ -1167,13 +1485,42 @@ def analyze_errors(
                 "digit_bucket",
                 order=("1", "2", "3", "4+", "diger"),
             ),
+            "by_operand_digits_exact": _accuracy_table(
+                all_classified,
+                "operand_digits_tag",
+                order=sorted(
+                    {str(it["operand_digits_tag"]) for it in all_classified if it.get("operand_digits_tag")},
+                    key=_natural_split_sort_key,
+                ),
+            ),
             "by_carry": _accuracy_table(
                 all_classified,
                 "carry_label",
                 order=("elde_var", "elde_yok", "belirsiz"),
             ),
+            "by_carry_chain": _accuracy_table(
+                all_classified,
+                "carry_chain_bucket",
+                order=_CHAIN_ORDER,
+            ),
+            "by_digits_x_carry_chain": _accuracy_table(
+                all_classified,
+                "digits_x_carry_chain",
+                order=sorted(
+                    {str(it["digits_x_carry_chain"]) for it in all_classified if it.get("digits_x_carry_chain") != "belirsiz"},
+                    key=_natural_dxc_sort_key,
+                ),
+                skip_values=("belirsiz",),
+            ),
             "by_family": _accuracy_table(all_classified, "family"),
-            "by_split": _accuracy_table(all_classified, "split"),
+            "by_split": _accuracy_table(
+                all_classified,
+                "split",
+                order=sorted(
+                    {str(it["split"]) for it in all_classified if it.get("split")},
+                    key=_natural_split_sort_key,
+                ),
+            ),
         }
 
     # Örnek seçimi: ters yazım, 10^k elde kayması, biçim hatası, birim hatası, en büyük sapma
@@ -1225,9 +1572,17 @@ def analyze_errors(
         ),
         "unit_conversion_required_count": int(c_unit_conv["gerekli"]),
         "unit_conversion_not_required_count": int(c_unit_conv["gerekmiyor"]),
+        "length_equal_count": int(c_len_status["esit"]),
+        "length_short_count": int(c_len_status["kisa"]),
+        "length_long_count": int(c_len_status["uzun"]),
         "abs_error_stats": abs_stats,
         "rel_error_pct_stats": rel_stats,
     }
+
+    dxc_err_order = sorted(c_digits_x_chain.keys(), key=_natural_dxc_sort_key)
+    first_lsb_order = sorted(c_first_lsb.keys(), key=_natural_lsb_label_sort_key)
+    split_err_order = sorted(c_split_err.keys(), key=_natural_split_sort_key)
+    op_d_exact_order = sorted(c_op_digits_exact.keys(), key=_natural_split_sort_key)
 
     out: dict[str, Any] = {
         "meta": dict(meta or {}),
@@ -1240,7 +1595,14 @@ def analyze_errors(
         ),
         "by_digits": _bucket_table(c_digits, n, order=("1", "2", "3", "4+", "diger")),
         "by_operand_digits": _bucket_table(c_op_digits, n, order=("1", "2", "3", "4+", "diger")),
+        "by_operand_digits_exact": _bucket_table(c_op_digits_exact, n, order=op_d_exact_order),
         "by_carry": _bucket_table(c_carry, n, order=("elde_var", "elde_yok", "belirsiz")),
+        "by_carry_chain": _bucket_table(c_carry_chain, n, order=_CHAIN_ORDER),
+        "by_digits_x_carry_chain": _bucket_table(c_digits_x_chain, n, order=dxc_err_order),
+        "by_error_position": _bucket_table(c_err_pos, n, order=_ERR_POS_ORDER),
+        "by_first_error_lsb": _bucket_table(c_first_lsb, sum(c_first_lsb.values()), order=first_lsb_order),
+        "by_length_status": _bucket_table(c_len_status, n, order=_LEN_STATUS_ORDER),
+        "by_split": _bucket_table(c_split_err, n, order=split_err_order),
         "by_operation": _bucket_table(c_op, n),
         "by_deviation": _bucket_table(
             c_dev,
@@ -1328,6 +1690,8 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
         hdr_bits.append(f"Kaynak: `{meta['source_path']}`")
     if meta.get("recipe"):
         hdr_bits.append(f"Tarif: `{meta['recipe']}`")
+    if meta.get("gosterim"):
+        hdr_bits.append(f"Gösterim: `{meta['gosterim']}`")
     if meta.get("mode"):
         hdr_bits.append(f"Mod: `{meta['mode']}`")
     if meta.get("run_key"):
@@ -1376,9 +1740,24 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
         else:
             lines.extend(_md_accuracy_table("İşlem Türü Bazında Doğruluk", "İşlem", acc["by_operation"]))
             lines.extend(_md_accuracy_table("Basamak Sayısı Bazında Doğruluk", "Basamak", acc["by_digits"]))
+            if acc.get("by_operand_digits_exact"):
+                lines.extend(_md_accuracy_table("Terim Basamak Sayısı Bazında Doğruluk", "Terim Basamağı", acc["by_operand_digits_exact"]))
             lines.extend(_md_accuracy_table("Elde / Borç (Carry) Bazında Doğruluk", "Elde", acc["by_carry"]))
+            if acc.get("by_carry_chain"):
+                lines.extend(_md_accuracy_table("Elde Zinciri Uzunluğu Bazında Doğruluk", "Elde Zinciri", acc["by_carry_chain"]))
+            if acc.get("by_digits_x_carry_chain"):
+                lines.extend(
+                    _md_accuracy_table(
+                        "Basamak × Elde Zinciri Bazında Doğruluk",
+                        "Basamak × Zincir",
+                        acc["by_digits_x_carry_chain"],
+                    )
+                )
         if acc.get("by_family"):
             lines.extend(_md_accuracy_table("Aile (family_id) Bazında Doğruluk", "Aile", acc["by_family"]))
+    elif isinstance(meta.get("ayrik_summary"), Mapping) and meta["ayrik_summary"]:
+        lines.extend(["", "## Set Bazında Doğruluk (results.json)", ""])
+        lines.extend(_md_accuracy_table("Set / Split Bazında Doğruluk", "Set", meta["ayrik_summary"]))
 
     if n == 0:
         lines.extend(["", "İncelenecek yanlış cevap bulunamadı.", ""])
@@ -1442,6 +1821,18 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
         lines.extend(_md_table("İşlem Türü Dağılımı", "İşlem", analysis["by_operation"]))
         lines.extend(_md_table("Basamak Sayısı (Beklenen Sonuç)", "Basamak", analysis["by_digits"]))
         lines.extend(_md_table("Elde / Borç (Carry) Durumu", "Elde", analysis["by_carry"]))
+        if analysis.get("by_carry_chain"):
+            lines.extend(_md_table("Elde Zinciri Uzunluğu (Yanlışlar)", "Elde Zinciri", analysis["by_carry_chain"]))
+        if analysis.get("by_digits_x_carry_chain"):
+            lines.extend(
+                _md_table("Basamak × Elde Zinciri (Yanlışlar)", "Basamak × Zincir", analysis["by_digits_x_carry_chain"])
+            )
+        if analysis.get("by_error_position"):
+            lines.extend(_md_table("Hata Konumu — Hangi Basamakta", "Hata Konumu", analysis["by_error_position"]))
+        if analysis.get("by_first_error_lsb"):
+            lines.extend(_md_table("İlk Farklı Basamak (Sağdan / LSB=0)", "İlk Hata Basamağı", analysis["by_first_error_lsb"]))
+        if analysis.get("by_length_status"):
+            lines.extend(_md_table("Tahmin Uzunluk Durumu (Basamak Sayısı)", "Uzunluk", analysis["by_length_status"]))
     lines.extend(_md_table("Sapma Büyüklüğü (|pred − doğru|)", "Sapma", analysis["by_deviation"]))
     lines.extend(_md_table("Son Basamak (Birler Basamağı)", "Son Basamak", analysis["by_last_digit"]))
     lines.extend(_md_table("Biçim Hatası Kırılımı", "Biçim", analysis["by_format_error"]))
@@ -1501,6 +1892,310 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _get_split_accuracy_map(analysis: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    acc = analysis.get("accuracy")
+    if isinstance(acc, Mapping) and isinstance(acc.get("by_split"), Mapping) and acc["by_split"]:
+        return dict(acc["by_split"])
+    meta = analysis.get("meta") or {}
+    ayrik = meta.get("ayrik_summary")
+    if isinstance(ayrik, Mapping) and ayrik:
+        return dict(ayrik)
+    return {}
+
+
+def _compare_accuracy_tables(
+    tbl_a: Mapping[str, Mapping[str, Any]],
+    tbl_b: Mapping[str, Mapping[str, Any]],
+    *,
+    sort_key: Any = None,
+) -> dict[str, dict[str, Any]]:
+    keys_set = set(tbl_a.keys()) | set(tbl_b.keys())
+    keys = sorted(keys_set, key=sort_key) if sort_key is not None else sorted(keys_set)
+    out: dict[str, dict[str, Any]] = {}
+    for k in keys:
+        ra = tbl_a.get(k)
+        rb = tbl_b.get(k)
+        pct_a = float(ra["accuracy_pct"]) if isinstance(ra, Mapping) and ra.get("total", 0) > 0 else None
+        pct_b = float(rb["accuracy_pct"]) if isinstance(rb, Mapping) and rb.get("total", 0) > 0 else None
+        delta = round(pct_a - pct_b, 2) if (pct_a is not None and pct_b is not None) else None
+        out[k] = {
+            "a": dict(ra) if isinstance(ra, Mapping) else None,
+            "b": dict(rb) if isinstance(rb, Mapping) else None,
+            "delta_pct_pts": delta,
+        }
+    return out
+
+
+def _compare_count_tables(
+    tbl_a: Mapping[str, Mapping[str, Any]],
+    tbl_b: Mapping[str, Mapping[str, Any]],
+    *,
+    order: Sequence[str] | None = None,
+    sort_key: Any = None,
+) -> dict[str, dict[str, Any]]:
+    keys_set = set(tbl_a.keys()) | set(tbl_b.keys())
+    if order is not None:
+        keys = [k for k in order if k in keys_set] + sorted(keys_set - set(order), key=sort_key)
+    else:
+        keys = sorted(keys_set, key=sort_key) if sort_key is not None else sorted(keys_set)
+    out: dict[str, dict[str, Any]] = {}
+    for k in keys:
+        ra = tbl_a.get(k) or {"count": 0, "pct": 0.0}
+        rb = tbl_b.get(k) or {"count": 0, "pct": 0.0}
+        ca = int(ra.get("count", 0))
+        cb = int(rb.get("count", 0))
+        if ca == 0 and cb == 0:
+            continue
+        out[k] = {
+            "count_a": ca,
+            "pct_a": float(ra.get("pct", 0.0)),
+            "count_b": cb,
+            "pct_b": float(rb.get("pct", 0.0)),
+            "delta_count": ca - cb,
+        }
+    return out
+
+
+def compare_analyses(
+    analysis_a: Mapping[str, Any],
+    analysis_b: Mapping[str, Any],
+    *,
+    label_a: str = "A",
+    label_b: str = "B",
+) -> dict[str, Any]:
+    """İki hata/doğruluk analizini (ör. ters gösterim vs normal gösterim) yan yana karşılaştırır."""
+    acc_a = analysis_a.get("accuracy") if isinstance(analysis_a.get("accuracy"), Mapping) else None
+    acc_b = analysis_b.get("accuracy") if isinstance(analysis_b.get("accuracy"), Mapping) else None
+
+    def _overall(an: Mapping[str, Any], acc: Mapping[str, Any] | None) -> dict[str, Any]:
+        if isinstance(acc, Mapping) and isinstance(acc.get("overall"), Mapping):
+            ov = acc["overall"]
+            return {
+                "correct": int(ov["correct"]),
+                "wrong": int(ov["wrong"]),
+                "total": int(ov["total"]),
+                "accuracy_pct": float(ov["accuracy_pct"]),
+                "wilson_95_pct": list(ov["wilson_95_pct"]),
+                "has_full": True,
+            }
+        m = an.get("meta") or {}
+        tot = int(m.get("total_evaluated") or 0)
+        cor = int(m.get("correct") or 0)
+        wrg = int(m.get("wrong") if m.get("wrong") is not None else an["summary"]["analyzed_errors"])
+        rw = rate_with_wilson(cor, tot) if tot > 0 else {"pct": 0.0, "wilson_95_pct": [0.0, 0.0]}
+        return {
+            "correct": cor,
+            "wrong": wrg,
+            "total": tot,
+            "accuracy_pct": round(rw["pct"], 2) if tot > 0 else None,
+            "wilson_95_pct": [round(rw["wilson_95_pct"][0], 2), round(rw["wilson_95_pct"][1], 2)] if tot > 0 else None,
+            "has_full": False,
+        }
+
+    ov_a = _overall(analysis_a, acc_a)
+    ov_b = _overall(analysis_b, acc_b)
+    ov_delta = (
+        round(ov_a["accuracy_pct"] - ov_b["accuracy_pct"], 2)
+        if (ov_a["accuracy_pct"] is not None and ov_b["accuracy_pct"] is not None)
+        else None
+    )
+
+    by_split = _compare_accuracy_tables(
+        _get_split_accuracy_map(analysis_a),
+        _get_split_accuracy_map(analysis_b),
+        sort_key=_natural_split_sort_key,
+    )
+
+    acc_carry_chain = (
+        _compare_accuracy_tables(
+            acc_a.get("by_carry_chain") or {},
+            acc_b.get("by_carry_chain") or {},
+            sort_key=lambda k: (_CHAIN_RANK.get(k, 99), k),
+        )
+        if (acc_a and acc_b)
+        else {}
+    )
+    acc_digits_x_chain = (
+        _compare_accuracy_tables(
+            acc_a.get("by_digits_x_carry_chain") or {},
+            acc_b.get("by_digits_x_carry_chain") or {},
+            sort_key=_natural_dxc_sort_key,
+        )
+        if (acc_a and acc_b)
+        else {}
+    )
+
+    err_carry_chain = _compare_count_tables(
+        analysis_a.get("by_carry_chain") or {},
+        analysis_b.get("by_carry_chain") or {},
+        order=_CHAIN_ORDER,
+    )
+    err_digits_x_chain = _compare_count_tables(
+        analysis_a.get("by_digits_x_carry_chain") or {},
+        analysis_b.get("by_digits_x_carry_chain") or {},
+        sort_key=_natural_dxc_sort_key,
+    )
+    err_position = _compare_count_tables(
+        analysis_a.get("by_error_position") or {},
+        analysis_b.get("by_error_position") or {},
+        order=_ERR_POS_ORDER,
+    )
+    err_first_lsb = _compare_count_tables(
+        analysis_a.get("by_first_error_lsb") or {},
+        analysis_b.get("by_first_error_lsb") or {},
+        sort_key=_natural_lsb_label_sort_key,
+    )
+    err_length = _compare_count_tables(
+        analysis_a.get("by_length_status") or {},
+        analysis_b.get("by_length_status") or {},
+        order=_LEN_STATUS_ORDER,
+    )
+
+    return {
+        "label_a": label_a,
+        "label_b": label_b,
+        "meta_a": dict(analysis_a.get("meta") or {}),
+        "meta_b": dict(analysis_b.get("meta") or {}),
+        "overall": {"a": ov_a, "b": ov_b, "delta_pct_pts": ov_delta},
+        "summary_a": dict(analysis_a.get("summary") or {}),
+        "summary_b": dict(analysis_b.get("summary") or {}),
+        "by_split": by_split,
+        "accuracy_by_carry_chain": acc_carry_chain,
+        "accuracy_by_digits_x_carry_chain": acc_digits_x_chain,
+        "errors_by_carry_chain": err_carry_chain,
+        "errors_by_digits_x_carry_chain": err_digits_x_chain,
+        "errors_by_position": err_position,
+        "errors_by_first_error_lsb": err_first_lsb,
+        "errors_by_length_status": err_length,
+    }
+
+
+def _fmt_acc_cell(row: Mapping[str, Any] | None) -> str:
+    if not isinstance(row, Mapping) or not row.get("total"):
+        return "—"
+    return f"{row['correct']}/{row['total']} ({row['accuracy_pct']:.1f}%)"
+
+
+def _fmt_delta_pts(delta: float | None) -> str:
+    if delta is None:
+        return "—"
+    sign = "+" if delta > 0 else ""
+    return f"{sign}{delta:.1f} puan"
+
+
+def _md_compare_acc_table(
+    title: str,
+    col_label: str,
+    table: Mapping[str, Mapping[str, Any]],
+    label_a: str,
+    label_b: str,
+) -> list[str]:
+    if not table:
+        return []
+    lines = [
+        f"### {title}",
+        "",
+        f"| {col_label} | {label_a} | {label_b} | Δ ({label_a} − {label_b}) |",
+        "|---|---:|---:|---:|",
+    ]
+    for k, row in table.items():
+        lines.append(
+            f"| `{k}` | {_fmt_acc_cell(row.get('a'))} | {_fmt_acc_cell(row.get('b'))} | {_fmt_delta_pts(row.get('delta_pct_pts'))} |"
+        )
+    lines.append("")
+    return lines
+
+
+def _md_compare_cnt_table(
+    title: str,
+    col_label: str,
+    table: Mapping[str, Mapping[str, Any]],
+    label_a: str,
+    label_b: str,
+) -> list[str]:
+    if not table:
+        return []
+    lines = [
+        f"### {title}",
+        "",
+        f"| {col_label} | {label_a} (adet / %) | {label_b} (adet / %) | Δ adet |",
+        "|---|---:|---:|---:|",
+    ]
+    for k, row in table.items():
+        dc = int(row["delta_count"])
+        sign = "+" if dc > 0 else ""
+        lines.append(
+            f"| `{k}` | {row['count_a']} ({row['pct_a']:.1f}%) | {row['count_b']} ({row['pct_b']:.1f}%) | {sign}{dc} |"
+        )
+    lines.append("")
+    return lines
+
+
+def render_comparison_markdown(comp: Mapping[str, Any]) -> str:
+    """`compare_analyses` çıktısını yan yana Markdown karşılaştırma raporuna çevirir."""
+    la = str(comp["label_a"])
+    lb = str(comp["label_b"])
+    ov = comp["overall"]
+    sa = comp["summary_a"]
+    sb = comp["summary_b"]
+    ma = comp.get("meta_a") or {}
+    mb = comp.get("meta_b") or {}
+
+    lines = [
+        f"# Hata Analizi Karşılaştırması: {la} vs {lb}",
+        "",
+        f"- **{la}:** kaynak=`{ma.get('source_path', '—')}` · genel={_fmt_acc_cell(ov['a'])} · incelenen yanlış={sa.get('analyzed_errors', 0)}",
+        f"- **{lb}:** kaynak=`{mb.get('source_path', '—')}` · genel={_fmt_acc_cell(ov['b'])} · incelenen yanlış={sb.get('analyzed_errors', 0)}",
+        f"- **Genel doğruluk farkı ({la} − {lb}):** {_fmt_delta_pts(ov.get('delta_pct_pts'))}",
+    ]
+    if ma.get("truncated_sample"):
+        lines.append(
+            f"- **Not ({la}):** Yalnız örneklem hataları (`{sa.get('analyzed_errors', 0)}`/{ma.get('wrong')}) incelendi; tam kırılım için `preds.jsonl` verin."
+        )
+    if mb.get("truncated_sample"):
+        lines.append(
+            f"- **Not ({lb}):** Yalnız örneklem hataları (`{sb.get('analyzed_errors', 0)}`/{mb.get('wrong')}) incelendi; tam kırılım için `preds.jsonl` verin."
+        )
+    lines.append("")
+
+    lines.extend(_md_compare_acc_table("Set / Basamak Bazında Doğruluk", "Set", comp["by_split"], la, lb))
+    if comp.get("accuracy_by_carry_chain"):
+        lines.extend(
+            _md_compare_acc_table(
+                "Elde Zinciri Uzunluğu Bazında Doğruluk",
+                "Elde Zinciri",
+                comp["accuracy_by_carry_chain"],
+                la,
+                lb,
+            )
+        )
+    if comp.get("accuracy_by_digits_x_carry_chain"):
+        lines.extend(
+            _md_compare_acc_table(
+                "Basamak × Elde Zinciri Bazında Doğruluk",
+                "Basamak × Zincir",
+                comp["accuracy_by_digits_x_carry_chain"],
+                la,
+                lb,
+            )
+        )
+
+    lines.extend(_md_compare_cnt_table("Hata Sayısı — Elde Zinciri Uzunluğu", "Elde Zinciri", comp["errors_by_carry_chain"], la, lb))
+    lines.extend(
+        _md_compare_cnt_table(
+            "Hata Sayısı — Basamak × Elde Zinciri",
+            "Basamak × Zincir",
+            comp["errors_by_digits_x_carry_chain"],
+            la,
+            lb,
+        )
+    )
+    lines.extend(_md_compare_cnt_table("Hata Konumu — Hangi Basamakta", "Hata Konumu", comp["errors_by_position"], la, lb))
+    lines.extend(_md_compare_cnt_table("İlk Farklı Basamak (Sağdan / LSB=0)", "İlk Hata Basamağı", comp["errors_by_first_error_lsb"], la, lb))
+    lines.extend(_md_compare_cnt_table("Tahmin Uzunluk Durumu", "Uzunluk", comp["errors_by_length_status"], la, lb))
+    return "\n".join(lines)
+
+
 def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
@@ -1522,6 +2217,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Tüm val tahminlerini içeren preds.jsonl dosya yolu (--report takma adı)",
     )
     parser.add_argument(
+        "--compare",
+        default=None,
+        help="İsteğe bağlı ikinci rapor/dizin/preds.jsonl yolu (iki gösterimi yan yana karşılaştırır)",
+    )
+    parser.add_argument("--label-a", default=None, help="Karşılaştırmada birinci koşunun etiketi")
+    parser.add_argument("--label-b", default=None, help="Karşılaştırmada ikinci koşunun etiketi")
+    parser.add_argument(
         "--mode",
         default="aracsiz",
         choices=("aracsiz", "arac", "all"),
@@ -1535,7 +2237,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--split",
         default=None,
-        help="preds.jsonl içinde belirli bir set/split filtresi (ör. v04_val, d3)",
+        help="preds.jsonl veya results.json içinde belirli bir set/split filtresi (ör. v04_val, d3, d5)",
     )
     parser.add_argument("--max-examples", type=int, default=5, help="Kategori başına örnek satır sayısı")
     parser.add_argument("--out", default=None, help="İsteğe bağlı Markdown çıktı dosyası (.md)")
@@ -1556,14 +2258,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     analysis = analyze_errors(records, meta=meta, max_examples=args.max_examples)
-    md = render_markdown(analysis)
+
+    if args.compare:
+        try:
+            records_b, meta_b = load_records(
+                args.compare,
+                mode=args.mode,
+                run_key=args.run_key,
+                include_correct=True,
+                split=args.split,
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"Hata: {exc}", file=sys.stderr)
+            return 2
+        analysis_b = analyze_errors(records_b, meta=meta_b, max_examples=args.max_examples)
+        la = args.label_a or Path(target).name
+        lb = args.label_b or Path(args.compare).name
+        payload: dict[str, Any] = compare_analyses(analysis, analysis_b, label_a=la, label_b=lb)
+        md = render_comparison_markdown(payload)
+    else:
+        payload = analysis
+        md = render_markdown(analysis)
 
     if args.out:
         _atomic_write_text(Path(args.out), md)
     if args.json_out:
         _atomic_write_text(
             Path(args.json_out),
-            json.dumps(analysis, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+            json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
         )
 
     print(md)

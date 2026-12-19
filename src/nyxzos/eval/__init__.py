@@ -20,11 +20,15 @@
 """
 from nyxzos.eval.answer import parse_answer  # noqa: F401
 from nyxzos.eval.error_analysis import (  # noqa: F401
+    analyze_digit_error_positions,
     analyze_errors,
+    carry_chain_length,
     classify_error,
+    compare_analyses,
     detect_carry,
     load_error_records,
     load_records,
+    render_comparison_markdown,
     render_markdown,
 )
 from nyxzos.eval.exp_report import (  # noqa: F401
