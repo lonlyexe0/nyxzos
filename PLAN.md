@@ -224,3 +224,15 @@ Eklenenler (eğitim koşulmadı; doğrulama pytest + kısa duman):
 - Doğrulayıcı: fizik birimleri ve dönüşüm (36 km/h = 10 m/s), boyut uyuşmazlığı.
 - A100: `python -m nyxzos.train.measure` (CUDA zamanlama, MFU); defterler 03 (ölçüm) → 04 (veri) → 05 (Dil/Mat) → 06 (büyüme) → 07 (Kalliope SFT) → 08 (Gaia) → 09 (Atlas + Hephaistos).
 - Tek giriş: `python -m nyxzos` (yardım + alt komutlar).
+
+### Colab'da eğitilen Kalliope'yi yerelde denemek (sahip)
+Drive'dan indirilen run klasörünü (içinde `tokenizer/`, `gen-*/`, `LATEST`) ör. `runs/kalliope_colab/` altına koyun. bf16 ağırlıklar Mac'te otomatik float32'ye çevrilir.
+```bash
+# Kısa değerlendirme (~1–2 dk): Türkçe metinde NLL, bits-per-byte, perplexity + 10 Türkçe istemde örnek üretim, tekrar oranı, rol taklidi
+.venv/bin/python -m nyxzos.eval.lm --run runs/kalliope_colab --out runs/kalliope_eval     # rapor: runs/kalliope_eval/report.md
+.venv/bin/python -m nyxzos.eval.lm --run runs/kalliope_colab --text kendi_metniniz.txt --prompts istemler.txt
+# Arayüzde Kalliope olarak açmak (Urania için isteğe bağlı --mat runs/exp1_mat/bpe)
+./calistir.sh --model runs/kalliope_colab [--mat runs/exp1_mat/bpe]
+./calistir.sh --model runs/kalliope_colab --plain      # terminalde
+```
+Karşılaştırma için bits-per-byte kullanın (tokenizer'dan bağımsız).
