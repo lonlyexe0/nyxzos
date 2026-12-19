@@ -135,9 +135,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--data-kind", choices=("auto", "text", "shard", "sft"), default="auto")
     ap.add_argument("--init-from", type=Path, default=None, help="ince ayar ebeveyni: run veya gen-* dizini")
     ap.add_argument("--no-resume", action="store_true")
-    ap.add_argument("--rand-pos-offset", type=int, default=0, metavar="K",
+    ap.add_argument("--rand-pos-offset", type=int, default=None, metavar="K",
                     help="eğitimde rastgele RoPE konumları 0..K (val/eval konumu 0'dan)")
-    ap.add_argument("--rand-pos-mode", default="offset", choices=("offset", "sorted"),
+    ap.add_argument("--rand-pos-mode", default=None, choices=("offset", "sorted"),
                     help="offset: batch başına sabit kaydırma (RoPE göreli → ~etkisiz) · sorted: satır başına "
                          "sıralı rastgele konumlar")
     args = ap.parse_args(argv)

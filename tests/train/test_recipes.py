@@ -212,7 +212,8 @@ def test_mat_smoke_max_digits_reverse_short(tmp_path, capsys):
     assert sum(s["batches"] for s in res["train"]["stages"]) == 5
     r = res["runs"]["byte"]
     assert r["ayrik"]["d4"]["tur"] == "gorulmemis_cift" and r["ayrik"]["d5"]["total"] == 6
-    assert json.loads((tmp_path / "mr5" / "byte" / "gosterim.json").read_text()) == {"reverse_answer": True, "reverse_operands": False}
+    g = json.loads((tmp_path / "mr5" / "byte" / "gosterim.json").read_text())
+    assert g["reverse_answer"] is True and g["reverse_operands"] is False and g["max_digits"] == 5
     assert "Ayrık setler" in (tmp_path / "mr5" / "rapor.md").read_text()
 
 
@@ -240,7 +241,7 @@ def test_mat_eval_only_reads_run_metadata(tmp_path, capsys):
     assert main(["mat_smoke", "--eval-only", str(src), "--val-limit", "4", "--device", "cpu"]) == 0
     ev_dir = tmp_path / "e6_eval"
     res = json.loads((ev_dir / "results.json").read_text())
-    assert res["recipe"] == "mat_eval_only" and res["max_digits"] == 5 and res["max_digits_kaynak"] == "results.json"
+    assert res["recipe"] == "mat_eval_only" and res["max_digits"] == 5 and res["max_digits_kaynak"] == "gosterim.json"
     r = res["runs"]["byte"]
     assert r["gosterim"].startswith("ters") and r["gosterim_kaynak"] == "gosterim.json"
     assert set(r["ayrik"]) == {"d2", "d3", "d4", "d5", "d6", "d7"} and r["ayrik"]["d7"]["total"] == 4

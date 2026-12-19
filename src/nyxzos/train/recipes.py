@@ -306,6 +306,24 @@ def curriculum_problems(n_per_stage: int, val: list[dict], seed: int = 100, max_
     return stages
 
 
+def pad_add_problem(p: dict, extra: int = 0, answer_pad: bool = True) -> dict:
+    """E14 sonrası (durmayı uzunluktan ayırma; yalnız toplama): iki işlenen ortak genişliğe w = en uzun + extra
+    sıfırla doldurulur (extra=0 → işlenenler doğal), cevap w+1'e doldurulur. Cevap rakam dizisi böylece her
+    zaman "en uzun işlenen + 1" uzunluğunda biter → ters yazım + Abacus'ta son cevap rakamının indeksi en uzun
+    işlenenin indeksi + 1 (durma = indeks karşılaştırması, sayaç değil). extra > 0 (--pad-random) eğitimde
+    5'ten uzun rakam dizileri ve onların durma noktasını gösterir (yüksek basamaklar sıfır)."""
+    if p.get("kind", "add") != "add":
+        return p
+    nums = _INT_RE.findall(p["question"])[:2]
+    w = max(len(n) for n in nums) + max(0, int(extra))
+    q = p["question"]
+    if extra > 0:
+        it = iter(range(2))
+        q = _INT_RE.sub(lambda m: m.group().zfill(w) if next(it, None) is not None else m.group(), q, count=2)
+    ans = p["answer"].zfill(w + 1) if answer_pad else p["answer"]
+    return p | {"question": q, "answer": ans}
+
+
 def reverse_number_runs(text: str) -> str:
     """Metindeki her rakam dizisini ters çevirir ("12 + 345" → "21 + 543"); --reverse-operands."""
     return _INT_RE.sub(lambda m: m.group()[::-1], text)
@@ -527,8 +545,14 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
               overwrite: bool = False, max_digits: int = 3, reverse_answer: bool = False,
               heldout_digits=None, heldout_n: int = 500, rand_pos_offset: int = 0, rand_pos_mode: str = "offset",
               pad_width: int | None = None, abacus: int | None = None, abacus_positions: int = 128,
-              reverse_operands: bool = False, nope: bool = False, kinds="add") -> dict:
+              reverse_operands: bool = False, nope: bool = False, kinds="add", answer_pad: bool = False,
+              pad_random: int = 0) -> dict:
     kinds = parse_kinds(kinds)
+    if pad_random < 0:
+        raise ValueError("pad_random ≥ 0")
+    if (answer_pad or pad_random) and pad_width:
+        raise ValueError("--answer-pad/--pad-random ile --pad-width birlikte kullanılmaz")
+    answer_pad = answer_pad or pad_random > 0  # rastgele dolguda durma tutarlılığı için cevap dolgusu şart
     out = prepare_output_dir(out, "mat_smoke", overwrite)
     if heldout_digits is None:
         heldout_digits = default_heldout_digits(max_digits)
@@ -556,20 +580,30 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         bounds.append(round(acc * steps))
     per_stage = [b - a for a, b in zip([0, *bounds], [*bounds, steps])]
     dev = pick_device(device)
-    train_stages = ([[p | {"answer": reverse_digits(p["answer"])} for p in st] for st in stages]
-                    if reverse_answer else stages)
+    train_stages = stages
+    if answer_pad:  # yalnız eğitim hedefleri; değerlendirme sayısal (math_verify baştaki sıfırları kabul eder)
+        train_stages = [[pad_add_problem(p, random.Random(seed * 1_000_003 + si * 100_003 + i).randint(0, pad_random)
+                                         if pad_random else 0) for i, p in enumerate(st)]
+                        for si, st in enumerate(train_stages)]
+    if reverse_answer:
+        train_stages = [[p | {"answer": reverse_digits(p["answer"])} for p in st] for st in train_stages]
     if reverse_operands:  # çift kimlikleri/dışlama yukarıda orijinal yazımla hesaplandı
         train_stages = [[p | {"question": reverse_number_runs(p["question"])} for p in st] for st in train_stages]
         val = [p | {"question": reverse_number_runs(p["question"])} for p in val]
         heldout = {d: [p | {"question": reverse_number_runs(p["question"])} for p in v] for d, v in heldout.items()}
     res: dict[str, Any] = {
         "recipe": "mat_smoke", "kinds": list(kinds), "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı", "device": dev,
-        "val": {"n": len(val), "families": sorted({p["family_id"] for p in val}), "kaynak": "v0.4 ile birebir"},
+        "val": {"n": len(val), "families": sorted({p["family_id"] for p in val}), "kaynak": "v0.4 ile birebir",
+                "cift_ayrik": False,
+                "metrik": "aile-ayrık ama çift-ayrık değil (aynı işlenen çifti başka şablonla eğitimde) — "
+                          "ezber/geriye dönük karşılaştırma metriği; genelleme için ayrık setler (d2+)"},
         "heldout": {name: {"n": len(items), "tur": heldout_tur(name, max_digits), "islem": set_name_parts(name)[0],
+                           "cift_ayrik": True,
                            "kaynak": "işlenen kümesi eğitimden çıkarıldı (toplama/çarpmada sırasız)"}
                     for name, items in sorted(heldout.items(), key=lambda kv: _set_sort_key(kv[0]))},
         "max_digits": max_digits, "gosterim": "ters (E-EGT-71)" if reverse_answer else "normal",
         "pad_width": pad_width, "reverse_operands": reverse_operands, "nope": nope,
+        "answer_pad": answer_pad, "pad_random": pad_random,
         "abacus": ({"rand_offset": abacus, "positions": abacus_positions, "eval_offset": 0,
                     "kaynak": "arXiv:2405.17399",
                     **({} if reverse_operands or pad_width else
@@ -600,18 +634,20 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
             raise ValueError(kind)
         mcfg = ModelConfig(vocab_size=tok.vocab_size, d_model=256, n_layers=6, n_heads=8, d_ff=672,
                            max_seq_len=seq_len)
-        n_params = param_count(mcfg)
+        n_abacus = abacus_positions * mcfg.d_model if abacus is not None else 0
+        n_params = param_count(mcfg) + n_abacus  # tavan TOPLAM parametreye (Abacus dahil)
         if n_params > 5_000_000:
-            raise ValueError(f"M5 sınırı: {n_params} > 5M")
+            raise ValueError(f"M5 sınırı: {n_params} > 5M (temel {param_count(mcfg)} + abacus {n_abacus})")
         tcfg = TrainConfig(seq_len=seq_len, micro_batch=batch, total_steps=steps, peak_lr=lr, warmup_frac=0.05,
                            decay_frac=0.2, eval_every=0, ckpt_every=steps, keep_last=1, device=dev,
                            log_every=max(1, steps // 20), seed=seed)
         stream = CurriculumProblemStream(tok, train_stages, bounds, batch, seq_len, seed=seed)
         rdir.mkdir(parents=True)
         tok.save(rdir / "tokenizer")
-        (rdir / "gosterim.json").write_text(json.dumps({"reverse_answer": reverse_answer,
-                                                        "reverse_operands": reverse_operands}) + "\n",
-                                            encoding="utf-8")
+        (rdir / "gosterim.json").write_text(json.dumps(  # run başına tam veri/gösterim meta verisi (eval-only)
+            {"reverse_answer": reverse_answer, "reverse_operands": reverse_operands, "max_digits": max_digits,
+             "pad_width": pad_width, "kinds": list(kinds), "answer_pad": answer_pad, "pad_random": pad_random,
+             "abacus": abacus, "nope": nope}) + "\n", encoding="utf-8")
         t1 = time.perf_counter()
         ab_kw = ({"abacus_digit_ids": digit_token_ids(tok), "abacus_positions": abacus_positions,
                   "abacus_rand_offset": abacus} if abacus is not None else {})
@@ -622,7 +658,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         evs = evaluate_mat_sets(rdir, val, heldout, dev, max_digits, reverse_answer, preds=preds,
                                 extra={"run": kind})
         write_preds(out / "preds.jsonl", preds, append=kind != tok_kinds[0])
-        res["runs"][kind] = {"params": n_params, "vocab": tok.vocab_size, "steps": steps,
+        res["runs"][kind] = {"params": n_params, "params_base": param_count(mcfg), "params_abacus": n_abacus,
+                             "vocab": tok.vocab_size, "steps": steps,
                              "train_loss_son": summ["train_loss"], "train_saniye": train_s,
                              "uzun_atilan": stream.dropped,
                              "eval_saniye": time.perf_counter() - t1 - train_s, "aracsiz": evs["v04_val"],
@@ -651,15 +688,34 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
                   overwrite: bool = False, pad_width: int | None = None, kinds=None) -> dict:
     """Eğitimsiz: mevcut run(lar)ı v0.4 val + ayrık setlerde değerlendirir (tek değişkenli ablasyon / E6'yı
     6–7 basamakta yeniden eğitmeden ölçmek). Ayrık setler belirlenimci → d2..d5 eğitimdekiyle birebir aynı.
-    max_digits: verilmezse <run>/results.json veya <run>/../results.json 'max_digits', yoksa 3.
-    reverse: verilmezse run dizinindeki gosterim.json, yoksa False. Kaynak run'a yazılmaz; çıktı <out>/."""
+    Meta veri önceliği (alan başına): argüman > run dizinindeki gosterim.json (tek başına taşınmış run'da da
+    var) > <run>/results.json > <run>/../results.json > varsayılan. Varsayılana düşen alanlar meta_belirsiz'de
+    listelenir (sonuç yorumunda dikkat). reverse_answer run başına gosterim.json'dan. Kaynak run'a yazılmaz."""
     runs = _resolve_eval_runs(run)
-    meta: dict = {}
+    srcs: list[tuple[str, dict]] = []
+    for rdir in runs.values():
+        g = rdir / "gosterim.json"
+        if g.is_file():
+            srcs.append(("gosterim.json", json.loads(g.read_text(encoding="utf-8"))))
+            break
     for cand in (Path(run) / "results.json", Path(run).parent / "results.json"):
         if cand.is_file():
-            meta = json.loads(cand.read_text(encoding="utf-8"))
+            srcs.append(("results.json", json.loads(cand.read_text(encoding="utf-8"))))
             break
-    md = max_digits if max_digits is not None else int(meta.get("max_digits", 3))
+    meta_src: dict[str, str] = {}
+
+    def from_meta(key, arg, default):
+        if arg is not None:
+            meta_src[key] = "argüman"
+            return arg
+        for name, d in srcs:
+            if key in d and d[key] is not None:
+                meta_src[key] = name
+                return d[key]
+        meta_src[key] = "varsayılan (belirsiz)"
+        return default
+
+    md = int(from_meta("max_digits", max_digits, 3))
     out = prepare_output_dir(out, "mat_eval_only", overwrite)
     t0 = time.perf_counter()
     val = v04_val()
@@ -667,10 +723,10 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
         val = val[:val_limit]
         heldout_n = min(heldout_n, val_limit)
     hd = tuple(heldout_digits) if heldout_digits else default_heldout_digits(md)
-    pw = pad_width if pad_width is not None else meta.get("pad_width")
-    kinds = parse_kinds(kinds if kinds is not None else meta.get("kinds", ["add"]))
+    pw = from_meta("pad_width", pad_width, None)
+    kinds = parse_kinds(from_meta("kinds", kinds, ["add"]))
     heldout = heldout_sets_by_kind(kinds, hd, heldout_n, pad_width=pw)
-    rev_ops = bool(meta.get("reverse_operands"))
+    rev_ops = bool(from_meta("reverse_operands", None, False))
     if rev_ops:
         val = [p | {"question": reverse_number_runs(p["question"])} for p in val]
         heldout = {d: [p | {"question": reverse_number_runs(p["question"])} for p in v] for d, v in heldout.items()}
@@ -678,10 +734,10 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
     res: dict[str, Any] = {"recipe": "mat_eval_only", "label": "[ÖLÇÜLDÜ] — mevcut run'ın değerlendirmesi (eğitim yok)",
                            "kaynak_run": str(run), "device": dev, "max_digits": md, "pad_width": pw,
                            "reverse_operands": rev_ops, "kinds": list(kinds),
-                           "max_digits_kaynak": "argüman" if max_digits is not None else (
-                               "results.json" if "max_digits" in meta else "varsayılan"),
-                           "val": {"n": len(val), "kaynak": "v0.4 ile birebir"},
-                           "heldout": {name: {"n": len(v), "tur": heldout_tur(name, md),
+                           "max_digits_kaynak": meta_src["max_digits"], "meta_kaynak": dict(meta_src),
+                           "meta_belirsiz": sorted(k for k, v in meta_src.items() if v.startswith("varsayılan")),
+                           "val": {"n": len(val), "kaynak": "v0.4 ile birebir", "cift_ayrik": False},
+                           "heldout": {name: {"n": len(v), "tur": heldout_tur(name, md), "cift_ayrik": True,
                                               "islem": set_name_parts(name)[0]} for name, v in heldout.items()},
                            "preds": "preds.jsonl", "runs": {}}
     first = True
@@ -705,7 +761,9 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
 def render(res: dict) -> str:
     L = ["# mat_smoke — Mat duman tarifi raporu", "", f"Etiket: **{res['label']}** · cihaz `{res['device']}` · "
          f"toplam {res['toplam_saniye']:.0f} sn", "",
-         f"Val: v0.4 ile birebir aynı {res['val']['n']} soru, aileler {res['val']['families']} (eğitimden çıkarıldı).",
+         f"Val: v0.4 ile birebir aynı {res['val']['n']} soru, aileler {res['val']['families']} (eğitimden çıkarıldı). "
+         f"Aile-ayrık ama çift-ayrık değil (aynı işlenen çiftleri başka şablonla eğitimde) → ezber/geriye dönük "
+         f"karşılaştırma metriği; genelleme ölçümü ayrık setlerdir.",
          "Müfredat: " + " → ".join(f"{s['max_digits']} basamak ({s['n']} problem, {s['batches']} batch)"
                                     for s in res["train"]["stages"]), "",
          "| Kurulum | Param | Araçsız doğru | % | Wilson %95 |", "|---|---:|---:|---:|---|",
@@ -1176,10 +1234,12 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     doğrulanmış), BPE (girinti/boşluk birebir korunur — test), ~5M model (≤20M), aile bazlı val (val aileleri
     eğitimde yok), yalnız-kod kaybı. Değerlendirme: uzman doğrudan "Görev: …\nKod:\n" → code_eval
     (extract_python_block + pyrun testleri) → pass@1 + Wilson. Çıktı <out>/ozet.json + <out>/preds.jsonl.
-    Not: code_tasks'ta her aile tek çözüm + tr/en iki talimat taşır (örnekler yalnız testlerde ayrışır) →
-    eğitimde benzersiz metin sayısı küçüktür (ozet "benzersiz_egitim_metni", oran < %50 → "uyari").
-    İki val: aile_ici (eğitim ailesinin eğitimde hiç görülmemiş varyantı; "cozumu_egitimde_gorulen" çözüm
-    metninin başka talimatla görülüp görülmediğini sayar) ve aile_disi (veri split alanı dev+test)."""
+    Veri (güncel code_tasks): aile başına parametreli varyantlar (talimat dili/açıklama, çözüm varyantı, değişken
+    adları) ve split alanları (family_split train/dev/test; aile içi görülmemiş varyant variant_holdout: true
+    veya eski split "in_family_val"). Benzersizlik VARSAYILMAZ, ölçülür: ozet.train.benzersiz_oran = benzersiz
+    eğitim metni / eğitim örneği; < %50 ise "uyari" (eski tek-çözüm verisinde ≈ %13, güncel veride ≈ %100).
+    İki val: aile_ici (variant_holdout; "cozumu_egitimde_gorulen" ve "metni_egitimde_birebir_gorulen"
+    sızıntıyı sayar) ve aile_disi (family_split dev+test). İşaretsiz veride yedek ayrım (split_code_tasks)."""
     from nyxzos.collect.code_tasks import generate_tasks
     from nyxzos.tokenizer import train_bpe
 
@@ -1341,6 +1401,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="mat_smoke: sorudaki sayılar ters (en düşük basamak önce; --abacus ile önerilir)")
     ap.add_argument("--kinds", default="add",
                     help="mat_smoke: işlem türleri, virgüllü: add,sub,mul,div,mixed veya all (varsayılan add)")
+    ap.add_argument("--answer-pad", action="store_true",
+                    help="mat_smoke (toplama): eğitim cevabını en uzun işlenen+1 haneye sıfırla doldur (durma = indeks)")
+    ap.add_argument("--pad-random", type=int, default=0, metavar="P",
+                    help="mat_smoke (toplama): eğitimde işlenenleri ortak genişliğe +0..P sıfırla doldur (değişken "
+                         "uzunluk; --answer-pad içerir)")
     ap.add_argument("--nope", action="store_true",
                     help="mat_smoke: RoPE kapalı (NoPE) — RoPE'nin token sayacıyla EOS ezberini kaldırır")
     ap.add_argument("--eval-only", type=Path, default=None, metavar="RUN",
@@ -1404,7 +1469,8 @@ def main(argv: list[str] | None = None) -> int:
                     overwrite=a.overwrite, max_digits=a.max_digits or 3, reverse_answer=bool(a.reverse_answer),
                     heldout_n=a.heldout_n, rand_pos_offset=a.rand_pos_offset, rand_pos_mode=a.rand_pos_mode,
                     pad_width=a.pad_width, abacus=a.abacus, abacus_positions=a.abacus_positions,
-                    reverse_operands=a.reverse_operands, nope=a.nope, kinds=a.kinds)
+                    reverse_operands=a.reverse_operands, nope=a.nope, kinds=a.kinds, answer_pad=a.answer_pad,
+                    pad_random=a.pad_random)
     print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"],
                           **{d: r["accuracy_pct"] for d, r in v["ayrik"].items()}} for k, v in res["runs"].items()}
                      | {"baseline_majority": res["baseline_majority"]["accuracy_pct"], "v04": 8.8,

@@ -32,7 +32,7 @@ from nyxzos.train.checkpoint import (
     verify_generation,
 )
 from nyxzos.train.schedule import lr_at
-from nyxzos.train.timing import StepTimer, mfu_fields
+from nyxzos.train.timing import StepTimer, mfu_fields, model_param_counts
 
 
 def _archive_stale_log(log_path: Path, step: int) -> None:
@@ -168,9 +168,9 @@ def accumulate_step(model, batches, device: str, autocast, pos_kwargs: list[dict
 
 def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_stream=None,
           tokenizer_hash: str = "", resume: bool = True, stop_after: int | None = None,
-          init_from=None, peak_tflops: float = 312.0, timing_warmup: int = 3, rand_pos_offset: int = 0,
-          rand_pos_mode: str = "offset", abacus_digit_ids=None, abacus_positions: int = 128,
-          abacus_rand_offset: int = 0, nope: bool = False) -> dict:
+          init_from=None, peak_tflops: float = 312.0, timing_warmup: int = 3, rand_pos_offset: int | None = None,
+          rand_pos_mode: str | None = None, abacus_digit_ids=None, abacus_positions: int = 128,
+          abacus_rand_offset: int | None = None, nope: bool = False) -> dict:
     """init_from: ince ayar için ebeveyn run dizini veya gen-* nesli. Yalnız `out_dir`'de devam
     edilecek checkpoint YOKSA kullanılır: ağırlıklar (ve mimari) ebeveynden, optimizer/adım/veri
     imleci sıfırdan; state.json'a "parent" kaydı ve ebeveynin growth_history'si yazılır.
@@ -183,9 +183,10 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     abacus_digit_ids (rakam token kimlikleri) verilirse modele Abacus basamak gömmesi eklenir
     (abacus_positions satır); abacus_rand_offset K > 0 → eğitim adımlarında örnek başına 0..K basamak
     indeksi ofseti (eval'de 0). Devam/ebeveyn checkpoint'i abacus taşıyorsa kendiliğinden kurulur.
-    nope=True → RoPE kapalı (model.disable_rope; checkpoint'ten de kurulur)."""
-    if rand_pos_offset < 0 or rand_pos_mode not in ("offset", "sorted"):
-        raise ValueError("rand_pos_offset ≥ 0 ve rand_pos_mode ∈ {offset, sorted}")
+    nope=True → RoPE kapalı (model.disable_rope; checkpoint'ten de kurulur).
+    Örnekleme seçenekleri (rand_pos_offset, rand_pos_mode, abacus_rand_offset) state.json "train_options"a
+    yazılır; devamda verilmezse (None) kayıttan geri yüklenir, kayıttan farklı verilirse ValueError (sessiz
+    dağılım değişimi yerine). Kayıt yoksa (eski checkpoint) varsayılan 0 / "offset"."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     device = pick_device(train_cfg.device)
@@ -211,6 +212,25 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             tokenizer_hash = pst.get("tokenizer_hash", "") or ""  # ebeveynin kimliği korunur
         parent = {"path": str(parent_ckpt.resolve()), "step": int(pst.get("step", 0)),
                   "tokenizer_hash": pst.get("tokenizer_hash", ""), "parent": pst.get("parent")}
+    saved_opts: dict[str, Any] = {}
+    if ckpt is not None:
+        saved_opts = dict(json.loads((ckpt / CKPT_STATE).read_text(encoding="utf-8")).get("train_options") or {})
+    given = {"rand_pos_offset": rand_pos_offset, "rand_pos_mode": rand_pos_mode,
+             "abacus_rand_offset": abacus_rand_offset}
+    defaults = {"rand_pos_offset": 0, "rand_pos_mode": "offset", "abacus_rand_offset": 0}
+    opts: dict[str, Any] = {}
+    for k, v in given.items():
+        if v is None:
+            opts[k] = saved_opts.get(k, defaults[k])
+        else:
+            if k in saved_opts and saved_opts[k] != v:
+                raise ValueError(f"devam: {k}={v!r} checkpoint'teki {saved_opts[k]!r} ile uyuşmuyor "
+                                 f"(vermeyin → kayıttan yüklenir; değiştirmek için yeni out_dir)")
+            opts[k] = v
+    rand_pos_offset, rand_pos_mode, abacus_rand_offset = (opts["rand_pos_offset"], opts["rand_pos_mode"],
+                                                          opts["abacus_rand_offset"])
+    if rand_pos_offset < 0 or rand_pos_mode not in ("offset", "sorted") or abacus_rand_offset < 0:
+        raise ValueError("rand_pos_offset ≥ 0, abacus_rand_offset ≥ 0 ve rand_pos_mode ∈ {offset, sorted}")
     if ckpt is not None:
         # Büyümüş bir nesilden devam: mimari state.json'daki model_config'ten kurulur.
         peek = json.loads((ckpt / CKPT_STATE).read_text(encoding="utf-8"))
@@ -284,6 +304,10 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             "val_loss_first": val_loss_first,
             "val_loss_last": last_val,
             "train_loss": last_loss,
+            "train_options": {"rand_pos_offset": rand_pos_offset, "rand_pos_mode": rand_pos_mode,
+                              "abacus_rand_offset": abacus_rand_offset, "nope": bool(model.nope),
+                              "abacus_positions": model.abacus.n_positions if model.abacus is not None else None},
+            "params": model_param_counts(model),
         }
         return save_checkpoint(out, model, optimizer, state)
 
@@ -343,7 +367,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 if tm is not None:
                     rec.update(step_time_ms=tm["step_time_ms"], tok_s=tm["tok_s"], timed_steps=tm["n_steps"])
                 rec.update(mfu_fields(rec["tok_s"] if tm is not None else None, model_cfg, train_cfg.seq_len,
-                                      device, peak_tflops))
+                                      device, peak_tflops, extra_params=model_param_counts(model)["abacus"]))
                 log(rec)
                 tok_count, t_mark = 0, now
             if val_stream is not None and (

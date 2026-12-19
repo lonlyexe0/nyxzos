@@ -14,11 +14,21 @@ import torch
 A100_BF16_TFLOPS = 312.0  # [SPEC] yoğun BF16 tepe (ASSUMPTIONS §1)
 
 
-def flops_per_token_pair(model_cfg, seq_len: int) -> tuple[float, float]:
-    """(6N, 6N + 6·L·T·d) — eğitim FLOP'u / token."""
+def model_param_counts(model) -> dict[str, int]:
+    """{"base": param_count(cfg), "abacus": isteğe bağlı Abacus gömmesi, "total": model.num_params()}.
+    param_count (ortak sözleşme) yalnız temel Transformer'ı sayar; tavan ve 6N toplam üzerinden alınmalı."""
     from nyxzos.common.config import param_count
 
-    n6 = 6.0 * param_count(model_cfg)
+    ab = getattr(model, "abacus", None)
+    extra = sum(p.numel() for p in ab.parameters()) if ab is not None else 0
+    return {"base": param_count(model.cfg), "abacus": int(extra), "total": param_count(model.cfg) + int(extra)}
+
+
+def flops_per_token_pair(model_cfg, seq_len: int, extra_params: int = 0) -> tuple[float, float]:
+    """(6N, 6N + 6·L·T·d) — eğitim FLOP'u / token. extra_params: param_count dışı parametreler (Abacus)."""
+    from nyxzos.common.config import param_count
+
+    n6 = 6.0 * (param_count(model_cfg) + extra_params)
     return n6, n6 + 6.0 * model_cfg.n_layers * seq_len * model_cfg.d_model
 
 
@@ -76,12 +86,12 @@ class StepTimer:
 
 
 def mfu_fields(tok_s: float | None, model_cfg, seq_len: int, device: str,
-               peak_tflops: float = A100_BF16_TFLOPS) -> dict[str, Any]:
+               peak_tflops: float = A100_BF16_TFLOPS, extra_params: int = 0) -> dict[str, Any]:
     """mfu_6n, mfu_6n_attn (CUDA dışında None) + peak_mem_mb (CUDA'da torch.cuda.max_memory_allocated)."""
     cuda = str(device).startswith("cuda") and torch.cuda.is_available()
     out: dict[str, Any] = {"mfu_6n": None, "mfu_6n_attn": None, "peak_mem_mb": None}
     if cuda and tok_s:
-        f6, f6a = flops_per_token_pair(model_cfg, seq_len)
+        f6, f6a = flops_per_token_pair(model_cfg, seq_len, extra_params)
         out["mfu_6n"] = f6 * tok_s / (peak_tflops * 1e12)
         out["mfu_6n_attn"] = f6a * tok_s / (peak_tflops * 1e12)
     if cuda:
