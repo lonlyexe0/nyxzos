@@ -97,6 +97,7 @@ def collect_one(output: Path, *, stdin: TextIO | None = None, stdout: TextIO | N
 
 def report(path: str | Path, *, target_conversations: int = TARGET_CONVERSATIONS,
            target_long: int = TARGET_LONG) -> dict:
+    from nyxzos.data.sft import validate_conversation
     count = long_count = 0
     topics: Counter[str] = Counter()
     counted_families: set[str] = set()
