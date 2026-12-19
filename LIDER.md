@@ -62,6 +62,7 @@
 - E7 BİTTİ (ters yok): d3 97 / d4 91,6 / d5 90,8 — ters gösterim (E6) belirgin üstün.
 - Uzunluk testi BİTTİ: 6–7 basamak iki modelde %0 (öğrenilmiş uzunluk sınırı).
 - 18:05: egitim eval.lm --compare, guvenlik tr_eval seti, bilis uzunluk hata analizi main'de (869 test). mimari=--rand-pos-offset, guvenlik=--pad-width (uzunluk genellemesi E9 için).
+- E9 Urania uzunluk genellemesi: ters + --pad-width 8 + --rand-pos-offset 64, 16k adım (hız ölçümü: 0,077 sn/adım → ~22 dk) koşuyor → runs/exp9_mat.
 - E8 BİTTİ: Atlas ara adımlı %51,7 (E5 %45,8). SÜRE İHLALİ 44,7 dk (>30) — kural: uzun dizili koşularda önce 200 adım hız ölçümü, adım sayısını 30 dk'ya göre ayarla.
 - (eski) E8 koşuyordu → runs/exp8_atlas (E5 ile tek değişken).
 - (eski) uzunluk testi koşuyordu → runs/exp6_len, runs/exp7_len.
