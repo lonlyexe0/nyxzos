@@ -64,6 +64,51 @@
       .replace(/'/g, "&#39;");
   }
 
+  // Uygulamanın kendi dar HTML alt kümesini DOM düğümlerine çevirir.
+  // Metinler HTML olarak yorumlanmaz; her metin düğümüne textContent atanır.
+  function appendSafeMarkup(container, markup) {
+    const stack = [container];
+    const allowedTags = new Set(["span", "button", "input", "label"]);
+    const allowedAttrs = new Set([
+      "type", "class", "data-action", "data-id", "title", "aria-label", "aria-expanded",
+      "placeholder", "value", "style", "id", "for",
+    ]);
+    const decode = (value) => String(value)
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, "\"")
+      .replace(/&#39;|&#x27;/gi, "'");
+    const voidTags = new Set(["input"]);
+    const parts = /<\/?([a-zA-Z][a-zA-Z0-9-]*)\b([^>]*)>|([^<]+)/g;
+    let match;
+    while ((match = parts.exec(String(markup)))) {
+      if (match[3] !== undefined) {
+        const node = document.createTextNode("");
+        node.textContent = decode(match[3]);
+        stack[stack.length - 1].appendChild(node);
+        continue;
+      }
+      const tag = match[1].toLowerCase();
+      if (!allowedTags.has(tag)) continue;
+      if (match[0].startsWith("</")) {
+        if (stack.length > 1 && stack[stack.length - 1].tagName.toLowerCase() === tag) stack.pop();
+        continue;
+      }
+      const node = document.createElement(tag);
+      const attrs = /([a-zA-Z-]+(?:-[a-zA-Z]+)*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'))?/g;
+      let attr;
+      while ((attr = attrs.exec(match[2]))) {
+        const name = attr[1].toLowerCase();
+        if (!allowedAttrs.has(name)) continue;
+        const value = decode(attr[2] !== undefined ? attr[2] : (attr[3] || ""));
+        node.setAttribute(name, value);
+      }
+      stack[stack.length - 1].appendChild(node);
+      if (!voidTags.has(tag) && !/\/\s*>$/.test(match[0])) stack.push(node);
+    }
+  }
+
   function visLen(s) {
     return Array.from(String(s == null ? "" : s)).length;
   }
@@ -785,7 +830,7 @@
   function renderPanel() {
     if (!appState.activePanel) {
       panelEl.hidden = true;
-      panelEl.innerHTML = "";
+      panelEl.replaceChildren();
       return;
     }
     const W = appState.W;
@@ -1093,7 +1138,8 @@
 
     rows.push(F("+" + "=".repeat(appState.L) + "+" + "=".repeat(appState.R) + "+"));
     panelEl.hidden = false;
-    panelEl.innerHTML = rows.join("\n");
+    panelEl.replaceChildren();
+    appendSafeMarkup(panelEl, rows.join("\n"));
   }
 
   // ------------------------------------------------------------------ sol kolon (sohbet listesi)
@@ -1274,7 +1320,8 @@
     const filterHadFocus = document.activeElement && document.activeElement.id === "chat-filter";
     const filterSelection = filterHadFocus ? document.activeElement.selectionStart : null;
     const wasAtBottom = bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight < 40;
-    bodyEl.innerHTML = lines.join("\n");
+    bodyEl.replaceChildren();
+    appendSafeMarkup(bodyEl, lines.join("\n"));
     if (wasAtBottom) {
       bodyEl.scrollTop = bodyEl.scrollHeight;
     }
