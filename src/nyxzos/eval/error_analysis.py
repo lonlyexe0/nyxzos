@@ -28,7 +28,7 @@ from typing import Any, Mapping, Sequence
 
 from nyxzos.eval.answer import parse_answer
 from nyxzos.eval.suite import rate_with_wilson
-from nyxzos.eval.units import parse_physical_unit, same_dimension
+from nyxzos.eval.units import convert_value, parse_physical_unit, same_dimension
 
 _MINUS_RE = re.compile(r"[\u2212\u2013\u2014]")
 _CEVAP_PREFIX_RE = re.compile(r"(?i)\bcevap\s*:")
@@ -690,6 +690,417 @@ def _is_physics_record(question: str, expected_unit: str | None, family: str | N
     return False
 
 
+# ---------------------------------------------------------------------- Ara Adım (Dönüşüm / Formül / Hesap) Ayrıştırıcı
+_EXPR_TOK_RE = re.compile(r"\s*(\d+(?:\.\d+)?|[+\-*/^()])")
+_STEP_LINE_RE = re.compile(r"^\s*(Dönüşüm|Donusum|Formül|Formul|Hesap|Cevap)\s*:\s*(.*)$", re.IGNORECASE)
+_Q_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])([+-]?\d+(?:[.,]\d+)?(?:/\d+)?)(?![A-Za-z0-9_])")
+_STEP_CONV_UNIT_RE = re.compile(r"^\s*([+-]?\d+(?:[.,]\d+)?(?:/\d+)?)\s*([A-Za-z°Ωµμ^/\*\d²³·]+)\s*$")
+_STEP_KNOWN_CONSTANTS: frozenset[Fraction] = frozenset(
+    {
+        Fraction(0),
+        Fraction(1),
+        Fraction(2),
+        Fraction(1, 2),
+        Fraction(5),
+        Fraction(18),
+        Fraction(1000),
+        Fraction(36, 10),
+        Fraction(981, 100),
+    }
+)
+_STEP_STAGE_ORDER = (
+    "donusum",
+    "donusum_eksik",
+    "formul",
+    "formul_sayi_kopyalama",
+    "hesap_aritmetik",
+    "cevap_birim",
+    "cevap_aktarma",
+    "hesap_bicim",
+    "uygulanamaz",
+)
+_STEP_STAGE_COARSE_ORDER = ("donusum", "formul", "hesap", "cevap", "uygulanamaz")
+_STEP_STAGE_TO_COARSE = {
+    "donusum": "donusum",
+    "donusum_eksik": "donusum",
+    "formul": "formul",
+    "formul_sayi_kopyalama": "formul",
+    "hesap_aritmetik": "hesap",
+    "hesap_bicim": "hesap",
+    "cevap_birim": "cevap",
+    "cevap_aktarma": "cevap",
+    "yok": "yok",
+    "uygulanamaz": "uygulanamaz",
+}
+
+
+def _frac_close(a: Fraction | None, b: Fraction | None, rel_tol: Fraction = Fraction(1, 1000)) -> bool:
+    if a is None or b is None:
+        return False
+    if a == b:
+        return True
+    if b == 0:
+        return abs(a) <= rel_tol
+    return abs(a - b) <= rel_tol * abs(b)
+
+
+def _fmt_frac_compact(val: Fraction | None) -> str | None:
+    if val is None:
+        return None
+    if val.denominator == 1:
+        return str(val.numerator)
+    if 1000 % val.denominator == 0:
+        f = float(val)
+        return f"{f:.4f}".rstrip("0").rstrip(".")
+    return f"{val.numerator}/{val.denominator}"
+
+
+def _eval_exact_expr(expr: str) -> Fraction | None:
+    """`eval()` kullanmadan yalnız sayı, `+ - * / ^ ( )` içeren aritmetik ifadeyi kesin `Fraction` olarak hesaplar."""
+    s = (expr or "").strip()
+    if not s or len(s) > 256:
+        return None
+    s = _MINUS_RE.sub("-", s)
+    s = s.replace("·", "*").replace("⋅", "*").replace("∙", "*").replace("×", "*").replace("÷", "/")
+    s = re.sub(r"(?<=\d),(?=\d)", ".", s)
+
+    tokens: list[str] = []
+    pos = 0
+    while pos < len(s):
+        if s[pos].isspace():
+            pos += 1
+            continue
+        m = _EXPR_TOK_RE.match(s, pos)
+        if not m:
+            return None
+        tokens.append(m.group(1))
+        pos = m.end()
+    if not tokens:
+        return None
+
+    idx = 0
+
+    def _bounded(v: Fraction) -> Fraction | None:
+        if v.numerator.bit_length() > 256 or v.denominator.bit_length() > 256:
+            return None
+        return v
+
+    def _parse_expr() -> Fraction | None:
+        nonlocal idx
+        val = _parse_term()
+        if val is None:
+            return None
+        while idx < len(tokens) and tokens[idx] in ("+", "-"):
+            op = tokens[idx]
+            idx += 1
+            rhs = _parse_term()
+            if rhs is None:
+                return None
+            val = _bounded(val + rhs if op == "+" else val - rhs)
+            if val is None:
+                return None
+        return val
+
+    def _parse_term() -> Fraction | None:
+        nonlocal idx
+        val = _parse_power()
+        if val is None:
+            return None
+        while idx < len(tokens) and tokens[idx] in ("*", "/"):
+            op = tokens[idx]
+            idx += 1
+            rhs = _parse_power()
+            if rhs is None:
+                return None
+            if op == "*":
+                val = _bounded(val * rhs)
+            else:
+                if rhs == 0:
+                    return None
+                val = _bounded(val / rhs)
+            if val is None:
+                return None
+        return val
+
+    def _parse_power() -> Fraction | None:
+        nonlocal idx
+        base = _parse_unary()
+        if base is None:
+            return None
+        if idx < len(tokens) and tokens[idx] == "^":
+            idx += 1
+            exp = _parse_unary()
+            if exp is None or exp.denominator != 1 or abs(exp.numerator) > 12:
+                return None
+            if base == 0 and exp.numerator < 0:
+                return None
+            try:
+                return _bounded(base ** exp.numerator)
+            except (ZeroDivisionError, OverflowError):
+                return None
+        return base
+
+    def _parse_unary() -> Fraction | None:
+        nonlocal idx
+        if idx < len(tokens) and tokens[idx] in ("+", "-"):
+            op = tokens[idx]
+            idx += 1
+            v = _parse_unary()
+            if v is None:
+                return None
+            return v if op == "+" else -v
+        return _parse_primary()
+
+    def _parse_primary() -> Fraction | None:
+        nonlocal idx
+        if idx >= len(tokens):
+            return None
+        tok = tokens[idx]
+        if tok == "(":
+            idx += 1
+            v = _parse_expr()
+            if v is None or idx >= len(tokens) or tokens[idx] != ")":
+                return None
+            idx += 1
+            return v
+        if tok[0].isdigit():
+            idx += 1
+            try:
+                return Fraction(tok)
+            except (ValueError, ZeroDivisionError):
+                return None
+        return None
+
+    res = _parse_expr()
+    if res is None or idx != len(tokens):
+        return None
+    return res
+
+
+def _extract_expr_number_literals(expr: str) -> list[Fraction]:
+    """İfadedeki sayı sabitlerini (işaretsiz mutlak `Fraction`) döndürür."""
+    s = (expr or "").replace(",", ".")
+    out: list[Fraction] = []
+    for tok in re.findall(r"\d+(?:\.\d+)?", s):
+        try:
+            out.append(abs(Fraction(tok)))
+        except ValueError:
+            continue
+    return out
+
+
+def _extract_question_numbers_abs(question: str) -> set[Fraction]:
+    """Soru metnindeki tüm sayıları (tam, ondalık, kesir + bileşenleri) mutlak `Fraction` kümesi olarak çıkarır."""
+    nums: set[Fraction] = set()
+    for m in _Q_NUM_RE.finditer(question or ""):
+        raw = m.group(1).replace(",", ".")
+        if "/" in raw:
+            a, b = raw.split("/", 1)
+            try:
+                nums.add(abs(Fraction(a)))
+                nums.add(abs(Fraction(b)))
+                if Fraction(b) != 0:
+                    nums.add(abs(Fraction(a) / Fraction(b)))
+            except (ValueError, ZeroDivisionError):
+                pass
+        else:
+            try:
+                nums.add(abs(Fraction(raw)))
+            except ValueError:
+                pass
+    return nums
+
+
+def _join_raw_trace(raw: Any, output: str) -> str:
+    if isinstance(raw, list):
+        joined = "\n".join(str(x) for x in raw if x is not None).strip()
+        if joined:
+            return joined
+    elif isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return (output or "").strip()
+
+
+def analyze_step_trace(
+    question: str,
+    expected_str: str,
+    expected_unit: str | None,
+    raw: Any,
+    pred_str: str | None,
+    unit_ok: Any,
+    *,
+    ok: Any = None,
+    unit_conv_req: bool | None = None,
+    physics_topic: str | None = None,
+    output: str = "",
+) -> dict[str, Any]:
+    """Ara adımlı (`Dönüşüm:`, `Formül:`, `Hesap:`, `Cevap:`) fizik çıktısını satır bazında ayrıştırır
+    ve hatanın ilk hangi aşamada başladığını (dönüşüm / formül / hesap / cevap) belirler."""
+    text = _join_raw_trace(raw, output)
+    donusum_lines: list[str] = []
+    formul_lines: list[str] = []
+    hesap_lines: list[str] = []
+    cevap_lines: list[str] = []
+
+    for ln in text.splitlines():
+        m = _STEP_LINE_RE.match(ln)
+        if not m:
+            continue
+        lbl = m.group(1).lower().replace("ö", "o").replace("ü", "u").replace("ş", "s")
+        body = m.group(2).strip()
+        if lbl == "donusum":
+            donusum_lines.append(body)
+        elif lbl == "formul":
+            formul_lines.append(body)
+        elif lbl == "hesap":
+            hesap_lines.append(body)
+        elif lbl == "cevap":
+            cevap_lines.append(body)
+
+    has_steps = bool(donusum_lines or formul_lines or hesap_lines)
+    if not has_steps:
+        return {
+            "has_steps": False,
+            "donusum_count": 0,
+            "donusum_ok": None,
+            "has_formul_line": False,
+            "hesap_line": None,
+            "hesap_lhs_expr": None,
+            "hesap_lhs_val": None,
+            "hesap_rhs_val": None,
+            "hesap_lhs_matches_expected": None,
+            "hesap_rhs_matches_expected": None,
+            "hesap_arith_consistent": None,
+            "hesap_nums_grounded": None,
+            "step_error_stage": "uygulanamaz",
+            "step_error_stage_coarse": "uygulanamaz",
+        }
+
+    q_nums = _extract_question_numbers_abs(question)
+    exp_frac = _to_fraction(expected_str)
+
+    # 1) Dönüşüm satırlarını doğrula
+    conv_outputs: set[Fraction] = set()
+    donusum_ok: bool | None = None
+    if donusum_lines:
+        all_conv_valid = True
+        for dline in donusum_lines:
+            parts = [p.strip() for p in dline.split("=")]
+            if len(parts) == 2:
+                # Ör. "54 km/h = 15 m/s" veya "500 g = 0.5 kg"
+                m1 = _STEP_CONV_UNIT_RE.match(parts[0])
+                m2 = _STEP_CONV_UNIT_RE.match(parts[1])
+                if not m1 or not m2:
+                    all_conv_valid = False
+                    continue
+                v1 = _to_fraction(m1.group(1))
+                v2 = _to_fraction(m2.group(1))
+                u1 = parse_physical_unit(m1.group(2))
+                u2 = parse_physical_unit(m2.group(2))
+                if v1 is None or v2 is None or u1 is None or u2 is None:
+                    all_conv_valid = False
+                    continue
+                if abs(v1) not in q_nums:
+                    all_conv_valid = False
+                conv = convert_value(v1, u1, u2)
+                if not _frac_close(conv, v2):
+                    all_conv_valid = False
+                conv_outputs.add(abs(v2))
+            elif len(parts) >= 3:
+                # Ör. "vy0 = 20·(3/5) = 12 m/s"
+                expr_part = parts[1]
+                rhs_part = parts[-1]
+                e_val = _eval_exact_expr(expr_part)
+                m_rhs = re.match(r"^\s*([+-]?\d+(?:[.,]\d+)?(?:/\d+)?)", rhs_part)
+                r_val = _to_fraction(m_rhs.group(1)) if m_rhs else None
+                if e_val is None or r_val is None:
+                    all_conv_valid = False
+                    continue
+                expr_nums = _extract_expr_number_literals(expr_part)
+                if any(num not in (q_nums | _STEP_KNOWN_CONSTANTS) for num in expr_nums):
+                    all_conv_valid = False
+                if not _frac_close(e_val, r_val):
+                    all_conv_valid = False
+                conv_outputs.add(abs(r_val))
+            else:
+                all_conv_valid = False
+        donusum_ok = all_conv_valid
+
+    donusum_missing = bool(
+        unit_conv_req is True
+        and physics_topic not in ("birim_donusumu", None)
+        and not donusum_lines
+    )
+
+    # 2) Hesap satırını ayrıştır ve kesin Fraction olarak değerlendir
+    hesap_line = hesap_lines[-1] if hesap_lines else None
+    hesap_lhs_expr: str | None = None
+    lhs_val: Fraction | None = None
+    rhs_val: Fraction | None = None
+    hesap_parse_ok = False
+    hesap_arith_consistent: bool | None = None
+    hesap_nums_grounded: bool | None = None
+
+    if hesap_line:
+        h_parts = [p.strip() for p in hesap_line.split("=") if p.strip()]
+        if len(h_parts) >= 2:
+            hesap_lhs_expr = h_parts[0]
+            lhs_val = _eval_exact_expr(h_parts[0])
+            rhs_val = _eval_exact_expr(h_parts[-1])
+            if lhs_val is not None:
+                hesap_parse_ok = True
+                # Ara parçalar (steps_format='full') dahil tüm '=' eşitlikleri tutarlı mı?
+                mid_vals = [_eval_exact_expr(p) for p in h_parts[1:]]
+                hesap_arith_consistent = all(v is not None and _frac_close(v, lhs_val) for v in mid_vals)
+                allowed_nums = q_nums | conv_outputs | _STEP_KNOWN_CONSTANTS
+                lhs_nums = _extract_expr_number_literals(h_parts[0])
+                hesap_nums_grounded = all(num in allowed_nums for num in lhs_nums) if lhs_nums else True
+
+    hesap_lhs_matches_expected = _frac_close(lhs_val, exp_frac) if (lhs_val is not None and exp_frac is not None) else None
+    hesap_rhs_matches_expected = _frac_close(rhs_val, exp_frac) if (rhs_val is not None and exp_frac is not None) else None
+
+    # 3) İlk hata aşamasını belirle
+    if ok is True:
+        stage = "yok"
+    elif donusum_ok is False:
+        stage = "donusum"
+    elif not hesap_line or not hesap_parse_ok:
+        stage = "hesap_bicim"
+    elif hesap_lhs_matches_expected is False:
+        if donusum_missing:
+            stage = "donusum_eksik"
+        elif hesap_nums_grounded is False:
+            stage = "formul_sayi_kopyalama"
+        else:
+            stage = "formul"
+    elif hesap_lhs_matches_expected is True:
+        if hesap_rhs_matches_expected is not True:
+            stage = "hesap_aritmetik"
+        elif unit_ok is False:
+            stage = "cevap_birim"
+        else:
+            stage = "cevap_aktarma"
+    else:
+        stage = "hesap_bicim"
+
+    return {
+        "has_steps": True,
+        "donusum_count": len(donusum_lines),
+        "donusum_ok": donusum_ok,
+        "has_formul_line": bool(formul_lines),
+        "hesap_line": hesap_line,
+        "hesap_lhs_expr": hesap_lhs_expr,
+        "hesap_lhs_val": _fmt_frac_compact(lhs_val),
+        "hesap_rhs_val": _fmt_frac_compact(rhs_val),
+        "hesap_lhs_matches_expected": hesap_lhs_matches_expected,
+        "hesap_rhs_matches_expected": hesap_rhs_matches_expected,
+        "hesap_arith_consistent": hesap_arith_consistent,
+        "hesap_nums_grounded": hesap_nums_grounded,
+        "step_error_stage": stage,
+        "step_error_stage_coarse": _STEP_STAGE_TO_COARSE.get(stage, "uygulanamaz"),
+    }
+
+
 def classify_error(rec: Mapping[str, Any]) -> dict[str, Any]:
     """Tek bir yanlış cevap kaydını tüm hata boyutlarında sınıflandırır."""
     question = str(rec.get("question") or rec.get("soru") or rec.get("prompt") or "")
@@ -795,6 +1206,24 @@ def classify_error(rec: Mapping[str, Any]) -> dict[str, Any]:
     )
     language = detect_language(question, family_str, lang_hint=lang_hint)
     unit_status, pred_unit = _classify_unit_status(output, expected_unit_str, unit_ok, reason)
+    if is_physics:
+        conv_short = "donusum_var" if unit_conv_req is True else ("donusum_yok" if unit_conv_req is False else "belirsiz")
+        physics_cross_label = f"{physics_topic} × {language} × {conv_short}"
+    else:
+        physics_cross_label = "uygulanamaz"
+
+    step_info = analyze_step_trace(
+        question,
+        expected_str,
+        expected_unit_str,
+        rec.get("raw"),
+        pred_str,
+        unit_ok,
+        ok=rec.get("ok"),
+        unit_conv_req=unit_conv_req,
+        physics_topic=physics_topic if is_physics else None,
+        output=output,
+    )
 
     # Son basamak (birler basamağı) doğru/yanlış
     last_digit_match: bool | None = None
@@ -834,8 +1263,22 @@ def classify_error(rec: Mapping[str, Any]) -> dict[str, Any]:
         "unit_conversion_label": (
             "gerekli" if unit_conv_req is True else ("gerekmiyor" if unit_conv_req is False else "belirsiz")
         ),
+        "physics_cross_label": physics_cross_label,
         "language": language,
         "unit_status": unit_status,
+        "has_steps": step_info["has_steps"],
+        "donusum_count": step_info["donusum_count"],
+        "donusum_ok": step_info["donusum_ok"],
+        "hesap_line": step_info["hesap_line"],
+        "hesap_lhs_expr": step_info["hesap_lhs_expr"],
+        "hesap_lhs_val": step_info["hesap_lhs_val"],
+        "hesap_rhs_val": step_info["hesap_rhs_val"],
+        "hesap_lhs_matches_expected": step_info["hesap_lhs_matches_expected"],
+        "hesap_rhs_matches_expected": step_info["hesap_rhs_matches_expected"],
+        "hesap_arith_consistent": step_info["hesap_arith_consistent"],
+        "hesap_nums_grounded": step_info["hesap_nums_grounded"],
+        "step_error_stage": step_info["step_error_stage"],
+        "step_error_stage_coarse": step_info["step_error_stage_coarse"],
         "operation": operation,
         "operands": list(operands) if operands is not None else None,
         "expected_digits": expected_digits,
@@ -1333,6 +1776,9 @@ def analyze_errors(
     c_fmt: Counter[str] = Counter()
     c_phys_topic: Counter[str] = Counter()
     c_unit_conv: Counter[str] = Counter()
+    c_phys_cross: Counter[str] = Counter()
+    c_step_stage: Counter[str] = Counter()
+    c_step_coarse: Counter[str] = Counter()
     c_lang: Counter[str] = Counter()
     c_rel: Counter[str] = Counter()
     c_unit_st: Counter[str] = Counter()
@@ -1343,6 +1789,7 @@ def analyze_errors(
     anagram_count = 0
     format_error_count = 0
     physics_count = 0
+    errors_with_steps = 0
 
     for item in classified:
         c_primary[item["primary_category"]] += 1
@@ -1372,6 +1819,12 @@ def analyze_errors(
             physics_count += 1
             c_phys_topic[item["physics_topic"]] += 1
             c_unit_conv[item["unit_conversion_label"]] += 1
+            if item["physics_cross_label"] != "uygulanamaz":
+                c_phys_cross[item["physics_cross_label"]] += 1
+        if item["has_steps"]:
+            errors_with_steps += 1
+            c_step_stage[item["step_error_stage"]] += 1
+            c_step_coarse[item["step_error_stage_coarse"]] += 1
 
         if item["abs_error"] is not None:
             abs_errors.append(float(item["abs_error"]))
@@ -1474,6 +1927,12 @@ def analyze_errors(
                 "unit_conversion_label",
                 order=("gerekli", "gerekmiyor", "belirsiz"),
             ),
+            "by_physics_topic_lang_conv": _accuracy_table(
+                phys_items,
+                "physics_cross_label",
+                order=sorted({str(it["physics_cross_label"]) for it in phys_items if it["physics_cross_label"] != "uygulanamaz"}),
+                skip_values=("uygulanamaz",),
+            ),
             "by_language": _accuracy_table(
                 all_classified,
                 "language",
@@ -1535,12 +1994,45 @@ def analyze_errors(
             key=lambda x: -float(x["abs_error"]),
         )[:lim],
         "fizik_ornekler": [it for it in classified if it["is_physics"]][:lim],
+        "ara_adim_donusum": [it for it in classified if it["step_error_stage"] in ("donusum", "donusum_eksik")][:lim],
+        "ara_adim_formul": [it for it in classified if it["step_error_stage"] in ("formul", "formul_sayi_kopyalama")][:lim],
+        "ara_adim_hesap": [it for it in classified if it["step_error_stage"] == "hesap_aritmetik"][:lim],
     }
+
+    step_source = all_classified if (has_full and all_classified) else classified
+    total_with_steps = sum(1 for it in step_source if it["has_steps"])
+    step_summary: dict[str, Any] | None = None
+    if total_with_steps > 0:
+        don_items = [it for it in step_source if it["donusum_count"] > 0]
+        don_ok_cnt = sum(1 for it in don_items if it["donusum_ok"] is True)
+        lhs_ok_cnt = sum(1 for it in step_source if it["has_steps"] and it["hesap_lhs_matches_expected"] is True)
+        arith_err_cnt = int(c_step_stage["hesap_aritmetik"])
+        step_summary = {
+            "records_with_steps": total_with_steps,
+            "errors_with_steps": errors_with_steps,
+            "donusum_total": len(don_items),
+            "donusum_ok": don_ok_cnt,
+            "donusum_ok_pct": round(100.0 * don_ok_cnt / len(don_items), 2) if don_items else None,
+            "hesap_lhs_correct_count": lhs_ok_cnt,
+            "hesap_lhs_correct_pct": round(100.0 * lhs_ok_cnt / total_with_steps, 2),
+            "hesap_aritmetik_errors": arith_err_cnt,
+            "calculator_upper_bound_correct": (
+                (sum(1 for it in all_classified if it["ok"] is True) + arith_err_cnt)
+                if (has_full and all_classified)
+                else None
+            ),
+            "calculator_upper_bound_pct": (
+                round(100.0 * (sum(1 for it in all_classified if it["ok"] is True) + arith_err_cnt) / len(all_classified), 2)
+                if (has_full and all_classified)
+                else None
+            ),
+        }
 
     summary: dict[str, Any] = {
         "analyzed_errors": n,
         "has_physics": has_physics,
         "physics_errors": physics_count,
+        "step_summary": step_summary,
         "format_error_count": format_error_count,
         "format_error_pct": round(fmt_rw["pct"], 2),
         "format_error_wilson_95_pct": [round(fmt_rw["wilson_95_pct"][0], 2), round(fmt_rw["wilson_95_pct"][1], 2)],
@@ -1624,6 +2116,21 @@ def analyze_errors(
             c_unit_conv,
             physics_count,
             order=("gerekli", "gerekmiyor", "belirsiz"),
+        ),
+        "by_physics_topic_lang_conv": _bucket_table(
+            c_phys_cross,
+            physics_count,
+            order=sorted(c_phys_cross.keys()),
+        ),
+        "by_step_error_stage": _bucket_table(
+            c_step_stage,
+            errors_with_steps,
+            order=_STEP_STAGE_ORDER,
+        ),
+        "by_step_error_stage_coarse": _bucket_table(
+            c_step_coarse,
+            errors_with_steps,
+            order=_STEP_STAGE_COARSE_ORDER,
         ),
         "by_language": _bucket_table(c_lang, n, order=("tr", "en", "belirsiz")),
         "by_rel_error": _bucket_table(
@@ -1737,6 +2244,14 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
             lines.extend(_md_accuracy_table("Formül / Konu Bazında Doğruluk", "Konu", acc["by_physics_topic"]))
             lines.extend(_md_accuracy_table("Birim Dönüşümü Gereksinimine Göre Doğruluk", "Dönüşüm", acc["by_unit_conversion"]))
             lines.extend(_md_accuracy_table("Dil Bazında Doğruluk (TR / EN)", "Dil", acc["by_language"]))
+            if acc.get("by_physics_topic_lang_conv"):
+                lines.extend(
+                    _md_accuracy_table(
+                        "Konu × Dil × Birim Dönüşümü Bazında Doğruluk",
+                        "Konu × Dil × Dönüşüm",
+                        acc["by_physics_topic_lang_conv"],
+                    )
+                )
         else:
             lines.extend(_md_accuracy_table("İşlem Türü Bazında Doğruluk", "İşlem", acc["by_operation"]))
             lines.extend(_md_accuracy_table("Basamak Sayısı Bazında Doğruluk", "Basamak", acc["by_digits"]))
@@ -1807,12 +2322,53 @@ def render_markdown(analysis: Mapping[str, Any]) -> str:
             f"- **Göreceli sapma oranı |pred − doğru|/|doğru| (n={re_s['count']}):** "
             f"medyan=%{re_s['median']}, ortalama=%{re_s['mean']}, p90=%{re_s['p90']}, maks=%{re_s['max']}"
         )
+    st_s = s.get("step_summary")
+    if isinstance(st_s, Mapping) and st_s.get("records_with_steps"):
+        if st_s.get("donusum_total"):
+            lines.append(
+                f"- **Ara adım — `Dönüşüm:` satırı doğruluğu:** {st_s['donusum_ok']}/{st_s['donusum_total']} "
+                f"(%{st_s['donusum_ok_pct']:.1f})"
+            )
+        lines.append(
+            f"- **Ara adım — `Hesap:` sol taraf (formül+sayı kurulumu) doğru:** "
+            f"{st_s['hesap_lhs_correct_count']}/{st_s['records_with_steps']} (%{st_s['hesap_lhs_correct_pct']:.1f})"
+        )
+        if st_s.get("calculator_upper_bound_pct") is not None:
+            lines.append(
+                f"- **Ara adım — yalnız aritmetik hesap hatası (`hesap_aritmetik`):** {st_s['hesap_aritmetik_errors']} "
+                f"→ `Hesap:` satırına hesap makinesi bağlanırsa teorik üst sınır: "
+                f"{st_s['calculator_upper_bound_correct']}/{st_s['records_with_steps']} (%{st_s['calculator_upper_bound_pct']:.1f})"
+            )
     lines.append("")
+
+    if isinstance(st_s, Mapping) and st_s.get("errors_with_steps", 0) > 0:
+        lines.extend(
+            _md_table(
+                "Ara Adım Hata Başlangıç Aşaması (Özet: Dönüşüm / Formül / Hesap / Cevap)",
+                "Aşama",
+                analysis["by_step_error_stage_coarse"],
+            )
+        )
+        lines.extend(
+            _md_table(
+                "Ara Adım Hata Başlangıç Aşaması (Ayrıntılı)",
+                "Ayrıntılı Aşama",
+                analysis["by_step_error_stage"],
+            )
+        )
 
     if has_physics:
         lines.extend(_md_table("Formül / Konu Dağılımı", "Konu", analysis["by_physics_topic"]))
         lines.extend(_md_table("Birim Dönüşümü Gereksinimi", "Dönüşüm", analysis["by_unit_conversion"]))
         lines.extend(_md_table("Dil Dağılımı (TR / EN)", "Dil", analysis["by_language"]))
+        if analysis.get("by_physics_topic_lang_conv"):
+            lines.extend(
+                _md_table(
+                    "Konu × Dil × Birim Dönüşümü (Yanlışlar)",
+                    "Konu × Dil × Dönüşüm",
+                    analysis["by_physics_topic_lang_conv"],
+                )
+            )
         lines.extend(_md_table("Göreceli Sapma Oranı (|pred − doğru| / |doğru|)", "Sapma Oranı", analysis["by_rel_error"]))
         lines.extend(_md_table("Birim Doğruluğu", "Birim Durumu", analysis["by_unit_status"]))
 
