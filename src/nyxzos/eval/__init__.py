@@ -23,6 +23,12 @@ from nyxzos.eval.memory_eval import evaluate_memory_retrieval  # noqa: F401
 from nyxzos.eval.metrics import lm_loss  # noqa: F401
 from nyxzos.eval.routing_eval import evaluate_router  # noqa: F401
 from nyxzos.eval.suite import run_math_eval, wilson_ci  # noqa: F401
+from nyxzos.eval.units import (  # noqa: F401
+    PhysicalUnit,
+    convert_value,
+    parse_physical_unit,
+    same_dimension,
+)
 from nyxzos.eval.world_eval import (  # noqa: F401
     ConstantVelocityPredictor,
     NoChangePredictor,
