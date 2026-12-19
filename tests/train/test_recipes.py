@@ -80,27 +80,54 @@ def test_atlas_smoke_short(tmp_path):
                "--val-limit", "8", "--device", "cpu"])
     assert rc == 0
     oz = json.loads((tmp_path / "a" / "ozet.json").read_text())
-    assert oz["recipe"] == "atlas_smoke" and oz["params"] <= 20_000_000 and oz["aracsiz"]["total"] == 8
-    assert oz["val"]["families"] >= 1 and "baseline_majority" in oz
+    assert oz["recipe"] == "atlas_smoke" and oz["params"] <= 20_000_000
+    ev, val = oz["aracsiz"], oz["val"]
+    assert set(ev) == {"konu_ici", "konu_disi"} and ev["konu_ici"]["total"] + ev["konu_disi"]["total"] == 8
+    assert ev["konu_ici"]["total"] >= 1 and ev["konu_disi"]["total"] >= 1
+    # orantılı: tam boyutlara göre
+    exp_in = round(8 * val["konu_ici"]["n_tam"] / (val["konu_ici"]["n_tam"] + val["konu_disi"]["n_tam"]))
+    assert ev["konu_ici"]["total"] == min(max(exp_in, 1), 7)
+    assert not set(oz["heldout_topics"]) & set(oz["train"]["kinds"]) and len(oz["heldout_topics"]) == 2
     rows = [json.loads(x) for x in (tmp_path / "a" / "preds.jsonl").read_text().splitlines()]
-    assert len(rows) == 8 and all(r["unit"] and r["kind"] and r["set"] == "val" for r in rows)
-    assert sum(r["ok"] is True for r in rows) == oz["aracsiz"]["correct"]
-    assert len(oz["aracsiz"]["sample_errors"]) <= 5
+    assert len(rows) == 8 and all(r["unit"] and r["kind"] for r in rows)
+    assert all(r["kind"] in oz["heldout_topics"] for r in rows if r["set"] == "konu_disi")
+    assert all(r["kind"] in oz["train"]["kinds"] for r in rows if r["set"] == "konu_ici")
+    for name in ("konu_ici", "konu_disi"):
+        assert sum(r["ok"] is True for r in rows if r["set"] == name) == ev[name]["correct"]
+        assert sum(v["total"] for v in oz["konu_bazinda"][name].values()) == ev[name]["total"]
+        assert len(ev[name]["sample_errors"]) <= 5
     assert len(oz["train"]["stages"]) == 3
     # aynı dizine --overwrite olmadan ikinci koşu reddedilir
     with pytest.raises(FileExistsError):
         main(["atlas_smoke", "--out", str(tmp_path / "a"), "--steps", "1"])
 
 
-def test_atlas_val_families_excluded_from_training():
-    from nyxzos.data.synth_physics import generate_physics_problems, split_physics_by_family
-    from nyxzos.train.recipes import ATLAS_STAGES
+def test_atlas_stages_cover_all_kinds_and_split_excludes():
+    from nyxzos.data.synth_physics import DEFAULT_KINDS, generate_physics_problems
+    from nyxzos.train.recipes import (ATLAS_STAGES, atlas_stages, default_heldout_topics, limit_proportional,
+                                      split_atlas_val)
 
-    val = split_physics_by_family(generate_physics_problems(2000, seed=7), val_ratio=0.1, seed=7)["val"]
-    banned = {p["family_id"] for p in val}
-    for i, kinds in enumerate(ATLAS_STAGES):
+    assert set(ATLAS_STAGES[-1]) == set(DEFAULT_KINDS)  # E13: yeni türler artık eğitimde
+    assert set(ATLAS_STAGES[0]) <= set(ATLAS_STAGES[1]) <= set(ATLAS_STAGES[2])
+    topics = default_heldout_topics()
+    assert topics == default_heldout_topics() and len(topics) == 2 and "unit_conv" not in topics
+    st = atlas_stages(exclude=topics)
+    assert not any(set(s) & set(topics) for s in st)
+    pool = generate_physics_problems(3000, seed=7)
+    vin, vout = split_atlas_val(pool, topics)
+    assert vin and vout and {p["kind"] for p in vout} == set(topics)
+    assert not {p["kind"] for p in vin} & set(topics)
+    banned = {p["family_id"] for p in vin}
+    for i, kinds in enumerate(st):
         ps = [p for p in generate_physics_problems(400, seed=1234 + i, kinds=kinds) if p["family_id"] not in banned]
         assert not ({p["family_id"] for p in ps} & banned)
+    a, b = limit_proportional(list(range(30)), list(range(70)), 10)
+    assert (len(a), len(b)) == (3, 7) and a == sorted(a)
+    a, b = limit_proportional(list(range(99)), [1], 10)
+    assert len(b) == 1 and len(a) == 9
+    assert limit_proportional([1, 2], [3], None) == ([1, 2], [3])
+    vin2, vout2 = split_atlas_val(pool, ())
+    assert vout2 == [] and vin2
 
 
 def test_gaia_smoke_short(tmp_path):
@@ -122,6 +149,10 @@ def test_atlas_smoke_steps_format_short(tmp_path):
     assert oz["steps_format"] == "short" and oz["seq_len"] == 192
     rows = [json.loads(x) for x in (tmp_path / "s" / "preds.jsonl").read_text().splitlines()]
     assert len(rows) == 3
+    rc = main(["atlas_smoke", "--out", str(tmp_path / "n"), "--steps", "1", "--batch", "2", "--n-per-stage", "60",
+               "--val-limit", "2", "--device", "cpu", "--heldout-topics", "none"])
+    oz = json.loads((tmp_path / "n" / "ozet.json").read_text())
+    assert rc == 0 and oz["heldout_topics"] == [] and set(oz["aracsiz"]) == {"konu_ici"}
 
 
 def test_encode_problem_with_steps_masks_prompt_only():
@@ -394,3 +425,62 @@ def test_mat_smoke_nope_flag_persists(tmp_path, capsys):
     assert json.loads((src / "results.json").read_text())["nope"] is True
     with safe_open(str(latest_checkpoint(src / "byte") / "model.safetensors"), "pt") as fh:
         assert {"nope_flag", "abacus.emb.weight"} <= set(fh.keys())
+
+
+def test_parse_kinds_and_problem_key():
+    from nyxzos.train.recipes import parse_kinds, problem_key
+
+    assert parse_kinds("add") == ("add",) and parse_kinds("mul, add,mul") == ("mul", "add")
+    assert parse_kinds("all") == ("add", "sub", "mul", "div", "mixed")
+    with pytest.raises(ValueError):
+        parse_kinds("pow")
+    assert problem_key({"kind": "add", "question": "34 + 12 kaç eder?"}) == ("add", (12, 34))
+    assert problem_key({"kind": "sub", "question": "34 - 12 kaç eder?"}) == ("sub", (34, 12))
+    assert problem_key({"kind": "mul", "question": "What is 7 * 30?"}) == ("mul", (7, 30))
+    assert problem_key({"kind": "mixed", "question": "(5 + 3) × 2"}) == ("mixed", (5, 3, 2))
+
+
+def test_reverse_digits_negative_roundtrip():
+    assert reverse_digits("-53") == "-35" and unreverse_output("-35") == "-53"
+    assert reverse_digits("120") == "021" and reverse_digits("3/4") == "3/4"
+
+
+def test_heldout_sets_by_kind_shapes_unique_and_add_unchanged():
+    from nyxzos.train.recipes import heldout_sets_by_kind, problem_key, set_name_parts
+
+    ho = heldout_sets_by_kind(("add", "sub", "mul", "div", "mixed"), (2, 4), n=30)
+    assert set(ho) == {"d2", "d4", "sub_d2", "sub_d4", "mul_d2", "mul_d4", "div_d2", "div_d4", "mixed_d2", "mixed_d4"}
+    assert ho["d2"] == heldout_sets((2,), n=30)[2]  # toplama eskisiyle birebir
+    for name, items in ho.items():
+        kind, d = set_name_parts(name)
+        keys = [problem_key(p) for p in items]
+        assert len(items) == 30 and len(set(keys)) == 30 and all(k[0] == kind for k in keys)
+        for p, (_, nums) in zip(items, keys):
+            if kind == "div":
+                assert len(str(nums[0])) == d and int(p["answer"]) * nums[1] == nums[0]
+            elif kind == "mul":
+                assert sorted(len(str(x)) for x in nums) == sorted([d, min(d, 2)])
+                assert int(p["answer"]) == nums[0] * nums[1]
+            else:
+                assert all(len(str(x)) == d for x in nums)
+    assert heldout_sets_by_kind(("mul",), (4,), n=30) == {"mul_d4": ho["mul_d4"]}  # belirlenimci
+
+
+def test_mat_smoke_kinds_short(tmp_path, capsys):
+    from nyxzos.train.recipes import problem_key
+
+    out = tmp_path / "k"
+    assert main(["mat_smoke", "--out", str(out), "--tok", "byte", "--steps", "3", "--batch", "4", "--n-per-stage",
+                 "60", "--val-limit", "2", "--device", "cpu", "--kinds", "add,sub,mul,div,mixed",
+                 "--seq-len", "96"]) == 0
+    res = json.loads((out / "results.json").read_text())
+    assert res["kinds"] == ["add", "sub", "mul", "div", "mixed"]
+    ay = res["runs"]["byte"]["ayrik"]
+    assert {"d2", "d5", "sub_d2", "mul_d3", "div_d4", "mixed_d5"} <= set(ay)
+    assert ay["mul_d4"]["tur"] == "uzunluk_genellemesi" and ay["mul_d3"]["tur"] == "gorulmemis_cift"
+    assert ay["sub_d4"]["tur"] == "uzunluk_genellemesi" and ay["sub_d3"]["tur"] == "gorulmemis_cift"
+    assert all(len(v["sample_errors"]) <= 5 and v["total"] == 2 for v in ay.values())
+    assert set(res["train"]["stages"][-1]["kinds"]) == {"add", "sub", "mul", "div", "mixed"}
+    rows = [json.loads(x) for x in (out / "preds.jsonl").read_text().splitlines()]
+    assert {r["kind"] for r in rows if r["set"] != "v04_val"} == {"add", "sub", "mul", "div", "mixed"}
+    assert "mixed" in (out / "rapor.md").read_text()
