@@ -40,16 +40,17 @@
 | 10 | Mantığı yeni probleme uygulama | Sayı makinesi: 20 yeni makinede ≥ 16 | 5–6 |
 
 ### Fazlar (özet; giriş/çıkış kriterlerinin sahibi [ROADMAP.md](../governance/ROADMAP.md))
-| Faz | İçerik | Mimari önerisi A100-saat [TAHMİN] | ROADMAP A100-saat [TAHMİN] |
+| Faz | İçerik | A100-saat plan [TAHMİN] | Kötümser %10 / %5 MFU [TAHMİN] |
 |---|---|---:|---:|
 | 0 | Bu belgeler, sahip kararları | 0 | 0 |
-| 1 | Veri envanteri, temizlik, kontaminasyon taraması, tokenizer (16K/24,5K/32K ölçümü) | ≈ 0 (CPU ağırlıklı) | 0 |
-| 2 | Transformer iskeleti, checkpoint, büyüme operatörleri + testler; M5 duman; A100 ölçüm oturumu (tok/s, MFU) | 2–5 | 3–6 |
-| 3 | Dil-P pilot (isteğe bağlı), Dil v0 (önce T1), Mat v0, SFT; E-MIM-03…05; kural tabanlı orkestratör v0 (ROADMAP bunu Phase 3'e çekiyor, 0 GPU-saat) | 15–25 | 30–44 |
-| 4 | Büyüme: önce merdiven ölçeği E-MIM-10…15; Dil v0/Mat v0 büyümesi yalnız protokol kabul edilirse | ≈ 20 (+≈10 isteğe bağlı) | 45–70 |
-| 5 | Orkestratör olgunlaştırma, 2.000 etiketli istek, öğrenilmiş yönlendirici karşılaştırması, RQ-00 ilk cevabı | 2–10 | 5–15 |
-| 6–9 | Bellek (6a FTS5, 6b FAISS)/merak, internetten öğrenme, fizik (8a 2D/MuJoCo, 8b Unity), büyük ölçek | ölçümlerden sonra | ROADMAP |
-Hesap: Dil v0 T1 ≈ 6,23e17 FLOP (6ND) → %35 MFU ≈ 1,6 saat (COST_ANALYSIS ile aynı); 20× (2,08B token) ≈ 1,4e18 FLOP (`(6N + 6LTd)·D`) → %30–45 MFU ile 2,8–4,2 saat, kötümser %10/%5 MFU ile 12,6/25,1 saat; Mat v0 ≈ 0,5–0,8 saat. Ayrıntı ARCHITECTURE §Öneri-4. Faz bütçelerinin ve giriş/çıkış kapılarının sahibi [ROADMAP.md](../governance/ROADMAP.md); TL karşılığı [COST_ANALYSIS.md](../training/COST_ANALYSIS.md) (Colab ücreti belirsiz, ASSUMPTIONS §1). İki sütun arasındaki fark esas olarak Phase 4'ün hangi ölçekte yapılacağından gelir; karar sahibe aittir (aşağıda).
+| 1 | Veri envanteri, temizlik, kontaminasyon taraması, tokenizer (16K/24,5K/32K ölçümü) | 0 (CPU ağırlıklı) | 0 |
+| 2 | Transformer iskeleti, checkpoint, büyüme operatörleri + testler; M5 duman; A100 ölçüm oturumu (tok/s, MFU) | 1,0–1,5 | ilk ay tavanı içinde |
+| 3 | Dil v0 (T1 1B) + SFT + Mat v0 (750M); kural tabanlı orkestratör v0 (0 GPU-saat) | 2,192 saf (2,404 dikkat dahil); **ilk ay sert tavanı 5 sa ≈ 300 TL** (Phase 2 dahil) | 7,07 / 14,14 |
+| 3 (onaylı uzatma) | T2 2,5B + T1 200M WSD dalı + iki SFT + Mat v0; E-MIM-03…05 ablasyonları ≈3,8 sa ayrıca | 4,895 saf (5,352 dikkat dahil) | 16,53 / 33,06 |
+| 4 | Büyüme: 1,5 sa sabit süreli hızlı pilot (E-EGT-42) + E-MIM-10…15 merdiveni (%25 taban); Dil v0 doğrulaması yalnız merdiven geçerse | 1,5 + 20 = 21,5 (Dil v0 doğrulaması +10) | 51,5 / 101,5 (Dil v0 +35 / +70) |
+| 5 | Orkestratör olgunlaştırma, 2.000 etiketli istek, öğrenilmiş yönlendirici karşılaştırması, RQ-00 ilk cevabı | 2–10 | 5–25 / 10–50 |
+| 6–9 | Bellek (6a FTS5, 6b FAISS)/merak, internetten öğrenme, fizik (8a 2D/MuJoCo, 8b Unity), büyük ölçek | ROADMAP | ROADMAP |
+Hesap: Dil v0 T1 ≈ 6,23e17 FLOP (6ND) → %35 MFU ≈ 1,6 saat (COST_ANALYSIS ile aynı); 20× (2,08B token) ≈ 1,4e18 FLOP (`(6N + 6LTd)·D`) → %30–45 MFU ile 2,8–4,2 saat, kötümser %10/%5 MFU ile 12,6/25,1 saat; Mat v0 ≈ 0,5–0,8 saat. Ayrıntı ARCHITECTURE §Öneri-4. Faz bütçelerinin ve giriş/çıkış kapılarının sahibi [ROADMAP.md](../governance/ROADMAP.md); tablo onunla ve [COST_ANALYSIS.md](../training/COST_ANALYSIS.md) (TL karşılığı, 60 TL/saat örnek tarife; Colab ücreti belirsiz, ASSUMPTIONS §1) ile hizalıdır. Tur 1'deki ayrı "mimari önerisi" sütunu (Phase 3 15–25 / 30–44, Phase 4 ≈20 / 45–70 A100-saat) kaldırıldı: Phase 4 kapsamı ROADMAP `D-14` önerisiyle (önce pilot + merdiven) kapandı.
 
 ### En önemli 5 risk
 1. **Büyümenin etkisinin LR/çizelge etkisiyle karışması** (R-MIM-10) → teşhis ağacında LR-cooldown sondası, eşit cooldown'lu kontroller.
@@ -81,9 +82,9 @@ Bu belge yeni deney tanımlamaz; ana deneylerin listesi:
 Sahibin vermesi gereken kararlar (öneri parantez içinde):
 - **[KARAR GEREKLİ]** Prototip mimarisi: bağımsız uzmanlar + kural tabanlı orkestratör (öneri: evet).
 - **[KARAR GEREKLİ]** Dil v0 = 103,8M; önce 27M Dil-P pilotu (öneri: pilot evet, ≈0,3–0,5 A100-saat).
-- **[KARAR GEREKLİ]** Mat uzmanı sıfırdan + genel metin karışımı mı, Dil'den dallanma mı (öneri: sıfırdan; E-MIM-05 bağlayıcı).
-- **[KARAR GEREKLİ]** Büyüme araştırması merdiven ölçeğinde ≈20 A100-saat; Dil v0'da ek doğrulama ≈10 A100-saat (öneri: önce merdiven). ROADMAP doğrudan 103,8M→132,1M ve 37,5M→75M çiftlerini planlıyor (45–70 A100-saat).
-- **[KARAR GEREKLİ]** Uzman başına param tavanı Phase 4–5: Dil 250M, Mat 120M (öneri: evet).
+- **[KARAR GEREKLİ]** Mat uzmanı sıfırdan + %20–30 genel metin karışımı mı, aynı şekilli "Dil-M" (37,5M) kaynağından dallanma mı (öneri: sıfırdan; E-MIM-05 bağlayıcı). Dil-P ve Dil v0'dan doğrudan dallanma şekil uyumsuzluğu yüzünden mümkün değil ([ARCHITECTURE.md](ARCHITECTURE.md) Öneri-3).
+- Büyüme kapsamı — önerilen varsayılan uygulandı ([ROADMAP.md](../governance/ROADMAP.md) `D-14`; PLAN.md: sahip "önerilen varsayılanı kullan"): önce 1,5 sa hızlı pilot + ≈20 A100-saat merdiven (E-MIM-10…15), Dil v0 doğrulaması (+10 sa) yalnız merdiven protokolü kabul edilirse.
+- Uzman başına param tavanı Phase 4–5: Dil ≤250M, Mat ≤120M — aynı `D-14` kararıyla varsayılan uygulandı.
 - **[KARAR GEREKLİ]** 2.000 etiketli yönlendirme isteğinin üretimi (öneri: sahip 400 çekirdek örnek + şablon + insan onayı).
 - **[KARAR GEREKLİ]** "Kişilik" sorusunun "üslup tercihleri" olarak yeniden tanımı (öneri: evet).
 - **[KARAR GEREKLİ]** NovaV2 büyüme matematiğinin public repoda yeniden yazılması (kod kopyası değil) (öneri: evet).
