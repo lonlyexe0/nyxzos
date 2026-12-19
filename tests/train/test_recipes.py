@@ -5,7 +5,8 @@ import pytest
 import torch
 
 from nyxzos.common.interfaces import EOS_ID, PAD_ID, ByteTokenizer
-from nyxzos.train.recipes import CurriculumProblemStream, curriculum_problems, encode_problem, main, v04_val
+from nyxzos.train.recipes import (CurriculumProblemStream, curriculum_problems, encode_problem, heldout_sets, main,
+                                  operand_pair, reverse_digits, stage_digits_and_fracs, unreverse_output, v04_val)
 
 
 def test_v04_val_is_reproduced_and_excluded_from_training():
@@ -49,6 +50,8 @@ def test_recipe_short_run(tmp_path, capsys):
     assert set(res["runs"]) == {"byte", "bpe"}
     for r in res["runs"].values():
         assert r["params"] <= 5_000_000 and r["aracsiz"]["total"] == 10
+        assert set(r["ayrik"]) == {"d2", "d3", "d4", "d5"} and all(v["total"] == 10 for v in r["ayrik"].values())
+        assert r["ayrik"]["d3"]["tur"] == "gorulmemis_cift" and r["ayrik"]["d4"]["tur"] == "uzunluk_genellemesi"
     assert "[ÖLÇÜLDÜ]" in (tmp_path / "mr" / "rapor.md").read_text()
 
 
@@ -106,3 +109,44 @@ def test_curriculum_stream_drops_problems_longer_than_seq_len():
     assert (x != PAD_ID).any(dim=1).all()  # boş satır yok
     with pytest.raises(ValueError):
         CurriculumProblemStream(tok, [[long_]], [], batch_size=1, seq_len=32)
+
+
+def test_heldout_sets_unique_exact_digit_pairs_excluded_from_training():
+    ho = heldout_sets((2, 3, 4, 5), n=60)
+    for d, items in ho.items():
+        assert len(items) == 60
+        pairs = [operand_pair(p) for p in items]
+        assert len(set(pairs)) == 60
+        assert all(len(str(a)) == d and len(str(b)) == d for a, b in pairs)
+        assert all(str(sum(pr)) == p["answer"] for pr, p in zip(pairs, items))
+    assert heldout_sets((2,), n=60) == {2: ho[2]}  # belirlenimci
+    banned = {operand_pair(p) for items in ho.values() for p in items}
+    stages = curriculum_problems(300, v04_val(), max_digits=5, banned_pairs=banned)
+    assert len(stages) == 5
+    seen = {operand_pair(p) for st in stages for p in st}
+    assert not (seen & banned)
+    # çift sırasız: b+a da dışlanır
+    assert operand_pair({"question": "12 + 34 kaç eder?"}) == operand_pair({"question": "What is 34 + 12?"})
+
+
+def test_stage_fracs_and_reverse_helpers():
+    assert stage_digits_and_fracs(3) == ([1, 2, 3], [0.2, 0.4, 0.4])
+    d, f = stage_digits_and_fracs(5)
+    assert d == [1, 2, 3, 4, 5] and abs(sum(f) - 1) < 1e-9
+    assert reverse_digits("120") == "021" and reverse_digits("-5") == "-5" and reverse_digits("3/4") == "3/4"
+    assert unreverse_output(" 021\nSoru: 5") == " 120\nSoru: 5" and unreverse_output("yok") == "yok"
+
+
+def test_mat_smoke_max_digits_reverse_short(tmp_path, capsys):
+    rc = main(["mat_smoke", "--out", str(tmp_path / "mr5"), "--tok", "byte", "--steps", "5", "--batch", "4",
+               "--n-per-stage", "100", "--val-limit", "6", "--device", "cpu", "--max-digits", "5",
+               "--reverse-answer"])
+    assert rc == 0
+    res = json.loads((tmp_path / "mr5" / "results.json").read_text())
+    assert res["max_digits"] == 5 and res["gosterim"].startswith("ters")
+    assert [s["max_digits"] for s in res["train"]["stages"]] == [1, 2, 3, 4, 5]
+    assert sum(s["batches"] for s in res["train"]["stages"]) == 5
+    r = res["runs"]["byte"]
+    assert r["ayrik"]["d4"]["tur"] == "gorulmemis_cift" and r["ayrik"]["d5"]["total"] == 6
+    assert json.loads((tmp_path / "mr5" / "byte" / "gosterim.json").read_text()) == {"reverse_answer": True}
+    assert "Ayrık setler" in (tmp_path / "mr5" / "rapor.md").read_text()

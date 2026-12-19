@@ -13,6 +13,13 @@ mat_smoke — ≤5M Mat duman modeli, programatik toplama müfredatı (1 → 2 �
     deterministik → resume için durum yalnız batch sayacı.
   * Değerlendirme: Brain(tool_mode="aracsiz") yolu (v0.4 ile aynı ölçüm yolu, eval.suite.run_math_eval +
     math_verify), açgözlü kod çözme. Ayrıca çoğunluk-cevap taban çizgisi.
+  * E1 sonrası (v0.4 val tek basamakta yalnız 100 çift var → ezber): ek ayrık setler `heldout_sets()` —
+    her iki işlenen tam d basamaklı, işlenen çifti (sırasız) eğitimde HİÇ görülmemiş: d=2,3 "görülmemiş çift",
+    d=4,5 (> --max-digits) "uzunluk genellemesi". Bu çiftler eğitimin tüm aşamalarından çift bazında çıkarılır.
+    v0.4 val geriye dönük karşılaştırma için aynen kalır.
+  * --max-digits N: müfredat 1 → … → N basamak (kesirler 0.2 + 0.8/(N-1) eşit; N=3 → 0.2/0.4/0.4).
+  * --reverse-answer (E-EGT-71): cevap rakamları ters yazılır (120 → "021"); tokenizer değişmez.
+    Değerlendirmede uzman çıktısındaki ilk rakam dizisi geri çevrilir, sonra aynı Brain/math_verify yolu.
 Sonuç <out>/results.json ve <out>/rapor.md'ye yazılır; değerler gerçek koşunun çıktısıdır [ÖLÇÜLDÜ].
 """
 from __future__ import annotations
@@ -21,6 +28,7 @@ import argparse
 import collections
 import json
 import random
+import re
 import shutil
 import time
 from pathlib import Path
@@ -68,17 +76,78 @@ def v04_val() -> list[dict]:
     return split_problems_by_family(ps, val_ratio=0.1, seed=1)["val"]
 
 
-def curriculum_problems(n_per_stage: int, val: list[dict], seed: int = 100) -> list[list[dict]]:
+_INT_RE = re.compile(r"\d+")
+
+
+def operand_pair(p: dict) -> tuple[int, int]:
+    """Toplama sorusunun işlenen çifti, sırasız (a+b ile b+a aynı çift sayılır)."""
+    a, b = (int(x) for x in _INT_RE.findall(p["question"])[:2])
+    return (a, b) if a <= b else (b, a)
+
+
+def heldout_sets(digits=(2, 3, 4, 5), n: int = 500, seed: int = 2) -> dict[int, list[dict]]:
+    """{d: n soru} — her iki işlenen tam d basamaklı, işlenen çiftleri benzersiz (sırasız), şablonlar karışık.
+    synth_math.generate_problems ile üretilir (max_digits=d, aile yapısı d{d}_d{d} süzülür); belirlenimci."""
+    from nyxzos.data.synth_math import generate_problems
+
+    out: dict[int, list[dict]] = {}
+    for d in digits:
+        got: list[dict] = []
+        seen: set = set()
+        k = 0
+        while len(got) < n:
+            for p in generate_problems(max(200, n * d * d), seed=seed * 1000 + d * 100 + k, kinds=("add",),
+                                       max_digits=d):
+                if not p["family_id"].endswith(f":d{d}_d{d}"):
+                    continue
+                pr = operand_pair(p)
+                if pr in seen:
+                    continue
+                seen.add(pr)
+                got.append(p)
+                if len(got) == n:
+                    break
+            k += 1
+            if k > 50:
+                raise RuntimeError(f"heldout_sets: {d} basamakta {n} benzersiz çift üretilemedi")
+        out[d] = got
+    return out
+
+
+def stage_digits_and_fracs(max_digits: int) -> tuple[list[int], list[float]]:
+    if max_digits < 1:
+        raise ValueError("max_digits ≥ 1")
+    if max_digits == 1:
+        return [1], [1.0]
+    return list(range(1, max_digits + 1)), [0.2] + [0.8 / (max_digits - 1)] * (max_digits - 1)
+
+
+def curriculum_problems(n_per_stage: int, val: list[dict], seed: int = 100, max_digits: int = 3,
+                        banned_pairs: set | None = None) -> list[list[dict]]:
+    """Aşama i: max_digits=i+1 toplama. Çıkarılanlar: val aileleri ve soruları + banned_pairs (sırasız çift)."""
     from nyxzos.data.synth_math import generate_problems
 
     banned_fams = {p["family_id"] for p in val}
     banned_q = {p["question"] for p in val}
+    banned_pairs = banned_pairs or set()
     stages = []
-    for i, digits in enumerate((1, 2, 3)):
+    for i, digits in enumerate(stage_digits_and_fracs(max_digits)[0]):
         ps = generate_problems(n_per_stage * 3, seed=seed + i, kinds=("add",), max_digits=digits)
-        ps = [p for p in ps if p["family_id"] not in banned_fams and p["question"] not in banned_q]
+        ps = [p for p in ps if p["family_id"] not in banned_fams and p["question"] not in banned_q
+              and operand_pair(p) not in banned_pairs]
         stages.append(ps[:n_per_stage])
     return stages
+
+
+def reverse_digits(ans: str) -> str:
+    """E-EGT-71 ters yazım: yalnız negatif olmayan tamsayı cevaplar ("120" → "021"); diğerleri aynen."""
+    return ans[::-1] if ans.isdigit() else ans
+
+
+def unreverse_output(text: str) -> str:
+    """Uzman çıktısındaki ilk rakam dizisini geri çevirir (" 021" → " 120")."""
+    m = _INT_RE.search(text or "")
+    return text if m is None else text[:m.start()] + m.group()[::-1] + text[m.end():]
 
 
 def encode_problem(tok, p: dict) -> tuple[list[int], list[int]]:
@@ -142,14 +211,17 @@ class CurriculumProblemStream:
 
 
 # ------------------------------------------------------------------ değerlendirme
-def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str) -> dict:
+def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str, reverse: bool = False,
+                           max_new_tokens: int = 8, loaded=None) -> dict:
+    """reverse=True: uzman çıktısının ilk rakam dizisi Brain'e verilmeden geri çevrilir (aynı ölçüm yolu)."""
     from nyxzos.cli.chat import make_expert_callable
     from nyxzos.cli.common import load_run
     from nyxzos.eval.suite import run_math_eval
     from nyxzos.orchestrator import Brain
 
-    loaded = load_run(run_dir, device=device)
-    mat = make_expert_callable(loaded, max_new_tokens=8, temperature=0.0, top_k=None, seed=0)
+    loaded = loaded if loaded is not None else load_run(run_dir, device=device)
+    raw = make_expert_callable(loaded, max_new_tokens=max_new_tokens, temperature=0.0, top_k=None, seed=0)
+    mat = (lambda *a, **k: unreverse_output(raw(*a, **k))) if reverse else raw
     brain = Brain({"dil": lambda s: "", "mat": mat}, tool_mode="aracsiz")
 
     def answer(q: str) -> str:
@@ -160,6 +232,22 @@ def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str) -> dict:
     rep = run_math_eval(answer, items, "aracsiz")
     return {k: rep[k] for k in ("correct", "total", "accuracy_pct", "wilson_95_pct", "uncertain") if k in rep} | {
         "sample_errors": rep.get("sample_errors", [])[:5]}
+
+
+def evaluate_mat_sets(run_dir: Path, val: list[dict], heldout: dict[int, list[dict]], device: str,
+                      max_digits: int, reverse: bool = False) -> dict:
+    """v0.4 val (geriye dönük) + ayrık setler. max_new: en uzun cevap (d+1 rakam) + pay."""
+    from nyxzos.cli.common import load_run
+
+    loaded = load_run(run_dir, device=device)
+    mx = max([max_digits, *heldout.keys()]) + 1
+    out = {"v04_val": evaluate_brain_aracsiz(run_dir, val, device, reverse, max_new_tokens=max(8, mx + 4),
+                                             loaded=loaded)}
+    for d, items in sorted(heldout.items()):
+        r = evaluate_brain_aracsiz(run_dir, items, device, reverse, max_new_tokens=max(8, mx + 4), loaded=loaded)
+        r["tur"] = "uzunluk_genellemesi" if d > max_digits else "gorulmemis_cift"
+        out[f"d{d}"] = r
+    return out
 
 
 def majority_baseline(val: list[dict], train_stages: list[list[dict]]) -> dict:
@@ -173,23 +261,42 @@ def majority_baseline(val: list[dict], train_stages: list[list[dict]]) -> dict:
 # ------------------------------------------------------------------ tarif
 def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 64, seq_len: int = 64,
               n_per_stage: int = 20000, device: str = "auto", lr: float = 2e-3, seed: int = 1234,
-              stage_fracs=(0.2, 0.4, 0.4), bpe_vocab: int = 512, val_limit: int | None = None,
-              overwrite: bool = False) -> dict:
+              stage_fracs=None, bpe_vocab: int = 512, val_limit: int | None = None,
+              overwrite: bool = False, max_digits: int = 3, reverse_answer: bool = False,
+              heldout_digits=(2, 3, 4, 5), heldout_n: int = 500) -> dict:
     out = prepare_output_dir(out, "mat_smoke", overwrite)
     t0 = time.perf_counter()
     val = v04_val()
     if val_limit:
         val = val[:val_limit]
-    stages = curriculum_problems(n_per_stage, val)
+    if val_limit:
+        heldout_n = min(heldout_n, val_limit)  # test/duman: ayrık setler de küçülür
+    heldout = heldout_sets(heldout_digits, heldout_n)
+    banned_pairs = {operand_pair(p) for items in heldout.values() for p in items}
+    stages = curriculum_problems(n_per_stage, val, max_digits=max_digits, banned_pairs=banned_pairs)
     assert not ({p["family_id"] for p in val} & {p["family_id"] for st in stages for p in st})
+    assert not (banned_pairs & {operand_pair(p) for st in stages for p in st})
+    digits, fracs = stage_digits_and_fracs(max_digits)
+    if stage_fracs is not None:
+        if len(stage_fracs) != len(digits):
+            raise ValueError(f"stage_fracs uzunluğu {len(digits)} olmalı")
+        fracs = list(stage_fracs)
+    bounds, acc = [], 0.0
+    for f in fracs[:-1]:
+        acc += f
+        bounds.append(round(acc * steps))
+    per_stage = [b - a for a, b in zip([0, *bounds], [*bounds, steps])]
     dev = pick_device(device)
-    b1 = round(stage_fracs[0] * steps)
-    b2 = b1 + round(stage_fracs[1] * steps)
+    train_stages = ([[p | {"answer": reverse_digits(p["answer"])} for p in st] for st in stages]
+                    if reverse_answer else stages)
     res: dict[str, Any] = {
         "recipe": "mat_smoke", "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı", "device": dev,
         "val": {"n": len(val), "families": sorted({p["family_id"] for p in val}), "kaynak": "v0.4 ile birebir"},
+        "heldout": {f"d{d}": {"n": len(items), "tur": "uzunluk_genellemesi" if d > max_digits else "gorulmemis_cift",
+                              "kaynak": "işlenen çifti (sırasız) eğitimden çıkarıldı"} for d, items in heldout.items()},
+        "max_digits": max_digits, "gosterim": "ters (E-EGT-71)" if reverse_answer else "normal",
         "train": {"stages": [{"max_digits": d, "n": len(st), "batches": b}
-                             for d, st, b in zip((1, 2, 3), stages, (b1, b2 - b1, steps - b2))]},
+                             for d, st, b in zip(digits, stages, per_stage)]},
         "v04_referans": V04_REF, "baseline_majority": majority_baseline(val, stages), "runs": {},
     }
     for kind in tok_kinds:
@@ -199,27 +306,31 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         elif kind == "bpe":
             from nyxzos.tokenizer import train_bpe
 
-            texts = [f"Soru: {p['question']}\nCevap: {p['answer']}" for st in stages for p in st]
+            texts = [f"Soru: {p['question']}\nCevap: {p['answer']}" for st in train_stages for p in st]
             tok = train_bpe(texts, bpe_vocab, out / "bpe_tok")
         else:
             raise ValueError(kind)
-        mcfg = ModelConfig(vocab_size=tok.vocab_size, d_model=256, n_layers=6, n_heads=8, d_ff=672, max_seq_len=seq_len)
+        mcfg = ModelConfig(vocab_size=tok.vocab_size, d_model=256, n_layers=6, n_heads=8, d_ff=672,
+                           max_seq_len=seq_len)
         n_params = param_count(mcfg)
         if n_params > 5_000_000:
             raise ValueError(f"M5 sınırı: {n_params} > 5M")
         tcfg = TrainConfig(seq_len=seq_len, micro_batch=batch, total_steps=steps, peak_lr=lr, warmup_frac=0.05,
                            decay_frac=0.2, eval_every=0, ckpt_every=steps, keep_last=1, device=dev,
                            log_every=max(1, steps // 20), seed=seed)
-        stream = CurriculumProblemStream(tok, stages, [b1, b2], batch, seq_len, seed=seed)
+        stream = CurriculumProblemStream(tok, train_stages, bounds, batch, seq_len, seed=seed)
         rdir.mkdir(parents=True)
         tok.save(rdir / "tokenizer")
+        (rdir / "gosterim.json").write_text(json.dumps({"reverse_answer": reverse_answer}) + "\n", encoding="utf-8")
         t1 = time.perf_counter()
         summ = train(mcfg, tcfg, stream, rdir, tokenizer_hash=tok.hash)
         train_s = time.perf_counter() - t1
-        ev = evaluate_brain_aracsiz(rdir, val, dev)
+        evs = evaluate_mat_sets(rdir, val, heldout, dev, max_digits, reverse_answer)
         res["runs"][kind] = {"params": n_params, "vocab": tok.vocab_size, "steps": steps,
                              "train_loss_son": summ["train_loss"], "train_saniye": train_s,
-                             "eval_saniye": time.perf_counter() - t1 - train_s, "aracsiz": ev}
+                             "uzun_atilan": stream.dropped,
+                             "eval_saniye": time.perf_counter() - t1 - train_s, "aracsiz": evs["v04_val"],
+                             "ayrik": {k: v for k, v in evs.items() if k != "v04_val"}}
     res["toplam_saniye"] = time.perf_counter() - t0
     (out / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     (out / "rapor.md").write_text(render(res), encoding="utf-8")
@@ -245,6 +356,18 @@ def render(res: dict) -> str:
         w_s = f"[{w[0]:.1f}, {w[1]:.1f}]" if w else "—"
         L.append(f"| tarif, {kind} (V={r['vocab']}, {r['steps']} adım, eğitim {r['train_saniye']:.0f} sn) | "
                  f"{r['params'] / 1e6:.2f}M | {a['correct']}/{a['total']} | {a['accuracy_pct']:.1f} | {w_s} |")
+    if any(r.get("ayrik") for r in res["runs"].values()):
+        keys = sorted({k for r in res["runs"].values() for k in r.get("ayrik", {})}, key=lambda k: int(k[1:]))
+        L += ["", f"Ayrık setler (işlenen çifti eğitimde hiç görülmemiş; müfredat üst sınırı {res.get('max_digits', 3)} "
+              f"basamak, gösterim {res.get('gosterim', 'normal')}):", "",
+              "| Kurulum | " + " | ".join(f"{k[1:]} basamak ({res['heldout'][k]['tur']})" for k in keys) + " |",
+              "|---|" + "---:|" * len(keys)]
+        for kind, r in res["runs"].items():
+            cells = []
+            for k in keys:
+                a = r["ayrik"].get(k)
+                cells.append(f"{a['correct']}/{a['total']} = {a['accuracy_pct']:.1f}" if a else "—")
+            L.append(f"| tarif, {kind} | " + " | ".join(cells) + " |")
     L += ["", "Notlar: ölçüm yolu Brain(tool_mode='aracsiz') + eval.suite.run_math_eval + math_verify (v0.4 ile aynı "
           "puanlayıcı). v0.5'te Brain'in Mat istemi eğitim biçimine (`Soru: ...\\nCevap:`) çevrildi; v0.4'teki "
           "talimatlı istem eğitim dağılımı dışındaydı — farkın bir kısmı bu düzeltmeden gelir."]
@@ -497,6 +620,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pre-steps", type=int, default=600)
     ap.add_argument("--sft-steps", type=int, default=300)
     ap.add_argument("--overwrite", action="store_true", help="yalnız aynı tarifin önceki çıktısını sil")
+    ap.add_argument("--max-digits", type=int, default=3, help="mat_smoke: müfredat üst sınırı (1 → … → N basamak)")
+    ap.add_argument("--reverse-answer", action="store_true", help="mat_smoke: cevap rakamları ters (E-EGT-71)")
+    ap.add_argument("--heldout-n", type=int, default=500, help="mat_smoke: ayrık set başına soru (2-5 basamak)")
     a = ap.parse_args(argv)
     kinds = ["byte", "bpe"] if a.tok == "both" else [a.tok]
     default_out = {"mat_smoke": "runs/mat_recipe", "dil_sft_smoke": "runs/dil_sft", "atlas_smoke": "runs/atlas_smoke",
@@ -522,8 +648,10 @@ def main(argv: list[str] | None = None) -> int:
                           for k, v in r["runs"].items()} | {"saniye": round(r["toplam_saniye"])}, ensure_ascii=False))
         return 0
     res = mat_smoke(a.out, kinds, a.steps or 1500, a.batch, a.seq_len, a.n_per_stage, a.device, val_limit=a.val_limit,
-                    overwrite=a.overwrite)
-    print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"]} for k, v in res["runs"].items()}
+                    overwrite=a.overwrite, max_digits=a.max_digits, reverse_answer=a.reverse_answer,
+                    heldout_n=a.heldout_n)
+    print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"],
+                          **{d: r["accuracy_pct"] for d, r in v["ayrik"].items()}} for k, v in res["runs"].items()}
                      | {"baseline_majority": res["baseline_majority"]["accuracy_pct"], "v04": 8.8,
                         "saniye": round(res["toplam_saniye"])}, ensure_ascii=False))
     return 0
