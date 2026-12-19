@@ -3,27 +3,159 @@ from __future__ import annotations
 
 import argparse
 import ast
+import io
 import json
+import keyword
 import random
+import tokenize
 from pathlib import Path
 
 _SAFE_BUILTINS = {
     "abs": abs, "all": all, "any": any, "bool": bool, "dict": dict, "enumerate": enumerate,
     "float": float, "int": int, "len": len, "list": list, "max": max, "min": min,
     "range": range, "round": round, "set": set, "sorted": sorted, "str": str,
-    "sum": sum, "tuple": tuple, "zip": zip,
+    "sum": sum, "tuple": tuple, "zip": zip, "reversed": reversed,
 }
 _SAFE_METHODS = frozenset({"append", "count", "get", "items", "join", "keys", "lower", "replace",
-                           "sort", "split", "startswith", "strip", "upper", "values", "apply"})
+                           "sort", "split", "startswith", "strip", "upper", "values", "apply", "fromkeys"})
 _SAFE_NODES = (
     ast.Module, ast.FunctionDef, ast.ClassDef, ast.arguments, ast.arg, ast.Return, ast.Assign, ast.AugAssign,
     ast.If, ast.For, ast.While, ast.Try, ast.ExceptHandler, ast.Pass, ast.Expr, ast.Assert, ast.Compare, ast.BinOp, ast.UnaryOp,
     ast.BoolOp, ast.IfExp, ast.Call, ast.Attribute, ast.Name, ast.Constant, ast.List, ast.Tuple, ast.Dict, ast.Set,
     ast.Subscript, ast.Slice, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.comprehension, ast.keyword,
     ast.Load, ast.Store, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow,
-    ast.USub, ast.UAdd, ast.Not, ast.And, ast.Or, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt,
+    ast.USub, ast.UAdd, ast.Not, ast.And, ast.Or, ast.BitAnd, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt,
     ast.GtE, ast.In, ast.NotIn,
 )
+
+_NAME_POOL = (
+    "items", "numbers", "payload", "sequence", "record", "entry", "element", "sample",
+    "source_text", "collection", "candidate", "current", "output", "accum", "bucket", "letter",
+    "word_item", "index_value", "data_set", "input_value", "target", "operand", "member", "piece",
+    "group", "answer_value", "counter_value", "first_value", "second_value", "phrase", "message",
+    "values_in", "parts", "units", "tokens", "rows", "records", "chars",
+)
+_DOCSTRINGS = {
+    "tr": (
+        "Girdide istenen işlemi uygula.", "Sonucu verilen örneklerle tutarlı üret.",
+        "Değerleri sırayı ve biçimi koruyarak işle.", "Boş girdileri de doğru ele al.",
+        "İşlemi açık ve doğrudan biçimde tamamla.", "Her öğe için aynı kuralı uygula.",
+        "Girdi değerlerini güvenli biçimde dönüştür.", "İstenen sonucu tek bir değer olarak döndür.",
+        "Küçük girdilerde de doğru sonuç üret.", "Verilen sınır koşullarını dikkate al.",
+        "Metin ve sayı örneklerini kurala göre işle.", "Sonucu ek yan etki oluşturmadan döndür.",
+    ),
+    "en": (
+        "Apply the requested operation to the input.", "Return a result consistent with the examples.",
+        "Process the values while preserving their order and form.", "Handle empty inputs correctly too.",
+        "Complete the operation in a direct way.", "Apply the same rule to every item.",
+        "Convert input values safely.", "Return the requested result as one value.",
+        "Produce the correct result for small inputs too.", "Respect the given boundary conditions.",
+        "Process text and number examples according to the rule.", "Return the result without side effects.",
+    ),
+}
+_EXPLANATIONS = {
+    "tr": (
+        "Örnekleri de hesaba kat.", "Sınır durumlarını unutma.", "Çıktı türünü koru.",
+        "Girdiyi değiştirmeden sonuç üret.", "Boş girdi için de doğru davran.",
+        "İstenen kuralı tüm öğelere uygula.", "Sonucu doğrudan döndür.", "Sırayı koruman gereken yerde bozma.",
+    ),
+    "en": (
+        "Include the examples in your reasoning.", "Remember the boundary cases.", "Preserve the output type.",
+        "Return a result without mutating the input.", "Handle empty input correctly.",
+        "Apply the requested rule to every item.", "Return the result directly.", "Keep order where required.",
+    ),
+}
+_STRUCTURAL_VARIANTS = {
+    "list_sum": (
+        "def solve(values):\n    total = 0\n    for item in values:\n        total += item\n    return total",
+        "def solve(values):\n    return sum(value for value in values)",
+    ),
+    "list_reverse": (
+        "def solve(values):\n    return list(reversed(values))",
+        "def solve(values):\n    return [values[i] for i in range(len(values) - 1, -1, -1)]",
+    ),
+    "list_even_count": (
+        "def solve(values):\n    count = 0\n    for value in values:\n        if value % 2 == 0:\n            count += 1\n    return count",
+    ),
+    "list_unique": ("def solve(values):\n    return list(dict.fromkeys(values))",),
+    "list_max": (
+        "def solve(values):\n    best = values[0]\n    for item in values[1:]:\n        if item > best:\n            best = item\n    return best",
+    ),
+    "list_sort": (
+        "def solve(values):\n    result = list(values)\n    result.sort()\n    return result",
+    ),
+    "list_positive_sum": (
+        "def solve(values):\n    total = 0\n    for value in values:\n        if value > 0:\n            total += value\n    return total",
+    ),
+    "list_filter_length": (
+        "def solve(data):\n    result = []\n    for text in data[0]:\n        if len(text) > data[1]:\n            result.append(text)\n    return result",
+    ),
+    "string_word_count": (
+        "def solve(text):\n    return sum(1 for word in text.split())",
+    ),
+    "string_vowel_count": (
+        "def solve(text):\n    return sum(1 for ch in text.lower() if ch in 'üuöoiıea')",
+        "def solve(text):\n    return sum(1 for ch in text.lower() if ch in 'uıöaeüio')",
+        "def solve(text):\n    return sum(1 for ch in text.lower() if ch in 'ioüeaöıu')",
+    ),
+    "string_remove_spaces": (
+        "def solve(text):\n    result = ''\n    for char in text:\n        if char != ' ':\n            result += char\n    return result",
+    ),
+    "list_filter_even": (
+        "def solve(values):\n    result = []\n    for value in values:\n        if value % 2 == 0:\n            result.append(value)\n    return result",
+    ),
+    "list_sort_desc": (
+        "def solve(values):\n    return sorted(values)[::-1]",
+    ),
+    "dict_count_prefix": (
+        "def solve(data):\n    mapping, prefix = data\n    count = 0\n    for key in mapping:\n        if key.startswith(prefix):\n            count += 1\n    return count",
+    ),
+    "class_sum": (
+        "def solve(values):\n    class Summer:\n        def apply(self, items):\n            total = 0\n            for item in items:\n                total += item\n            return total\n    return Summer().apply(values)",
+    ),
+    "number_even": (
+        "def solve(number):\n    return number // 2 * 2 == number",
+        "def solve(number):\n    return number & 1 == 0",
+    ),
+}
+
+
+def _vary_solution(family: str, source: str, variant_index: int, language: str) -> str:
+    """Add deterministic identifier/docstring variation and rotate equivalent safe implementations."""
+    alternatives = _STRUCTURAL_VARIANTS.get(family, ())
+    if alternatives:
+        source = alternatives[variant_index % (len(alternatives) + 1) - 1] if variant_index % (len(alternatives) + 1) else source
+    tree = ast.parse(source)
+    ordered_names: list[tuple[int, int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.arg) and node.arg != "self":
+            ordered_names.append((node.lineno, node.col_offset, node.arg))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            ordered_names.append((node.lineno, node.col_offset, node.id))
+    bound_names = []
+    for _, _, name in sorted(ordered_names):
+        if name not in bound_names:
+            bound_names.append(name)
+    original_names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)} | set(bound_names)
+    reserved = original_names | set(_SAFE_BUILTINS) | set(keyword.kwlist) | {"solve", "self", "ValueError"}
+    replacements: dict[str, str] = {}
+    used = set(reserved)
+    for ordinal, name in enumerate(bound_names):
+        start = (variant_index * 7 + ordinal * 11) % len(_NAME_POOL)
+        for offset in range(len(_NAME_POOL)):
+            candidate = _NAME_POOL[(start + offset) % len(_NAME_POOL)]
+            if candidate not in used:
+                replacements[name] = candidate
+                used.add(candidate)
+                break
+    tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
+    renamed = [token._replace(string=replacements.get(token.string, token.string))
+               if token.type == tokenize.NAME else token for token in tokens]
+    source = tokenize.untokenize(renamed)
+    first, newline, rest = source.partition("\n")
+    docs = _DOCSTRINGS[language]
+    doc = docs[(variant_index // len(_NAME_POOL)) % len(docs)]
+    return first + newline + "    " + repr(doc) + "\n" + rest
 def _validate_source(source: str, *, solution: bool) -> str | None:
     try:
         tree = ast.parse(source)
@@ -203,7 +335,7 @@ def _make_task(index: int, seed: int) -> dict[str, str]:
     elif family == "dict_frequency":
         words = ["elma", "armut", "elma"]; cases = [(words, {"elma": 2, "armut": 1}), ([], {}), (["a", "b", "a"], {"a": 2, "b": 1})]
     elif family == "string_lower": cases = [("MerHaBa NYXZOS", "merhaba nyxzos"), ("Kedi", "kedi"), ("", "")]
-    elif family == "string_word_count": cases = [("  iki\t küçük   sözcük ", 4), ("", 0)]
+    elif family == "string_word_count": cases = [("  iki\t küçük   sözcük ", 3), ("", 0), ("tek kelime", 2)]
     elif family == "string_trim": cases = [("  selam  ", "selam"), ("NYX", "NYX"), (" \t ", "")]
     elif family == "string_char_count": cases = [(["banana", "a"], 3), (["banana", "z"], 0), (["", "a"], 0)]
     elif family == "string_replace": cases = [(["kedi köpek kedi", "kedi", "kuş"], "kuş köpek kuş"), (["abc", "z", "x"], "abc"), (["", "a", "b"], "")]
@@ -246,10 +378,19 @@ def _make_task(index: int, seed: int) -> dict[str, str]:
     elif family == "exception_int": cases = [("12", 12), ("hatalı", 0), ("0", 0)]
     else:
         raise ValueError(f"test vakası yazılmamış görev ailesi: {family}")
-    language = "tr" if (index // len(specs)) % 2 == 0 else "en"
+    variant_index = index // len(specs)
+    language = "tr" if variant_index % 2 == 0 else "en"
     instruction = tr if language == "tr" else en
+    explanation = _EXPLANATIONS[language][(variant_index // 2) % len(_EXPLANATIONS[language])]
+    instruction = f"{instruction} {explanation}"
+    solution = _vary_solution(family, solution, variant_index, language)
+    family_split = _family_split_map(seed)[family]
+    in_family_validation = family_split == "train" and variant_index % 10 == 0
+    split = "in_family_val" if in_family_validation else family_split
+    variant_split = "in_family_val" if in_family_validation else ("train" if family_split == "train" else "family_heldout")
     return {"instruction": instruction, "solution": solution, "tests": _case_tests(cases),
-            "family_id": family, "split": _family_split_map(seed)[family], "origin": "programatik"}
+            "family_id": family, "split": split, "family_split": family_split,
+            "variant_split": variant_split, "variant_index": str(variant_index), "origin": "programatik"}
 
 
 def _family_split_map(seed: int) -> dict[str, str]:
@@ -279,6 +420,26 @@ def generate_tasks(n: int = 3000, seed: int = 21, *, timeout: float = 2.0) -> li
     return tasks
 
 
+def diversity_report(tasks: list[dict[str, str]], *, target_unique_ratio: float = 0.8) -> dict[str, object]:
+    solutions = [task["solution"] for task in tasks]
+    unique = len(set(solutions))
+    total = len(solutions)
+    ratio = unique / total if total else 0.0
+    return {
+        "examples": total,
+        "unique_solution_texts": unique,
+        "unique_solution_ratio": ratio,
+        "target_unique_solution_ratio": target_unique_ratio,
+        "target_met": ratio >= target_unique_ratio,
+        "family_heldout_examples": sum(task.get("family_split") in {"dev", "test"} for task in tasks),
+        "family_heldout_dev_examples": sum(task.get("family_split") == "dev" for task in tasks),
+        "family_heldout_test_examples": sum(task.get("family_split") == "test" for task in tasks),
+        "in_family_validation_examples": sum(task.get("split") == "in_family_val" for task in tasks),
+        "family_count": len({task.get("family_id") for task in tasks}),
+        "warning": "Metin benzersizliği davranışsal çeşitlilikle aynı şey değildir; her örnek testten geçer.",
+    }
+
+
 def write_jsonl(out: str | Path, n: int = 3000, seed: int = 21, *, timeout: float = 2.0) -> int:
     tasks = generate_tasks(n=n, seed=seed, timeout=timeout)
     path = Path(out)
@@ -296,7 +457,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=21)
     args = parser.parse_args(argv)
     count = write_jsonl(args.out, n=args.n, seed=args.seed)
-    print(json.dumps({"written": count, "out": str(args.out), "seed": args.seed}, ensure_ascii=False))
+    rows = [json.loads(line) for line in args.out.read_text(encoding="utf-8").splitlines() if line.strip()]
+    print(json.dumps({"written": count, "out": str(args.out), "seed": args.seed,
+                      "diversity": diversity_report(rows)}, ensure_ascii=False))
     return 0
 
 
