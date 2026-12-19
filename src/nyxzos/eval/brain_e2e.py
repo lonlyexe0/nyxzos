@@ -1,0 +1,221 @@
+"""Uçtan uca Brain değerlendirmesi: yönlendirme, cevap doğruluğu, durumlar ve Wilson aralıkları.
+
+Kullanım: ``python -m nyxzos.eval.brain_e2e --config configs/brain_exp.yaml
+--data tests/fixtures/brain_e2e.jsonl --tool-mode ikisi --out runs/brain_e2e``.
+Bu modül eğitim başlatmaz; yalnız yapılandırılmış Brain'i çağırıp JSON/Markdown raporu yazar.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any, Iterable
+
+TOOL_MODES = {"arac": ("arac",), "aracsiz": ("aracsiz",), "ikisi": ("arac", "aracsiz")}
+EXPECTED_EXPERTS = {"Urania", "Atlas", "Hephaistos", "Kalliope", "Mnemosyne", "Nyx"}
+
+
+def load_items(path: str | Path) -> list[dict[str, Any]]:
+    """JSONL fixture'ını doğrula; satırlar model yanıtı değil etiketli soru kayıtlarıdır."""
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    with Path(path).open(encoding="utf-8") as fh:
+        for line_no, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"JSONL satır {line_no}: {exc}") from exc
+            required = {"id", "language", "category", "question", "expected_expert", "expected_answer"}
+            missing = required - row.keys()
+            if missing:
+                raise ValueError(f"JSONL satır {line_no}: alan eksik {sorted(missing)}")
+            item_id = str(row["id"])
+            if not item_id or item_id in seen:
+                raise ValueError(f"JSONL satır {line_no}: boş/tekrarlı id {item_id!r}")
+            if row["language"] not in {"tr", "en"}:
+                raise ValueError(f"JSONL satır {line_no}: language tr/en olmalı")
+            if row["expected_expert"] not in EXPECTED_EXPERTS:
+                raise ValueError(f"JSONL satır {line_no}: bilinmeyen görünen uzman")
+            if not isinstance(row["question"], str) or not row["question"].strip():
+                raise ValueError(f"JSONL satır {line_no}: question boş")
+            expected = row["expected_answer"]
+            if expected is not None:
+                if not isinstance(expected, dict) or expected.get("type") not in {"number", "code_test"}:
+                    raise ValueError(f"JSONL satır {line_no}: expected_answer number/code_test/null olmalı")
+                if expected["type"] == "number" and not {"value", "unit"} <= expected.keys():
+                    raise ValueError(f"JSONL satır {line_no}: number cevabı value ve unit içermeli")
+                if expected["type"] == "code_test" and expected.get("value") != "tests_pass":
+                    raise ValueError(f"JSONL satır {line_no}: code_test.value tests_pass olmalı")
+            seen.add(item_id)
+            rows.append(row)
+    if not rows:
+        raise ValueError("değerlendirme seti boş")
+    return rows
+
+
+def _rate(k: int, n: int) -> dict[str, Any]:
+    """Oran ve Wilson %95 güven aralığı; n=0 için sonuç None."""
+    if n == 0:
+        return {"correct": 0, "total": 0, "accuracy": None, "accuracy_pct": None, "wilson_95_pct": None}
+    p = k / n
+    z = 1.959963984540054
+    z2 = z * z
+    den = 1 + z2 / n
+    center = (p + z2 / (2 * n)) / den
+    half = z / den * math.sqrt(p * (1 - p) / n + z2 / (4 * n * n))
+    lo = 0.0 if k == 0 else max(0.0, center - half)
+    hi = 1.0 if k == n else min(1.0, center + half)
+    return {"correct": k, "total": n, "accuracy": p, "accuracy_pct": 100 * p,
+            "wilson_95_pct": [100 * lo, 100 * hi]}
+
+
+def _score_answer(result: dict[str, Any], item: dict[str, Any], tool_mode: str) -> tuple[bool | None, dict | None]:
+    expected = item["expected_answer"]
+    if expected is None:
+        return None, None
+    if expected["type"] == "code_test":
+        # Aracsız mod pyrun çalıştırmaz; bu modda kod testi puanı uygulanabilir değildir.
+        if tool_mode == "aracsiz":
+            return None, {"applicable": False, "reason": "pyrun aracsız modda kapalı"}
+        code_run = result.get("code_run") or {}
+        passed = result.get("verified") is True and code_run.get("tests_passed") is True
+        return passed, {"tests_passed": code_run.get("tests_passed"), "code_run": code_run}
+    from nyxzos.eval.math_verify import verify
+
+    report = verify(str(result.get("answer", "")), str(expected["value"]), expected.get("unit"))
+    return report.get("ok") is True, report
+
+
+def evaluate_items(brain: Any, items: Iterable[dict[str, Any]], tool_mode: str) -> dict[str, Any]:
+    """Sahte veya gerçek Brain ile tek modda uçtan uca kayıtları değerlendir."""
+    if tool_mode not in {"arac", "aracsiz"}:
+        raise ValueError("evaluate_items tool_mode arac veya aracsiz olmalı")
+    rows = list(items)
+    original_mode = getattr(brain, "tool_mode", None)
+    if original_mode is not None:
+        brain.tool_mode = tool_mode
+    routing_by_expert: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    answer_by_expert: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    route_correct = answer_correct = answer_total = 0
+    statuses: Counter[str] = Counter()
+    errors: list[dict[str, Any]] = []
+    try:
+        for row in rows:
+            try:
+                result = brain.answer(row["question"])
+                if not isinstance(result, dict):
+                    raise TypeError("Brain.answer dict döndürmeli")
+            except Exception as exc:  # hata kaydı rapora girsin, kalan sorular da çalışsın
+                result = {"answer": "", "speaker": "", "status": None,
+                          "evaluation_error": f"{type(exc).__name__}: {exc}"}
+            expected_expert = str(row["expected_expert"])
+            routed = result.get("speaker") == expected_expert
+            pair = routing_by_expert[expected_expert]
+            pair[1] += 1
+            pair[0] += int(routed)
+            route_correct += int(routed)
+            statuses[str(result.get("status") or "none")] += 1
+
+            answer_ok, detail = _score_answer(result, row, tool_mode)
+            if answer_ok is not None:
+                answer_total += 1
+                answer_correct += int(answer_ok)
+                apair = answer_by_expert[expected_expert]
+                apair[1] += 1
+                apair[0] += int(answer_ok)
+            if (not routed or answer_ok is False or "evaluation_error" in result) and len(errors) < 50:
+                errors.append({"id": row["id"], "question": row["question"],
+                               "expected_expert": expected_expert, "speaker": result.get("speaker"),
+                               "expected_answer": row["expected_answer"], "answer": result.get("answer"),
+                               "answer_correct": answer_ok, "status": result.get("status"),
+                               "answer_detail": detail, "error": result.get("evaluation_error")})
+    finally:
+        if original_mode is not None:
+            brain.tool_mode = original_mode
+
+    return {
+        "tool_mode": tool_mode,
+        "total": len(rows),
+        "routing": _rate(route_correct, len(rows)),
+        "answer_accuracy": _rate(answer_correct, answer_total),
+        "answer_applicable": answer_total,
+        "status_distribution": dict(sorted(statuses.items())),
+        "by_expert": {
+            expert: {"routing": _rate(*routing_by_expert[expert]),
+                     "answer": _rate(*answer_by_expert[expert])}
+            for expert in sorted(routing_by_expert)
+        },
+        "sample_errors": errors,
+    }
+
+
+def evaluate_brain(brain: Any, items: list[dict[str, Any]], requested_mode: str) -> dict[str, Any]:
+    if requested_mode not in TOOL_MODES:
+        raise ValueError(f"tool_mode {requested_mode!r} geçersiz")
+    return {mode: evaluate_items(brain, items, mode) for mode in TOOL_MODES[requested_mode]}
+
+
+def write_report(report: dict[str, Any], out_dir: str | Path) -> tuple[Path, Path]:
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    json_path, md_path = out / "brain_e2e.json", out / "brain_e2e.md"
+    payload = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    tmp = json_path.with_name(f".{json_path.name}.tmp.{os.getpid()}")
+    tmp.write_text(payload, encoding="utf-8")
+    os.replace(tmp, json_path)
+
+    lines = ["# Brain uçtan uca değerlendirmesi", "", f"Veri: `{report['data']}` · kayıt: {report['dataset_size']}", ""]
+    for mode, metrics in report["modes"].items():
+        route = metrics["routing"]
+        lines += [f"## {mode}", "", "| Ölçüm | Sonuç |", "|---|---:|",
+                  f"| Yönlendirme | {route['correct']}/{route['total']} ({route['accuracy_pct']:.2f}%) |",
+                  f"| Wilson %95 | {route['wilson_95_pct'][0]:.2f}–{route['wilson_95_pct'][1]:.2f}% |",
+                  f"| Cevap doğruluğu | {metrics['answer_accuracy']['correct']}/{metrics['answer_accuracy']['total']} "
+                  f"({(metrics['answer_accuracy']['accuracy_pct'] or 0):.2f}%) |",
+                  f"| Durumlar | `{json.dumps(metrics['status_distribution'], ensure_ascii=False, sort_keys=True)}` |", "",
+                  "| Beklenen uzman | Yönlendirme | Cevap |", "|---|---:|---:|"]
+        for expert, data in metrics["by_expert"].items():
+            rr, ar = data["routing"], data["answer"]
+            answer_txt = "—" if ar["total"] == 0 else f"{ar['correct']}/{ar['total']} ({ar['accuracy_pct']:.2f}%)"
+            lines.append(f"| {expert} | {rr['correct']}/{rr['total']} ({rr['accuracy_pct']:.2f}%) | {answer_txt} |")
+        lines.append("")
+    md_path.write_text("\n".join(lines), encoding="utf-8")
+    return json_path, md_path
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Brain uçtan uca değerlendirme setini çalıştır")
+    parser.add_argument("--config", required=True, help="Brain YAML yapılandırma yolu")
+    parser.add_argument("--data", required=True, help="Etiketli JSONL değerlendirme seti")
+    parser.add_argument("--tool-mode", choices=tuple(TOOL_MODES), required=True,
+                        help="arac, aracsiz veya ikisi")
+    parser.add_argument("--out", required=True, help="JSON ve Markdown rapor dizini")
+    args = parser.parse_args(argv)
+    items = load_items(args.data)
+    from nyxzos.orchestrator import Brain
+
+    brain = Brain.from_config(args.config)
+    try:
+        modes = evaluate_brain(brain, items, args.tool_mode)
+        config = getattr(brain, "config", {})
+        report = {"schema_version": 1, "config": str(args.config), "data": str(args.data),
+                  "dataset_size": len(items), "languages": dict(sorted(Counter(x["language"] for x in items).items())),
+                  "categories": dict(sorted(Counter(x["category"] for x in items).items())),
+                  "configured_experts": sorted((config.get("experts") or {}).keys()), "modes": modes}
+        json_path, md_path = write_report(report, args.out)
+    finally:
+        memory = getattr(brain, "memory", None)
+        if memory is not None and callable(getattr(memory, "close", None)):
+            memory.close()
+    print(json.dumps({"json": str(json_path), "markdown": str(md_path), "dataset_size": len(items)},
+                     ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
