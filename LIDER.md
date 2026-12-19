@@ -57,6 +57,7 @@
 - E3 BİTTİ (büyüyen > küçük, ≈ büyük; aşırı öğrenme uyarısı).
 - E4 Gaia BİTTİ (19 sn; RMSE oranı 0,53–0,76; anormallik P0,69/R0,44).
 - E5 Atlas BİTTİ (araçsız %45,8, aşırı öğrenme). Colab Kalliope yolu test edildi (eval.lm + calistir --model), PLAN.md'ye yazıldı.
+- 17:00: bilis E5 analizi (yalnız 5 örnek — mimari preds.jsonl ekliyor), guvenlik steps-format main'de.
 - E6 Urania --max-digits 5 --reverse-answer --steps 14000 koşuyor → runs/exp6_mat.
 - (eski) E5 Atlas koşuyordu → runs/exp5_atlas, log runs/exp5.log.
 - (eski) E4 Gaia koşuyordu → runs/exp4_gaia, log runs/exp4.log. Sonra: E5 Atlas atlas_smoke; E6 Urania --max-digits 5 --reverse-answer.
