@@ -54,27 +54,7 @@
 - Antigravity (bilis, guvenlik) haftalık kota 22 Ara 21:10'a kadar dolu → işleri Codex'e: guvenlik fizik aileleri → veri.
 - 19.12 ~03:20'den beri: bilis → `pytest -W error::ResourceWarning tests/memory`; guvenlik → `git merge main`. Sahibe bildirildi (19.12 15:45, 16:40, ~17:05). → ~17:10 ÇÖZÜLDÜ (istemler kalktı).
 
-## Sıradaki adım (19.12 ~16:10) — DENEY MODU
-- E1 BİTTİ (docs/EXPERIMENTS.md): resmî val %100=ezber, 3 basamak %90,4, 4 basamak %0. mimari'ye val düzeltmesi + --max-digits/--reverse-answer.
-- E3 BİTTİ (büyüyen > küçük, ≈ büyük; aşırı öğrenme uyarısı).
-- E4 Gaia BİTTİ (19 sn; RMSE oranı 0,53–0,76; anormallik P0,69/R0,44).
-- E5 Atlas BİTTİ (araçsız %45,8, aşırı öğrenme). Colab Kalliope yolu test edildi (eval.lm + calistir --model), PLAN.md'ye yazıldı.
-- 17:00: bilis E5 analizi (yalnız 5 örnek — mimari preds.jsonl ekliyor), guvenlik steps-format main'de.
-- E6 BİTTİ: görülmemiş çiftler 2–5 basamak %99–100 (4–5 eğitimdeydi; uzunluk genellemesi henüz ölçülmedi → mimari 6–7 basamak + --eval-only).
-- E7 BİTTİ (ters yok): d3 97 / d4 91,6 / d5 90,8 — ters gösterim (E6) belirgin üstün.
-- Uzunluk testi BİTTİ: 6–7 basamak iki modelde %0 (öğrenilmiş uzunluk sınırı).
-- 18:05: egitim eval.lm --compare, guvenlik tr_eval seti, bilis uzunluk hata analizi main'de (869 test). mimari=--rand-pos-offset, guvenlik=--pad-width (uzunluk genellemesi E9 için).
-- E10 BİTTİ: Gaia transformer oran 0,64/0,47/0,47, P0,73 R0,47 (133 sn).
-- E9 BİTTİ: d6/d7 yine %0 ama alt 5 hane %87/%73 doğru; yüksek hanelere hep 0 (konum-rakam ayrışmamış). Sıradaki aday: dolgu içinde rastgele yerleştirme / basamak indeks ipuçları. → runs/exp9_mat.
-- E8 BİTTİ: Atlas ara adımlı %51,7 (E5 %45,8). SÜRE İHLALİ 44,7 dk (>30) — kural: uzun dizili koşularda önce 200 adım hız ölçümü, adım sayısını 30 dk'ya göre ayarla.
-- (eski) E8 koşuyordu → runs/exp8_atlas (E5 ile tek değişken).
-- (eski) uzunluk testi koşuyordu → runs/exp6_len, runs/exp7_len.
-- (eski) E7 koşuyordu → runs/exp7_mat.
-- (eski) E6 koşuyordu → runs/exp6_mat.
-- (eski) E5 Atlas koşuyordu → runs/exp5_atlas, log runs/exp5.log.
-- (eski) E4 Gaia koşuyordu → runs/exp4_gaia, log runs/exp4.log. Sonra: E5 Atlas atlas_smoke; E6 Urania --max-digits 5 --reverse-answer.
-- (eski) E3 koşuyordu → runs/exp3_growth, log runs/exp3.log.
-- (eski) E1 (Urania 12k adım BPE) koşuyordu → runs/exp1_mat, log runs/exp1.log; bitince docs/EXPERIMENTS.md'ye yaz + bilis'in eval/error_analysis ile incele.
-- main: 813/815 — guvenlik veri akışı 2 test (hız, near-dedup) → guvenlik'e geri gönderildi.
-- Çalışıyor: mimari=atlas_smoke+gaia_smoke tarifleri; egitim=Colab checkpoint yükleme/eval.lm/calistir --model; veri=data/sft_synth; bilis=eval/error_analysis; guvenlik=akış düzeltmesi.
-- Sıradaki koşular: E3 büyüme tekrarı → Gaia (gaia_smoke) → Atlas (atlas_smoke).
+## Sıradaki adım (19.12 19:40)
+- main: 889/893 — veri synth_physics yeni aileler (2 test: bağımsız hesap hataları) ve egitim code_tasks in_family_val (2 test: split şeması) kırık → ikisine geri gönderildi; mimari hephaistos_smoke'u variant_holdout'a uyarlayacak.
+- Deneyler: E1–E10 bitti (docs/EXPERIMENTS.md). Sıradaki koşular: E11 Hephaistos (veri çeşitliliği sonrası, önce hız ölçümü), E12 Atlas yeni ailelerle (önce hız ölçümü; ara adımlı 8000 adım 44 dk sürmüştü → ≤5000 adım).
+- Antigravity 22 Ara 21:10'a kadar kotasız; bilis'te onay istemi duruyor (bildirildi).
