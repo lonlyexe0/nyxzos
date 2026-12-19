@@ -26,6 +26,7 @@
 - Tur 3: CRITIQUE bulgularını sahip görevlere dağıt.
 
 ## Kararlar
+- 2026-12-19 23:15: SAHİP — turlar arasında durma, sıradakine kendiliğinden geç; Claude haftalık %65 → kod işleri Codex'e, mimari yalnız kritik.
 - 2026-12-19 16:02: SAHİP Kalliope'yi (dil) şu an KENDİSİ Colab'da eğitiyor, hedef 25k adım. Ekip yerelde Kalliope eğitimi KOŞMAZ (tekrar olur). Bunun yerine: (a) gelecek checkpoint'i yerelde yükleyip değerlendirecek ve arayüze bağlayacak yolu hazırla (checkpoint klasörü → eval + ./calistir.sh --model <yol>), (b) yerel küçük deneyleri Urania, büyüme ve Gaia/Atlas'a ayır.
 - 2026-12-19 15:58: SAHİP — KURAL DEĞİŞTİ: 'deneme/eğitim koşma' kuralı KALDIRILDI. Ekip artık bu Mac'te (M5, MPS) KÜÇÜK deneme ve eğitimler koşabilir; sadece kod yazıp bug aramakla kalmasın. Sınırlar: aynı anda tek eğitim koşusu; koşu başına ≤30 dk; model ≲20M parametre; veri yalnız repo fixture'ları + küçük örnekler (MacBook'a toplu veri indirme YOK); sonuçlar [ÖLÇÜLDÜ, M5] etiketiyle docs/EXPERIMENTS.md'ye, abartmadan. Push yok, ücretli GPU yok, Colab'ı ekip başlatmaz.
 - 2026-12-18 19:58: SAHİP — Claude kotası yetmeyebilir: arayüz SUNUCUSU (yerel HTTP+SSE → Brain, sohbetlerin SQLite'ta saklanması) Codex'e (veri veya egitim bölmesi) verilir, Claude'a DEĞİL. Lider Claude kullanımını en aza indirir; son deneme ve SURUM_1.md için kota sakla.
