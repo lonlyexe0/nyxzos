@@ -1,0 +1,20 @@
+# Deney modelleri için arayüz/Brain yapılandırması.
+# Göreli run yolları bu dosyanın bulunduğu configs/ dizinine göre çözülür.
+dil_run: ../runs/demo # Colab Kalliope run'ı hazır olduğunda bununla değiştir.
+mat_run: ../runs/exp6_mat/bpe
+experts:
+  fizik:
+    run: ../runs/exp8_atlas/atlas
+  # E11 Hephaistos run yolu henüz doğrulanmadı; hazır olunca etkinleştir:
+  # kod:
+  #   run: ../runs/exp11_heph/<run-dizini>
+tool_mode: arac
+device: auto
+generation:
+  max_new_tokens: 128
+  temperature: 0.0
+  top_k: null
+  seed: 0
+
+# exp6_mat/bpe/gosterim.json reverse_answer=true bilgisini taşır.
+# Brain/uzman çağrı yolu bu metadata'yı henüz okumuyor; TASKS.md'de mimariye iletildi.
