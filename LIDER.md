@@ -55,7 +55,7 @@
 - 19.12 ~03:20'den beri: bilis → `pytest -W error::ResourceWarning tests/memory`; guvenlik → `git merge main`. Sahibe bildirildi (19.12 15:45, 16:40, ~17:05). → ~17:10 ÇÖZÜLDÜ (istemler kalktı).
 
 ## Sıradaki adım (19.12 20:35)
-- 895 test temiz. E11 ön ölçüm (200 adım): aile içi %53,6, aile dışı %0, 2137/2137 benzersiz. E11 BİTTİ: aile içi %100, aile dışı %0 (şablon eşlemesi). E12 BİTTİ: Abacus 6–7 bsm yine %0 → mimari uygulama denetimi.
+- 895 test temiz. E11 ön ölçüm (200 adım): aile içi %53,6, aile dışı %0, 2137/2137 benzersiz. E11 BİTTİ: aile içi %100, aile dışı %0 (şablon eşlemesi). E12 BİTTİ: Abacus 6–7 bsm yine %0 → mimari uygulama denetimi. E13 Atlas yeni aileler (22 aile; 4000 adım, --val-limit 1000; ön ölçüm: eğitimsiz değerlendirme 2657 soruda ~10 dk) koşuyor → runs/exp13_atlas.
 ## (eski) 19:40
 - main: 889/893 — veri synth_physics yeni aileler (2 test: bağımsız hesap hataları) ve egitim code_tasks in_family_val (2 test: split şeması) kırık → ikisine geri gönderildi; mimari hephaistos_smoke'u variant_holdout'a uyarlayacak.
 - Deneyler: E1–E10 bitti (docs/EXPERIMENTS.md). Sıradaki koşular: E11 Hephaistos (veri çeşitliliği sonrası, önce hız ölçümü), E12 Atlas yeni ailelerle (önce hız ölçümü; ara adımlı 8000 adım 44 dk sürmüştü → ≤5000 adım).
