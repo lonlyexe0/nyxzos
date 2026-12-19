@@ -71,7 +71,7 @@ def test_brain_exp_config_builds_with_fake_runs_and_exposes_expected_experts(tmp
     brain = Brain.from_config(config)
 
     assert set(brain.experts) == {"dil", "mat", "fizik"}
-    assert brain.config["experts"]["mat"]["run"] == str((tmp_path / "exp6_mat_bpe").resolve())
+    assert Path(brain.config["experts"]["mat"]["run"]).resolve() == (tmp_path / "exp6_mat_bpe").resolve()
     assert brain.config["tool_mode"] == "arac"
 
 
