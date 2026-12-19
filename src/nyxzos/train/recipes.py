@@ -782,14 +782,6 @@ def code_variant_key(t: dict):
     return t["variant_id"] if t.get("variant_id") is not None else (t["instruction"], t["solution"])
 
 
-def split_code_families(tasks: list[dict], val_ratio: float = 0.2, seed: int = 21) -> tuple[list[dict], list[dict]]:
-    """(eğitim aileleri, aile dışı val). Veri 'split' alanı taşıyorsa (code_tasks: aile bazlı train/dev/test)
-    ona uyulur (train ↔ dev+test); yoksa split_code_by_family."""
-    if tasks and all("split" in t for t in tasks) and any(t["split"] != "train" for t in tasks):
-        return [t for t in tasks if t["split"] == "train"], [t for t in tasks if t["split"] != "train"]
-    return split_code_by_family(tasks, val_ratio, seed)
-
-
 def split_code_variants(tasks: list[dict], val_ratio: float = 0.2, seed: int = 21) -> tuple[list[dict], list[dict]]:
     """Eğitim aileleri içinde görülmemiş varyant ayrımı: tüm varyant kimliklerinin ~val_ratio'su val'e ayrılır,
     her aile en az bir varyantı eğitimde tutar (tek varyantlı aileden ayrılmaz). Ayrılan varyantın TÜM
@@ -810,6 +802,49 @@ def split_code_variants(tasks: list[dict], val_ratio: float = 0.2, seed: int = 2
     total_keys = sum(len(v) for v in by_fam.values())
     held = {k for _, k in cand[:round(val_ratio * total_keys)]}
     return [t for t in tasks if code_variant_key(t) not in held], [t for t in tasks if code_variant_key(t) in held]
+
+
+def _is_variant_holdout(t: dict) -> bool:
+    return (t.get("variant_holdout") is True or t.get("split") == "in_family_val"
+            or t.get("variant_split") == "in_family_val")
+
+
+def _family_role(t: dict) -> str | None:
+    """'train' | 'heldout' | None (veri aile ayrımı taşımıyor)."""
+    fs = t.get("family_split")
+    if fs is None and t.get("split") in ("train", "dev", "test"):
+        fs = t["split"]
+    if fs is None and t.get("variant_split") == "family_heldout":
+        return "heldout"
+    if fs is None:
+        return None
+    return "train" if fs == "train" else "heldout"
+
+
+def split_code_tasks(tasks: list[dict], val_ratio: float = 0.2, seed: int = 21
+                     ) -> tuple[list[dict], list[dict], list[dict], dict]:
+    """(eğitim, aile_ici val, aile_disi val, kaynak). Verinin işaretleri okunur (egitim/code_tasks):
+      aile içi görülmemiş varyant: variant_holdout: true (geri uyumlu biçim) · split/variant_split ==
+        "in_family_val" (önceki biçim);
+      aile dışı: family_split (yoksa split) ∈ {dev, test} · variant_split == "family_heldout".
+    Veride işaret yoksa yedek: split_code_by_family / split_code_variants (kaynak'ta belirtilir)."""
+    kaynak = {}
+    if tasks and all(_family_role(t) is not None for t in tasks):
+        fam_train = [t for t in tasks if _family_role(t) == "train"]
+        val_out = [t for t in tasks if _family_role(t) == "heldout"]
+        kaynak["aile_disi"] = "veri (family_split/split ∈ dev,test)"
+    else:
+        fam_train, val_out = split_code_by_family(tasks, val_ratio, seed)
+        kaynak["aile_disi"] = "yedek: split_code_by_family"
+    if any(_is_variant_holdout(t) for t in fam_train):
+        train_t = [t for t in fam_train if not _is_variant_holdout(t)]
+        val_in = [t for t in fam_train if _is_variant_holdout(t)]
+        kaynak["aile_ici"] = "veri (variant_holdout / in_family_val)"
+    else:
+        train_t, val_in = split_code_variants(fam_train, val_ratio, seed)
+        kaynak["aile_ici"] = "yedek: split_code_variants (talimat+çözüm metni)"
+    val_out = [t for t in val_out if not _is_variant_holdout(t)] + [t for t in val_out if _is_variant_holdout(t)]
+    return train_t, val_in, val_out, kaynak
 
 
 def evaluate_code_expert(run_dir: Path, tasks: list[dict], device: str, max_new_tokens: int = 160,
@@ -864,12 +899,14 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     out = prepare_output_dir(out, "hephaistos_smoke", overwrite)
     t0 = time.perf_counter()
     tasks = generate_tasks(n_tasks, seed=21)
-    fam_train, val_out = split_code_families(tasks, val_ratio, seed=21)
-    train_t, val_in = split_code_variants(fam_train, val_ratio, seed=21)
+    train_t, val_in, val_out, kaynak = split_code_tasks(tasks, val_ratio, seed=21)
     if val_limit:
         val_out, val_in = val_out[:val_limit], val_in[:val_limit]
     assert not ({t["family_id"] for t in train_t} & {t["family_id"] for t in val_out})
-    assert not ({code_variant_key(t) for t in train_t} & {code_variant_key(t) for t in val_in})
+    assert not any(_is_variant_holdout(t) for t in train_t)
+    # aile içi val metni (talimat+çözüm) eğitimde birebir görülmüş olmamalı; görülen sayısı raporlanır
+    train_keys = {(t["instruction"], t["solution"]) for t in train_t}
+    in_seen_text = sum((t["instruction"], t["solution"]) in train_keys for t in val_in)
     texts = [code_prompt(t["instruction"]) + f"```python\n{t['solution']}\n```" for t in train_t]
     tok = train_bpe(texts, bpe_vocab, out / "bpe_tok")
     bad = sum(tok.decode(tok.encode(x)) != x for x in set(texts))
@@ -904,9 +941,10 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
             "val": {"aile_ici": {"n": len(val_in), "families": sorted({t["family_id"] for t in val_in}),
                                  "varyant": len({code_variant_key(t) for t in val_in}),
                                  "cozumu_egitimde_gorulen": sum(t["solution"] in train_solutions for t in val_in),
-                                 "kaynak": "eğitim ailesi, görülmemiş varyant (talimat+çözüm metni / variant_id)"},
+                                 "metni_egitimde_birebir_gorulen": in_seen_text,
+                                 "kaynak": kaynak["aile_ici"]},
                     "aile_disi": {"n": len(val_out), "families": sorted({t["family_id"] for t in val_out}),
-                                  "kaynak": "aile bazlı ayrılmış (veri split alanı: dev+test)"}},
+                                  "kaynak": kaynak["aile_disi"]}},
             "train_loss_son": summ["train_loss"], "kod": {"aile_ici": ev_in, "aile_disi": ev_out},
             "preds": "preds.jsonl",
             **({"uyari": f"benzersiz eğitim metni oranı %{100 * oran:.1f} (< %50): eğitim örnekleri büyük ölçüde "

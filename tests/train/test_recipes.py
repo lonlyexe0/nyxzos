@@ -274,11 +274,10 @@ def test_hephaistos_smoke_short(tmp_path, capsys):
 
 def test_split_code_variants_holds_out_unseen_variants_and_keeps_every_family():
     from nyxzos.collect.code_tasks import generate_tasks
-    from nyxzos.train.recipes import code_variant_key, split_code_families, split_code_variants
+    from nyxzos.train.recipes import _family_role, code_variant_key, split_code_variants
 
     tasks = generate_tasks(200, seed=21)
-    fam_tr, out = split_code_families(tasks)
-    assert {t["split"] for t in fam_tr} == {"train"} and {t["split"] for t in out} == {"dev", "test"}
+    fam_tr = [t for t in tasks if _family_role(t) == "train"]  # yedek yol: işaretleri yok sayıp ayır
     tr, va = split_code_variants(fam_tr, 0.2, seed=21)
     assert va and not ({code_variant_key(t) for t in tr} & {code_variant_key(t) for t in va})
     assert {t["family_id"] for t in tr} == {t["family_id"] for t in fam_tr}  # hiçbir aile eğitimden düşmez
@@ -310,3 +309,39 @@ def test_encode_code_task_keeps_indentation_and_masks_prompt():
     ids, mask = encode_code_task(tok, t)
     tgt = tok.decode([i for i, m in zip(ids, mask) if m][:-1])
     assert tgt == "```python\ndef solve(v):\n    return sum(v)\n```" and ids[-1] == EOS_ID
+
+
+def test_split_code_tasks_reads_data_markers_both_formats():
+    from nyxzos.train.recipes import split_code_tasks
+
+    def T(fam, ins, **kw):
+        return {"family_id": fam, "instruction": ins, "solution": "def solve(x):\n    return x", "tests": ""} | kw
+    # geri uyumlu biçim: split train/dev/test + variant_holdout: true
+    new = [T("a", "1", split="train"), T("a", "2", split="train", variant_holdout=True),
+           T("b", "3", split="dev"), T("c", "4", split="test"), T("d", "5", split="train")]
+    tr, vi, vo, k = split_code_tasks(new)
+    assert [t["instruction"] for t in tr] == ["1", "5"] and [t["instruction"] for t in vi] == ["2"]
+    assert sorted(t["instruction"] for t in vo) == ["3", "4"] and k["aile_ici"].startswith("veri")
+    # önceki biçim: split = in_family_val, family_split ayrı
+    old = [T("a", "1", split="train", family_split="train", variant_split="train"),
+           T("a", "2", split="in_family_val", family_split="train", variant_split="in_family_val"),
+           T("b", "3", split="dev", family_split="dev", variant_split="family_heldout")]
+    tr, vi, vo, k = split_code_tasks(old)
+    assert [t["instruction"] for t in (tr, vi, vo)[0]] == ["1"] and [t["instruction"] for t in vi] == ["2"]
+    assert [t["instruction"] for t in vo] == ["3"] and k["aile_disi"].startswith("veri")
+    # işaretsiz veri → yedek ayrım
+    bare = [T(f"f{i % 5}", f"q{i % 10}") for i in range(40)]
+    tr, vi, vo, k = split_code_tasks(bare)
+    assert k["aile_disi"].startswith("yedek") and tr and vo
+
+
+def test_split_code_tasks_on_generated_data():
+    from nyxzos.collect.code_tasks import generate_tasks
+    from nyxzos.train.recipes import _is_variant_holdout, split_code_tasks
+
+    tasks = generate_tasks(200, seed=21)
+    tr, vi, vo, k = split_code_tasks(tasks)
+    assert vi and vo and k["aile_ici"].startswith("veri") and k["aile_disi"].startswith("veri")
+    assert not any(_is_variant_holdout(t) for t in tr)
+    assert not ({t["family_id"] for t in tr} & {t["family_id"] for t in vo})
+    assert {t["family_id"] for t in vi} <= {t["family_id"] for t in tr}
