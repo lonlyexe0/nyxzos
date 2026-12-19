@@ -12,7 +12,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Sequence
 
-DEFAULT_KINDS: tuple[str, ...] = ("add", "sub", "mul", "div", "word_tr", "word_en", "linear")
+DEFAULT_KINDS: tuple[str, ...] = ("add", "sub", "mul", "div", "mixed", "word_tr", "word_en", "linear")
 VALID_KINDS: frozenset[str] = frozenset(DEFAULT_KINDS)
 
 _TR_UNITS: tuple[str, ...] = ("elma", "kalem", "TL", "kitap", "litre", "sayfa")
@@ -89,8 +89,19 @@ def _gen_sub(rng: random.Random, max_digits: int) -> dict[str, Any]:
 
 
 def _gen_mul(rng: random.Random, max_digits: int) -> dict[str, Any]:
-    a = _rand_int_digits(rng, max_digits)
-    b = _rand_int_digits(rng, min(max_digits, 2))
+    # Urania için açık uzunluk yapıları: 2×1, 2×2 ve 3×2. Küçük
+    # max_digits değerlerinde yalnız sınıra uyan yapılar seçilir.
+    shapes = [(2, 1), (2, 2), (3, 2)]
+    shapes = [(da, db) for da, db in shapes if da <= max_digits and db <= max_digits]
+    if not shapes:  # max_digits=1 geriye uyumluluğu
+        shapes = [(1, 1)]
+    digits_a, digits_b = rng.choice(shapes)
+    a = _rand_int_digits(rng, digits_a)
+    while _ndigits(a) != digits_a:
+        a = _rand_int_digits(rng, digits_a)
+    b = _rand_int_digits(rng, digits_b)
+    while _ndigits(b) != digits_b:
+        b = _rand_int_digits(rng, digits_b)
     ans = Fraction(a) * Fraction(b)
     tmpl_idx = rng.randrange(3)
     if tmpl_idx == 0:
@@ -106,7 +117,32 @@ def _gen_mul(rng: random.Random, max_digits: int) -> dict[str, Any]:
         "unit": None,
         "kind": "mul",
         "origin": "programatik",
-        "family_id": f"mul:t{tmpl_idx}:{struct}",
+        "family_id": f"mul:{struct}",
+    }
+
+
+def _gen_mixed(rng: random.Random, max_digits: int) -> dict[str, Any]:
+    """İşlem önceliği ve parantezi görünür iki işlemli tam sayı ifadeleri."""
+    subkind = rng.choice(("add_then_mul", "mul_precedence"))
+    a = _rand_int_digits(rng, max_digits)
+    b = _rand_int_digits(rng, max_digits)
+    c = _rand_int_digits(rng, max_digits)
+    tmpl_idx = rng.randrange(3)
+    if subkind == "mul_precedence":
+        answer = Fraction(a) + Fraction(b) * Fraction(c)
+        expressions = (f"{a} + {b} × {c}", f"{a} + {b} * {c}", f"What is {a} + {b} × {c}?")
+    else:
+        answer = (Fraction(a) + Fraction(b)) * Fraction(c)
+        expressions = (f"({a} + {b}) × {c}", f"({a} + {b}) * {c}", f"What is ({a} + {b}) × {c}?")
+    shape = f"d{_ndigits(a)}_d{_ndigits(b)}_d{_ndigits(c)}"
+    return {
+        "question": expressions[tmpl_idx],
+        "answer": _fmt_fraction(answer),
+        "unit": None,
+        "kind": "mixed",
+        "subkind": subkind,
+        "origin": "programatik",
+        "family_id": f"mixed:{subkind}:{shape}",
     }
 
 
@@ -310,6 +346,7 @@ _GENERATORS = {
     "sub": _gen_sub,
     "mul": _gen_mul,
     "div": _gen_div,
+    "mixed": _gen_mixed,
     "word_tr": _gen_word_tr,
     "word_en": _gen_word_en,
     "linear": _gen_linear,
