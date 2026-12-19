@@ -53,3 +53,6 @@ Rapor: docs/SURUM_1.md. 517 test.
 
 ### v1.0 — arayüz model bilgisi istekleri
 - [bilis] `src/nyxzos/ui/server.py:296-300` (egitim): `[ İstatistik ]` panelindeki `Modeller` bölümü için `/api/stats` içindeki `experts` öğelerine isteğe bağlı `params` (parametre sayısı, `int | None`) ve `run_dir` (yüklenen model run dizini, `str | None`) alanları eklenebilir; ön yüz (`app.js`) bu alanları hazır bekliyor ve uzun yolları pencere genişliğine göre `…/run_adı` biçiminde kısaltıyor.
+
+### Kalliope değerlendirme seti istekleri
+- [guvenlik] `src/nyxzos/eval/lm.py:15-26,138-141,160,172` (egitim): `evaluate_run()` ve `python -m nyxzos.eval.lm` için varsayılan `--text` değeri `tests/fixtures/tr_eval/tr_eval.txt`, varsayılan `--prompts` değeri `tests/fixtures/tr_eval/prompts.txt` olacak şekilde güncelleyin (dosya varsa bu yolları varsayılan alın, `limitations` notunu da güncelleyin; yeni set 300 özgün Türkçe metin + 30 Türkçe istem içerir ve eğitim/docs metinleriyle 0 örtüşme taşır).
