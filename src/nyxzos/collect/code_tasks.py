@@ -5,9 +5,6 @@ import argparse
 import ast
 import json
 import random
-import subprocess
-import sys
-import tempfile
 from pathlib import Path
 
 _SAFE_BUILTINS = {
@@ -27,24 +24,6 @@ _SAFE_NODES = (
     ast.USub, ast.UAdd, ast.Not, ast.And, ast.Or, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt,
     ast.GtE, ast.In, ast.NotIn,
 )
-_RUNNER = r'''import json, sys
-try:
-    import resource
-    resource.setrlimit(resource.RLIMIT_CPU, (2, 2))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
-except (ImportError, AttributeError, OSError, ValueError):
-    pass
-payload = json.loads(sys.stdin.read())
-safe = {"abs":abs,"all":all,"any":any,"bool":bool,"dict":dict,"enumerate":enumerate,
-        "float":float,"int":int,"len":len,"list":list,"max":max,"min":min,"range":range,
-        "round":round,"set":set,"sorted":sorted,"str":str,"sum":sum,"tuple":tuple,"zip":zip}
-scope = {"__builtins__": safe}
-exec(compile(payload["solution"], "<solution>", "exec"), scope, scope)
-exec(compile(payload["tests"], "<tests>", "exec"), scope, scope)
-sys.stdout.write("OK")
-'''
-
-
 def _validate_source(source: str, *, solution: bool) -> str | None:
     try:
         tree = ast.parse(source)
@@ -80,7 +59,7 @@ def _validate_source(source: str, *, solution: bool) -> str | None:
 
 
 def verify_task(task: dict, *, timeout: float = 2.0) -> tuple[bool, str]:
-    """Run only allow-listed Python syntax in a fresh isolated interpreter and temp cwd."""
+    """Allow-list task syntax, then run its solution/tests through the shared pyrun sandbox."""
     solution, tests = task.get("solution"), task.get("tests")
     if not isinstance(solution, str) or not isinstance(tests, str):
         return False, "solution/tests must be strings"
@@ -88,18 +67,14 @@ def verify_task(task: dict, *, timeout: float = 2.0) -> tuple[bool, str]:
         problem = _validate_source(source, solution=is_solution)
         if problem:
             return False, problem
-    payload = json.dumps({"solution": solution, "tests": tests}, ensure_ascii=False)
-    try:
-        with tempfile.TemporaryDirectory(prefix="nyxzos-code-task-") as cwd:
-            completed = subprocess.run(
-                [sys.executable, "-I", "-c", _RUNNER], input=payload, text=True,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd,
-                env={"PATH": sys.executable.rsplit("/", 1)[0]}, timeout=timeout, check=False,
-            )
-    except subprocess.TimeoutExpired:
+    from nyxzos.tools.pyrun import run_python
+
+    result = run_python(solution, tests, timeout=timeout)
+    if result["timed_out"]:
         return False, "timeout"
-    if completed.returncode != 0 or completed.stdout != "OK":
-        return False, (completed.stderr.strip() or f"child exit={completed.returncode}")[:500]
+    if not result["ok"]:
+        detail = str(result["stderr"]).strip() or f"child exit={result['returncode']}"
+        return False, detail[:500]
     return True, "ok"
 
 
