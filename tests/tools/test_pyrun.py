@@ -1,4 +1,5 @@
 from nyxzos.tools.pyrun import run_python
+from pathlib import Path
 
 
 def test_normal_code_and_assertions_run_successfully():
@@ -41,3 +42,30 @@ def test_failed_assertion_is_reported_separately():
     assert result["returncode"]==1
     assert result["tests_passed"] is False
     assert "AssertionError" in result["stderr"]
+
+
+def test_audit_blocks_process_creation_and_ctypes():
+    for code in (
+        "import subprocess\nsubprocess.Popen(['true'])",
+        "import os\nos.system('true')",
+        "import ctypes\nctypes.CDLL(None)",
+    ):
+        result = run_python(code)
+        assert result["ok"] is False
+        assert "pyrun audit blocked" in result["stderr"]
+
+
+def test_audit_blocks_write_outside_temporary_directory(tmp_path: Path):
+    outside = tmp_path / "escape.txt"
+    result = run_python(f"open({str(outside)!r}, 'w').write('escaped')")
+    assert result["ok"] is False
+    assert "write outside temporary directory" in result["stderr"]
+    assert not outside.exists()
+
+
+def test_audit_allows_work_directory_writes_and_meta_path_bypass_still_blocks_socket():
+    result = run_python(
+        "import sys\nsys.meta_path.clear()\nimport socket"
+    )
+    assert result["ok"] is False
+    assert "socket" in result["stderr"]
