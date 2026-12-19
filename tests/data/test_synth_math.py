@@ -97,6 +97,9 @@ def _independent_solve(problem: dict) -> Fraction:
             return Fraction(nums[0]) * Fraction(nums[1])
         raise AssertionError(f"Tanınmayan word_en sorusu: {q}")
 
+    if kind == "word2":
+        return _independent_word2_value(problem)
+
     if kind == "linear":
         m = re.search(r"(\d+)x\s*([+-])\s*(\d+)\s*=\s*(-?\d+)", q)
         assert m is not None, f"Doğrusal denklem ayrıştırılamadı: {q}"
@@ -133,7 +136,7 @@ def test_generate_1000_problems_100_percent_exact_and_parse_answer_compatible():
         assert parsed_val is not None and Fraction(parsed_val) == expected
         assert parsed_unit == p["unit"]
 
-    assert seen_kinds == {"add", "sub", "mul", "div", "mixed", "word_tr", "word_en", "linear"}
+    assert seen_kinds == {"add", "sub", "mul", "div", "mixed", "word_tr", "word_en", "word2", "linear"}
 
 
 def test_multiplication_shapes_exact_division_and_mixed_precedence():
@@ -378,3 +381,84 @@ def test_digits_sep_combined_with_pad_reverse_and_cli(tmp_path: Path):
         assert verify(decoded, r["raw_answer"], r["unit"])["ok"] is True
         # En az bir boşluklu rakam çifti içermeli
         assert re.search(r"\d \d", r["question"]) and re.search(r"\d \d", r["answer"])
+
+
+def _independent_word2_value(problem: dict) -> Fraction:
+    """Üreteç cevabından bağımsız, yapılandırılmış işlemlerle word2 değerini hesapla."""
+    p = problem["params"]
+    first, second, third = (int(p[k]) for k in ("a", "b", "c"))
+    order = problem["subkind"]
+    if order == "mul_sub":
+        return Fraction(first * second - third)
+    if order == "mul_add":
+        return Fraction(first * second + third)
+    if order == "add_mul":
+        return Fraction((first + second) * third)
+    if order == "sub_mul":
+        return Fraction((first - second) * third)
+    raise AssertionError(f"Bilinmeyen word2 işlem sırası: {order}")
+
+
+def test_word2_independent_answers_units_families_steps_and_representation():
+    from nyxzos.data.synth_math import build_math_steps
+
+    rows = generate_problems(
+        1000, seed=20261220, max_digits=2, kinds=("word2",), reverse_answer=True, pad_width=5
+    )
+    assert len(rows) == 1000
+    for row in rows:
+        expected = _independent_word2_value(row)
+        assert Fraction(row["raw_answer"]) == expected
+        assert row["unit"]
+        assert row["answer"] == format_answer_value(
+            str(expected.numerator), pad_width=5, reverse_answer=True
+        )
+        assert row["family_id"] == f"word2:{row['language']}:t{row['template_id']}:{row['subkind']}"
+        assert row["origin"] == "programatik"
+        assert row["kind"] == "word2"
+        assert build_math_steps(row, steps_format="none") == []
+        assert build_math_steps(row, steps_format="short")
+        assert len(build_math_steps(row, steps_format="full")) >= 2
+        decoded = decode_formatted_answer(format_problem_text(row), reverse_answer=True)
+        value, unit = parse_answer(decoded)
+        assert value is not None and Fraction(value) == expected
+        assert unit == row["unit"]
+
+    orders = {row["subkind"] for row in rows}
+    languages = {row["language"] for row in rows}
+    assert orders == {"mul_sub", "mul_add", "add_mul", "sub_mul"}
+    assert languages == {"tr", "en"}
+    families = {row["family_id"] for row in rows}
+    assert len(families) >= 16
+
+
+def test_word2_avoids_brain_e2e_verbal_question_overlap_and_family_split(tmp_path: Path):
+    fixture = ROOT / "tests" / "fixtures" / "brain_e2e.jsonl"
+    benchmark_questions = {
+        " ".join(json.loads(line)["question"].casefold().split())
+        for line in fixture.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    }
+    rows = generate_problems(1600, seed=144, max_digits=2, kinds=("word2",))
+    generated_questions = {" ".join(row["question"].casefold().split()) for row in rows}
+    assert generated_questions.isdisjoint(benchmark_questions)
+
+    splits = split_problems_by_family(rows, val_ratio=0.2, seed=144)
+    train_families = {row["family_id"] for row in splits["train"]}
+    val_families = {row["family_id"] for row in splits["val"]}
+    assert train_families and val_families
+    assert train_families.isdisjoint(val_families)
+
+
+def test_word2_steps_format_cli_and_saved_text(tmp_path: Path):
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    out = tmp_path / "word2.jsonl"
+    subprocess.run(
+        [sys.executable, "-m", "nyxzos.data.synth_math", "--n", "20", "--seed", "11",
+         "--kinds", "word2", "--steps-format", "short", "--reverse-answer", "--pad-width", "5",
+         "--out", str(out)],
+        env=env, capture_output=True, text=True, check=True,
+    )
+    records = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 20
+    assert all("Adım 1:" in row["text"] and "Cevap: " in row["text"] for row in records)
