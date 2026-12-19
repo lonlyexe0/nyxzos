@@ -74,8 +74,9 @@ def _language_metrics(loaded, text: str) -> dict[str, Any]:
     try:
         with torch.inference_mode():
             for start in range(0, token_ids.numel() - 1, seq_len):
-                x = token_ids[start : start + seq_len].unsqueeze(0)
-                y = token_ids[start + 1 : start + seq_len + 1].unsqueeze(0)
+                end = min(start + seq_len, token_ids.numel() - 1)
+                x = token_ids[start:end].unsqueeze(0)
+                y = token_ids[start + 1 : end + 1].unsqueeze(0)
                 if x.numel() == 0 or y.numel() == 0:
                     continue
                 logits, _ = loaded.model(x)
