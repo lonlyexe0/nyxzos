@@ -212,3 +212,15 @@ $P -m nyxzos.growth.diagnose --run runs/<run>
 $P -m nyxzos.cli.chat --brain --dil-run runs/demo --mat-run runs/demo --memory runs/mem.db   # /hatirla, /bellek, /unut
 ```
 Colab (A100) defterleri — sahibi çalıştırır, sırayla: `notebooks/03_a100_olcum` (T0 hız/MFU, ≤20 dk) → `04_faz1_veri` (Drive verisi → shard) → `05_t0_t1_egitim` (bütçe tavanı 5 A100-saat) → `06_buyume_deneyi` (E-MIM-10, ≤4 saat; v0.6'da hazırlanıyor).
+
+---
+## v1.1 ara durum (19 Aralık 2026, gece turu) — 753 test
+Eklenenler (eğitim koşulmadı; doğrulama pytest + kısa duman):
+- Arayüz: gerçek token akışı (meta/token/replace/final/done), durum etiketleri (dogrulandi / aracla_hesaplandi / dogrulanamadi / henuz_egitilmedi), `/hatirla /unut /bellek`, İstatistik/Ayarlar, Mnemosyne ve Pandora panelleri, dinamik uzman listesi; ayarlar (temperature, max_new, top_k, tool_mode, router) Brain'e uygulanır.
+- Ana beyin: dinamik uzman kaydı (`experts:` yaml), fizik/kod niyeti, öğrenilmiş yönlendirici deney kodu (E-MIM-21).
+- Gaia: 2D fizik simülatörü (`python -m nyxzos.world.gen`), dünya modeli v0 kodu, değerlendirme (`python -m nyxzos.eval.world`).
+- Pandora araştırma döngüsü v0 (`python -m nyxzos.curiosity.research`, 0 GPU, internet yok); bellek 6b iskeleti (hibrit arama, varsayılan kapalı).
+- Veri üreteçleri: Atlas için fizik (`python -m nyxzos.data.synth_physics`), Hephaistos için doğrulanmış kod görevleri (`python -m nyxzos.collect.code_tasks`) + güvenli çalıştırıcı (`nyxzos.tools.pyrun`), yönlendirme verisi (`python -m nyxzos.collect.routing_data`), gönüllü Türkçe sohbet toplama + editör onayı (`python -m nyxzos.collect`, `incele`, `rapor`).
+- Doğrulayıcı: fizik birimleri ve dönüşüm (36 km/h = 10 m/s), boyut uyuşmazlığı.
+- A100: `python -m nyxzos.train.measure` (CUDA zamanlama, MFU); defterler 03 (ölçüm) → 04 (veri) → 05 (Dil/Mat) → 06 (büyüme) → 07 (Kalliope SFT) → 08 (Gaia) → 09 (Atlas + Hephaistos).
+- Tek giriş: `python -m nyxzos` (yardım + alt komutlar).
