@@ -19,6 +19,8 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
     store = Store(db_path, initial_settings=initial_settings)
     memory_path=getattr(brain_factory,"memory_db_path",None)
     resource_lock = threading.RLock()
+    expert_status_lock = threading.Lock()
+    expert_status_cache = None
     shared_memory = getattr(brain_factory, "memory_store", None)
     shared_curiosity = getattr(brain_factory, "curiosity_queue", None)
 
@@ -59,6 +61,35 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
             if shared_curiosity is not None and hasattr(brain, "curiosity"):
                 brain.curiosity = shared_curiosity
         return brain
+
+    def available_expert_keys():
+        """Use Brain's live capability report when available; otherwise retain names.AVAILABLE."""
+        nonlocal expert_status_cache
+        with expert_status_lock:
+            if expert_status_cache is not None:
+                return expert_status_cache
+            try:
+                brain = configured_brain()
+                provider = getattr(brain, "available_experts", None)
+                raw = provider() if callable(provider) else AVAILABLE
+                if isinstance(raw, dict):
+                    keys = {str(key) for key, value in raw.items()
+                            if value is True or value == "hazir" or
+                            (isinstance(value, dict) and value.get("status") == "hazir")}
+                else:
+                    keys = set()
+                    for item in raw or ():
+                        if isinstance(item, dict):
+                            key = item.get("key") or item.get("expert")
+                            status = item.get("status")
+                            if key and (status is None or status == "hazir"):
+                                keys.add(str(key))
+                        else:
+                            keys.add(str(item))
+                expert_status_cache = keys
+            except Exception:
+                expert_status_cache = set(AVAILABLE)
+            return expert_status_cache
     static_root = Path(static_dir).resolve()
     class Handler(BaseHTTPRequestHandler):
         def _json(self, status, value):
@@ -146,7 +177,7 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765):
                 stats.setdefault("tok_s_last", 0)
                 stats.setdefault("experts", [
                     {"key": k, "name": v,
-                     "status": "hazir" if k in AVAILABLE else "henuz_egitilmedi"}
+                     "status": "hazir" if k in available_expert_keys() else "henuz_egitilmedi"}
                     for k, v in DISPLAY_NAMES.items()
                 ])
                 return self._json(200, stats)

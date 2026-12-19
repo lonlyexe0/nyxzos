@@ -149,6 +149,19 @@ def test_mnemosyne_and_pandora_panels_use_contract_endpoints_and_ascii_layout():
     assert "border: none" in css
 
 
+def test_welcome_and_status_bar_use_stats_expert_availability():
+    js = APP_JS.read_text(encoding="utf-8")
+    empty_chat = js.split("if (!appState.messages.length)", 1)[1].split("for (const m of appState.messages)", 1)[0]
+    footer = js.split("function renderFooter()", 1)[1].split("function renderAll()", 1)[0]
+    stats_refresh = js.split("async function refreshStats()", 1)[1].split("async function refreshSettings()", 1)[0]
+
+    assert "expertStatusSummary()" in empty_chat
+    assert "expertStatusSummary()" in footer
+    assert "readyExpertNames()" in stats_refresh
+    assert "st.experts" in js and 'expert.status === "hazir"' in js
+    assert '"hazir uzmanlar: "' in stats_refresh
+
+
 def test_app_js_status_badges_multiline_footer_and_slash_hints():
     html = INDEX_HTML.read_text(encoding="utf-8")
     css = STYLE_CSS.read_text(encoding="utf-8")

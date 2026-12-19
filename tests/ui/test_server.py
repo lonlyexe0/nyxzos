@@ -214,6 +214,28 @@ def test_status_is_forwarded_or_derived(tmp_path):
     app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
 
+def test_stats_uses_brain_available_experts_for_dynamic_status(tmp_path):
+    class BrainWithDynamicExperts:
+        calls=0
+        def available_experts(self):
+            type(self).calls += 1
+            return {"brain","dil","mat","bellek","merak","fizik","kod"}
+        def answer(self,text):
+            return {"answer":"ok"}
+    app,thread,base=start(tmp_path,BrainWithDynamicExperts)
+    try:
+        first=json.loads(request(base+"/api/stats")[2])
+        second=json.loads(request(base+"/api/stats")[2])
+        states={item["key"]:item["status"] for item in first["experts"]}
+        assert states["fizik"]=="hazir"
+        assert states["kod"]=="hazir"
+        assert states["dunya"]=="henuz_egitilmedi"
+        assert {item["key"]:item["status"] for item in second["experts"]}==states
+        assert BrainWithDynamicExperts.calls==1
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
 def test_model_summary_uses_short_public_names_for_both_runs(tmp_path):
     from nyxzos.ui.__main__ import _model_summary
     run=tmp_path/"demo"; gen=run/"gen-00000001"
