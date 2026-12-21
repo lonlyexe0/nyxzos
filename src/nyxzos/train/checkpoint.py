@@ -39,6 +39,8 @@ from nyxzos.common.interfaces import (
 )
 
 _HASHED = (CKPT_MODEL, CKPT_OPTIM, CKPT_STATE)
+ARCHIVE_FILES = (CKPT_MODEL, CKPT_OPTIM, CKPT_STATE, CKPT_MANIFEST, CKPT_COMPLETE)  # tar'a girenler (yalnız bunlar)
+MILESTONE_FILE = "MILESTONE"  # nesil içinde: yerel keep_last rotasyonu bu nesli silmez (manifest'e girmez)
 
 
 # ------------------------------------------------------------------ yardımcılar
@@ -271,7 +273,9 @@ def save_checkpoint(root, model, optimizer, state: dict) -> Path:
 
     keep = int((state.get("train_config") or {}).get("keep_last", 3))
     # Kota yalnız DOĞRULANMIŞ nesillere uygulanır; bozuk/yarım nesiller sayılmaz ve silinmez.
-    gens = [g for g in _generations(root) if g.name != name and verify_generation(g)]
+    # Kilometre taşı işaretli (mark_milestone) nesiller kotaya girmez, hiç silinmez.
+    gens = [g for g in _generations(root) if g.name != name and not (g / MILESTONE_FILE).is_file()
+            and verify_generation(g)]
     for old in gens[: max(0, len(gens) - (keep - 1))]:
         shutil.rmtree(old, ignore_errors=True)
     for stale in root.glob(".tmp-*"):
@@ -328,3 +332,108 @@ def load_checkpoint(path, model, optimizer=None, map_location="cpu") -> dict:
         sd = _remap_by_name(_optimizer_state_dict(tensors, meta), meta, model, optimizer)
         optimizer.load_state_dict(sd)
     return state
+
+
+# ------------------------------------------------------------------ arşiv / bilgi (bulut yüklemesi için)
+def generation_step(path) -> int:
+    name = Path(path).name
+    if not name.startswith(CKPT_PREFIX):
+        raise ValueError(f"nesil dizini değil: {path}")
+    return int(name[len(CKPT_PREFIX):])
+
+
+def generation_info(path) -> dict[str, Any]:
+    """Doğrulanmış neslin özeti: step, dosya boyutları, toplam bayt, optimizer var mı (state'te meta +
+    dosyada en az bir tensör), kilometre taşı etiketleri. Geçersiz nesil → ValueError."""
+    from safetensors import safe_open
+
+    path = Path(path)
+    if not verify_generation(path):
+        raise ValueError(f"geçersiz veya bozuk checkpoint: {path}")
+    state = json.loads((path / CKPT_STATE).read_text(encoding="utf-8"))
+    with safe_open(str(path / CKPT_OPTIM), framework="pt", device="cpu") as fh:
+        n_opt = len(list(fh.keys()))
+    sizes = {n: (path / n).stat().st_size for n in ARCHIVE_FILES}
+    step = int(state.get("step", generation_step(path)))
+    if step != generation_step(path):
+        raise ValueError(f"state.json step {step} ≠ dizin adı {path.name}")
+    return {"step": step, "sizes": sizes, "bytes": sum(sizes.values()),
+            "has_optimizer": bool(state.get("optimizer")) and n_opt > 0, "optimizer_tensors": n_opt,
+            "milestone": milestone_tags(path)}
+
+
+def mark_milestone(path, tags) -> None:
+    """Nesli kalıcı kilometre taşı yap (yerel rotasyondan muaf). Etiketler birleşir."""
+    path = Path(path)
+    tags = sorted(set(milestone_tags(path)) | {str(t) for t in tags})
+    tmp = path / f".{MILESTONE_FILE}.tmp"
+    _write_text(tmp, "\n".join(tags) + "\n")
+    os.replace(tmp, path / MILESTONE_FILE)
+
+
+def milestone_tags(path) -> list[str]:
+    f = Path(path) / MILESTONE_FILE
+    if not f.is_file():
+        return []
+    return [t for t in f.read_text(encoding="utf-8").split() if t]
+
+
+def pack_generation(path, archive) -> dict[str, Any]:
+    """Doğrulanmış nesli düz tar'a yazar (yalnız ARCHIVE_FILES, sabit sıra). {"sha256", "size"} döndürür."""
+    import tarfile
+
+    path, archive = Path(path), Path(archive)
+    if not verify_generation(path):
+        raise ValueError(f"geçersiz veya bozuk checkpoint paketlenemez: {path}")
+    tmp = archive.with_name(archive.name + ".part")
+    with tarfile.open(tmp, "w") as tar:
+        for n in ARCHIVE_FILES:
+            tar.add(str(path / n), arcname=n, recursive=False)
+    _fsync_file(tmp)
+    os.replace(tmp, archive)
+    return {"sha256": _sha256(archive), "size": archive.stat().st_size}
+
+
+def unpack_generation(archive, dest_root, step: int | None = None) -> Path:
+    """Tar'ı <dest_root>/gen-XXXXXXXX'e açar (önce gizli geçici dizine; yalnız ARCHIVE_FILES, düz dosya,
+    yinelenen/eksik üye yok) ve verify_generation + state step kontrolü yapar. Sorun → ValueError
+    (geçici dizin silinir; var olan nesle dokunulmaz)."""
+    import tarfile
+
+    archive, dest_root = Path(archive), Path(dest_root)
+    dest_root.mkdir(parents=True, exist_ok=True)
+    tmp = dest_root / f".tmp-restore-{uuid.uuid4().hex[:8]}"
+    tmp.mkdir()
+    try:
+        seen: set[str] = set()
+        try:
+            with tarfile.open(archive, "r:") as tar:
+                for item in tar:
+                    if not item.isfile() or item.name not in ARCHIVE_FILES or item.name in seen:
+                        raise ValueError(f"arşivde beklenmeyen üye: {item.name!r}")
+                    seen.add(item.name)
+                    src = tar.extractfile(item)
+                    with open(tmp / item.name, "xb") as dst:
+                        shutil.copyfileobj(src, dst)
+        except (tarfile.TarError, EOFError, OSError) as e:
+            raise ValueError(f"arşiv okunamadı (yarım/bozuk): {e}") from e
+        if seen != set(ARCHIVE_FILES):
+            raise ValueError(f"arşivde eksik dosya: {sorted(set(ARCHIVE_FILES) - seen)}")
+        if not verify_generation(tmp):
+            raise ValueError("arşivdeki nesil doğrulanamadı (manifest/hash)")
+        st = json.loads((tmp / CKPT_STATE).read_text(encoding="utf-8"))
+        got = int(st["step"])
+        if step is not None and got != int(step):
+            raise ValueError(f"arşiv step {got} ≠ beklenen {step}")
+        final = dest_root / gen_name(got)
+        if final.exists():
+            if verify_generation(final):
+                shutil.rmtree(tmp, ignore_errors=True)
+                return final
+            shutil.rmtree(final, ignore_errors=True)  # bozuk yerel kopya → arşivdekiyle değiştir
+        os.replace(tmp, final)
+        _fsync_dir(dest_root)
+        return final
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise

@@ -75,16 +75,45 @@ class Attention(nn.Module):
 
 
 class FeedForward(nn.Module):
-    """SwiGLU: w2(silu(w1 x) * w3 x)."""
+    """SwiGLU: w2(silu(w1 x) * w3 x).
 
-    def __init__(self, d: int, f: int):
+    split=(width, stride) (isteğe bağlı, varsayılan None = tek matmul, eski davranış birebir): d_ff > width
+    ise ara katman [0, width) + stride'lık parçalarla ayrı hesaplanıp toplanır. Büyüme sonrası sayısal
+    tutarlılık içindir: width = büyüme öncesi d_ff seçilirse eski nöronların katkısı büyümeden önceki
+    matmul ile aynı biçimde hesaplanır, sıfır w2 sütunlu yeni parçalar tam 0 ekler (tek büyük matmul'da
+    çekirdek/indirgeme sırası değişip logit'ler kayan nokta düzeyinde kayabilir)."""
+
+    def __init__(self, d: int, f: int, split: tuple[int, int] | None = None):
         super().__init__()
         self.w1 = nn.Linear(d, f, bias=False)
         self.w3 = nn.Linear(d, f, bias=False)
         self.w2 = nn.Linear(f, d, bias=False)
+        self.split = _check_split(split)
+
+    def _part(self, x: torch.Tensor, a: int, b: int) -> torch.Tensor:
+        # .contiguous(): dilim, büyüme öncesi tam ağırlıkla aynı bellek düzeninde → aynı matmul çekirdeği
+        u = F.linear(x, self.w1.weight[a:b].contiguous())
+        v = F.linear(x, self.w3.weight[a:b].contiguous())
+        return F.linear(F.silu(u) * v, self.w2.weight[:, a:b].contiguous())
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.w2(F.silu(self.w1(x)) * self.w3(x))
+        n = self.w1.out_features
+        if self.split is None or n <= self.split[0]:
+            return self.w2(F.silu(self.w1(x)) * self.w3(x))
+        width, stride = self.split
+        y = self._part(x, 0, width)
+        for a in range(width, n, stride):
+            y = y + self._part(x, a, min(n, a + stride))
+        return y
+
+
+def _check_split(split) -> tuple[int, int] | None:
+    if split is None:
+        return None
+    width, stride = (int(v) for v in split)
+    if width <= 0 or stride <= 0:
+        raise ValueError(f"ffn split (width, stride) pozitif olmalı: {split}")
+    return (width, stride)
 
 
 class Block(nn.Module):
@@ -158,7 +187,16 @@ class Transformer(nn.Module):
         self.register_buffer("rope_sin", sin, persistent=False)
         self.abacus: AbacusEmbedding | None = None  # isteğe bağlı; varsayılan kapalı (eski davranış birebir)
         self.nope = False  # True → RoPE yok (NoPE); checkpoint'te kalıcı "nope_flag" buffer'ı ile saklanır
+        self.ffn_split: tuple[int, int] | None = None  # set_ffn_split; varsayılan kapalı
         self._init_weights()
+
+    def set_ffn_split(self, width: int | None = 2048, stride: int = 256) -> None:
+        """FFN'i [0, width) + stride'lık parçalarla hesapla (FeedForward.split; V4 install_split). width=None
+        kapatır. Ağırlık/çıktı anlamı değişmez; yalnız hesap sırası. Büyüme operatörleri ayarı yeni modele taşır."""
+        split = None if width is None else _check_split((width, stride))
+        self.ffn_split = split
+        for blk in self.blocks:
+            blk.ffn.split = split
 
     def disable_rope(self) -> None:
         """NoPE: dikkat konum bilgisi almaz (yalnız nedensel maske). Uzunluk genellemesinde RoPE'nin verdiği
