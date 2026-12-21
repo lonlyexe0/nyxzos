@@ -10,6 +10,7 @@ dependencies = ["torch>=2.4", "numpy>=1.26", "safetensors>=0.4", "tokenizers>=0.
 
 [project.optional-dependencies]
 dev = ["pytest"]
+stream = ["pyarrow>=15"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

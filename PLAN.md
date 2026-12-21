@@ -65,6 +65,11 @@ Toplam: spec'in istediği 20 belge + NOVAV2_ANALYSIS + MATH_REASONING + CRITIQUE
 - v0.3 — A100 ilk ölçümleri (sahip başlatır), büyüme deneyleri iskeleti.
 
 ---
+## V5 (2026-12-21) — sıra P0 → P1 → P2 → P3 → P4
+- V5.0 (P0): ortak eğitim kodu (Colab defteri yalnız çalıştırıcı), V4 içe aktarma ve arayüze bağlama, sağlam checkpoint (A/B, kilometre taşları, arka plan yükleme), streaming doğrudan devam, GPU profili. v1.2 hedefleri buraya katıldı.
+- V5.1: Türkçe SFT, çok turlu sohbet, hafıza, gerçek konuşma değerlendirmesi. V5.2: Urania/Atlas, uzman iş birliği, büyüme doğrulaması. V5.3: Pandora, araştırma, sürekli öğrenme. V6: Unity, dünya modeli.
+- Görev dağılımı ve durum: TASKS.md.
+
 ## v0.2 — Phase 1 veri altyapısı + tokenizer + Phase 2 küçük Transformer (sahip onayı 2026-12-18)
 
 ### Bitti kriterleri
