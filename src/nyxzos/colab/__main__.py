@@ -1,0 +1,380 @@
+"""Tek komutlu Colab adım yürütücüsü; ağır modüller yalnız adım çalışırken yüklenir."""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import json
+import os
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+DEFAULT_OUT = Path("/content/drive/MyDrive/nyxzos/runs")
+STEP_ORDER = ("olcum", "veri", "t0t1", "buyume", "kalliope_sft", "gaia", "atlas_heph")
+NOTEBOOKS = {
+    "olcum": "03_a100_olcum.ipynb",
+    "veri": "04_faz1_veri.ipynb",
+    "t0t1": "05_t0_t1_egitim.ipynb",
+    "buyume": "06_buyume_deneyi.ipynb",
+    "kalliope_sft": "07_kalliope_sft.ipynb",
+    "gaia": "08_gaia.ipynb",
+    "atlas_heph": "09_atlas_hephaistos.ipynb",
+}
+FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures"
+
+
+@dataclass(frozen=True)
+class StepContext:
+    out: Path
+    step_out: Path
+    dry_run: bool
+    resume: bool
+    fixture_dir: Path
+
+    @property
+    def device(self) -> str:
+        return "cpu" if self.dry_run else "cuda"
+
+    @property
+    def steps(self) -> int:
+        return 3 if self.dry_run else 800
+
+
+def _atomic_json(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _write_yaml(path: Path, values: dict) -> None:
+    import yaml
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(values, sort_keys=False), encoding="utf-8")
+
+
+def _call_train(ctx: StepContext, *, data: Path, run: Path, model: Path | None = None,
+                sft: bool = False, init_from: Path | None = None, tok: Path | None = None,
+                steps: int | None = None) -> int:
+    from nyxzos.train.__main__ import main as train_main
+
+    cfg = ctx.step_out / f"{run.name}.train.yaml"
+    _write_yaml(cfg, {
+        "seq_len": 64 if ctx.dry_run else 1024,
+        "micro_batch": 1 if ctx.dry_run else 4,
+        "grad_accum": 1 if ctx.dry_run else 16,
+        "total_steps": steps or ctx.steps,
+        "peak_lr": 3e-4,
+        "warmup_frac": 0.02,
+        "decay_frac": 0.2,
+        "eval_every": 1 if ctx.dry_run else 50,
+        "ckpt_every": 1 if ctx.dry_run else 50,
+        "keep_last": 2,
+        "seed": 42,
+        "device": ctx.device,
+        "dtype": "float32" if ctx.dry_run else "bfloat16",
+        "log_every": 1 if ctx.dry_run else 10,
+    })
+    argv = ["--train", str(cfg), "--data", str(data), "--out", str(run), "--device", ctx.device]
+    if model is not None:
+        argv += ["--model", str(model)]
+    if sft:
+        argv.append("--sft")
+    if init_from is not None:
+        argv += ["--init-from", str(init_from)]
+    if tok is not None:
+        argv += ["--tok", str(tok)]
+    return train_main(argv)
+
+
+def _run_olcum(ctx: StepContext) -> dict:
+    """03: küçük sentetik shard üzerinde mevcut train API'siyle hız/çalışırlık ölçümü."""
+    from nyxzos.common.config import ModelConfig, TrainConfig, model_config_from_yaml, param_count
+    from nyxzos.data import ShardStream
+    from nyxzos.data.synthetic import make_synthetic_shards
+    from nyxzos.train import train
+
+    cfgs = ([ModelConfig(vocab_size=256, d_model=32, n_layers=1, n_heads=2, d_ff=64, max_seq_len=64)]
+            if ctx.dry_run else [model_config_from_yaml(Path("configs/model") / f"{n}.yaml")
+                                 for n in ("m0", "mat_v0", "dil_v0")])
+    results = []
+    for i, model_cfg in enumerate(cfgs):
+        seq = 32 if ctx.dry_run else 1024
+        batch = 1 if ctx.dry_run else 4
+        nsteps = 3 if ctx.dry_run else 60
+        shard_dir = ctx.step_out / f"shards_{i}"
+        index = make_synthetic_shards(shard_dir, vocab_size=model_cfg.vocab_size,
+                                      total_tokens=max(4096, seq * batch * nsteps * 2),
+                                      shard_tokens=4096, seed=42 + i, doc_len=min(128, seq * 2))
+        stream = ShardStream(shard_dir, batch_size=batch, seq_len=seq, split="train", seed=42,
+                             tokenizer_hash=index["tokenizer_hash"])
+        tc = TrainConfig(seq_len=seq, micro_batch=batch, total_steps=nsteps, device=ctx.device,
+                         dtype="float32" if ctx.dry_run else "bfloat16", eval_every=0, ckpt_every=nsteps,
+                         keep_last=1, log_every=max(1, nsteps // 3))
+        started = time.monotonic()
+        summary = train(model_cfg, tc, stream, ctx.step_out / f"run_{i}",
+                        tokenizer_hash=index["tokenizer_hash"], resume=False)
+        log_path = ctx.step_out / f"run_{i}" / "log.jsonl"
+        log_rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()
+                    if line.strip()] if log_path.is_file() else []
+        tok_rates = [float(row["tok_s"]) for row in log_rows if row.get("tok_s") is not None]
+        results.append({"params": param_count(model_cfg), "steps": summary.get("step", nsteps),
+                        "wall_seconds": round(time.monotonic() - started, 3),
+                        "train_loss": summary.get("train_loss"),
+                        "tok_s": round(sum(tok_rates) / len(tok_rates), 2) if tok_rates else None})
+    _atomic_json(ctx.step_out / "result.json", {"notebook": NOTEBOOKS["olcum"], "runs": results})
+    return {"runs": len(results)}
+
+
+def _run_veri(ctx: StepContext) -> dict:
+    """04: manifest → staging → BPE karşılaştırması → leakage denetimli shard hazırlığı."""
+    from nyxzos.data import build_manifest
+    from nyxzos.data.phase1_runner import compare_bpe_vocabs, stage_files_to_local, summarize_manifest
+    from nyxzos.data.prepare import prepare_dataset
+
+    work = ctx.step_out
+    if ctx.dry_run:
+        inputs = [ctx.fixture_dir / "tiny_corpus.txt"]
+        manifest = work / "manifest.jsonl"
+        build_manifest(inputs, manifest)
+        summary = summarize_manifest(manifest)
+        tok_spec = "byte"
+        prepared = prepare_dataset(inputs, tok_spec, work / "shards", val_ratio=0.1,
+                                   seed=42, enable_quality_filter=False)
+        rep = {"manifest_files": summary["total_files"], "prepare": prepared}
+    else:
+        roots = [Path("/content/drive/MyDrive/NYXZOS-Ham") / n for n in ("Turkce", "Dil", "Matematik")]
+        roots = [p for p in roots if p.is_dir()]
+        if not roots:
+            raise FileNotFoundError("İzinli veri kökü bulunamadı: /content/drive/MyDrive/NYXZOS-Ham")
+        manifest = work / "manifest.jsonl"
+        build_manifest(roots, manifest)
+        summary = summarize_manifest(manifest)
+        staging = stage_files_to_local(summary["eligible_files"], work / "staged_raw",
+                                       max_files=20, max_total_bytes=200 * 1024 * 1024,
+                                       state_file=work / "staging_state.json")
+        inputs = [Path(p) for p in staging["staged_files"]]
+        tok_cmp = compare_bpe_vocabs(train_paths=inputs, val_paths=inputs, out_root=work / "tokenizers",
+                                     vocab_sizes=[16384, 24576, 32768], max_train_docs=50_000,
+                                     max_val_docs=2000)
+        tok = work / "tokenizers" / "bpe_24576"
+        prepared = prepare_dataset(inputs, tok, work / "shards", ledger_path=work / "split_ledger.json",
+                                   near_threshold=0.8, ngram_size=13, val_ratio=0.02, seed=42,
+                                   enable_quality_filter=True, allowed_langs=["tr", "en", "mixed"],
+                                   max_docs=50_000)
+        rep = {"manifest_files": summary["total_files"], "staged_files": len(inputs),
+               "tokenizers": tok_cmp["candidates"], "prepare": prepared}
+    _atomic_json(work / "result.json", {"notebook": NOTEBOOKS["veri"], **rep})
+    return rep
+
+
+def _run_t0t1(ctx: StepContext) -> dict:
+    shards = ctx.step_out.parent / "veri" / "shards"
+    if ctx.dry_run:
+        data = ctx.fixture_dir / "tiny_corpus.txt"
+        model = ctx.step_out / "dry_model.yaml"
+        _write_yaml(model, {"vocab_size": 256, "d_model": 32, "n_layers": 1, "n_heads": 2,
+                            "d_ff": 64, "max_seq_len": 64})
+    else:
+        data = shards
+        model = Path("configs/model/dil_v0.yaml")
+    if not data.exists():
+        raise FileNotFoundError(f"04 veri adımı gerekli: {data}")
+    tok = None if ctx.dry_run else (ctx.step_out.parent / "veri" / "tokenizers" / "bpe_24576")
+    run = ctx.step_out / "dil_v0_t0"
+    train_rc = _call_train(ctx, data=data, run=run, model=model, tok=tok,
+                           steps=3 if ctx.dry_run else 800)
+    from nyxzos.growth.diagnose import main as diagnose_main
+    from nyxzos.eval.run import main as eval_main
+
+    diag_stdout = io.StringIO()
+    with contextlib.redirect_stdout(diag_stdout):
+        diagnose_rc = diagnose_main(["--run", str(run)])
+    diag_report = json.loads(diag_stdout.getvalue())
+    _atomic_json(ctx.step_out / "diagnose_report.json", diag_report)
+    eval_rc = eval_main(["--routing", str(ctx.fixture_dir.parent / "orchestrator" / "fixtures" / "routing.jsonl"),
+                         "--out", str(ctx.step_out / "eval_report.json")])
+    return {"train_returncode": train_rc, "diagnose_returncode": diagnose_rc,
+            "eval_returncode": eval_rc, "run_dir": str(run)}
+
+
+def _run_buyume(ctx: StepContext) -> dict:
+    from nyxzos.growth.experiment import main as growth_main
+
+    argv = ["--out", str(ctx.step_out), "--device", ctx.device,
+            "--seeds", "1" if ctx.dry_run else "3",
+            "--big-steps", "3" if ctx.dry_run else "1200",
+            "--batch", "1" if ctx.dry_run else "16", "--seq-len", "32" if ctx.dry_run else "128"]
+    if not ctx.dry_run:
+        shards = ctx.step_out.parent / "veri" / "shards"
+        if shards.is_dir():
+            argv += ["--shard-dir", str(shards), "--dtype", "bfloat16", "--grad-accum", "16",
+                     "--max-gpu-hours", "4"]
+    return {"returncode": growth_main(argv)}
+
+
+def _run_kalliope_sft(ctx: StepContext) -> dict:
+    from nyxzos.data.sft_mix import main as mix_main
+    from nyxzos.data.prepare_sft import main as prepare_sft_main
+
+    parent = ctx.step_out.parent / "t0t1" / "dil_v0_t0"
+    fixture = ctx.fixture_dir.parent / "data" / "fixtures" / "chat_tiny.jsonl"
+    if not fixture.is_file():
+        raise FileNotFoundError(f"SFT fixture bulunamadı: {fixture}")
+    ctx.step_out.mkdir(parents=True, exist_ok=True)
+    mixed, train_jsonl, val_jsonl = (ctx.step_out / n for n in ("mix.jsonl", "train.jsonl", "val.jsonl"))
+    mix_args = ["--out", str(mixed), "--train-out", str(train_jsonl), "--val-out", str(val_jsonl),
+                "--fixture", str(fixture), "--total", "8" if ctx.dry_run else "2000",
+                "--synth-ratio", "0.7", "--fixture-ratio", "0.3", "--donations-ratio", "0",
+                "--report", str(ctx.step_out / "mix_report.json")]
+    approved = ctx.out / "donations" / "onayli.jsonl"
+    if approved.is_file() and not ctx.dry_run:
+        mix_args += ["--donations", str(approved), "--donations-ratio", "0.15",
+                     "--synth-ratio", "0.70", "--fixture-ratio", "0.15"]
+    mix_main(mix_args)
+    if ctx.dry_run:
+        tok = "byte"
+    else:
+        tok = parent / "tokenizer"
+        if not (tok / "tokenizer.json").is_file():
+            raise FileNotFoundError(f"Kalliope ebeveyn run tokenizer'ı bulunamadı: {tok}")
+    shards = ctx.step_out / "sft_shards"
+    prepare_sft_main(["--input", str(train_jsonl), "--tok", str(tok), "--out", str(shards),
+                      "--val-ratio", "0.05", "--seed", "1234"])
+    rc = _call_train(ctx, data=shards, run=ctx.step_out / "kalliope_sft", sft=True,
+                     init_from=parent if not ctx.dry_run else None, tok=tok,
+                     model=Path("configs/model/m0.yaml") if ctx.dry_run else None,
+                     steps=3 if ctx.dry_run else 300)
+    from nyxzos.cli.common import load_run
+    from nyxzos.common.interfaces import ASSISTANT_ID, BOS_ID, END_TURN_ID, USER_ID
+    from nyxzos.model import generate
+    from nyxzos.train.recipes import role_imitation_rate
+    import torch
+
+    run = ctx.step_out / "kalliope_sft"
+    loaded = load_run(run, device=ctx.device)
+    conversations = [json.loads(line)["messages"] for line in val_jsonl.read_text(encoding="utf-8").splitlines()
+                     if line.strip()]
+    role_eval = role_imitation_rate(loaded.model, loaded.tokenizer, conversations[:32], ctx.device,
+                                    max_new=32, seed=1234) if conversations else None
+    sample = conversations[0] if conversations else [{"role": "user", "content": "Merhaba."}]
+    last_user = next(m["content"] for m in reversed(sample) if m["role"] == "user")
+    ids = [BOS_ID, USER_ID, *loaded.tokenizer.encode(last_user), END_TURN_ID, ASSISTANT_ID]
+    ids = ids[-loaded.model.cfg.max_seq_len:]
+    tensor = torch.tensor([ids], dtype=torch.long, device=loaded.device)
+    with torch.inference_mode():
+        generated = generate(loaded.model, tensor, max_new_tokens=32 if ctx.dry_run else 128,
+                             temperature=0.0 if ctx.dry_run else 0.7, top_k=40,
+                             eos_id=END_TURN_ID,
+                             generator=torch.Generator(device=loaded.device).manual_seed(1234))
+    new_ids = generated[0, tensor.shape[1]:].tolist()
+    if END_TURN_ID in new_ids:
+        new_ids = new_ids[:new_ids.index(END_TURN_ID)]
+    report = {"parent_run": str(parent), "sft_run": str(run), "role_imitation": role_eval,
+              "sample_chat": {"user": last_user, "assistant": loaded.tokenizer.decode(new_ids)}}
+    _atomic_json(ctx.step_out / "result.json", report)
+    return {"train_returncode": rc, "parent_run": str(parent), "result": str(ctx.step_out / "result.json")}
+
+
+def _run_gaia(ctx: StepContext) -> dict:
+    from nyxzos.world.gen import main as world_gen_main
+    from nyxzos.world_model.__main__ import main as world_model_main
+
+    data = ctx.step_out / "world.jsonl"
+    world_gen_main(["--episodes", "4" if ctx.dry_run else "200", "--steps", "3" if ctx.dry_run else "50",
+                    "--val-ratio", "0.25", "--test-ratio", "0.25", "--seed", "42",
+                    "--out", str(data), "--report", str(ctx.step_out / "world_report.json")])
+    out = ctx.step_out / "world_model_run"
+    world_model_main(["train", "--data", str(data), "--out", str(out), "--arch", "mlp",
+                      "--epochs", "3" if ctx.dry_run else "200", "--seed", "42"])
+    rollout = world_model_main(["rollout", "--model", str(out), "--data", str(data), "--steps",
+                                "3" if ctx.dry_run else "50"])
+    return {"run_dir": str(out), "rollout_returncode": rollout}
+
+
+def _run_atlas_heph(ctx: StepContext) -> dict:
+    from nyxzos.train.recipes import main as recipes_main
+
+    step_count = "3" if ctx.dry_run else "1200"
+    device = ctx.device
+    atlas = recipes_main(["atlas_smoke", "--out", str(ctx.step_out / "atlas"), "--tok", "bpe",
+                          "--steps", step_count, "--device", device,
+                          "--steps-format", "short", "--n-per-stage", "20" if ctx.dry_run else "20000",
+                          "--val-limit", "8" if ctx.dry_run else "500"])
+    heph = recipes_main(["hephaistos_smoke", "--out", str(ctx.step_out / "hephaistos"),
+                         "--steps", step_count, "--device", device,
+                         "--n-tasks", "20" if ctx.dry_run else "3000",
+                         "--val-limit", "8" if ctx.dry_run else "100"])
+    return {"atlas_returncode": atlas, "hephaistos_returncode": heph}
+
+
+DEFAULT_HANDLERS: dict[str, Callable[[StepContext], object]] = {
+    "olcum": _run_olcum,
+    "veri": _run_veri,
+    "t0t1": _run_t0t1,
+    "buyume": _run_buyume,
+    "kalliope_sft": _run_kalliope_sft,
+    "gaia": _run_gaia,
+    "atlas_heph": _run_atlas_heph,
+}
+
+
+def run_steps(step: str, *, out: str | Path = DEFAULT_OUT, dry_run: bool = False,
+              resume: bool = False, handlers: dict[str, Callable[[StepContext], object]] | None = None) -> list[dict]:
+    if step != "hepsi" and step not in STEP_ORDER:
+        raise ValueError(f"Bilinmeyen Colab adımı: {step}; seçenekler: {', '.join((*STEP_ORDER, 'hepsi'))}")
+    root = Path(out)
+    root.mkdir(parents=True, exist_ok=True)
+    runners = DEFAULT_HANDLERS if handlers is None else handlers
+    names = STEP_ORDER if step == "hepsi" else (step,)
+    summaries = []
+    for name in names:
+        marker = root / f"{name}.done"
+        should_resume = resume or step == "hepsi"
+        if should_resume and marker.is_file():
+            try:
+                prior = json.loads(marker.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                prior = {}
+            if bool(prior.get("dry_run")) == bool(dry_run):
+                summaries.append({"step": name, "status": "skipped_done"})
+                continue
+        ctx = StepContext(root, root / name, dry_run, resume, FIXTURES)
+        result = runners[name](ctx)
+        record = {"step": name, "notebook": NOTEBOOKS[name], "status": "done",
+                  "dry_run": bool(dry_run), "finished_at": time.time(), "result": result}
+        _atomic_json(marker, record)
+        summaries.append(record)
+        print(f"{name}: tamamlandı ({marker})")
+    return summaries
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m nyxzos colab")
+    parser.add_argument("adim", choices=(*STEP_ORDER, "hepsi"))
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    parser.add_argument("--dry-run", action="store_true", help="tests/fixtures, CPU, üç adım")
+    parser.add_argument("--resume", action="store_true", help="aynı çalışma kipindeki .done adımlarını atla")
+    args = parser.parse_args(argv)
+    try:
+        if (not args.dry_run and str(args.out).startswith("/content/drive/")
+                and not Path("/content/drive/MyDrive").is_dir()):
+            try:
+                from google.colab import drive
+            except ImportError as exc:
+                raise FileNotFoundError(
+                    "Drive bağlı değil; Colab'da çalıştırın veya --out ile bağlı bir dizin verin"
+                ) from exc
+            drive.mount("/content/drive", force_remount=False)
+        result = run_steps(args.adim, out=args.out, dry_run=args.dry_run, resume=args.resume)
+    except (FileNotFoundError, ValueError, RuntimeError, TimeoutError) as exc:
+        parser.error(str(exc))
+    print(json.dumps({"out": str(args.out), "steps": result}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

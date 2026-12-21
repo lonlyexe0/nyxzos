@@ -7,6 +7,7 @@
 | data, tokenizer, notebooks, README, calistir.sh | antigravity | guvenlik | bitti | |
 | ui sunucusu | codex | egitim | bitti | |
 | ui uçtan uca testleri | codex | veri | bitti | |
+| tek komutlu Colab akışı (03–09) | codex | egitim | bitti | `tests/colab`: 5/5 geçti; merge/commit sandbox ref kilidiyle engellendi |
 
 Rapor: docs/SURUM_1.md. 517 test.
 
