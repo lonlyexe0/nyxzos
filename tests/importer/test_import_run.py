@@ -148,7 +148,7 @@ def test_import_rejects_tokenizer_larger_than_model_vocab(tmp_path: Path):
     archive = _tar_from_generation(run / "gen-00000009", tmp_path / "too-small-vocab.tar")
     out = tmp_path / "must-not-publish"
 
-    with pytest.raises(ValueError, match="vocab|sözlük|tokenizer"):
+    with pytest.raises(ValueError, match="(?i)vocab|sözlü|tokenizer"):
         import_run(archive, tokenizer, out)
     assert not out.exists()
 
