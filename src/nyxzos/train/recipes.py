@@ -353,7 +353,9 @@ def reverse_digits(ans: str) -> str:
 def unreverse_output(text: str) -> str:
     """Uzman çıktısındaki ilk rakam dizisini geri çevirir (" 021" → " 120")."""
     m = _INT_RE.search(text or "")
-    return text if m is None else text[:m.start()] + m.group()[::-1] + text[m.end():]
+    if m is None or re.match(r"[/.,]\d", text[m.end():m.end() + 2]):  # kesir/ondalık: aynen (reverse_digits ile aynı)
+        return text
+    return text[:m.start()] + m.group()[::-1] + text[m.end():]
 
 
 def encode_problem(tok, p: dict) -> tuple[list[int], list[int]]:

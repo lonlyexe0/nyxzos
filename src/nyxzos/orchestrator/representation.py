@@ -88,6 +88,12 @@ def adapt_prompt(prompt: str, rep: dict) -> str:
     return prompt[:m.start(2)] + fix_q(m.group(2)) + prompt[m.end(2):]
 
 
+def _is_non_integer(text: str, m: re.Match) -> bool:
+    """Eşleşen rakam dizisi bir kesrin/ondalığın parçası mı ("12/5", "3.75", "3,75")?"""
+    after, before = text[m.end():m.end() + 2], text[max(0, m.start() - 2):m.start()]
+    return bool(re.match(r"[/.,]\d", after) or re.search(r"\d[/.,]$", before))
+
+
 def adapt_output(text: str, rep: dict) -> str:
     """Çıktıdaki ilk rakam dizisi: (reverse_answer) geri çevrilir; (pad_width/answer_pad/ters) baştaki sıfırlar
     atılır ("0" korunur). Diğer metin aynen kalır."""
@@ -95,6 +101,8 @@ def adapt_output(text: str, rep: dict) -> str:
     if m is None:
         return text
     digits = m.group()
+    if _is_non_integer(text, m):  # kesir/ondalık: eğitimdeki reverse_digits bunları ters yazmaz
+        return text
     if rep.get("reverse_answer"):
         digits = digits[::-1]
     if rep.get("pad_width") or rep.get("answer_pad") or rep.get("reverse_answer"):
