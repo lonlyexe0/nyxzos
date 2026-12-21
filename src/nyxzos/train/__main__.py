@@ -75,18 +75,28 @@ def _dir_streams(kind: str, path: Path, tok, batch: int, seq_len: int, seed: int
             from nyxzos.data import ShardStream as Stream
     except ImportError as e:
         raise SystemExit(f"nyxzos.data.{'SftStream' if kind == 'sft' else 'ShardStream'} henüz yok (data görevi): {e}") from e
-    # Akışlar shard'ların tokenizer kimliğini seçilen tokenizer ile doğrular.
+    # Akış arayüzü string hash'i doğrudan karşılaştırır. İçerikle doğrulanmış
+    # eski BPE raw/canonical hash'ini burada geçirerek mevcut shard'ları koru.
     try:
-        train_s = Stream(path, batch, seq_len, split="train", seed=seed, tokenizer_hash=tok.hash)
+        index = json.loads((path / "index.json").read_text(encoding="utf-8"))
+        shard_hash = str(index["tokenizer_hash"])
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise SystemExit(f"shard tokenizer_hash okunamadı: {exc}") from exc
+    hash_match = getattr(tok, "hash_match", None)
+    if shard_hash != tok.hash and not (callable(hash_match) and hash_match(shard_hash)):
+        raise SystemExit(f"shard tokenizer hash'i tokenizer içeriğiyle uyuşmuyor: {shard_hash!r}")
+    stream_hash = shard_hash
+    try:
+        train_s = Stream(path, batch, seq_len, split="train", seed=seed, tokenizer_hash=stream_hash)
     except NotImplementedError as e:
         raise SystemExit(f"{Stream.__name__} henüz uygulanmadı (data görevi): {e}") from e
     # Yalnız gerçekten olmayan val bölümü isteğe bağlıdır; bütünlük (SHA-256) hataları yükselir.
-    val_s = Stream(path, batch, seq_len, split="val", seed=seed + 1, tokenizer_hash=tok.hash) \
+    val_s = Stream(path, batch, seq_len, split="val", seed=seed + 1, tokenizer_hash=stream_hash) \
         if _has_split(path, "val") else None
     return train_s, val_s
 
 
-def _save_tokenizer_safely(tok, out: Path, resume: bool) -> None:
+def _save_tokenizer_safely(tok, out: Path, resume: bool) -> str:
     """Önce mevcut checkpoint ve run tokenizer'ı ile uyumu denetle, sonra gerekiyorsa atomik kaydet.
     Uyuşmazlıkta run dizinine dokunmadan çık."""
     import os
@@ -96,10 +106,13 @@ def _save_tokenizer_safely(tok, out: Path, resume: bool) -> None:
     from nyxzos.train.checkpoint import latest_checkpoint
 
     ck = latest_checkpoint(out) if resume else None
+    selected_hash = tok.hash
     if ck is not None:
         saved = json.loads((ck / CKPT_STATE).read_text(encoding="utf-8")).get("tokenizer_hash") or ""
-        if saved and saved != tok.hash:
+        hash_match = getattr(tok, "hash_match", None)
+        if saved and saved != tok.hash and not (callable(hash_match) and hash_match(saved)):
             raise SystemExit(f"tokenizer uyuşmazlığı: run {saved!r}, verilen {tok.hash!r} — run'a dokunulmadı")
+        selected_hash = saved or tok.hash
     tdir = out / "tokenizer"
     if (tdir / "tokenizer.json").is_file():
         try:
@@ -107,7 +120,7 @@ def _save_tokenizer_safely(tok, out: Path, resume: bool) -> None:
         except Exception:  # noqa: BLE001 - okunamayan paket uyumsuz sayılır
             cur = None
         if cur == tok.hash:
-            return
+            return selected_hash
         if ck is not None:
             raise SystemExit(f"run tokenizer'ı ({cur!r}) verilenle ({tok.hash!r}) uyuşmuyor — run'a dokunulmadı")
     out.mkdir(parents=True, exist_ok=True)
@@ -120,6 +133,7 @@ def _save_tokenizer_safely(tok, out: Path, resume: bool) -> None:
     os.replace(tmp, tdir)
     if backup is not None:
         shutil.rmtree(backup, ignore_errors=True)
+    return selected_hash
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -176,8 +190,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"tokenizer vocab_size {tok.vocab_size} > model vocab_size {mcfg.vocab_size}")
     # model V ≥ tokenizer V: fazla gömme satırları hiç üretilmeyen kimliklerdir (hizalama için olağan)
 
-    _save_tokenizer_safely(tok, args.out, resume=not args.no_resume)
-    summary = train(mcfg, tcfg, stream, args.out, val_stream=val, tokenizer_hash=tok.hash,
+    checkpoint_tokenizer_hash = _save_tokenizer_safely(tok, args.out, resume=not args.no_resume)
+    summary = train(mcfg, tcfg, stream, args.out, val_stream=val, tokenizer_hash=checkpoint_tokenizer_hash,
                     rand_pos_offset=args.rand_pos_offset, rand_pos_mode=args.rand_pos_mode,
                     resume=not args.no_resume, init_from=parent_gen)
     summary["data_kind"] = kind

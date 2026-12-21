@@ -68,3 +68,61 @@ def test_parquet_stream_tracks_source_file_number_and_consumption(tmp_path):
     assert sum(state["source_consumption"].values()) == 5
     resumed = ParquetStream([first, second], ByteTokenizer(), 1, 5, state=state)
     assert _batch(resumed) == _batch(ParquetStream([first, second], ByteTokenizer(), 1, 5, state=state))
+
+
+def test_parquet_state_is_a_snapshot_before_stream_advances(tmp_path):
+    path = _source(tmp_path / "snapshot.parquet")
+    stream = ParquetStream(path, ByteTokenizer(), 1, 7, seed=4)
+    _batch(stream)
+    saved = stream.state_dict()
+    expected = _batch(stream)
+    resumed = ParquetStream(path, ByteTokenizer(), 1, 7, seed=999, state=saved)
+    assert _batch(resumed) == expected
+
+
+def test_shuffle_permutation_is_built_once_per_epoch(tmp_path, monkeypatch):
+    import nyxzos.data.parquet_stream as module
+
+    calls = []
+    original = __import__("random").Random
+
+    class CountingRandom:
+        def __init__(self, seed):
+            self.inner = original(seed)
+
+        def shuffle(self, values):
+            calls.append(1)
+            self.inner.shuffle(values)
+
+    monkeypatch.setattr(module.random, "Random", CountingRandom)
+    path = _source(tmp_path / "shuffle.parquet")
+    stream = ParquetStream(path, ByteTokenizer(), 1, 7, seed=4, shuffle=True)
+    assert len(calls) == 1
+    first_order = stream._row_order
+    for i in range(len(stream._rows)):
+        stream._row_at(i)
+    assert len(calls) == 1
+    assert stream._row_order is first_order
+    stream.row_order_pos = len(stream._rows)
+    assert stream._next_document()
+    assert len(calls) == 2
+
+
+def test_null_document_ids_are_not_collapsed_by_dedup(tmp_path):
+    import pyarrow as pa
+
+    path = tmp_path / "null_ids.parquet"
+    pq.write_table(pa.table({"document_id": [None, None], "text": ["a", "b"]}), path)
+
+    class TrackingTokenizer(ByteTokenizer):
+        def __init__(self):
+            self.encoded = []
+
+        def encode(self, text):
+            self.encoded.append(text)
+            return super().encode(text)
+
+    tok = TrackingTokenizer()
+    stream = ParquetStream(path, tok, 1, 1, dedup_capacity=10)
+    _batch(stream)
+    assert tok.encoded[:2] == ["a", "b"]

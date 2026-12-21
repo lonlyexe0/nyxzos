@@ -429,6 +429,43 @@ def test_model_summary_explicitly_marks_untrained_runs(tmp_path):
     assert "Urania: eğitilmemiş" in summary
 
 
+def test_model_summary_reuses_checkpoint_summary_on_repeated_stats(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import nyxzos.cli.common as common
+    from nyxzos.ui.__main__ import _model_summary
+
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "LATEST").write_text("gen-00000001\n")
+    gen = run / "gen-00000001"
+    gen.mkdir()
+    (gen / "manifest.sha256").write_text("stable")
+    (gen / "state.json").write_text('{"step": 1}')
+    cfg = tmp_path / "brain.yaml"
+    cfg.write_text(f"dil_run: {run}\n")
+    calls = []
+
+    class Parameter:
+        def numel(self):
+            return 17
+
+    monkeypatch.setattr(common, "load_run", lambda *a, **k: calls.append(1) or SimpleNamespace(
+        model=SimpleNamespace(parameters=lambda: [Parameter()]), state={"step": 1}
+    ))
+    first = _model_summary(cfg)
+    second = _model_summary(cfg)
+    assert first == second
+    assert len(calls) == 1
+
+    (gen / "state.json").write_text('{"step": 2}')
+    st = (gen / "state.json").stat()
+    import os
+    os.utime(gen / "state.json", ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    _model_summary(cfg)
+    assert len(calls) == 2
+
+
 def test_stats_include_expert_status_today_and_recent_speed(tmp_path):
     class StatusBrain:
         def answer(self, text):

@@ -225,6 +225,13 @@ def import_run(
         )
         if hash_match_method is None:
             raise ValueError(f"Tokenizer hash uyuşmazlığı: state={saved_hash!r}, verilen tokenizer={tok.hash!r}")
+        from nyxzos.cli.common import _model_config_from_state
+        model_config = _model_config_from_state(state)
+        if tok.vocab_size > model_config.vocab_size:
+            raise ValueError(
+                f"Tokenizer sözlüğü ({tok.vocab_size}) model embedding kapasitesini "
+                f"({model_config.vocab_size}) aşıyor; run yayımlanmadı"
+            )
 
         stage = temp_root / "run"
         generation = stage / f"gen-{state['step']:08d}"

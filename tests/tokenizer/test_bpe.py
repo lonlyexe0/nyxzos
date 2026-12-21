@@ -255,6 +255,37 @@ def test_hash_identity_does_not_depend_on_hf_merge_representation():
     assert _stable_hf_identity_bytes(base) == _stable_hf_identity_bytes(old_style)
 
 
+def test_legacy_metadata_hash_is_rejected_when_tokenizer_content_changes(tmp_path):
+    tok = train_bpe(["eski tokenizer içeriği " * 5], vocab_size=400, out_dir=tmp_path)
+    claimed_legacy_hash = tok.hash
+    hf_path = tmp_path / "hf_tokenizer.json"
+    data = json.loads(hf_path.read_text(encoding="utf-8"))
+    vocab = data["model"]["vocab"]
+    vocab["a"], vocab["b"] = vocab["b"], vocab["a"]
+    hf_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    tampered = load(tmp_path)
+    assert tampered.hash != tok.hash
+    assert tampered.hash_match(claimed_legacy_hash) is None
+
+
+def test_saving_loaded_tokenizer_preserves_verified_source_bytes(tmp_path):
+    source = tmp_path / "source"
+    train_bpe(["kütüphane sürümleri arasında sabit içerik " * 5], vocab_size=400, out_dir=source)
+    # Gerçek Colab dosyaları biçimce farklı olabilir; kaydedilen ham hash korunmalı.
+    hf_path = source / "hf_tokenizer.json"
+    obj = json.loads(hf_path.read_text(encoding="utf-8"))
+    hf_path.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
+    legacy_hash = hashlib.sha256(hf_path.read_bytes()).hexdigest()
+    loaded = load(source)
+    target = tmp_path / "target"
+
+    loaded.save(target)
+
+    assert (target / "hf_tokenizer.json").read_bytes() == hf_path.read_bytes()
+    assert load(target).hash_match(legacy_hash) == "raw_hf_file_sha256"
+
+
 def test_tokenizers_023_compat_path_turkish_spaces_digits_roundtrip(tmp_path: Path, monkeypatch):
     """tokenizers 0.23 davranışını taklit eder (`compile` yok, `BPE(byte_level=True)` yok,
     `pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)` ile bayt eşleme)."""

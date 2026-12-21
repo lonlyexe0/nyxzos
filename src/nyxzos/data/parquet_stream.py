@@ -84,6 +84,7 @@ class ParquetStream:
                       for rg, count in enumerate(counts) for row in range(count)]
         if not self._rows:
             raise ValueError("Parquet kaynağında belge yok")
+        self._row_order = self._make_row_order() if state is None else []
         self.epoch = 0
         self.row_order_pos = 0
         self.file_index = 0
@@ -107,12 +108,14 @@ class ParquetStream:
             self.load_state_dict(state)
             self.resume_seconds = time.perf_counter() - start
 
-    def _row_at(self, position: int) -> tuple[int, int, int]:
+    def _make_row_order(self) -> list[int]:
+        order = list(range(len(self._rows)))
         if self.shuffle:
-            order = list(range(len(self._rows)))
             random.Random(self.seed + self.epoch).shuffle(order)
-            position = order[position]
-        return self._rows[position]
+        return order
+
+    def _row_at(self, position: int) -> tuple[int, int, int]:
+        return self._rows[self._row_order[position]]
 
     def _next_document(self) -> bool:
         visited = 0
@@ -122,6 +125,7 @@ class ParquetStream:
             if self.row_order_pos >= len(self._rows):
                 self.epoch += 1
                 self.row_order_pos = 0
+                self._row_order = self._make_row_order()
                 self.seen_ids.clear()
                 self._seen.clear()
             self.file_index, self.row_group, self.row = self._row_at(self.row_order_pos)
@@ -136,7 +140,8 @@ class ParquetStream:
                 self._loaded_row_group = loaded_key
             table = self._loaded_table
             text = table[self.text_column][self.row].as_py()
-            doc_id = str(table[self.id_column][self.row].as_py()) if self.has_ids[self.file_index] else None
+            raw_id = table[self.id_column][self.row].as_py() if self.has_ids[self.file_index] else None
+            doc_id = str(raw_id) if raw_id is not None else None
             if not isinstance(text, str):
                 continue
             if doc_id is not None and self.dedup_capacity and doc_id in self._seen:
@@ -182,13 +187,13 @@ class ParquetStream:
 
     def state_dict(self) -> dict[str, Any]:
         return {
-            "kind": "parquet", "sources": self.identities, "text_column": self.text_column,
-            "id_column": self.id_column, "has_ids": self.has_ids,
-            "row_group_counts": self.row_counts, "row_group": self.row_group, "row": self.row,
+            "kind": "parquet", "sources": [dict(x) for x in self.identities], "text_column": self.text_column,
+            "id_column": self.id_column, "has_ids": list(self.has_ids),
+            "row_group_counts": [list(x) for x in self.row_counts], "row_group": self.row_group, "row": self.row,
             "file_index": self.file_index, "row_order_pos": self.row_order_pos, "epoch": self.epoch,
-            "document_id": self.document_id, "document_tokens": self.document_tokens,
-            "document_token_pos": self.document_token_pos, "unused_tokens": self.unused_tokens,
-            "unused_token_sources": self.unused_sources,
+            "document_id": self.document_id, "document_tokens": list(self.document_tokens),
+            "document_token_pos": self.document_token_pos, "unused_tokens": list(self.unused_tokens),
+            "unused_token_sources": list(self.unused_sources),
             "seed": self.seed, "shuffle": self.shuffle, "random_state": random.Random(self.seed + self.epoch).getstate(),
             "seen_ids": list(self.seen_ids), "dedup_capacity": self.dedup_capacity,
             "filter_version": FILTER_VERSION, "tokenizer_hash": self.tokenizer_hash,
@@ -217,6 +222,7 @@ class ParquetStream:
             raise ValueError("Resume Parquet row-group yapısı değişmiş")
         self.seed, self.shuffle = int(state["seed"]), bool(state["shuffle"])
         self.epoch, self.row_order_pos = int(state["epoch"]), int(state["row_order_pos"])
+        self._row_order = self._make_row_order()
         if not 0 <= self.row_order_pos <= len(self._rows):
             raise ValueError("Resume row imleci aralık dışında")
         self.file_index, self.row_group, self.row = (

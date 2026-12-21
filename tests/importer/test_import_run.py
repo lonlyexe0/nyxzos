@@ -130,3 +130,22 @@ def test_import_refuses_existing_target_without_modifying_it(tmp_path: Path):
     with pytest.raises(FileExistsError, match="zaten var|mevcut"):
         import_run(archive, tokenizer, out)
     assert sentinel.read_text() == "preserve"
+
+
+def test_import_rejects_tokenizer_larger_than_model_vocab(tmp_path: Path):
+    small_cfg = ModelConfig(vocab_size=ByteTokenizer.vocab_size - 1, d_model=16,
+                            n_layers=1, n_heads=2, d_ff=32, max_seq_len=32)
+    run = tmp_path / "small-source"
+    tokenizer = tmp_path / "tokenizer"
+    ByteTokenizer().save(tokenizer)
+    model = Transformer(small_cfg)
+    save_checkpoint(run, model, None, {
+        "step": 9, "model_config": to_dict(small_cfg), "train_config": {"keep_last": 2},
+        "tokenizer_hash": "byte-v1",
+    })
+    archive = _tar_from_generation(run / "gen-00000009", tmp_path / "too-small-vocab.tar")
+    out = tmp_path / "must-not-publish"
+
+    with pytest.raises(ValueError, match="vocab|sözlük|tokenizer"):
+        import_run(archive, tokenizer, out)
+    assert not out.exists()

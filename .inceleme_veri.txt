@@ -1,0 +1,40 @@
+  With `shuffle=True`, every document lookup allocates and shuffles an array containing every row in the dataset. Reading an epoch therefore takes quadratic permutation work, making the stream impractical for large Parquet corpora. Cache the deterministic permutation for the current epoch and regenerate it only when the epoch changes or a checkpoint is restored.
+
+- [P2] Snapshot mutable token buffers in Parquet stream state — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/data/parquet_stream.py:189-191
+  `state_dict()` returns the live `unused_tokens` and `unused_sources` lists, which subsequent `next_batch()` calls mutate in place. Saving a state in memory, advancing the stream, and restoring that state consequently combines the old cursor with the new token buffers and produces a different continuation. Return independent copies of the mutable state; the current test's immediate JSON round-trip masks this defect.
+
+- [P2] Exclude null document IDs from Parquet deduplication — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/data/parquet_stream.py:138-143
+  When an optional `document_id` column contains nulls, `str(...as_py())` converts each null to the same string `"None"`. With the default deduplication capacity, all but the first such document are silently discarded even if their texts differ. Preserve null as `None` and only stringify non-null identifiers before applying deduplication.
+
+- [P2] Declare the PyArrow dependency needed for test collection — /Users/lonly/Developer/nyxzos-ekip/veri/tests/data/test_parquet_stream.py:5-6
+  The new test module imports PyArrow unconditionally, but neither the runtime nor development dependencies in `pyproject.toml` include it. A clean installation using the declared development dependencies will fail pytest collection before running any tests. Coordinate the dependency declaration through `TASKS.md` as required by [AGENTS.md:4–5](AGENTS.md#L4-L5), including PyArrow in the environment used for the full test suite.
+
+- [P2] Validate tokenizer capacity before publishing imported runs — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/importer/__init__.py:245-251
+  The importer checks the tokenizer hash and model weights separately but never verifies that the tokenizer vocabulary fits the model's embedding table. An archive with a matching tokenizer hash and an undersized `model_config.vocab_size` can therefore be reported as successfully imported, although `cli/common.py:121` immediately rejects it when loading the run. Apply the same capacity check before renaming the staged directory into place.
+The patch introduces tokenizer integrity and backward-compatibility regressions, repeated model loading in the UI, and correctness and scalability defects in the Parquet stream. The importer and test dependency handling also need fixes before the changes are ready to merge.
+
+Full review comments:
+
+- [P1] Verify legacy tokenizer hashes against actual tokenizer content — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/tokenizer/bpe.py:451-454
+  Registering `meta.get("hash")` unconditionally makes the checkpoint compatibility check trust an unverified declaration. If `hf_tokenizer.json` is replaced with a different valid vocabulary while `tokenizer.json` retains the original hash, both `load_run()` and `import_run()` accept the wrong tokenizer, silently producing incorrect token IDs. Only accept legacy hashes that can be independently derived from the loaded tokenizer or its file bytes.
+
+- [P1] Preserve existing BPE shard and training resume compatibility — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/tokenizer/bpe.py:192-196
+  Changing the public `hash` value for every existing BPE tokenizer breaks consumers that still compare hashes directly. In particular, `train/__main__.py:80` passes the new hash to `ShardStream`, which rejects existing shard indexes, and `train/loop.py:266` rejects existing checkpoints even when the tokenizer is unchanged. Extend verified legacy compatibility to these paths or provide a migration that keeps shard and checkpoint identities consistent.
+
+- [P1] Avoid reloading every model on each UI statistics request — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/ui/__main__.py:37-38
+  `ui/server.py:338` calls this summary for every `/api/stats` request, including routine chat refreshes. Each `load_run()` constructs a Transformer, verifies and reads the checkpoint, and transfers the weights to the configured device, potentially duplicating models already resident in the brain. For large runs this introduces repeated disk reads, substantial latency and possible device-memory exhaustion. Cache validated summaries by checkpoint identity or reuse the already loaded experts.
+
+- [P1] Generate the Parquet shuffle permutation once per epoch — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/data/parquet_stream.py:110-115
+  With `shuffle=True`, every document lookup allocates and shuffles an array containing every row in the dataset. Reading an epoch therefore takes quadratic permutation work, making the stream impractical for large Parquet corpora. Cache the deterministic permutation for the current epoch and regenerate it only when the epoch changes or a checkpoint is restored.
+
+- [P2] Snapshot mutable token buffers in Parquet stream state — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/data/parquet_stream.py:189-191
+  `state_dict()` returns the live `unused_tokens` and `unused_sources` lists, which subsequent `next_batch()` calls mutate in place. Saving a state in memory, advancing the stream, and restoring that state consequently combines the old cursor with the new token buffers and produces a different continuation. Return independent copies of the mutable state; the current test's immediate JSON round-trip masks this defect.
+
+- [P2] Exclude null document IDs from Parquet deduplication — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/data/parquet_stream.py:138-143
+  When an optional `document_id` column contains nulls, `str(...as_py())` converts each null to the same string `"None"`. With the default deduplication capacity, all but the first such document are silently discarded even if their texts differ. Preserve null as `None` and only stringify non-null identifiers before applying deduplication.
+
+- [P2] Declare the PyArrow dependency needed for test collection — /Users/lonly/Developer/nyxzos-ekip/veri/tests/data/test_parquet_stream.py:5-6
+  The new test module imports PyArrow unconditionally, but neither the runtime nor development dependencies in `pyproject.toml` include it. A clean installation using the declared development dependencies will fail pytest collection before running any tests. Coordinate the dependency declaration through `TASKS.md` as required by [AGENTS.md:4–5](AGENTS.md#L4-L5), including PyArrow in the environment used for the full test suite.
+
+- [P2] Validate tokenizer capacity before publishing imported runs — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/importer/__init__.py:245-251
+  The importer checks the tokenizer hash and model weights separately but never verifies that the tokenizer vocabulary fits the model's embedding table. An archive with a matching tokenizer hash and an undersized `model_config.vocab_size` can therefore be reported as successfully imported, although `cli/common.py:121` immediately rejects it when loading the run. Apply the same capacity check before renaming the staged directory into place.
