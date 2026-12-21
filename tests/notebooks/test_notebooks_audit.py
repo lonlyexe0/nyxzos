@@ -197,6 +197,11 @@ def test_notebooks_03_06_colab_install_and_version_verify_cell(nb_name: str, mon
     assert marker in verify_cell
     verify_head = verify_cell.split(marker, 1)[0] + marker
 
+    # 3b hücresi tek başına çalıştırıldığında dry-run ayarını kendi ortamından almalı.
+    monkeypatch.setenv("NYXZOS_DRY_RUN", "1")
+    exec(compile(verify_head, f"{nb_name}#3b-dry", "exec"), {})
+    monkeypatch.delenv("NYXZOS_DRY_RUN", raising=False)
+
     # 1. Güncel ortam → geçmeli
     exec(compile(verify_head, f"{nb_name}#3b-ok", "exec"), {})
 

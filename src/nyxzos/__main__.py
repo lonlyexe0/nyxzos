@@ -16,6 +16,7 @@ COMMAND_MODULES = {
     "world": "nyxzos.world.gen",
     "tokenizer": "nyxzos.tokenizer.train",
     "data": "nyxzos.data.prepare",
+    "import-run": "nyxzos.importer",
     "colab": "nyxzos.colab.__main__",
 }
 

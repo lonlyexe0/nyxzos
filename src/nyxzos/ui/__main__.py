@@ -12,25 +12,51 @@ from nyxzos.common.names import DISPLAY_NAMES
 
 
 def _model_summary(config_path):
-    """Summarize configured runs from JSON checkpoint metadata without torch."""
-    config_path=Path(config_path).resolve()
-    text=config_path.read_text(encoding="utf-8")
-    runs={key:value.strip().strip("\"'") for key,value in re.findall(r"^\s*(dil_run|mat_run):\s*(.+?)\s*$",text,re.M)}
-    items=[]
-    for key,raw in runs.items():
-        run=(config_path.parent/raw).resolve()
-        latest=run/"LATEST"
-        if not latest.is_file(): continue
-        generation=latest.read_text(encoding="utf-8").strip()
-        if not re.fullmatch(r"gen-[A-Za-z0-9_-]+",generation): continue
+    """UI için gerçek checkpoint, yüklenen ağırlık sayısı ve kaynak durumunu özetle."""
+    import yaml
+
+    from nyxzos.cli.common import load_run
+
+    config_path = Path(config_path).expanduser().resolve()
+    cfg = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    specs = {}
+    for key in ("dil", "mat"):
+        if cfg.get(f"{key}_run"):
+            specs[key] = cfg[f"{key}_run"]
+    for key, spec in (cfg.get("experts") or {}).items():
+        specs[key] = spec.get("run") if isinstance(spec, dict) else spec
+
+    parts = []
+    for key, label_key in (("dil", "dil"), ("mat", "mat"), ("fizik", "fizik"),
+                           ("kod", "kod"), ("dunya", "dunya"), ("bellek", "bellek"), ("merak", "merak")):
+        if key not in specs:
+            continue
+        label = DISPLAY_NAMES.get(label_key, label_key)
+        raw = specs[key]
+        run = (config_path.parent / str(raw)).resolve()
         try:
-            cfg=json.loads((run/generation/"state.json").read_text(encoding="utf-8"))["model_config"]
-            d=cfg["d_model"]
-            n=cfg["vocab_size"]*d+cfg["n_layers"]*(4*d*d+3*d*cfg["d_ff"]+2*d)+d
-        except (OSError,ValueError,KeyError,TypeError): continue
-        label=DISPLAY_NAMES["dil" if key=="dil_run" else "mat"]
-        items.append(f"{label} {n/1_000_000:.1f}M".replace(".",","))
-    return " · ".join(items) if items else "yerel (henüz checkpoint yok)"
+            loaded = load_run(run, ckpt=None, device=cfg.get("device") or "auto")
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            source = "demo (eğitilmemiş)" if run.name.casefold() == "demo" else "eğitilmemiş"
+            parts.append(f"{label}: {source}")
+            continue
+
+        params = sum(int(param.numel()) for param in loaded.model.parameters())
+        step = int(loaded.state.get("step", 0))
+        imported = run / "import.json"
+        if imported.is_file():
+            try:
+                meta = json.loads(imported.read_text(encoding="utf-8"))
+                source = "içe aktarılmış V4" if meta.get("archive_sha256") else "içe aktarılmış"
+            except (OSError, ValueError):
+                source = "yerel checkpoint"
+        elif run.name.casefold() == "demo":
+            source = "demo"
+        else:
+            source = "yerel model"
+        parts.append(f"{label}: {source} · {params:,} param · adım {step}".replace(",", " "))
+
+    return " · ".join(parts) if parts else "Kalliope: eğitilmemiş · Urania: eğitilmemiş"
 
 
 def build_parser():

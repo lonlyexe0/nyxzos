@@ -1,6 +1,7 @@
 """tokenizer paketi testleri: BPE eğitimi, özel kimlik 0–8, tek rakam kuralı, TR round-trip %100, hash ve CLI."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -210,6 +211,48 @@ def test_colab_turkish_byte_roundtrip_after_reload(tmp_path):
             digit_pieces = [p for p in pieces if any("0" <= c <= "9" for c in p)]
             assert digit_pieces == [c for c in text if "0" <= c <= "9"]
         assert len(tokenizer.encode("1234567890")) == 10
+
+
+def test_hash_is_serialization_independent_and_accepts_legacy_file_hashes(tmp_path):
+    samples = ["Türkçe 123", "İstanbul şğüı öç 2026!"]
+    tok = train_bpe(samples * 3, vocab_size=512, out_dir=tmp_path)
+    hf_path = tmp_path / "hf_tokenizer.json"
+    raw_sha256 = hashlib.sha256(hf_path.read_bytes()).hexdigest()
+    assert tok.hash_match(raw_sha256) in {
+        "raw_hf_file_sha256", "legacy_canonical_hf_json_sha256"
+    }
+
+    # Aynı HF nesnesinin farklı girinti/sıra ile yazımı içerik kimliğini değiştirmez.
+    original_hash = tok.hash
+    raw_obj = json.loads(hf_path.read_text(encoding="utf-8"))
+    hf_path.write_text(json.dumps(raw_obj, ensure_ascii=False, indent=4), encoding="utf-8")
+    meta_path = tmp_path / "tokenizer.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["hash"] = raw_sha256  # eski sürümlerin tokenizer.json hash alanı
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    loaded = load(tmp_path)
+    assert loaded.hash == original_hash
+    assert loaded.hash_match(raw_sha256) in {
+        "legacy_tokenizer_json_hash", "legacy_canonical_hf_json_sha256"
+    }
+
+    for text in samples:
+        assert loaded.decode(loaded.encode(text)) == text
+
+
+def test_hash_identity_does_not_depend_on_hf_merge_representation():
+    from nyxzos.tokenizer.bpe import _stable_hf_identity_bytes
+
+    base = {
+        "model": {"type": "BPE", "vocab": {"a": 9, "b": 10, "ab": 11}, "merges": [["a", "b"]]},
+        "normalizer": {"type": "NFC"}, "pre_tokenizer": {"type": "Digits", "individual_digits": True},
+    }
+    old_style = {
+        "pre_tokenizer": {"individual_digits": True, "type": "Digits"},
+        "normalizer": {"type": "NFC"},
+        "model": {"merges": ["a b"], "vocab": {"ab": 11, "b": 10, "a": 9}, "type": "BPE"},
+    }
+    assert _stable_hf_identity_bytes(base) == _stable_hf_identity_bytes(old_style)
 
 
 def test_tokenizers_023_compat_path_turkish_spaces_digits_roundtrip(tmp_path: Path, monkeypatch):

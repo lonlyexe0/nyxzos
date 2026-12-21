@@ -7,6 +7,7 @@
 | collect, tools, eval.lm/leaderboard, scripts/run_exp.py | codex | egitim | durdu | tüm işler main'de |
 | memory, eval, cli, ui/static, curiosity | antigravity | bilis | durdu | haftalık kota 22 Ara'ya kadar dolu |
 | data, tokenizer, notebooks, world | antigravity | guvenlik | durdu | haftalık kota 22 Ara'ya kadar dolu |
+| V5 kuru çalıştırma, V4 importer, Parquet resume, sürümden bağımsız tokenizer hash | codex | veri | bitti | Pytest liderde; V4 yükleme/çıkarım lider koşusunda; sözdizimi, 3b hücresi ve Türkçe round-trip kontrolü geçti |
 
 Durum: 953+ test temiz; deneyler E1–E17 + BE1–BE3 docs/EXPERIMENTS.md'de. Açık İstek: [egitim] P2 representation.py ters gösterimde kesirli cevaplar (mimari) — yeniden başlatmada ilk iş.
 

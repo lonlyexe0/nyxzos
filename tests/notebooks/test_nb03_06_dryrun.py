@@ -91,6 +91,7 @@ def test_nb05_t0_t1_egitim_cpu_dryrun(tmp_path: Path):
     result = _run("05_t0_t1_egitim.ipynb", tmp_path, "05_t0_t1_egitim")
     assert 2 <= result["total_steps"] <= 5
     assert result["last_step"] == result["total_steps"]
+    assert (tmp_path / "05_t0_t1_egitim" / "input_shards" / "tokenizer" / "tokenizer.json").is_file()
 
 
 def test_nb06_buyume_deneyi_cpu_dryrun(tmp_path: Path):

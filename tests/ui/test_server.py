@@ -396,14 +396,37 @@ def test_stats_missing_or_invalid_checkpoint_metadata_returns_optional_nulls(tmp
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
 
-def test_model_summary_uses_short_public_names_for_both_runs(tmp_path):
+def test_model_summary_uses_loaded_weights_step_and_import_source(tmp_path):
+    from nyxzos.common.config import ModelConfig, to_dict
+    from nyxzos.common.interfaces import ByteTokenizer
+    from nyxzos.model import Transformer
+    from nyxzos.train.checkpoint import save_checkpoint
     from nyxzos.ui.__main__ import _model_summary
-    run=tmp_path/"demo"; gen=run/"gen-00000001"
-    gen.mkdir(parents=True); (run/"LATEST").write_text(gen.name)
-    (gen/"state.json").write_text(json.dumps({"model_config":{"vocab_size":100,"d_model":16,"n_layers":1,"d_ff":32}}))
-    cfg=tmp_path/"brain.yaml"
-    cfg.write_text("dil_run: demo\nmat_run: demo\n")
-    assert _model_summary(cfg)=="Kalliope 0,0M · Urania 0,0M"
+
+    run = tmp_path / "kalliope_v4"
+    ByteTokenizer().save(run / "tokenizer")
+    cfg_model = ModelConfig(vocab_size=ByteTokenizer.vocab_size, d_model=16, n_layers=1,
+                            n_heads=2, d_ff=32, max_seq_len=32)
+    save_checkpoint(run, Transformer(cfg_model), None, {
+        "step": 9, "model_config": to_dict(cfg_model), "tokenizer_hash": "byte-v1"
+    })
+    (run / "import.json").write_text(json.dumps({"archive_sha256": "a" * 64}))
+    cfg = tmp_path / "brain.yaml"
+    cfg.write_text(f"dil_run: {run}\nmat_run: {run}\n")
+
+    summary = _model_summary(cfg)
+    assert "Kalliope: içe aktarılmış V4" in summary
+    assert "Urania: içe aktarılmış V4" in summary
+    assert "param" in summary and "adım 9" in summary
+
+
+def test_model_summary_explicitly_marks_untrained_runs(tmp_path):
+    from nyxzos.ui.__main__ import _model_summary
+    cfg = tmp_path / "brain.yaml"
+    cfg.write_text("dil_run: missing-dil\nmat_run: missing-mat\n")
+    summary = _model_summary(cfg)
+    assert "Kalliope: eğitilmemiş" in summary
+    assert "Urania: eğitilmemiş" in summary
 
 
 def test_stats_include_expert_status_today_and_recent_speed(tmp_path):
