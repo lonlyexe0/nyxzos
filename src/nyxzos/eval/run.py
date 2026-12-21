@@ -62,6 +62,8 @@ def _build_brain_answer_fn(
     dil_loaded = _get(Path(dil_run), dil_ckpt)
     mat_loaded = _get(Path(mat_run), mat_ckpt)
 
+    from nyxzos.orchestrator.representation import read_representation, wrap_expert
+
     experts = {
         "dil": make_expert_callable(
             dil_loaded,
@@ -78,6 +80,9 @@ def _build_brain_answer_fn(
             seed=None if seed is None else seed + 1,
         ),
     }
+    # BE1: Brain.from_config ile aynı — run'daki gosterim.json/results.json (ters cevap, dolgu) uygulanır.
+    experts = {k: wrap_expert(fn, read_representation(Path(run)))
+               for (k, fn), run in zip(experts.items(), (dil_run, mat_run))}
 
     init_params = inspect.signature(brain_cls.__init__).parameters
     kwargs: dict[str, Any] = {"experts": experts}

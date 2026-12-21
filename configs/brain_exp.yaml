@@ -18,4 +18,4 @@ generation:
   seed: 0
 
 # exp6_mat/bpe/gosterim.json reverse_answer=true bilgisini taşır.
-# Brain/uzman çağrı yolu bu metadata'yı henüz okumuyor; TASKS.md'de mimariye iletildi.
+# Brain.from_config ve eval.run bu metadata'yı okuyup uzman çağrısına uygular (orchestrator/representation.py).
