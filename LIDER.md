@@ -1,11 +1,11 @@
 # LİDER hafızası
 
-## Durum
-- **EKİP DURDU (2026-12-20, sahip talimatı).** Sahip yeniden başlatana kadar devam etme, iş/deney dağıtma.
-- Son durum: main'de tüm worktree işleri birleşik; pytest temiz; check_docs temiz. Push yapılmadı.
-- Deneyler (docs/EXPERIMENTS.md): E1–E17, BE1–BE3. En önemli: E17 Urania uzunluk genellemesi 6 bsm %91,6 / 7 bsm %14,4 (eğitim ≤5 bsm); E6 ters gösterim; E10 Gaia transformer; E8 Atlas ara adım %51,7; E11 Hephaistos aile içi %100 / dışı %0; BE2 yönlendirme %100.
-- Yeniden başlatınca ilk işler: TASKS İstekler [egitim] P2 (representation.py kesirli ters cevap, mimari); E17 tohum tekrarı ve daha geniş dolgu; Colab Kalliope gelince eval.lm + ./calistir.sh --model.
-- Kotalar: Antigravity 22 Ara 21:10'a kadar dolu; Claude haftalık ~%65+.
+## Durum (2026-12-21 18:30)
+- **V5.0 (P0) çalışıyor.** Talimat: nyxzos-ref/V5_TALIMAT.md (özel; repoya kopyalama). Belge yok, yalnız kod+test.
+- Dağıtım: mimari P0.4 checkpoint + FFN parçalı hesap; veri defter 04/05 kuru-çalıştırma düzeltmesi → P0.2 importer → P0.3 streaming; egitim P0.1 (V4 defter yamaları pakete, meta, train/resume/evaluate/chat, defter 10). Antigravity (bilis/guvenlik) 22.12 21:10'a kadar kotasız → P0.5 guvenlik'e.
+- Lider yaptı: P2 kesirli ters cevap düzeltmesi, eval.run gösterim sarmalayıcı, Kalliope Colab yolu uçtan uca testi (tests/integration/test_kalliope_colab_path.py), pyarrow venv'e kuruldu.
+- V4 arşivi bulgusu (pilot defter): düz tar {COMPLETE, manifest.sha256, state.json, model.safetensors, optimizer.safetensors}; tokenizer arşivde YOK (Drive'da ayrı dizin) → sahipten tokenizer dizini de gerekecek.
+- Deney: E18 (Urania, pad-random 16, abacus 96, NoPE, ≤5 bsm, 7.134 adım) koşuyor → sonuç commit mesajında tek satır.
 
 ## PROJE SAHİBİNİN KURALLARI (skill varsayılanlarını EZER)
 - v0.1 KAPANDI. Sahip v0.2'yi onayladı (kodlama). Claude kotası az: lider kısa çalışır. Ana kod yine de mimari (claude) görevinde.
