@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-DEFAULT_OUT = Path("/content/drive/MyDrive/nyxzos/runs")
+DEFAULT_OUT = Path(os.environ.get("NYXZOS_RUNS_DIR", "runs/colab"))
 STEP_ORDER = ("olcum", "veri", "t0t1", "buyume", "kalliope_sft", "gaia", "atlas_heph")
 NOTEBOOKS = {
     "olcum": "03_a100_olcum.ipynb",
@@ -146,10 +146,11 @@ def _run_veri(ctx: StepContext) -> dict:
                                    seed=42, enable_quality_filter=False)
         rep = {"manifest_files": summary["total_files"], "prepare": prepared}
     else:
-        roots = [Path("/content/drive/MyDrive/NYXZOS-Ham") / n for n in ("Turkce", "Dil", "Matematik")]
+        raw_roots = os.environ.get("NYXZOS_DATA_ROOTS", "")
+        roots = [Path(p).expanduser() for p in raw_roots.split(os.pathsep) if p.strip()]
         roots = [p for p in roots if p.is_dir()]
         if not roots:
-            raise FileNotFoundError("İzinli veri kökü bulunamadı: /content/drive/MyDrive/NYXZOS-Ham")
+            raise FileNotFoundError("İzinli veri kökü bulunamadı; NYXZOS_DATA_ROOTS ortam değişkenini ayarlayın")
         manifest = work / "manifest.jsonl"
         build_manifest(roots, manifest)
         summary = summarize_manifest(manifest)
@@ -360,15 +361,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--resume", action="store_true", help="aynı çalışma kipindeki .done adımlarını atla")
     args = parser.parse_args(argv)
     try:
-        if (not args.dry_run and str(args.out).startswith("/content/drive/")
-                and not Path("/content/drive/MyDrive").is_dir()):
+        drive_mount = Path(os.environ.get("NYXZOS_DRIVE_MOUNT", "/content/drive"))
+        if not args.dry_run and str(args.out).startswith(str(drive_mount) + os.sep) and not drive_mount.is_dir():
             try:
                 from google.colab import drive
             except ImportError as exc:
                 raise FileNotFoundError(
                     "Drive bağlı değil; Colab'da çalıştırın veya --out ile bağlı bir dizin verin"
                 ) from exc
-            drive.mount("/content/drive", force_remount=False)
+            drive.mount(str(drive_mount), force_remount=False)
         result = run_steps(args.adim, out=args.out, dry_run=args.dry_run, resume=args.resume)
     except (FileNotFoundError, ValueError, RuntimeError, TimeoutError) as exc:
         parser.error(str(exc))

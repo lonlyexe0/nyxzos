@@ -4,7 +4,7 @@
 |---|---|---|---|---|
 | P0.4 checkpoint (A/B, kilometre taşı, arka plan yükleme, kurtarma) + FFN parçalı hesap seçeneği | claude | mimari | çalışıyor | train/checkpoint.py, train/upload.py, model/ |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
-| P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | çalışıyor | train/ (loop), colab/, configs/kalliope_v5.yaml |
+| P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
 | P2 hazırlığı (beyin/hafıza) | antigravity | bilis | bekliyor | kota 22.12 21:10 |
 

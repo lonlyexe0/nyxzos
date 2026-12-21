@@ -28,3 +28,12 @@ def test_wsd_zero_warmup_and_zero_floor():
 def test_negative_step_rejected():
     with pytest.raises(ValueError):
         lr_at(-1, TrainConfig())
+
+
+def test_warmup_constant_uses_explicit_warmup_then_holds_peak():
+    cfg = TrainConfig(total_steps=20, peak_lr=2e-3, warmup_steps=4, lr_schedule="warmup_constant",
+                      warmup_frac=0.5, decay_frac=0.9, min_lr_frac=0.01)
+    assert phase_bounds(cfg) == (4, 20)
+    assert [lr_at(i, cfg) for i in range(4)] == pytest.approx([0.5e-3, 1e-3, 1.5e-3, 2e-3])
+    assert lr_at(4, cfg) == pytest.approx(2e-3)
+    assert lr_at(19, cfg) == pytest.approx(2e-3)

@@ -39,6 +39,40 @@ from nyxzos.common.interfaces import (
 )
 
 _HASHED = (CKPT_MODEL, CKPT_OPTIM, CKPT_STATE)
+STATE_SCHEMA_VERSION = 1
+
+
+def upgrade_checkpoint_state(state: dict) -> dict:
+    """Eski (V4) checkpoint sözlüğünü güncel meta şemasına kayıpsız yükselt.
+
+    Önceki state alanları korunur; yeni alanlar eklenir. Bilinmeyen daha yeni
+    şemayı sessizce okumak yerine açıkça reddederiz.
+    """
+    if not isinstance(state, dict):
+        raise ValueError("checkpoint state sözlük olmalı")
+    source_version = int(state.get("schema_version", 0) or 0)
+    if source_version > STATE_SCHEMA_VERSION:
+        raise ValueError(f"checkpoint state şeması desteklenmiyor: {source_version}")
+    result = dict(state)
+    result["schema_version"] = STATE_SCHEMA_VERSION
+    meta = dict(result.get("meta") or {})
+    defaults = {
+        "schema_version": STATE_SCHEMA_VERSION,
+        "git_commit": None,
+        "dataset_id": None,
+        "dataset_version": None,
+        "dataset_path": None,
+        "tokenizer_hash": result.get("tokenizer_hash"),
+        "model_config": result.get("model_config"),
+        "python_version": None,
+        "torch_version": None,
+        "tokenizers_version": None,
+        "training_config": result.get("train_config"),
+    }
+    for key, value in defaults.items():
+        meta.setdefault(key, value)
+    result["meta"] = meta
+    return result
 
 
 # ------------------------------------------------------------------ yardımcılar
@@ -233,7 +267,7 @@ def save_checkpoint(root, model, optimizer, state: dict) -> Path:
     try:
         save_model(model, str(tmp / CKPT_MODEL))
         _fsync_file(tmp / CKPT_MODEL)
-        full_state = dict(state)
+        full_state = upgrade_checkpoint_state(dict(state))
         full_state.setdefault("growth_history", [])
         if optimizer is not None:
             tensors, meta = _optimizer_payload(model, optimizer)
@@ -319,7 +353,7 @@ def load_checkpoint(path, model, optimizer=None, map_location="cpu") -> dict:
     missing, unexpected = load_model(model, str(path / CKPT_MODEL), strict=True, device="cpu")
     if missing or unexpected:
         raise ValueError(f"checkpoint uyuşmazlığı: eksik={missing} fazla={unexpected}")
-    state = json.loads((path / CKPT_STATE).read_text(encoding="utf-8"))
+    state = upgrade_checkpoint_state(json.loads((path / CKPT_STATE).read_text(encoding="utf-8")))
     if optimizer is not None:
         meta = state.get("optimizer")
         if meta is None:

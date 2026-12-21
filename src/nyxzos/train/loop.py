@@ -7,9 +7,12 @@ kesintili koşu kesintisiz koşuyla aynı sonucu verir (tests/train/test_loop.py
 from __future__ import annotations
 
 import json
+import importlib.metadata
 import math
 import os
 import random
+import subprocess
+import sys
 import time
 from contextlib import nullcontext
 from dataclasses import fields
@@ -29,6 +32,7 @@ from nyxzos.train.checkpoint import (
     prepare_model_for_checkpoint,
     restore_rng,
     save_checkpoint,
+    upgrade_checkpoint_state,
     verify_generation,
 )
 from nyxzos.train.schedule import lr_at
@@ -104,6 +108,44 @@ def _seed_all(seed: int) -> None:
     torch.manual_seed(seed)
 
 
+def build_run_meta(*, tokenizer_hash: str, model_cfg: ModelConfig, train_cfg: TrainConfig,
+                   dataset_id: str | None = None, dataset_version: str | None = None,
+                   dataset_path: str | None = None, git_commit: str | None = None) -> dict[str, Any]:
+    """Yeniden üretilebilirlik alanları; Git SHA isteğe bağlı ortam değişkeninden alınır."""
+    try:
+        tokenizers_version = importlib.metadata.version("tokenizers")
+    except importlib.metadata.PackageNotFoundError:
+        tokenizers_version = None
+    if git_commit is None:
+        git_commit = os.environ.get("NYXZOS_GIT_COMMIT")
+    if git_commit is None:
+        try:
+            git_commit = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], stderr=subprocess.DEVNULL, text=True, timeout=2
+            ).strip() or None
+        except (OSError, subprocess.SubprocessError):
+            git_commit = None
+    return {
+        "schema_version": 1,
+        "git_commit": git_commit,
+        "dataset_id": dataset_id,
+        "dataset_version": dataset_version,
+        "dataset_path": dataset_path,
+        "tokenizer_hash": tokenizer_hash,
+        "model_config": to_dict(model_cfg),
+        "python_version": sys.version.split()[0],
+        "torch_version": torch.__version__,
+        "tokenizers_version": tokenizers_version,
+        "training_config": to_dict(train_cfg),
+    }
+
+
+def _atomic_json(path: Path, value: dict[str, Any]) -> None:
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
 @torch.no_grad()
 def _evaluate(model, val_stream, val_state0, n_batches: int, device: str, autocast) -> float | None:
     """Her değerlendirmede aynı val batch'leri (akış başlangıç durumuna geri sarılır)."""
@@ -170,7 +212,9 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
           tokenizer_hash: str = "", resume: bool = True, stop_after: int | None = None,
           init_from=None, peak_tflops: float = 312.0, timing_warmup: int = 3, rand_pos_offset: int | None = None,
           rand_pos_mode: str | None = None, abacus_digit_ids=None, abacus_positions: int = 128,
-          abacus_rand_offset: int | None = None, nope: bool = False) -> dict:
+          abacus_rand_offset: int | None = None, nope: bool = False,
+          run_meta: dict[str, Any] | None = None, on_checkpoint=None,
+          growth_trial_hook=None) -> dict:
     """init_from: ince ayar için ebeveyn run dizini veya gen-* nesli. Yalnız `out_dir`'de devam
     edilecek checkpoint YOKSA kullanılır: ağırlıklar (ve mimari) ebeveynden, optimizer/adım/veri
     imleci sıfırdan; state.json'a "parent" kaydı ve ebeveynin growth_history'si yazılır.
@@ -202,7 +246,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     parent_ckpt = None
     if ckpt is None and init_from is not None:
         parent_ckpt = resolve_generation(init_from)
-        pst = json.loads((parent_ckpt / CKPT_STATE).read_text(encoding="utf-8"))
+        pst = upgrade_checkpoint_state(json.loads((parent_ckpt / CKPT_STATE).read_text(encoding="utf-8")))
         if tokenizer_hash and pst.get("tokenizer_hash") and pst["tokenizer_hash"] != tokenizer_hash:
             raise ValueError("init_from: ebeveyn tokenizer_hash'i verilen tokenizer ile uyuşmuyor")
         if pst.get("model_config"):
@@ -257,17 +301,31 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     optimizer = make_optimizer(model, train_cfg)
 
     step = 0
+    tokens_seen = 0
+    saved_meta: dict[str, Any] = {}
+    preserved_state_fields: dict[str, Any] = {}
     val_loss_first: float | None = None
     last_loss: float | None = None
     last_val: float | None = None
     val_state0 = val_stream.state_dict() if val_stream is not None else None
     if ckpt is not None:
         st = load_checkpoint(ckpt, model, optimizer, map_location=device)
+        known_state_fields = {
+            "step", "model_config", "train_config", "data_state", "rng", "tokenizer_hash",
+            "tokens_seen", "schema_version", "meta", "growth_history", "parent", "val_loss_first",
+            "val_loss_last", "train_loss", "train_options", "params", "optimizer",
+        }
+        preserved_state_fields = {k: v for k, v in st.items() if k not in known_state_fields}
         if tokenizer_hash and st.get("tokenizer_hash") and st["tokenizer_hash"] != tokenizer_hash:
             raise ValueError("checkpoint tokenizer_hash uyuşmuyor")
         if not tokenizer_hash:
             tokenizer_hash = st.get("tokenizer_hash", "") or ""  # verilmediyse kayıtlı kimlik korunur
         step = int(st["step"])
+        old_cfg = st.get("train_config") or {}
+        tokens_seen = int(st.get("tokens_seen", step * int(old_cfg.get("micro_batch", train_cfg.micro_batch))
+                                * int(old_cfg.get("seq_len", train_cfg.seq_len))
+                                * int(old_cfg.get("grad_accum", train_cfg.grad_accum))))
+        saved_meta = dict(st.get("meta") or {})
         data_state = st.get("data_state") or {}
         if "train" in data_state:
             stream.load_state_dict(data_state["train"])
@@ -277,6 +335,17 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         val_loss_first = st.get("val_loss_first")
         last_val, last_loss = st.get("val_loss_last"), st.get("train_loss")
         restore_rng(st.get("rng") or {})
+
+    supplied_meta = dict(run_meta or {})
+    meta = build_run_meta(tokenizer_hash=tokenizer_hash, model_cfg=model_cfg, train_cfg=train_cfg,
+                          dataset_id=supplied_meta.get("dataset_id"),
+                          dataset_version=supplied_meta.get("dataset_version"),
+                          dataset_path=supplied_meta.get("dataset_path"),
+                          git_commit=supplied_meta.get("git_commit"))
+    meta = {**meta, **{k: v for k, v in saved_meta.items() if v is not None}}
+    meta.update({k: v for k, v in supplied_meta.items() if v is not None})
+    meta.update(schema_version=1, tokenizer_hash=tokenizer_hash,
+                model_config=to_dict(model_cfg), training_config=to_dict(train_cfg))
 
     if stop_after is not None and stop_after < 0:
         raise ValueError("stop_after negatif olamaz")
@@ -293,12 +362,16 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
 
     def checkpoint() -> Path:
         state = {
+            **preserved_state_fields,
             "step": step,
             "model_config": to_dict(model_cfg),
             "train_config": to_dict(train_cfg),
             "data_state": {"train": stream.state_dict(), "val0": val_state0},
             "rng": capture_rng(),
             "tokenizer_hash": tokenizer_hash,
+            "tokens_seen": tokens_seen,
+            "schema_version": 1,
+            "meta": meta,
             "growth_history": growth_history,
             "parent": parent,
             "val_loss_first": val_loss_first,
@@ -309,7 +382,10 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                               "abacus_positions": model.abacus.n_positions if model.abacus is not None else None},
             "params": model_param_counts(model),
         }
-        return save_checkpoint(out, model, optimizer, state)
+        saved_path = save_checkpoint(out, model, optimizer, state)
+        if on_checkpoint is not None:
+            on_checkpoint(saved_path, state)
+        return saved_path
 
     if step == 0 and val_loss_first is None:
         rng_state = capture_rng()  # val ölçümü eğitim RNG'sini etkilemesin
@@ -323,9 +399,18 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     tok_count, t_mark = 0, time.perf_counter()
     timer = StepTimer(device, warmup=timing_warmup)  # CUDA event / perf_counter; ısınma adımları sayılmaz
     last_saved = -1
+    deadline_at = (time.monotonic() + train_cfg.max_minutes * 60.0
+                   if train_cfg.max_minutes is not None else None)
+    deadline_reached = False
     skipped, skipped_run = 0, 0
     try:
         while step < train_cfg.total_steps and stop_after != 0:
+            if deadline_at is not None and time.monotonic() >= deadline_at:
+                if last_saved != step:
+                    checkpoint()
+                    last_saved = step
+                deadline_reached = True
+                break
             lr = lr_at(step, train_cfg)
             for g in optimizer.param_groups:
                 g["lr"] = lr
@@ -333,6 +418,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             batches = [stream.next_batch() for _ in range(train_cfg.grad_accum)]
             step_tokens = sum(x.numel() for x, _ in batches)
             tok_count += step_tokens
+            tokens_seen += step_tokens
             pos_kw = (random_position_kwargs(batches, rand_pos_offset, rand_pos_mode, train_cfg.seed, step)
                       if rand_pos_offset > 0 else None)
             if abacus_rand_offset > 0:
@@ -370,22 +456,52 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                                       device, peak_tflops, extra_params=model_param_counts(model)["abacus"]))
                 log(rec)
                 tok_count, t_mark = 0, now
-            if val_stream is not None and (
-                (train_cfg.eval_every and step % train_cfg.eval_every == 0) or step == train_cfg.total_steps
-            ):
+            validation_due = bool((train_cfg.eval_every and step % train_cfg.eval_every == 0)
+                                  or step == train_cfg.total_steps)
+            if val_stream is not None and validation_due:
                 rng_state = capture_rng()
                 last_val = _evaluate(model, val_stream, val_state0, train_cfg.eval_batches, device, autocast)
                 restore_rng(rng_state)
                 log({"step": step, "val_loss": last_val})
+            if growth_trial_hook is not None and validation_due:
+                response = growth_trial_hook({"step": step, "model": model, "optimizer": optimizer,
+                                              "model_config": model_cfg, "train_config": train_cfg,
+                                              "train_loss": last_loss, "val_loss": last_val,
+                                              "tokens_seen": tokens_seen, "out_dir": out})
+                if response is not None:
+                    if not isinstance(response, dict):
+                        raise TypeError("growth_trial_hook dict veya None döndürmeli")
+                    model = response.get("model", model)
+                    optimizer = response.get("optimizer", optimizer)
+                    model_cfg = getattr(model, "cfg", model_cfg)
+                    event = response.get("event")
+                    if event is not None:
+                        event = dict(event) if isinstance(event, dict) else {"detail": str(event)}
+                        event.setdefault("step", step)
+                        growth_history.append(event)
+                        log({"step": step, "event": "growth_trial_hook", "details": event})
             if (train_cfg.ckpt_every and step % train_cfg.ckpt_every == 0) or step == train_cfg.total_steps:
                 checkpoint()
                 last_saved = step
+            if train_cfg.milestone_every and step % train_cfg.milestone_every == 0:
+                report = {"schema_version": 1, "step": step, "loss": last_loss, "val_loss": last_val,
+                          "tokens_seen": tokens_seen, "run_meta": meta, "created_at": time.time()}
+                _atomic_json(out / f"report-{step}.json", report)
             if stop_after is not None and done_here >= stop_after:
                 if last_saved != step:
                     checkpoint()
+                    last_saved = step
+                break
+            if deadline_at is not None and time.monotonic() >= deadline_at:
+                if last_saved != step:
+                    checkpoint()
+                    last_saved = step
+                deadline_reached = True
                 break
     finally:
         log_fh.close()
 
-    return {"step": step, "n_params": model.num_params(), "growth_events": len(growth_history), "train_loss": last_loss, "val_loss_first": val_loss_first, "val_loss_last": last_val,
+    return {"step": step, "n_params": model.num_params(), "growth_events": len(growth_history),
+            "train_loss": last_loss, "val_loss_first": val_loss_first, "val_loss_last": last_val,
+            "tokens_seen": tokens_seen, "status": "deadline_reached" if deadline_reached else "completed",
             "skipped_steps": skipped}

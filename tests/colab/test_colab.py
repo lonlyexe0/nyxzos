@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import json
+import importlib.util
+from pathlib import Path
+import sys
+import types
 
 import pytest
 
@@ -69,3 +73,49 @@ def test_top_level_command_registry_exposes_colab():
     with pytest.raises(SystemExit) as exc:
         nyxzos_main(["colab", "--help"])
     assert exc.value.code == 0
+
+
+def test_v5_config_and_notebook_are_valid_and_use_environment_paths():
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    config = yaml.safe_load((root / "configs/kalliope_v5.yaml").read_text())
+    assert config["model"] == {"vocab_size": 24576, "d_model": 768, "n_layers": 12,
+                               "n_heads": 12, "d_ff": 2048, "max_seq_len": 1024}
+    assert config["training"]["seq_len"] == 1024
+    assert config["training"]["micro_batch"] == 4 and config["training"]["grad_accum"] == 4
+    assert config["training"]["peak_lr"] == 0.0003 and config["training"]["dtype"] == "bfloat16"
+    assert config["training"]["ckpt_every"] == 100 and config["training"]["eval_every"] == 500
+    assert "${NYXZOS_DATA_DIR}" in config["data"] and "${NYXZOS_TOKENIZER_DIR}" in config["tokenizer"]
+    nb_path = root / "notebooks/10_kalliope_v5.ipynb"
+    doc = json.loads(nb_path.read_text(encoding="utf-8"))
+    assert doc["nbformat"] == 4
+    code = "\n".join("".join(cell.get("source", [])) for cell in doc["cells"] if cell["cell_type"] == "code")
+    assert "pip', 'install', '-e'" in code
+    assert "'nyxzos', 'train', '--config', 'configs/kalliope_v5.yaml'" in code
+    assert "NYXZOS_DATA_DIR" in code and "NYXZOS_TOKENIZER_DIR" in code and "NYXZOS_RUN_DIR" in code
+
+
+def test_resume_command_forwards_args_to_train(monkeypatch):
+    seen = []
+    package = types.ModuleType("nyxzos.train")
+    package.__path__ = []
+    train_module = types.ModuleType("nyxzos.train.__main__")
+    train_module.main = lambda argv: seen.extend(argv) or 0
+    monkeypatch.setitem(sys.modules, "nyxzos.train", package)
+    monkeypatch.setitem(sys.modules, "nyxzos.train.__main__", train_module)
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location("resume_under_test", root / "src/nyxzos/train/resume.py")
+    resume = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(resume)
+    assert resume.main(["--run", "runs/example", "--data", "/data", "--config", "cfg.yaml",
+                        "--tok", "/tok", "--device", "cpu"]) == 0
+    assert seen == ["--resume-run", "runs/example", "--data", "/data", "--config", "cfg.yaml",
+                    "--tok", "/tok", "--device", "cpu"]
+
+
+def test_top_level_train_resume_evaluate_chat_routes():
+    assert COMMAND_MODULES["train"] == "nyxzos.train.__main__"
+    assert COMMAND_MODULES["resume"] == "nyxzos.train.resume"
+    assert COMMAND_MODULES["evaluate"] == "nyxzos.eval.lm"
+    assert COMMAND_MODULES["chat"] == "nyxzos.cli.chat"
