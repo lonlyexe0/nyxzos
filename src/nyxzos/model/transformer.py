@@ -308,7 +308,7 @@ def generate_stream(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos
         generated = 0
         for _ in range(max_new_tokens):
             logits, _ = model(seq[:, -max_len:], pos_offset=pos_offset)
-            logits = logits[:, -1, :].float()
+            logits = logits[:, -1, :].to(torch.float32, copy=True)  # yerinde maskeleme model çıktısını bozmasın
             unmasked_logits = logits.clone()
             if repetition_penalty != 1.0:
                 seen = torch.unique(seq[0])
