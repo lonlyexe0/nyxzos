@@ -394,12 +394,44 @@ def pack_generation(path, archive) -> dict[str, Any]:
     return {"sha256": _sha256(archive), "size": archive.stat().st_size}
 
 
-def unpack_generation(archive, dest_root, step: int | None = None) -> Path:
-    """Tar'ı <dest_root>/gen-XXXXXXXX'e açar (önce gizli geçici dizine; yalnız ARCHIVE_FILES, düz dosya,
-    yinelenen/eksik üye yok) ve verify_generation + state step kontrolü yapar. Sorun → ValueError
-    (geçici dizin silinir; var olan nesle dokunulmaz)."""
+class GenerationConflict(RuntimeError):
+    """Hedefte aynı adımlı, geçerli ama İÇERİĞİ FARKLI bir nesil var (ValueError değil: sessizce atlanmasın)."""
+
+
+def has_optimizer_state(path) -> bool:
+    """state.json'da optimizer meta'sı VE optimizer.safetensors'ta en az bir tensör var mı (dizin adından bağımsız)."""
+    from safetensors import safe_open
+
+    path = Path(path)
+    try:
+        state = json.loads((path / CKPT_STATE).read_text(encoding="utf-8"))
+        with safe_open(str(path / CKPT_OPTIM), framework="pt", device="cpu") as fh:
+            n = len(list(fh.keys()))
+    except (OSError, ValueError):
+        return False
+    return bool(state.get("optimizer")) and n > 0
+
+
+def same_generation(a, b) -> bool:
+    """İki nesil aynı içerik mi (manifest = üç yük dosyasının SHA-256'sı)."""
+    try:
+        return (Path(a) / CKPT_MANIFEST).read_bytes() == (Path(b) / CKPT_MANIFEST).read_bytes()
+    except OSError:
+        return False
+
+
+def unpack_generation(archive, dest_root, step: int | None = None, *, require_optimizer: bool = False,
+                      on_conflict: str = "error") -> Path:
+    """Tar'ı <dest_root>/gen-XXXXXXXX'e açar. Önce gizli geçici dizine (yalnız ARCHIVE_FILES, düz dosya,
+    yinelenen/eksik üye yok); verify_generation + state step + (require_optimizer) optimizer durumu GÖRÜNÜR
+    hale gelmeden denetlenir → reddedilen nesil latest_checkpoint/resume'a hiç görünmez.
+    Hedefte aynı adımlı nesil varsa: içerik (manifest) aynıysa yeniden kullanılır; farklıysa on_conflict=
+    "error" → GenerationConflict, "replace" → yerel nesil gizli `.conflict-...` dizinine taşınır (silinmez)
+    ve arşivdeki kurulur. Hedefteki bozuk nesil de gizli dizine taşınır. Diğer sorunlar → ValueError."""
     import tarfile
 
+    if on_conflict not in ("error", "replace"):
+        raise ValueError(f"on_conflict 'error' veya 'replace' olmalı: {on_conflict!r}")
     archive, dest_root = Path(archive), Path(dest_root)
     dest_root.mkdir(parents=True, exist_ok=True)
     tmp = dest_root / f".tmp-restore-{uuid.uuid4().hex[:8]}"
@@ -425,12 +457,18 @@ def unpack_generation(archive, dest_root, step: int | None = None) -> Path:
         got = int(st["step"])
         if step is not None and got != int(step):
             raise ValueError(f"arşiv step {got} ≠ beklenen {step}")
+        if require_optimizer and not has_optimizer_state(tmp):
+            raise ValueError("arşivde optimizer durumu yok")
         final = dest_root / gen_name(got)
         if final.exists():
             if verify_generation(final):
-                shutil.rmtree(tmp, ignore_errors=True)
-                return final
-            shutil.rmtree(final, ignore_errors=True)  # bozuk yerel kopya → arşivdekiyle değiştir
+                if same_generation(final, tmp):
+                    shutil.rmtree(tmp, ignore_errors=True)
+                    return final
+                if on_conflict == "error":
+                    raise GenerationConflict(f"{final} aynı adımda farklı içerik taşıyor; arşiv kurulmadı "
+                                             "(on_conflict='replace' yerel nesli kenara alır)")
+            os.replace(final, dest_root / f".conflict-{final.name}-{uuid.uuid4().hex[:8]}")
         os.replace(tmp, final)
         _fsync_dir(dest_root)
         return final

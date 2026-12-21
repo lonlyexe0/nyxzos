@@ -2,31 +2,38 @@
 
     from nyxzos.train.upload import LocalDirBackend, CheckpointUploader, MilestonePolicy, restore_latest
     up = CheckpointUploader(backend, run="kalliope-v5", status_path=out / "upload_status.json")
-    up.start()                                   # oturum kilidi alır (başka canlı oturum varsa SessionConflict)
-    train(..., on_checkpoint=up.on_checkpoint)   # her yerel nesil (save_checkpoint) → kuyruk; eğitim beklemez
+    up.start()                                   # oturum sahipliği (başka canlı oturum varsa SessionConflict)
+    train(..., on_checkpoint=up.on_checkpoint)   # her yerel nesil → kuyruk; eğitim beklemez, kanca yükseltmez
     up.on_checkpoint(gen, tags=["pre_growth"])   # büyüme/SFT öncesi-sonrası: kalıcı kilometre taşı
-    up.close(final=latest_checkpoint(out))       # güvenli kapanış: son kayıt + kuyruğu boşalt + kilidi bırak
-    info = restore_latest(backend, "kalliope-v5", out)   # en yeni GEÇERLİ kayıt → out/gen-XXXXXXXX
+    up.close(final=latest_checkpoint(out), timeout=600)   # son kayıt + kuyruğu boşalt + sahipliği bırak
+    info = restore_latest(backend, "kalliope-v5", out)    # en yeni GEÇERLİ kayıt → out/gen-XXXXXXXX
 
-Paket Drive/ID/kimlik bilgisi İÇERMEZ: bulut tarafı `UploadBackend` (put/get/list/delete/verify) alt sınıfıdır;
-testler `LocalDirBackend` (+ hata enjeksiyonu), Colab defteri kendi Drive backend'ini yazar.
+Paket Drive/ID/kimlik bilgisi İÇERMEZ: bulut tarafı `UploadBackend` alt sınıfıdır; testler `LocalDirBackend`
+(+ hata enjeksiyonu), Colab defteri kendi backend'ini yazar.
 
-Nesne adları (backend içinde, `<run>/` öneki):
-  slot-A.tar / slot-B.tar   dönüşümlü son kayıt; yeni kayıt her zaman EN YENİ SAĞLAM yuvaya dokunmadan
-                            diğerine (önce bozuk olana) yazılır → yeni doğrulanmadan eski sağlam kayıt silinmez
-  milestone-XXXXXXXX.tar    kalıcı kilometre taşı (hiç silinmez/üzerine yazılmaz)
-  LOCK.json                 oturum kilidi {session, heartbeat}; ttl içinde başka oturum yazamaz
-Arşiv = checkpoint.pack_generation (yalnız 5 nesil dosyası). Nesne meta'sı: run, step, sha256, size,
-has_optimizer, kind, tags, session, created. Doğrulama: backend.verify(sha256, size) + meta step.
+Tasarım — tek yayın noktası `<run>/STATE.json` (yalnız karşılaştır-ve-yaz / CAS ile değişir):
+  {"format": 1, "run", "owner", "heartbeat", "ttl", "seq", "records": [...]}
+  owner/heartbeat = oturum kirası; kayıtlar = yayımlanmış arşivler. Her değişiklik (kira alma, kalp atışı,
+  yayın, bırakma) okunan sürüme koşullu yazılır → iki oturum aynı anda sahip olamaz; kirayı kaybeden
+  (devralınan) oturumun yazması sürüm uyuşmazlığıyla REDDEDİLİR (çit). Kalp atışı yüklemeden bağımsız ayrı
+  iş parçacığında atar (uzun yükleme kirayı düşürmez).
+  Arşiv nesneleri içerik adreslidir ve DEĞİŞMEZ: `<run>/ckpt-<adım:08d>-<sha256[:16]>.tar`. Önce yüklenir
+  + doğrulanır (sha256, boyut), SONRA STATE'e yayımlanır; çitlenen oturumun yüklediği nesne hiçbir kayıtça
+  gösterilmez (sahibi sonra çöp toplar). Aynı adımda farklı içerik (büyüme öncesi/sonrası) ayrı nesnedir.
+  Kayıt: {name, step, sha256, size, has_optimizer, kind: "slot"|"milestone", slot: "A"|"B", tags, seq,
+  session, created}. "slot" kayıtları A/B dönüşümlü son iki kayıttır; yeni kayıt yayımlanmadan eski silinmez,
+  ve en yeni DEVAM EDİLEBİLİR (require_optimizer ise optimizer'lı) kayıt hiçbir zaman düşürülmez (gerekirse
+  3. kayıt tutulur). "milestone" kayıtları hiç silinmez. Sıra: (step, seq) — eşit adımda sonra yayımlanan önce.
 
 Hatalar: TransientError / ConnectionError / TimeoutError → üstel bekleme ile yeniden dene; QuotaExceeded →
-(yalnız yuva için) hedef yuva eski ve diğer yuva sağlamsa hedefi silip bir kez daha dene, yoksa başarısız;
-SessionConflict → kilit başka oturumda, bu oturum artık yazmaz. Hiçbir yükleme hatası eğitimi durdurmaz:
+korunmayan eski yuva kaydı yayından kaldırılıp nesnesi silinir ve bir kez daha denenir, yoksa başarısız;
+SessionConflict → sahiplik başka oturumda, bu oturum artık yazmaz. Hiçbir yükleme hatası eğitimi durdurmaz:
 status.json'a (son_hata, basarisiz) yazılır.
 """
 from __future__ import annotations
 
 import collections
+import fcntl
 import hashlib
 import json
 import os
@@ -42,6 +49,7 @@ from typing import Any, Callable, Iterable
 
 from nyxzos.train.checkpoint import (
     ARCHIVE_FILES,
+    GenerationConflict,
     generation_info,
     mark_milestone,
     pack_generation,
@@ -49,9 +57,13 @@ from nyxzos.train.checkpoint import (
 )
 
 SLOTS = ("A", "B")
-LOCK_NAME = "LOCK.json"
+STATE_NAME = "STATE.json"
 DEFAULT_MILESTONE_STEPS = (10_000, 25_000, 50_000, 100_000)
 DEFAULT_MILESTONE_TAGS = ("pre_growth", "post_growth", "pre_sft", "post_sft")
+
+__all__ = ["UploadBackend", "LocalDirBackend", "ObjectInfo", "CheckpointUploader", "MilestonePolicy",
+           "restore_latest", "list_records", "read_state", "archive_name", "TransientError", "QuotaExceeded",
+           "SessionConflict", "PreconditionFailed", "UploadFailed", "GenerationConflict"]
 
 
 # ------------------------------------------------------------------ hatalar
@@ -64,7 +76,11 @@ class QuotaExceeded(Exception):
 
 
 class SessionConflict(RuntimeError):
-    """Aynı run'a başka canlı oturum yazıyor (veya kilit kaybedildi)."""
+    """Aynı run'a başka canlı oturum yazıyor (veya sahiplik kaybedildi)."""
+
+
+class PreconditionFailed(Exception):
+    """CAS: nesnenin sürümü beklenenden farklı (başkası yazdı)."""
 
 
 class UploadFailed(RuntimeError):
@@ -82,6 +98,10 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def archive_name(run: str, step: int, sha256: str) -> str:
+    return f"{run}/ckpt-{int(step):08d}-{sha256[:16]}.tar"
+
+
 # ------------------------------------------------------------------ backend
 @dataclass
 class ObjectInfo:
@@ -93,7 +113,11 @@ class ObjectInfo:
 
 
 class UploadBackend(ABC):
-    """Soyut nesne deposu. Adlar '/' içerebilir. Hatalar: RETRYABLE, QuotaExceeded, FileNotFoundError (get/delete)."""
+    """Soyut nesne deposu. Adlar '/' içerebilir. Hatalar: RETRYABLE, QuotaExceeded, FileNotFoundError (get/delete).
+
+    Sahiplik/yayın için ATOMİK karşılaştır-ve-yaz gerekir: read_versioned / write_if / delete_if. Gerçek koşullu
+    yazma sunmayan bir depo (ör. ifMatch'siz bir API) bunları dış bir kilitle (tek yazıcı garantisi) uygulamalı;
+    aksi halde iki oturum güvenliği sağlanamaz."""
 
     @abstractmethod
     def put(self, src: Path, name: str, meta: dict) -> ObjectInfo: ...
@@ -111,12 +135,17 @@ class UploadBackend(ABC):
     def verify(self, name: str, sha256: str, size: int) -> bool:
         """Depodaki nesnenin içeriği gerçekten (sha256, size) mı? Yoksa/okunamazsa False."""
 
-    # küçük yardımcılar (kilit için); alt sınıf daha verimlisini yazabilir
-    def put_bytes(self, data: bytes, name: str, meta: dict | None = None) -> ObjectInfo:
-        with tempfile.TemporaryDirectory() as d:
-            f = Path(d) / "obj"
-            f.write_bytes(data)
-            return self.put(f, name, dict(meta or {}))
+    @abstractmethod
+    def read_versioned(self, name: str) -> tuple[bytes, str] | None:
+        """(içerik, sürüm) veya nesne yoksa None."""
+
+    @abstractmethod
+    def write_if(self, name: str, data: bytes, expected: str | None) -> str:
+        """Atomik: güncel sürüm == expected ise (None = nesne yok) yaz ve yeni sürümü döndür; değilse PreconditionFailed."""
+
+    @abstractmethod
+    def delete_if(self, name: str, expected: str) -> None:
+        """Atomik koşullu silme; sürüm uyuşmazsa PreconditionFailed."""
 
     def get_bytes(self, name: str) -> bytes:
         with tempfile.TemporaryDirectory() as d:
@@ -126,9 +155,10 @@ class UploadBackend(ABC):
 
 
 class LocalDirBackend(UploadBackend):
-    """Yerel dizin deposu (testler; ayrıca bağlı Drive klasörü gibi FUSE yolu). Veri <root>/<ad>, meta
-    <root>/<ad>.meta.json. put atomiktir (geçici dosya → os.replace). quota_bytes verilirse toplam aşımı
-    QuotaExceeded. Sunucu özeti put anında depolanan dosyadan hesaplanır; verify dosyayı yeniden özetler."""
+    """Yerel dizin deposu (testler; ayrıca bağlı ağ klasörü). Veri <root>/<ad>, meta <root>/<ad>.meta.json.
+    put atomiktir (geçici dosya → os.replace). quota_bytes verilirse toplam aşımı QuotaExceeded. Sunucu özeti
+    put anında depolanan dosyadan hesaplanır; verify dosyayı yeniden özetler. CAS işlemleri <root>/.cas.lock
+    üzerinde fcntl.flock ile süreçler ve iş parçacıkları arasında atomiktir (aynı makine/dosya sistemi)."""
 
     META_SUFFIX = ".meta.json"
 
@@ -146,13 +176,13 @@ class LocalDirBackend(UploadBackend):
     def used_bytes(self) -> int:
         return sum(o.size for o in self.list())
 
-    def put(self, src: Path, name: str, meta: dict) -> ObjectInfo:
-        dst = self._path(name)
-        size = Path(src).stat().st_size
+    def _check_quota(self, dst: Path, size: int) -> None:
         if self.quota_bytes is not None:
             old = dst.stat().st_size if dst.is_file() else 0
             if self.used_bytes() - old + size > self.quota_bytes:
                 raise QuotaExceeded(f"kota dolu: {self.quota_bytes} bayt")
+
+    def _write(self, src: Path, dst: Path, meta: dict) -> ObjectInfo:
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(f".{dst.name}.{uuid.uuid4().hex[:8]}.part")
         try:
@@ -160,15 +190,21 @@ class LocalDirBackend(UploadBackend):
             with open(tmp, "rb") as fh:
                 os.fsync(fh.fileno())
             sha = _sha256(tmp)
+            size = tmp.stat().st_size
             os.replace(tmp, dst)
         finally:
             if tmp.exists():
                 tmp.unlink()
         rec = {"meta": meta, "sha256": sha, "size": size, "mtime": time.time()}
-        mtmp = dst.with_name(f".{dst.name}{self.META_SUFFIX}.part")
+        mtmp = dst.with_name(f".{dst.name}{self.META_SUFFIX}.{uuid.uuid4().hex[:6]}.part")
         mtmp.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
         os.replace(mtmp, dst.with_name(dst.name + self.META_SUFFIX))
-        return ObjectInfo(name, size, sha, dict(meta), rec["mtime"])
+        return ObjectInfo(dst.relative_to(self.root.resolve()).as_posix(), size, sha, dict(meta), rec["mtime"])
+
+    def put(self, src: Path, name: str, meta: dict) -> ObjectInfo:
+        dst = self._path(name)
+        self._check_quota(dst, Path(src).stat().st_size)
+        return self._write(Path(src), dst, meta)
 
     def get(self, name: str, dest: Path) -> None:
         src = self._path(name)
@@ -214,14 +250,70 @@ class LocalDirBackend(UploadBackend):
         except (OSError, ValueError):
             return False
 
+    # ---- CAS (flock)
+    _tlock = threading.Lock()
+
+    def _cas(self):
+        backend = self
+
+        class _Ctx:
+            def __enter__(self_):
+                LocalDirBackend._tlock.acquire()
+                self_.fh = open(backend.root / ".cas.lock", "a+")
+                fcntl.flock(self_.fh.fileno(), fcntl.LOCK_EX)
+                return self_
+
+            def __exit__(self_, *exc):
+                try:
+                    fcntl.flock(self_.fh.fileno(), fcntl.LOCK_UN)
+                    self_.fh.close()
+                finally:
+                    LocalDirBackend._tlock.release()
+
+        return _Ctx()
+
+    def _version(self, name: str) -> str | None:
+        f = self._path(name)
+        if not f.is_file():
+            return None
+        return str(self._info(f).meta.get("version") or "")
+
+    def read_versioned(self, name: str) -> tuple[bytes, str] | None:
+        with self._cas():
+            f = self._path(name)
+            if not f.is_file():
+                return None
+            return f.read_bytes(), self._version(name) or ""
+
+    def write_if(self, name: str, data: bytes, expected: str | None) -> str:
+        with self._cas():
+            cur = self._version(name)
+            if cur != expected:
+                raise PreconditionFailed(f"{name}: sürüm {cur!r} ≠ beklenen {expected!r}")
+            dst = self._path(name)
+            self._check_quota(dst, len(data))
+            ver = uuid.uuid4().hex
+            with tempfile.TemporaryDirectory() as d:
+                src = Path(d) / "obj"
+                src.write_bytes(data)
+                self._write(src, dst, {"version": ver})
+            return ver
+
+    def delete_if(self, name: str, expected: str) -> None:
+        with self._cas():
+            cur = self._version(name)
+            if cur != expected:
+                raise PreconditionFailed(f"{name}: sürüm {cur!r} ≠ beklenen {expected!r}")
+            self.delete(name)
+
 
 # ------------------------------------------------------------------ politika
 @dataclass
 class MilestonePolicy:
     """Kalıcı kayıt politikası. steps: ilk kez >= m adımına ulaşan checkpoint "step<m>" etiketiyle kalıcı
-    olur (adım tam denk gelmese de). tags: on_checkpoint(tags=...) ile gelen bu etiketler kalıcı yapar
-    (bilinmeyen etiket yok sayılır). every: her `every` adımın katı da kalıcı. local: yerel nesil de
-    rotasyondan korunur (checkpoint.mark_milestone)."""
+    olur (adım tam denk gelmese de; eşik yalnız kilometre taşı DOĞRULANIP yayımlanınca tamamlanmış sayılır).
+    tags: on_checkpoint(tags=...) ile gelen bu etiketler her seferinde kalıcı yapar (bilinmeyen etiket yok
+    sayılır). every: her `every` adımın katı da kalıcı. local: yerel nesil de rotasyondan korunur."""
 
     steps: tuple[int, ...] = DEFAULT_MILESTONE_STEPS
     tags: tuple[str, ...] = DEFAULT_MILESTONE_TAGS
@@ -239,6 +331,10 @@ class MilestonePolicy:
         return out
 
 
+def _threshold(tag: str) -> bool:
+    return tag.startswith("step") and tag[4:].isdigit()
+
+
 @dataclass
 class _Job:
     step: int
@@ -251,32 +347,48 @@ class _Job:
     def milestone(self) -> bool:
         return bool(self.tags)
 
+    @property
+    def thresholds(self) -> set[str]:
+        return {t for t in self.tags if _threshold(t)}
 
-def _rec_step(o: ObjectInfo) -> int | None:
-    try:
-        return int(o.meta["step"])
-    except (KeyError, TypeError, ValueError):
-        return None
+
+def _order_key(r: dict) -> tuple:
+    return (int(r.get("step", -1)), int(r.get("seq", -1)), float(r.get("created") or 0.0))
+
+
+def _empty_state(run: str) -> dict:
+    return {"format": 1, "run": run, "owner": None, "heartbeat": 0.0, "ttl": 0.0, "seq": 0, "records": []}
+
+
+def _parse_state(raw: bytes, run: str) -> dict:
+    d = json.loads(raw.decode("utf-8"))
+    if not isinstance(d, dict) or not isinstance(d.get("records"), list):
+        raise ValueError("STATE.json biçimi bozuk")
+    base = _empty_state(run)
+    base.update(d)
+    return base
 
 
 # ------------------------------------------------------------------ yükleyici
 class CheckpointUploader:
-    """Eğitimle eşzamanlı (tek işçi iş parçacığı) checkpoint yükleyici. on_checkpoint hızlıdır: nesli
-    doğrular, dosyalarını hazırlık dizinine sabit bağlar (aynı dosya sistemi; değilse kopyalar — yerel
-    keep_last rotasyonu nesli silse de kuyruktaki iş bozulmaz) ve kuyruğa koyar.
+    """Eğitimle eşzamanlı checkpoint yükleyici (bir yükleme işçisi + bir kalp atışı iş parçacığı).
+    on_checkpoint hızlıdır: nesli doğrular, dosyalarını hazırlık dizinine sabit bağlar (aynı dosya sistemi;
+    değilse kopyalar — yerel keep_last rotasyonu nesli silse de kuyruktaki iş bozulmaz) ve kuyruğa koyar.
 
     queue_size: bekleyen iş sınırı. on_full: "wait" (eğitim yer açılana dek bekler) | "drop_oldest" (en eski
     bekleyen kilometre-taşı-OLMAYAN iş düşer; hepsi kilometre taşıysa bekler).
     retries/backoff: geçici hatada deneme sayısı ve üstel bekleme tabanı (saniye).
-    lock_ttl: kilidin kalp atışı bu süreden eskiyse başka oturum devralabilir (çöken oturum). force_lock: hemen devral.
-    require_optimizer: optimizer durumu olmayan nesil yüklenmez (status'a hata).
+    lock_ttl: kiranın kalp atışı bu süreden eskiyse başka oturum devralabilir (çöken oturum).
+    heartbeat_every: kalp atışı aralığı (saniye, varsayılan lock_ttl/4); yüklemeden bağımsız atar.
+    force_lock: canlı kiraya rağmen devral (önceki oturum çitlenir).
+    require_optimizer: optimizer durumu olmayan nesil yüklenmez; yuva koruması da buna göre yapılır.
     price_per_gb_month: verilirse status'ta tahmini aylık depolama maliyeti.
     """
 
     def __init__(self, backend: UploadBackend, run: str, *, session_id: str | None = None,
                  queue_size: int = 2, on_full: str = "wait", retries: int = 4, backoff: float = 2.0,
                  milestones: MilestonePolicy | None = None, status_path=None, lock_ttl: float = 2 * 3600,
-                 force_lock: bool = False, require_optimizer: bool = True,
+                 heartbeat_every: float | None = None, force_lock: bool = False, require_optimizer: bool = True,
                  price_per_gb_month: float | None = None, staging_dir=None,
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.time):
         if on_full not in ("wait", "drop_oldest"):
@@ -292,28 +404,35 @@ class CheckpointUploader:
         self.policy = milestones if milestones is not None else MilestonePolicy()
         self.status_path = Path(status_path) if status_path else None
         self.lock_ttl, self.force_lock = float(lock_ttl), bool(force_lock)
+        self.heartbeat_every = float(heartbeat_every) if heartbeat_every else self.lock_ttl / 4
         self.require_optimizer = bool(require_optimizer)
         self.price = price_per_gb_month
         self.staging_dir = Path(staging_dir) if staging_dir else None
         self._sleep, self._clock = sleep, clock
         self._cv = threading.Condition()
+        self._state_lock = threading.Lock()  # STATE CAS'ları (işçi + kalp atışı) sırayla
         self._pending: collections.deque[_Job] = collections.deque()
         self._busy: _Job | None = None
         self._closing = False
         self._started = False
+        self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._hb_thread: threading.Thread | None = None
         self._done_tags: set[str] = set()
-        self._lock_held = False
+        self._pending_tags: set[str] = set()
+        self._owned = False
+        self._lost = False
+        self._ver: str | None = None
         self._status: dict[str, Any] = {
             "run": run, "oturum": self.session_id, "baslangic": None, "kilit": "yok",
-            "son_yukleme_zamani": None, "son_dogrulama_zamani": None, "son_adim": None, "son_yuva": None,
-            "kilometre_taslari": [], "kuyruk": 0, "yuklenen": 0, "dusurulen": 0, "basarisiz": 0,
-            "atlanan": 0, "son_hata": None, "hatalar": [], "depolama_bayt": None,
+            "son_yukleme_zamani": None, "son_dogrulama_zamani": None, "son_kalp_atisi": None, "son_adim": None,
+            "son_yuva": None, "kilometre_taslari": [], "kuyruk": 0, "yuklenen": 0, "dusurulen": 0,
+            "basarisiz": 0, "atlanan": 0, "son_hata": None, "hatalar": [], "depolama_bayt": None,
             "tahmini_aylik_maliyet": None, "fiyat_gb_ay": price_per_gb_month, "kapandi": False}
 
-    # ---- adlar
-    def _name(self, leaf: str) -> str:
-        return f"{self.run}/{leaf}"
+    @property
+    def state_name(self) -> str:
+        return f"{self.run}/{STATE_NAME}"
 
     # ---- durum
     def status(self) -> dict[str, Any]:
@@ -331,6 +450,11 @@ class CheckpointUploader:
         with self._cv:
             self._status["son_hata"] = msg
             self._status["hatalar"] = (self._status["hatalar"] + [{"zaman": self._clock(), "hata": msg}])[-20:]
+        self._write_status()
+
+    def _bump(self, key: str) -> None:
+        with self._cv:
+            self._status[key] += 1
         self._write_status()
 
     def _write_status(self) -> None:
@@ -353,76 +477,106 @@ class CheckpointUploader:
         cost = None if self.price is None else round(total / 1e9 * float(self.price), 6)
         self._set(depolama_bayt=total, tahmini_aylik_maliyet=cost)
 
-    # ---- kilit
-    def _read_lock(self) -> dict | None:
-        try:
-            raw = self._retry(lambda: self.backend.get_bytes(self._name(LOCK_NAME)), "kilit okuma")
-            d = json.loads(raw.decode("utf-8"))
-            return d if isinstance(d, dict) else None
-        except FileNotFoundError:
-            return None
-        except (ValueError, UnicodeError):
-            return {}  # bozuk kilit: sahipsiz say
+    def _retry(self, fn: Callable[[], Any], what: str, fenced: bool = False) -> Any:
+        last: Exception | None = None
+        for attempt in range(self.retries + 1):
+            if fenced and self._lost:
+                raise SessionConflict(f"{what}: sahiplik kaybedildi, deneme durduruldu")
+            try:
+                return fn()
+            except RETRYABLE as e:
+                last = e
+                if attempt < self.retries:
+                    self._sleep(self.backoff * (2 ** attempt))
+        raise UploadFailed(f"{what}: {self.retries + 1} denemede başarısız ({type(last).__name__}: {last})")
 
-    def _write_lock(self) -> None:
-        body = {"session": self.session_id, "heartbeat": self._clock(), "ttl": self.lock_ttl}
-        self._retry(lambda: self.backend.put_bytes(json.dumps(body).encode(), self._name(LOCK_NAME),
-                                                   {"run": self.run, "kind": "lock"}), "kilit")
+    # ---- STATE (CAS)
+    def _read_state(self) -> tuple[dict, str | None]:
+        got = self._retry(lambda: self.backend.read_versioned(self.state_name), "STATE okuma")
+        if got is None:
+            return _empty_state(self.run), None
+        raw, ver = got
+        try:
+            return _parse_state(raw, self.run), ver
+        except (ValueError, UnicodeError):
+            return _empty_state(self.run) | {"bozuk": True}, ver  # bozuk STATE: sahipsiz, kayıtsız say
+
+    def _lose(self, why: str) -> SessionConflict:
+        self._lost, self._owned = True, False
+        self._set(kilit="kaybedildi")
+        return SessionConflict(why)
+
+    def _mutate(self, fn: Callable[[dict], dict | None]) -> dict:
+        """Sahipken STATE'i CAS ile güncelle. fn yeni durumu döndürür (None → değişiklik yok). Sürüm veya
+        sahip değişmişse (devralındı) → çitlenir, SessionConflict."""
+        with self._state_lock:
+            if self._lost or not self._owned:
+                raise SessionConflict("sahiplik yok: yazma reddedildi")
+            state, ver = self._read_state()
+            if ver != self._ver or state.get("owner") != self.session_id:
+                raise self._lose(f"STATE başka oturumca değişti (sahip {state.get('owner')}); bu oturum çitlendi")
+            new = fn(json.loads(json.dumps(state)))
+            if new is None:
+                return state
+            new["heartbeat"] = self._clock()
+            data = json.dumps(new, ensure_ascii=False, indent=1).encode("utf-8")
+            try:
+                self._ver = self._retry(lambda: self.backend.write_if(self.state_name, data, ver), "STATE yazma")
+            except PreconditionFailed:
+                raise self._lose("STATE yazımı sürüm çatışmasıyla reddedildi; bu oturum çitlendi") from None
+            return new
 
     def acquire_lock(self) -> None:
-        cur = self._read_lock()
-        if cur and cur.get("session") not in (None, self.session_id) and not self.force_lock:
-            age = self._clock() - float(cur.get("heartbeat") or 0)
-            if age < float(cur.get("ttl") or self.lock_ttl):
+        with self._state_lock:
+            state, ver = self._read_state()
+            owner = state.get("owner")
+            if owner not in (None, self.session_id) and not self.force_lock:
+                age = self._clock() - float(state.get("heartbeat") or 0)
+                if age < float(state.get("ttl") or self.lock_ttl):
+                    self._set(kilit="baska_oturumda")
+                    raise SessionConflict(f"run {self.run!r} oturum {owner} tarafından tutuluyor "
+                                          f"(son kalp atışı {age:.0f} sn önce)")
+            state.pop("bozuk", None)
+            state.update(owner=self.session_id, heartbeat=self._clock(), ttl=self.lock_ttl)
+            data = json.dumps(state, ensure_ascii=False, indent=1).encode("utf-8")
+            try:
+                self._ver = self._retry(lambda: self.backend.write_if(self.state_name, data, ver), "kira alma")
+            except PreconditionFailed:
                 self._set(kilit="baska_oturumda")
-                raise SessionConflict(f"run {self.run!r} oturum {cur.get('session')} tarafından kilitli "
-                                      f"(son kalp atışı {age:.0f} sn önce)")
-        self._write_lock()
-        back = self._read_lock() or {}
-        if back.get("session") != self.session_id:  # eşzamanlı devralma: son yazan kazanır
-            self._set(kilit="baska_oturumda")
-            raise SessionConflict(f"run {self.run!r} kilidi yarışta kaybedildi ({back.get('session')})")
-        self._lock_held = True
-        self._set(kilit="tutuluyor")
+                raise SessionConflict(f"run {self.run!r} sahipliği yarışta başka oturuma geçti") from None
+            self._owned, self._lost = True, False
+            self._done_tags = {t for r in state["records"] if r.get("kind") == "milestone"
+                               for t in (r.get("tags") or [])}
+        self._set(kilit="tutuluyor", son_kalp_atisi=self._clock())
 
-    def _check_lock(self) -> None:
-        cur = self._read_lock() or {}
-        if cur.get("session") != self.session_id:
-            self._lock_held = False
-            self._set(kilit="kaybedildi")
-            raise SessionConflict(f"kilit artık oturum {cur.get('session')} elinde; bu oturum yazmayı bıraktı")
-
-    def _heartbeat(self) -> None:
-        """Kilit hâlâ bizdeyse kalp atışını tazele (değilse SessionConflict; başkasının kilidi ezilmez)."""
-        self._check_lock()
-        self._write_lock()
+    def heartbeat(self) -> None:
+        self._mutate(lambda s: s)
+        self._set(son_kalp_atisi=self._clock())
 
     def release_lock(self) -> None:
-        if not self._lock_held:
+        if not self._owned or self._lost:
             return
         try:
-            if (self._read_lock() or {}).get("session") == self.session_id:
-                self.backend.delete(self._name(LOCK_NAME))
+            self._mutate(lambda s: s | {"owner": None})
+            self._owned = False
+            self._set(kilit="birakildi")
+        except SessionConflict as e:
+            self._error(str(e))
         except Exception as e:  # noqa: BLE001
-            self._error(f"kilit bırakılamadı: {e}")
-        self._lock_held = False
-        self._set(kilit="birakildi")
+            self._error(f"sahiplik bırakılamadı: {e}")
 
     # ---- yaşam döngüsü
     def start(self) -> "CheckpointUploader":
         if self._started:
             return self
         self.acquire_lock()
-        try:
-            for o in self.backend.list(self.run + "/"):
-                if o.meta.get("kind") == "milestone":
-                    self._done_tags.update(o.meta.get("tags") or [])
-        except Exception as e:  # noqa: BLE001
-            self._error(f"kilometre taşı listesi alınamadı: {e}")
         self._started = True
         self._set(baslangic=self._clock())
+        self._gc_orphans()
         self._thread = threading.Thread(target=self._worker, name=f"ckpt-upload-{self.run}", daemon=True)
         self._thread.start()
+        self._hb_thread = threading.Thread(target=self._heartbeat_loop, name=f"ckpt-hb-{self.run}", daemon=True)
+        self._hb_thread.start()
         return self
 
     def __enter__(self) -> "CheckpointUploader":
@@ -431,8 +585,34 @@ class CheckpointUploader:
     def __exit__(self, *exc) -> None:
         self.close()
 
+    def _heartbeat_loop(self) -> None:
+        while not self._stop.wait(self.heartbeat_every):
+            if self._lost or not self._owned:
+                return
+            try:
+                self.heartbeat()
+            except SessionConflict as e:
+                self._error(str(e))
+                return
+            except Exception as e:  # noqa: BLE001
+                self._error(f"kalp atışı: {type(e).__name__}: {e}")
+
+    def _gc_orphans(self) -> None:
+        """Yayımlanmamış (hiçbir kaydın göstermediği) ve lock_ttl'den eski arşiv nesnelerini sil — çitlenen/çöken
+        oturumların artığı. Yeni olanlara dokunulmaz (canlı bir yazıcının yüklemesi sürüyor olabilir)."""
+        try:
+            state, _ = self._read_state()
+            live = {r.get("name") for r in state["records"]}
+            now = time.time()
+            for o in self.backend.list(self.run + "/ckpt-"):
+                if o.name not in live and now - o.mtime > self.lock_ttl:
+                    self.backend.delete(o.name)
+        except Exception as e:  # noqa: BLE001
+            self._error(f"çöp toplama: {type(e).__name__}: {e}")
+
     def on_checkpoint(self, path, state: dict | None = None, *, tags: Iterable[str] = (), **_ignored) -> bool:
         """Eğitim kancası. path: gen-XXXXXXXX dizini. Kuyruğa alındıysa True. Hata → False (+ status)."""
+        deadline = _ignored.get("_deadline")
         if not self._started:
             try:
                 self.start()
@@ -442,8 +622,9 @@ class CheckpointUploader:
         with self._cv:
             if self._closing and not _ignored.get("_final"):
                 return False
-        if not self._lock_held:
-            self._error("kilit tutulmuyor: yükleme atlandı")
+        if self._lost or not self._owned:
+            self._error("sahiplik yok: yükleme atlandı")
+            self._bump("atlanan")
             return False
         path = Path(path)
         try:
@@ -457,42 +638,61 @@ class CheckpointUploader:
             self._bump("atlanan")
             return False
         with self._cv:
-            done = set(self._done_tags)
-        ms = self.policy.select(info["step"], tags, done)
-        if ms:
-            with self._cv:
-                self._done_tags.update(ms)
-            if self.policy.local:
+            ms = self.policy.select(info["step"], tags, self._done_tags | self._pending_tags)
+            self._pending_tags.update(t for t in ms if _threshold(t))
+        job = None
+        try:
+            if ms and self.policy.local:
                 try:
                     mark_milestone(path, ms)
                 except OSError as e:
                     self._error(f"yerel kilometre taşı işaretlenemedi: {e}")
-        try:
-            staging = self._stage(path)
-        except OSError as e:
-            self._error(f"hazırlık başarısız {path.name}: {e}")
+            try:
+                staging = self._stage(path)
+            except OSError as e:
+                self._error(f"hazırlık başarısız {path.name}: {e}")
+                self._bump("basarisiz")
+                return False
+            job = _Job(info["step"], staging, info, ms)
+            with self._cv:
+                while len(self._pending) >= self.queue_size:
+                    if self.on_full == "drop_oldest":
+                        victim = next((j for j in self._pending if not j.milestone), None)
+                        if victim is not None:
+                            self._pending.remove(victim)
+                            self._discard(victim)
+                            self._status["dusurulen"] += 1
+                            continue
+                    left = None if deadline is None else deadline - time.monotonic()
+                    if left is not None and left <= 0:
+                        raise TimeoutError("kuyrukta yer açılmadı (kapanış süresi doldu)")
+                    self._cv.wait(left)
+                self._pending.append(job)
+                self._cv.notify_all()
+        except TimeoutError as e:
+            self._error(f"adım {info['step']}: {e}")
             self._bump("basarisiz")
+            self._discard(job)
             return False
-        job = _Job(info["step"], staging, info, ms)
-        with self._cv:
-            while len(self._pending) >= self.queue_size:
-                if self.on_full == "drop_oldest":
-                    victim = next((j for j in self._pending if not j.milestone), None)
-                    if victim is not None:
-                        self._pending.remove(victim)
-                        shutil.rmtree(victim.staging, ignore_errors=True)
-                        self._status["dusurulen"] += 1
-                        continue
-                self._cv.wait()
-            self._pending.append(job)
-            self._cv.notify_all()
+        except BaseException:
+            self._discard(job)
+            raise
+        finally:
+            if job is None:
+                self._release_tags(ms)
         self._write_status()
         return True
 
-    def _bump(self, key: str) -> None:
+    def _release_tags(self, tags) -> None:
         with self._cv:
-            self._status[key] += 1
-        self._write_status()
+            self._pending_tags.difference_update(t for t in tags if _threshold(t))
+
+    def _discard(self, job: _Job | None) -> None:
+        """Yayımlanmadan biten/düşen iş: hazırlığı sil, eşik etiketlerini serbest bırak (sonraki nesil alır)."""
+        if job is None:
+            return
+        shutil.rmtree(job.staging, ignore_errors=True)
+        self._release_tags(job.thresholds)
 
     def _stage(self, gen: Path) -> Path:
         base = self.staging_dir or (gen.parent / ".upload-staging")
@@ -523,17 +723,25 @@ class CheckpointUploader:
         return True
 
     def close(self, final=None, *, tags: Iterable[str] = (), timeout: float | None = None) -> dict:
-        """Güvenli kapanış: (verilirse) son nesli kuyruğa koy, kuyruğu boşalt, işçiyi durdur, kilidi bırak.
-        Süren yükleme yarıda kesilmez. Durum sözlüğünü döndürür."""
+        """Güvenli kapanış: (verilirse) son nesli kuyruğa koy, kuyruğu boşalt, iş parçacıklarını durdur,
+        sahipliği bırak. Süren yükleme yarıda kesilmez. timeout tüm kapanışı (kuyruğa kabul + boşaltma +
+        bekleme) sınırlar. Durum sözlüğünü döndürür."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+
+        def left():
+            return None if deadline is None else max(0.0, deadline - time.monotonic())
+
         if final is not None and self._started:
-            self.on_checkpoint(final, tags=tags, _final=True)
+            self.on_checkpoint(final, tags=tags, _final=True, _deadline=deadline)
         with self._cv:
             self._closing = True
-        ok = self.flush(timeout) if self._started else True
-        with self._cv:
             self._cv.notify_all()
+        ok = self.flush(left()) if self._started else True
         if self._thread is not None:
-            self._thread.join(timeout if not ok else None)
+            self._thread.join(left() if not ok else None)
+        self._stop.set()
+        if self._hb_thread is not None:
+            self._hb_thread.join(left())
         if ok:
             self._refresh_storage()
             self.release_lock()
@@ -545,29 +753,17 @@ class CheckpointUploader:
     # ---- işçi
     def _worker(self) -> None:
         while True:
-            beat = False
             with self._cv:
                 while not self._pending and not self._closing:
-                    if not self._cv.wait(self.lock_ttl / 4):  # boşta: kilidi canlı tut
-                        beat = True
-                        break
-                if beat:
-                    job = None
-                elif not self._pending:
+                    self._cv.wait()
+                if not self._pending:
                     return
-                else:
-                    job = self._pending.popleft()
-                    self._busy = job
-                    self._cv.notify_all()
-            if job is None:
-                try:
-                    if self._lock_held:
-                        self._heartbeat()
-                except Exception as e:  # noqa: BLE001
-                    self._error(f"kalp atışı: {type(e).__name__}: {e}")
-                continue
+                job = self._pending.popleft()
+                self._busy = job
+                self._cv.notify_all()
+            published = False
             try:
-                self._process(job)
+                published = self._process(job)
             except SessionConflict as e:
                 self._error(str(e))
                 self._bump("basarisiz")
@@ -575,113 +771,188 @@ class CheckpointUploader:
                 self._error(f"adım {job.step}: {type(e).__name__}: {e}")
                 self._bump("basarisiz")
             finally:
-                shutil.rmtree(job.staging, ignore_errors=True)
+                if published:
+                    with self._cv:
+                        self._done_tags.update(job.thresholds)
+                        self._pending_tags.difference_update(job.thresholds)
+                    shutil.rmtree(job.staging, ignore_errors=True)
+                else:
+                    self._discard(job)
                 with self._cv:
                     self._busy = None
                     self._cv.notify_all()
             self._write_status()
 
-    def _retry(self, fn: Callable[[], Any], what: str) -> Any:
-        last: Exception | None = None
-        for attempt in range(self.retries + 1):
-            try:
-                return fn()
-            except RETRYABLE as e:
-                last = e
-                if attempt < self.retries:
-                    self._sleep(self.backoff * (2 ** attempt))
-        raise UploadFailed(f"{what}: {self.retries + 1} denemede başarısız ({type(last).__name__}: {last})")
+    def _sound(self, r: dict) -> bool:
+        try:
+            return bool(self._retry(lambda: self.backend.verify(r["name"], r["sha256"], int(r["size"])), "doğrulama"))
+        except (KeyError, TypeError, ValueError, UploadFailed):
+            return False
 
-    def _upload(self, archive: Path, name: str, meta: dict) -> None:
-        """put + doğrula; doğrulama başarısızsa (yarım yükleme) geçici hata gibi yeniden dener."""
+    def _resumable(self, r: dict) -> bool:
+        return bool(r.get("has_optimizer")) or not self.require_optimizer
+
+    def _upload_object(self, archive: Path, name: str, meta: dict) -> None:
+        """put + doğrula; doğrulama başarısızsa (yarım yükleme) geçici hata gibi yeniden dener. Her denemeden
+        önce çit (sahiplik) denetlenir."""
         def attempt():
             self.backend.put(archive, name, meta)
             if not self.backend.verify(name, meta["sha256"], meta["size"]):
                 raise TransientError(f"{name}: yükleme sonrası doğrulama başarısız (yarım/bozuk)")
-            got = next((o for o in self.backend.list(name) if o.name == name), None)
-            if got is None or _rec_step(got) != meta["step"]:
-                raise TransientError(f"{name}: meta step doğrulanamadı")
-        self._retry(attempt, name)
+        self._retry(attempt, name, fenced=True)
 
-    def _slot_state(self) -> dict[str, tuple[ObjectInfo | None, bool]]:
-        objs = {o.name: o for o in self.backend.list(self.run + "/")}
-        out = {}
-        for s in SLOTS:
-            o = objs.get(self._name(f"slot-{s}.tar"))
-            ok = bool(o and _rec_step(o) is not None and o.meta.get("sha256")
-                      and self.backend.verify(o.name, o.meta["sha256"], int(o.meta.get("size", -1))))
-            out[s] = (o, ok)
-        return out
-
-    def _process(self, job: _Job) -> None:
-        self._check_lock()
+    def _process(self, job: _Job) -> bool:
+        """Yükle → doğrula → STATE'e CAS ile yayımla → eskileri yayından kaldır → artık nesneleri sil.
+        Yayımlandıysa True."""
+        if self._lost:
+            raise SessionConflict("sahiplik kaybedildi")
         archive = job.staging / "archive.tar"
         packed = pack_generation(job.staging, archive)  # hazırlık dizini = nesil dosyalarının bağları
-        base = {"run": self.run, "step": job.step, "sha256": packed["sha256"], "size": packed["size"],
-                "has_optimizer": job.info["has_optimizer"], "session": self.session_id,
-                "created": self._clock()}
-        # --- A/B yuvası
-        slots = self._retry(self._slot_state, "yuva listesi")
-        sound = {s: o for s, (o, ok) in slots.items() if ok}
-        newest = max(sound.items(), key=lambda kv: _rec_step(kv[1]), default=None)
-        if newest is not None and _rec_step(newest[1]) >= job.step:
-            self._bump("atlanan")  # bulutta aynı/daha yeni sağlam kayıt var (ör. devamdan sonra aynı adım)
+        name = archive_name(self.run, job.step, packed["sha256"])
+        state, _ = self._read_state()
+        slots = [r for r in state["records"] if r.get("kind") == "slot"]
+        if any(r.get("sha256") == packed["sha256"] for r in state["records"]) or \
+                any(int(r["step"]) > job.step and self._sound(r) and self._resumable(r) for r in slots):
+            want_slot = False  # aynı içerik zaten yayımlı ya da daha yeni devam edilebilir yuva var
         else:
-            # hedef: önce bozuk/boş yuva; ikisi de sağlamsa eski olan. En yeni sağlam yuvaya asla yazılmaz.
-            target = next((s for s in SLOTS if s not in sound), None)
-            if target is None:
-                target = min(sound, key=lambda s: _rec_step(sound[s]))
-            name = self._name(f"slot-{target}.tar")
-            meta = base | {"kind": "slot", "slot": target, "tags": job.tags}
-            self._check_lock()
+            want_slot = True
+        if not want_slot and not job.tags:
+            self._bump("atlanan")
+            return True
+        meta = {"run": self.run, "step": job.step, "sha256": packed["sha256"], "size": packed["size"],
+                "has_optimizer": job.info["has_optimizer"], "session": self.session_id}
+        if not self.backend.verify(name, packed["sha256"], packed["size"]):
             try:
-                self._upload(archive, name, meta)
+                self._upload_object(archive, name, meta)
             except QuotaExceeded:
-                other = next(s for s in SLOTS if s != target)
-                if slots[target][0] is not None and other in sound:
-                    self.backend.delete(name)  # eski yuva; en yeni sağlam kayıt diğer yuvada duruyor
-                    self._upload(archive, name, meta)
-                else:
+                if not self._free_one_slot():
                     raise
-            now = self._clock()
-            with self._cv:
-                self._status.update(son_yukleme_zamani=now, son_dogrulama_zamani=now, son_adim=job.step,
-                                    son_yuva=target)
+                self._upload_object(archive, name, meta)
+        now = self._clock()
+        dropped: list[str] = []
+
+        def publish(s: dict) -> dict:
+            recs = s["records"]
+            seq = int(s.get("seq", 0))
+            base = {"name": name, "step": job.step, "sha256": packed["sha256"], "size": packed["size"],
+                    "has_optimizer": job.info["has_optimizer"], "session": self.session_id, "created": now}
+            if want_slot and not any(r.get("kind") == "slot" and r.get("sha256") == packed["sha256"] for r in recs):
+                cur = [r for r in recs if r.get("kind") == "slot"]
+                newest = max(cur, key=_order_key, default=None)
+                letter = "B" if newest is not None and newest.get("slot") == "A" else "A"
+                seq += 1
+                recs.append(base | {"kind": "slot", "slot": letter, "tags": list(job.tags), "seq": seq})
+            if job.tags:
+                same = next((r for r in recs if r.get("kind") == "milestone" and r.get("sha256") == packed["sha256"]),
+                            None)
+                if same is not None:  # aynı içerik: etiketleri birleştir (arşiv değişmez)
+                    same["tags"] = sorted(set(same.get("tags") or []) | set(job.tags))
+                else:
+                    seq += 1
+                    recs.append(base | {"kind": "milestone", "tags": list(job.tags), "seq": seq})
+            dropped.clear()
+            dropped.extend(self._retention(recs))
+            s["records"] = [r for r in recs if not r.pop("_drop", False)]
+            s["seq"] = seq
+            return s
+
+        new = self._mutate(publish)
+        self._delete_unreferenced(dropped, new)
+        with self._cv:
+            if want_slot:
+                mine = [r for r in new["records"] if r.get("kind") == "slot" and r["name"] == name]
+                self._status.update(son_adim=job.step, son_yuva=mine[-1].get("slot") if mine else None)
                 self._status["yuklenen"] += 1
-        # --- kalıcı kilometre taşı
-        if job.tags:
-            name = self._name(f"milestone-{job.step:08d}.tar")
-            prev = next((o for o in self.backend.list(name) if o.name == name), None)
-            if prev is not None and prev.meta.get("sha256") == packed["sha256"] and \
-                    self.backend.verify(name, packed["sha256"], packed["size"]):
-                tags = sorted(set(prev.meta.get("tags") or []) | set(job.tags))
-            else:
-                tags = list(job.tags)
-            self._check_lock()
-            self._upload(archive, name, base | {"kind": "milestone", "tags": tags})
-            now = self._clock()
-            with self._cv:
-                self._status["kilometre_taslari"] = sorted(
-                    set(self._status["kilometre_taslari"]) | {job.step})
-                self._status.update(son_yukleme_zamani=now, son_dogrulama_zamani=now)
-        self._heartbeat()
+            if job.tags:
+                self._status["kilometre_taslari"] = sorted(set(self._status["kilometre_taslari"]) | {job.step})
+            self._status.update(son_yukleme_zamani=now, son_dogrulama_zamani=now)
         self._refresh_storage()
+        return True
+
+    def _retention(self, recs: list[dict]) -> list[str]:
+        """Yuva kayıtlarından düşürülecekleri işaretle (r["_drop"]=True) ve adlarını döndür. Korunan: en yeni iki
+        yuva (A/B) + en yeni SAĞLAM ve devam edilebilir yuva (ilk ikide değilse 3. olarak tutulur)."""
+        slots = sorted((r for r in recs if r.get("kind") == "slot"), key=_order_key, reverse=True)
+        keep = {id(r) for r in slots[:2]}
+        res = next((r for r in slots if self._resumable(r) and self._sound(r)), None)
+        if res is not None:
+            keep.add(id(res))
+        out = []
+        for r in slots:
+            if id(r) not in keep:
+                r["_drop"] = True
+                out.append(r["name"])
+        return out
+
+    def _free_one_slot(self) -> bool:
+        """Kota: korunmayan (en yeni sağlam devam edilebilir OLMAYAN) en eski yuva kaydını yayından kaldır ve
+        nesnesini sil. Bir şey boşaldıysa True."""
+        victim: list[str] = []
+
+        def unpublish(s: dict):
+            slots = sorted((r for r in s["records"] if r.get("kind") == "slot"), key=_order_key)
+            res = next((r for r in reversed(slots) if self._resumable(r) and self._sound(r)), None)
+            for r in slots:
+                if r is not res:
+                    victim.append(r["name"])
+                    s["records"] = [x for x in s["records"] if x is not r]
+                    return s
+            return None
+
+        new = self._mutate(unpublish)
+        if not victim:
+            return False
+        self._delete_unreferenced(victim, new)
+        return True
+
+    def _delete_unreferenced(self, names: Iterable[str], state: dict) -> None:
+        live = {r.get("name") for r in state["records"]}
+        for n in set(names) - live:
+            try:
+                self.backend.delete(n)
+            except FileNotFoundError:
+                pass
+            except Exception as e:  # noqa: BLE001 - artık nesne; sonra çöp toplanır
+                self._error(f"eski arşiv silinemedi {n}: {e}")
 
 
 # ------------------------------------------------------------------ geri yükleme
-def list_records(backend: UploadBackend, run: str) -> list[ObjectInfo]:
-    """Run'ın arşiv kayıtları (yuva + kilometre taşı), en yeni adım önce (eşit adımda yuva önce)."""
-    recs = [o for o in backend.list(run + "/") if o.name.endswith(".tar") and _rec_step(o) is not None]
-    return sorted(recs, key=lambda o: (_rec_step(o), o.meta.get("kind") == "slot"), reverse=True)
+def read_state(backend: UploadBackend, run: str) -> dict | None:
+    """Yayın durumu (STATE.json) veya yok/bozuksa None."""
+    try:
+        got = backend.read_versioned(f"{run}/{STATE_NAME}")
+    except FileNotFoundError:
+        return None
+    if got is None:
+        return None
+    try:
+        return _parse_state(got[0], run)
+    except (ValueError, UnicodeError):
+        return None
+
+
+def list_records(backend: UploadBackend, run: str) -> list[dict]:
+    """Yayımlanmış kayıtlar, en yeni önce ((step, seq) azalan). STATE yok/bozuksa yedek: run altındaki arşiv
+    nesnelerinin meta'sından (created sırası)."""
+    st = read_state(backend, run)
+    if st is not None:
+        return sorted(st["records"], key=_order_key, reverse=True)
+    out = []
+    for o in backend.list(run + "/"):
+        if o.name.endswith(".tar") and isinstance(o.meta, dict) and "step" in o.meta:
+            out.append(dict(o.meta) | {"name": o.name, "kind": o.meta.get("kind", "yedek"),
+                                       "created": o.meta.get("created", o.mtime)})
+    return sorted(out, key=_order_key, reverse=True)
 
 
 def restore_latest(backend: UploadBackend, run: str, dest_root, *, require_optimizer: bool = True,
-                   include_milestones: bool = True, retries: int = 3, backoff: float = 2.0,
-                   sleep: Callable[[float], None] = time.sleep) -> dict | None:
-    """En yeni GEÇERLİ kaydı <dest_root>/gen-XXXXXXXX'e kurar. Sırayla: meta (step/sha/size) → depoda
-    doğrulama (yarım yükleme) → indir + yerel sha → aç + manifest/hash + step → optimizer. Başarısız
-    kayıt atlanır ve bir öncekine geçilir. {"path", "step", "name", "skipped": [[ad, neden], ...]} veya
-    hiç geçerli kayıt yoksa None."""
+                   include_milestones: bool = True, on_conflict: str = "error", retries: int = 3,
+                   backoff: float = 2.0, sleep: Callable[[float], None] = time.sleep) -> dict | None:
+    """En yeni GEÇERLİ kaydı <dest_root>/gen-XXXXXXXX'e kurar. Sırayla: kayıt (step/sha/size) → depoda
+    doğrulama (yarım yükleme) → indir + yerel sha → geçici dizinde aç + manifest/hash + step + (require_optimizer)
+    optimizer → ancak sonra görünür yap. Başarısız kayıt atlanır ve bir öncekine geçilir. Hedefte aynı adımda
+    farklı içerikli nesil varsa GenerationConflict (on_conflict="replace" → yerel kenara alınır).
+    {"path", "step", "name", "skipped": [[ad, neden], ...]} veya hiç geçerli kayıt yoksa None."""
     dest_root = Path(dest_root)
     skipped: list[list[str]] = []
 
@@ -694,39 +965,33 @@ def restore_latest(backend: UploadBackend, run: str, dest_root, *, require_optim
                     raise
                 sleep(backoff * (2 ** a))
 
-    for o in retry(lambda: list_records(backend, run)):
-        if not include_milestones and o.meta.get("kind") == "milestone":
+    for r in retry(lambda: list_records(backend, run)):
+        name = str(r.get("name"))
+        if not include_milestones and r.get("kind") == "milestone":
             continue
-        m = o.meta
         try:
-            sha, size, step = str(m["sha256"]), int(m["size"]), int(m["step"])
+            sha, size, step = str(r["sha256"]), int(r["size"]), int(r["step"])
         except (KeyError, TypeError, ValueError):
-            skipped.append([o.name, "meta eksik/bozuk"])
+            skipped.append([name, "kayıt/meta eksik veya bozuk"])
             continue
-        if require_optimizer and not m.get("has_optimizer"):
-            skipped.append([o.name, "optimizer yok"])
+        if require_optimizer and not r.get("has_optimizer"):
+            skipped.append([name, "optimizer yok"])
             continue
         try:
-            if not retry(lambda: backend.verify(o.name, sha, size)):
-                skipped.append([o.name, "depoda doğrulanamadı (yarım/bozuk yükleme)"])
+            if not retry(lambda: backend.verify(name, sha, size)):
+                skipped.append([name, "depoda doğrulanamadı (yarım/bozuk yükleme)"])
                 continue
-            with tempfile.TemporaryDirectory(dir=dest_root if dest_root.is_dir() else None) as td:
+            dest_root.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=dest_root, prefix=".dl-") as td:
                 f = Path(td) / "archive.tar"
-                retry(lambda: backend.get(o.name, f))
+                retry(lambda: backend.get(name, f))
                 if f.stat().st_size != size or _sha256(f) != sha:
-                    skipped.append([o.name, "indirilen arşiv sha/boyut uyuşmuyor"])
+                    skipped.append([name, "indirilen arşiv sha/boyut uyuşmuyor"])
                     continue
-                gen = unpack_generation(f, dest_root, step=step)
+                gen = unpack_generation(f, dest_root, step=step, require_optimizer=require_optimizer,
+                                        on_conflict=on_conflict)
         except (ValueError, OSError, *RETRYABLE) as e:
-            skipped.append([o.name, f"{type(e).__name__}: {e}"])
+            skipped.append([name, f"{type(e).__name__}: {e}"])
             continue
-        if require_optimizer:
-            try:
-                ok = generation_info(gen)["has_optimizer"]
-            except ValueError:
-                ok = False
-            if not ok:
-                skipped.append([o.name, "arşivde optimizer durumu yok"])
-                continue
-        return {"path": str(gen), "step": step, "name": o.name, "skipped": skipped}
+        return {"path": str(gen), "step": step, "name": name, "kind": r.get("kind"), "skipped": skipped}
     return None
