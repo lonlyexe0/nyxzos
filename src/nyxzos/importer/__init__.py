@@ -211,6 +211,15 @@ def import_run(
             raise ValueError(f"state.json okunamadı: {exc}") from exc
         if not isinstance(state, dict) or not isinstance(state.get("step"), int) or state["step"] < 0:
             raise ValueError("state.json içinde geçerli, negatif olmayan step yok")
+        optimizer_meta = state.get("optimizer")
+        optimizer_available = (
+            not no_optimizer
+            and CKPT_OPTIM in names
+            and isinstance(optimizer_meta, dict)
+            and isinstance(optimizer_meta.get("param_groups"), list)
+            and isinstance(optimizer_meta.get("param_names"), list)
+            and isinstance(optimizer_meta.get("param_step"), dict)
+        )
         try:
             from nyxzos.common.interfaces import load_tokenizer
             tok = load_tokenizer(tokenizer_path)
@@ -271,7 +280,8 @@ def import_run(
             "tokenizer_hash": saved_hash,
             "tokenizer_content_hash": tok.hash,
             "tokenizer_hash_match": hash_match_method,
-            "optimizer_included": not no_optimizer,
+            "optimizer_included": optimizer_available,
+            "optimizer_status": "available" if optimizer_available else "unavailable",
             "param_count": param_count,
             "source_manifest_entries": sorted(source_manifest),
         }

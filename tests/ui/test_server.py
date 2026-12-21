@@ -442,6 +442,11 @@ def test_model_summary_reuses_checkpoint_summary_on_repeated_stats(tmp_path, mon
     gen.mkdir()
     (gen / "manifest.sha256").write_text("stable")
     (gen / "state.json").write_text('{"step": 1}')
+    (gen / "optimizer.safetensors").write_bytes(b"optimizer")
+    tok_dir = run / "tokenizer"
+    tok_dir.mkdir()
+    (tok_dir / "tokenizer.json").write_text('{"hf_file":"hf_tokenizer.json"}')
+    (tok_dir / "hf_tokenizer.json").write_text("{}")
     cfg = tmp_path / "brain.yaml"
     cfg.write_text(f"dil_run: {run}\n")
     calls = []
@@ -464,6 +469,47 @@ def test_model_summary_reuses_checkpoint_summary_on_repeated_stats(tmp_path, mon
     os.utime(gen / "state.json", ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
     _model_summary(cfg)
     assert len(calls) == 2
+    (tok_dir / "tokenizer.json").write_text('{"hf_file":"hf_tokenizer.json","updated":true}')
+    _model_summary(cfg)
+    assert len(calls) == 3
+    (tok_dir / "hf_tokenizer.json").write_text('{"changed":true}')
+    _model_summary(cfg)
+    assert len(calls) == 4
+    (gen / "optimizer.safetensors").unlink()
+    _model_summary(cfg)
+    assert len(calls) == 5
+
+
+def test_model_summary_uses_configured_checkpoint(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import nyxzos.cli.common as common
+    from nyxzos.ui.__main__ import _model_summary
+
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "LATEST").write_text("gen-00000002\n")
+    for step in (1, 2):
+        generation = run / f"gen-0000000{step}"
+        generation.mkdir()
+        (generation / "state.json").write_text(f'{{"step":{step}}}')
+        (generation / "manifest.sha256").write_text(f"{step}")
+    cfg = tmp_path / "brain.yaml"
+    cfg.write_text(f"dil_run: {run}\ndil_ckpt: gen-00000001\n")
+    seen = []
+
+    class Parameter:
+        def numel(self):
+            return 5
+
+    def load(run_dir, ckpt=None, device="auto"):
+        seen.append(ckpt)
+        return SimpleNamespace(model=SimpleNamespace(parameters=lambda: [Parameter()]), state={"step": 1})
+
+    monkeypatch.setattr(common, "load_run", load)
+    summary = _model_summary(cfg)
+    assert "adım 1" in summary
+    assert seen == ["gen-00000001"]
 
 
 def test_stats_include_expert_status_today_and_recent_speed(tmp_path):

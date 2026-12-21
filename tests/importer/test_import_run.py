@@ -68,6 +68,8 @@ def test_import_run_loads_in_brain_and_generates(tmp_path: Path):
     result = import_run(archive, tokenizer, out)
 
     assert result["step"] == 7
+    assert result["optimizer_included"] is False
+    assert result["optimizer_status"] == "unavailable"
     assert result["tokenizer_hash_match"] == "exact"
     assert result["tokenizer_content_hash"] == "byte-v1"
     assert (out / "LATEST").read_text().strip() == "gen-00000007"
@@ -149,3 +151,21 @@ def test_import_rejects_tokenizer_larger_than_model_vocab(tmp_path: Path):
     with pytest.raises(ValueError, match="vocab|sözlük|tokenizer"):
         import_run(archive, tokenizer, out)
     assert not out.exists()
+
+
+def test_import_reports_optimizer_only_when_state_contains_optimizer_metadata(tmp_path: Path):
+    run = tmp_path / "optimizer-source"
+    tokenizer = tmp_path / "tokenizer"
+    ByteTokenizer().save(tokenizer)
+    model = Transformer(CFG)
+    optimizer = torch.optim.AdamW(model.parameters())
+    save_checkpoint(run, model, optimizer, {
+        "step": 11, "model_config": to_dict(CFG), "train_config": {"keep_last": 2},
+        "tokenizer_hash": "byte-v1",
+    })
+    archive = _tar_from_generation(run / "gen-00000011", tmp_path / "has-optimizer.tar")
+
+    result = import_run(archive, tokenizer, tmp_path / "has-optimizer")
+
+    assert result["optimizer_included"] is True
+    assert result["optimizer_status"] == "available"

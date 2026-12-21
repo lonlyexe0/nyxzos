@@ -112,6 +112,8 @@ def _stable_hf_identity_bytes(obj: dict[str, Any]) -> bytes:
         "decoder": obj.get("decoder"),
         "post_processor": obj.get("post_processor"),
         "added_tokens": added,
+        "truncation": obj.get("truncation"),
+        "padding": obj.get("padding"),
     }
     return json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 

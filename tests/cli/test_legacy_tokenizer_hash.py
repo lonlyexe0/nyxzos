@@ -50,3 +50,13 @@ def test_training_resume_keeps_verified_legacy_checkpoint_identity(tmp_path, mon
 
     assert selected_hash == "old-raw-hash"
     assert (out / "tokenizer" / "tokenizer.json").is_file()
+
+
+def test_finetune_from_parent_keeps_verified_legacy_identity(tmp_path, monkeypatch):
+    import nyxzos.train.checkpoint as checkpoint
+
+    monkeypatch.setattr(checkpoint, "latest_checkpoint", lambda *_: None)
+    selected_hash = _save_tokenizer_safely(
+        _LegacyAwareTokenizer(), tmp_path / "finetune", resume=True, compatible_hash="old-raw-hash"
+    )
+    assert selected_hash == "old-raw-hash"

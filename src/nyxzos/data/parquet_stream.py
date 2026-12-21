@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import random
 import time
+from bisect import bisect_right
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -79,13 +80,19 @@ class ParquetStream:
         self.dedup_capacity = int(dedup_capacity)
         self.row_counts = [[parquet.metadata.row_group(i).num_rows
                             for i in range(parquet.num_row_groups)] for parquet in self.parquets]
-        self._rows = [(file_no, rg, row)
-                      for file_no, counts in enumerate(self.row_counts)
-                      for rg, count in enumerate(counts) for row in range(count)]
+        self._row_groups: list[tuple[int, int]] = []
+        self._row_group_ends: list[int] = []
+        total_rows = 0
+        for file_no, counts in enumerate(self.row_counts):
+            for row_group, count in enumerate(counts):
+                total_rows += count
+                self._row_groups.append((file_no, row_group))
+                self._row_group_ends.append(total_rows)
+        self._rows = range(total_rows)  # lazy-sized sequence; no per-document tuple allocation
         if not self._rows:
             raise ValueError("Parquet kaynağında belge yok")
-        self._row_order = self._make_row_order() if state is None else []
         self.epoch = 0
+        self._row_order = self._make_row_order() if state is None else []
         self.row_order_pos = 0
         self.file_index = 0
         self.row_group = 0
@@ -108,14 +115,19 @@ class ParquetStream:
             self.load_state_dict(state)
             self.resume_seconds = time.perf_counter() - start
 
-    def _make_row_order(self) -> list[int]:
+    def _make_row_order(self) -> range | list[int]:
+        if not self.shuffle:
+            return range(len(self._rows))
         order = list(range(len(self._rows)))
-        if self.shuffle:
-            random.Random(self.seed + self.epoch).shuffle(order)
+        random.Random(self.seed + self.epoch).shuffle(order)
         return order
 
     def _row_at(self, position: int) -> tuple[int, int, int]:
-        return self._rows[self._row_order[position]]
+        row_index = self._row_order[position]
+        group_index = bisect_right(self._row_group_ends, row_index)
+        previous_end = self._row_group_ends[group_index - 1] if group_index else 0
+        file_no, row_group = self._row_groups[group_index]
+        return file_no, row_group, row_index - previous_end
 
     def _next_document(self) -> bool:
         visited = 0

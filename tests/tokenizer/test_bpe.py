@@ -253,6 +253,10 @@ def test_hash_identity_does_not_depend_on_hf_merge_representation():
         "model": {"merges": ["a b"], "vocab": {"ab": 11, "b": 10, "a": 9}, "type": "BPE"},
     }
     assert _stable_hf_identity_bytes(base) == _stable_hf_identity_bytes(old_style)
+    with_padding = {**base, "padding": {"strategy": "Fixed", "length": 8}}
+    with_truncation = {**base, "truncation": {"max_length": 8, "strategy": "LongestFirst"}}
+    assert _stable_hf_identity_bytes(with_padding) != _stable_hf_identity_bytes(base)
+    assert _stable_hf_identity_bytes(with_truncation) != _stable_hf_identity_bytes(base)
 
 
 def test_legacy_metadata_hash_is_rejected_when_tokenizer_content_changes(tmp_path):

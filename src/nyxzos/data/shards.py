@@ -228,6 +228,8 @@ def write_lm_index(
     out_dir: str | Path,
     tokenizer: Tokenizer,
     splits_meta: dict[str, dict[str, Any]],
+    *,
+    tokenizer_hash: str | None = None,
 ) -> dict[str, Any]:
     """Verilen split meta sözlüklerinden atomik `index.json` yazar."""
     out_path = Path(out_dir)
@@ -249,7 +251,7 @@ def write_lm_index(
         "kind": "lm",
         "dtype": dtype_name,
         "vocab_size": vocab_size,
-        "tokenizer_hash": str(tokenizer.hash),
+        "tokenizer_hash": str(tokenizer_hash if tokenizer_hash is not None else tokenizer.hash),
         "eos_id": EOS_ID,
         "total_tokens": grand_total,
         "splits": clean_splits,
@@ -281,17 +283,23 @@ def write_shards(
     index_path = out_path / "index.json"
 
     existing_splits: dict[str, Any] = {}
+    index_tokenizer_hash = tok_hash
     if index_path.is_file():
         prev = json.loads(index_path.read_text(encoding="utf-8"))
         if prev.get("kind") not in (None, "lm"):
             raise ValueError(
                 f"Mevcut index.json türü normal shard ile uyumsuz: {prev.get('kind')!r} (SFT dizinine normal shard yazılamaz)"
             )
-        if prev.get("tokenizer_hash") != tok_hash:
+        previous_hash = prev.get("tokenizer_hash")
+        hash_match = getattr(tokenizer, "hash_match", None)
+        if previous_hash != tok_hash and not (
+            isinstance(previous_hash, str) and callable(hash_match) and hash_match(previous_hash)
+        ):
             raise ValueError(
-                f"Mevcut index.json tokenizer_hash ({prev.get('tokenizer_hash')!r}) "
+                f"Mevcut index.json tokenizer_hash ({previous_hash!r}) "
                 f"yeni tokenizer ile uyuşmuyor ({tok_hash!r})"
             )
+        index_tokenizer_hash = str(previous_hash)
         if prev.get("dtype") != dtype_name:
             raise ValueError(
                 f"Mevcut index.json dtype ({prev.get('dtype')!r}) yeni dtype ile uyuşmuyor ({dtype_name!r})"
@@ -307,4 +315,4 @@ def write_shards(
         for text in texts:
             writer.add_doc(text)
     existing_splits[split] = writer.close()
-    return write_lm_index(out_path, tokenizer, existing_splits)
+    return write_lm_index(out_path, tokenizer, existing_splits, tokenizer_hash=index_tokenizer_hash)

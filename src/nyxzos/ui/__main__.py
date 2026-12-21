@@ -17,17 +17,35 @@ _SUMMARY_CACHE: dict[tuple, str] = {}
 _SUMMARY_LOCK = threading.RLock()
 
 
-def _summary_run_fingerprint(run: Path) -> tuple:
+def _summary_run_fingerprint(run: Path, ckpt: str | None = None) -> tuple:
     """Checkpoint artefact kimliği; her stats isteğinde model ağırlığı okunmaz."""
     try:
         latest = (run / "LATEST").read_text(encoding="utf-8").strip()
     except OSError:
         latest = ""
-    paths = [run / "LATEST", run / "import.json"]
-    if latest:
-        generation = run / latest
-        paths.extend(generation / name for name in ("manifest.sha256", "state.json", "model.safetensors", "COMPLETE"))
-    result = [str(run), latest]
+    if ckpt is None:
+        generation = run / latest if latest else run / "__missing_latest__"
+    else:
+        candidate = Path(ckpt).expanduser()
+        if not candidate.is_absolute() and (run / candidate).is_dir():
+            generation = run / candidate
+        elif candidate.is_absolute() or candidate.is_dir():
+            generation = candidate
+        else:
+            generation = run / candidate
+    paths = [run / "LATEST", run / "import.json", run / "tokenizer" / "tokenizer.json",
+             run / "tokenizer" / "hf_tokenizer.json"]
+    paths.extend(generation / name for name in (
+        "manifest.sha256", "state.json", "model.safetensors", "optimizer.safetensors", "COMPLETE"
+    ))
+    result = [str(run), latest, str(generation), str(ckpt)]
+    try:
+        meta = json.loads((run / "tokenizer" / "tokenizer.json").read_text(encoding="utf-8"))
+        hf_name = meta.get("hf_file") if isinstance(meta, dict) else None
+        if isinstance(hf_name, str) and hf_name:
+            paths.append(run / "tokenizer" / hf_name)
+    except (OSError, ValueError):
+        pass
     for path in paths:
         try:
             stat = path.stat()
@@ -45,21 +63,23 @@ def _model_summary(config_path):
 
     config_path = Path(config_path).expanduser().resolve()
     cfg = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
-    specs = {}
+    specs: dict[str, dict[str, str | None]] = {}
     for key in ("dil", "mat"):
         if cfg.get(f"{key}_run"):
-            specs[key] = cfg[f"{key}_run"]
+            specs[key] = {"run": cfg[f"{key}_run"], "ckpt": cfg.get(f"{key}_ckpt")}
     for key, spec in (cfg.get("experts") or {}).items():
-        specs[key] = spec.get("run") if isinstance(spec, dict) else spec
+        specs[key] = ({"run": spec.get("run"), "ckpt": spec.get("ckpt")}
+                      if isinstance(spec, dict) else {"run": spec, "ckpt": None})
 
     resolved_specs = {
-        key: (config_path.parent / str(raw)).resolve()
-        for key, raw in sorted(specs.items())
+        key: {"run": (config_path.parent / str(spec["run"])).resolve(), "ckpt": spec.get("ckpt")}
+        for key, spec in sorted(specs.items()) if spec.get("run")
     }
     config_hash = hashlib.sha256(config_path.read_bytes()).hexdigest()
     cache_key = (
         str(config_path), config_hash, str(cfg.get("device") or "auto"),
-        tuple((key, _summary_run_fingerprint(run)) for key, run in resolved_specs.items()),
+        tuple((key, _summary_run_fingerprint(spec["run"], spec.get("ckpt")))
+              for key, spec in resolved_specs.items()),
     )
 
     with _SUMMARY_LOCK:
@@ -72,9 +92,10 @@ def _model_summary(config_path):
             if key not in resolved_specs:
                 continue
             label = DISPLAY_NAMES.get(label_key, label_key)
-            run = resolved_specs[key]
+            spec = resolved_specs[key]
+            run, ckpt = spec["run"], spec.get("ckpt")
             try:
-                loaded = load_run(run, ckpt=None, device=cfg.get("device") or "auto")
+                loaded = load_run(run, ckpt=ckpt, device=cfg.get("device") or "auto")
             except (OSError, ValueError, RuntimeError, KeyError, TypeError):
                 source = "demo (eğitilmemiş)" if run.name.casefold() == "demo" else "eğitilmemiş"
                 parts.append(f"{label}: {source}")
