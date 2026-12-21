@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import torch
+
+from nyxzos.common.config import ModelConfig, TrainConfig
+from nyxzos.common.interfaces import ByteTokenizer
+from nyxzos.data.parquet_stream import ParquetStream
+from nyxzos.train import latest_checkpoint, load_checkpoint, train
+from nyxzos.model import Transformer
+
+
+class RecordingStream:
+    def __init__(self, stream):
+        self.stream = stream
+        self.batches = []
+
+    def next_batch(self):
+        batch = self.stream.next_batch()
+        self.batches.append(tuple(x.tolist() for x in batch))
+        return batch
+
+    def state_dict(self):
+        return self.stream.state_dict()
+
+    def load_state_dict(self, state):
+        self.stream.load_state_dict(state)
+
+
+def _source(path: Path):
+    texts = [f"Küçük eğitim belgesi {i}: Türkçe veri ve belirlenimci token akışı." * 3 for i in range(12)]
+    pq.write_table(pa.table({"text": texts, "document_id": [str(i) for i in range(len(texts))]}),
+                   path, row_group_size=4)
+    return path
+
+
+def test_train_parquet_resume_matches_uninterrupted_batches_loss_and_weights(tmp_path):
+    path = _source(tmp_path / "tiny.parquet")
+    model_cfg = ModelConfig(vocab_size=ByteTokenizer.vocab_size, d_model=16, n_layers=1,
+                            n_heads=2, d_ff=32, max_seq_len=8)
+    train_cfg = TrainConfig(seq_len=8, micro_batch=1, grad_accum=1, total_steps=4,
+                            peak_lr=1e-3, eval_every=0, ckpt_every=2, keep_last=2,
+                            seed=17, device="cpu", dtype="float32", log_every=1)
+    full_stream = RecordingStream(ParquetStream(path, ByteTokenizer(), 1, 8, seed=17))
+    full = train(model_cfg, train_cfg, full_stream, tmp_path / "full", resume=False)
+
+    first_stream = RecordingStream(ParquetStream(path, ByteTokenizer(), 1, 8, seed=17))
+    partial = train(model_cfg, train_cfg, first_stream, tmp_path / "resumed", resume=False, stop_after=2)
+    assert partial["step"] == 2
+    state = load_checkpoint(latest_checkpoint(tmp_path / "resumed"), Transformer(model_cfg), optimizer=None)
+    assert state["data_state"]["train"]["filter_version"].startswith("parquet-filter-v1:")
+
+    second_stream = RecordingStream(ParquetStream(path, ByteTokenizer(), 1, 8, seed=999))
+    resumed = train(model_cfg, train_cfg, second_stream, tmp_path / "resumed", resume=True)
+    final_state = load_checkpoint(latest_checkpoint(tmp_path / "resumed"), Transformer(model_cfg), optimizer=None)
+
+    assert first_stream.batches + second_stream.batches == full_stream.batches
+    assert resumed["train_loss"] == full["train_loss"]
+    assert final_state["data_state"]["train"]["resume_seconds"] > 0
+    full_ck = latest_checkpoint(tmp_path / "full")
+    resumed_ck = latest_checkpoint(tmp_path / "resumed")
+    full_model, resumed_model = Transformer(model_cfg), Transformer(model_cfg)
+    load_checkpoint(full_ck, full_model, optimizer=None)
+    load_checkpoint(resumed_ck, resumed_model, optimizer=None)
+    assert all(torch.equal(a, b) for a, b in zip(full_model.parameters(), resumed_model.parameters()))
+
+
+def test_train_config_routes_parquet_filters_and_benchmarks(tmp_path, monkeypatch, capsys):
+    """The public --config path must pass configured filters and exam files to ParquetStream."""
+    import nyxzos.train.__main__ as cli
+    import nyxzos.data.parquet_stream as parquet_module
+
+    data_dir = tmp_path / "parquet"
+    data_dir.mkdir()
+    (data_dir / "part.parquet").write_bytes(b"fixture placeholder")
+    tokenizer_dir = tmp_path / "tokenizer"
+    tokenizer_dir.mkdir()
+    benchmark = tmp_path / "exam.txt"
+    benchmark.write_text("benchmark fixture", encoding="utf-8")
+    config = tmp_path / "train.yaml"
+    config.write_text(
+        """model:\n  vocab_size: 265\n  d_model: 16\n  n_layers: 1\n  n_heads: 2\n  d_ff: 32\n  max_seq_len: 8\ntraining:\n  seq_len: 8\n  micro_batch: 1\n  total_steps: 1\n  device: cpu\ndata:\n  path: {data}\n  format: parquet\n  filters:\n    min_chars: 500\n    min_words: 65\n    min_alpha_word_ratio: 0.75\n  benchmark_paths:\n    - {benchmark}\ntokenizer: {tokenizer}\nout: {out}\n""".format(data=data_dir, benchmark=benchmark, tokenizer=tokenizer_dir, out=tmp_path / "run"),
+        encoding="utf-8",
+    )
+    captured = {}
+
+    class StubStream:
+        def __init__(self, sources, tokenizer, batch_size, seq_len, **kwargs):
+            captured.update(sources=sources, filters=kwargs["filter_config"], benchmarks=kwargs["benchmark_paths"])
+
+    monkeypatch.setattr(parquet_module, "ParquetStream", StubStream)
+    monkeypatch.setattr(cli, "_find_tokenizer", lambda *args: ByteTokenizer())
+    monkeypatch.setattr(cli, "_save_tokenizer_safely", lambda *args, **kwargs: "byte-v1")
+    monkeypatch.setattr(cli, "train", lambda *args, **kwargs: {"step": 1})
+
+    assert cli.main(["--config", str(config)]) == 0
+    assert captured["sources"] == [data_dir / "part.parquet"]
+    assert captured["filters"] == {"min_chars": 500, "min_words": 65, "min_alpha_word_ratio": 0.75}
+    assert captured["benchmarks"] == [benchmark]
+    assert '"data_kind": "parquet"' in capsys.readouterr().out

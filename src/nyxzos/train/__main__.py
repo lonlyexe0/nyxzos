@@ -4,6 +4,7 @@
 Ön eğitim:
   --data X.txt   → ByteTokenizer + ListTokenStream (son %10 token val)
   --data dizin   → nyxzos.data.ShardStream (train/val); tokenizer --tok veya <data>/tokenizer
+  --data-kind parquet → ParquetStream + config'teki veri filtreleri ve benchmark dosyaları
 İnce ayar (SFT):
   --sft (veya --data-kind sft; dizinin index.json'unda "kind": "sft" ise otomatik)
         → nyxzos.data.SftStream: y'de asistan dışı konumlar PAD_ID → kayıp yalnız asistan token'larında
@@ -176,7 +177,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--device", default=None, help="auto|cpu|mps|cuda")
     ap.add_argument("--tok", type=Path, default=None, help="dizin verisi için tokenizer dizini")
     ap.add_argument("--sft", action="store_true", help="--data-kind sft kısayolu")
-    ap.add_argument("--data-kind", choices=("auto", "text", "shard", "sft"), default="auto")
+    ap.add_argument("--data-kind", choices=("auto", "text", "shard", "sft", "parquet"), default="auto")
+    ap.add_argument("--benchmark-file", action="append", type=Path, default=None,
+                    help="Parquet LeakageFilter sınav/benchmark dosyası; tekrar verilebilir")
     ap.add_argument("--init-from", type=Path, default=None, help="ince ayar ebeveyni: run veya gen-* dizini")
     ap.add_argument("--no-resume", action="store_true")
     ap.add_argument("--rand-pos-offset", type=int, default=None, metavar="K",
@@ -204,6 +207,19 @@ def main(argv: list[str] | None = None) -> int:
     doc = expand(load_yaml(args.config)) if args.config else {}
     if doc and not isinstance(doc, dict):
         raise SystemExit("--config YAML kökünde sözlük olmalı")
+    raw_data_settings = doc.get("data")
+    data_settings = raw_data_settings if isinstance(raw_data_settings, dict) else {}
+    configured_data_value = data_settings.get("path") if isinstance(raw_data_settings, dict) else raw_data_settings
+    configured_data_kind = data_settings.get("format", doc.get("data_kind", "auto"))
+    filter_config = data_settings.get("filters", doc.get("data_filters", {}))
+    benchmark_paths = data_settings.get("benchmark_paths", doc.get("benchmark_paths", []))
+    if isinstance(benchmark_paths, (str, Path)):
+        benchmark_paths = [benchmark_paths]
+    if not isinstance(benchmark_paths, list):
+        raise SystemExit("benchmark_paths liste veya tek dosya yolu olmalı")
+    benchmark_paths = [Path(item) for item in benchmark_paths]
+    if args.benchmark_file:
+        benchmark_paths.extend(args.benchmark_file)
     resume_state = None
     if args.resume_run is not None:
         ck = latest_checkpoint(args.resume_run)
@@ -232,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             raise SystemExit("checkpoint'te V5 training_config yok; --config veya --train ile ayar sağlayın")
         saved_meta = resume_state.get("meta") or {}
-        data_value = args.data or doc.get("data") or saved_meta.get("dataset_path")
+        data_value = args.data or configured_data_value or saved_meta.get("dataset_path")
         if not data_value:
             raise SystemExit("run metadata'sında dataset_path yok; V4 run'ı için --data verin")
         data_path = Path(data_value)
@@ -256,7 +272,7 @@ def main(argv: list[str] | None = None) -> int:
                 train_cfg = train_config_from_yaml(args.train)
             else:
                 raise SystemExit("--config içinde training sözlüğü veya --train dosyası gerekli")
-            data_value = args.data or doc.get("data")
+            data_value = args.data or configured_data_value
             out_value = args.out or doc.get("out")
             tok_value = args.tok or doc.get("tokenizer")
             if not data_value or not out_value:
@@ -279,9 +295,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if not data_path.exists():
         raise SystemExit(f"veri bulunamadı: {data_path}")
-    kind = "sft" if args.sft else args.data_kind
+    kind = "sft" if args.sft else (args.data_kind if args.data_kind != "auto" else configured_data_kind)
     if kind == "auto":
         kind = detect_data_kind(data_path)
+        if kind == "shard" and data_path.is_dir() and any(data_path.rglob("*.parquet")):
+            kind = "parquet"
     if kind == "text" and data_path.is_dir():
         raise SystemExit("--data-kind text bir .txt dosyası ister")
 
@@ -295,6 +313,21 @@ def main(argv: list[str] | None = None) -> int:
 
     if kind == "text":
         tok, stream, val = _text_streams(data_path, train_cfg.micro_batch, train_cfg.seq_len, train_cfg.seed)
+    elif kind == "parquet":
+        if not isinstance(filter_config, dict):
+            raise SystemExit("data_filters YAML alanı sözlük olmalı")
+        parquet_paths = [data_path] if data_path.is_file() else sorted(data_path.rglob("*.parquet"))
+        if not parquet_paths:
+            raise SystemExit(f"Parquet dosyası bulunamadı: {data_path}")
+        tok = _find_tokenizer(data_path if data_path.is_dir() else data_path.parent,
+                              tok_path, parent_run or (args.resume_run if args.resume_run else None))
+        from nyxzos.data.parquet_stream import ParquetStream
+
+        stream = ParquetStream(
+            parquet_paths, tok, train_cfg.micro_batch, train_cfg.seq_len, seed=train_cfg.seed,
+            filter_config=filter_config, benchmark_paths=benchmark_paths,
+        )
+        val = None
     else:
         tok = _find_tokenizer(data_path, tok_path, parent_run or (args.resume_run if args.resume_run else None))
         stream, val = _dir_streams(kind, data_path, tok, train_cfg.micro_batch, train_cfg.seq_len, train_cfg.seed)
