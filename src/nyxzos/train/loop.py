@@ -102,6 +102,15 @@ def make_optimizer(model: torch.nn.Module, cfg: TrainConfig) -> torch.optim.Adam
     )
 
 
+def _validate_optimizer_ownership(model: torch.nn.Module, optimizer: torch.optim.Optimizer) -> None:
+    model_ids = {id(p) for p in model.parameters()}
+    trainable_ids = {id(p) for p in model.parameters() if p.requires_grad}
+    optimizer_ids = [id(p) for group in optimizer.param_groups for p in group["params"]]
+    owned_ids = set(optimizer_ids)
+    if len(optimizer_ids) != len(owned_ids) or not trainable_ids.issubset(owned_ids) or not owned_ids.issubset(model_ids):
+        raise ValueError("growth_trial_hook sonrası optimizer yeni modelin tüm trainable parametrelerine bağlı olmalı")
+
+
 def _seed_all(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
@@ -342,7 +351,19 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                           dataset_version=supplied_meta.get("dataset_version"),
                           dataset_path=supplied_meta.get("dataset_path"),
                           git_commit=supplied_meta.get("git_commit"))
+    if saved_meta:
+        prior_runtime = saved_meta.get("original_runtime") or {
+            key: saved_meta.get(key) for key in ("git_commit", "python_version", "torch_version", "tokenizers_version")
+            if saved_meta.get(key) is not None
+        }
+        if prior_runtime:
+            meta["original_runtime"] = prior_runtime
     meta = {**meta, **{k: v for k, v in saved_meta.items() if v is not None}}
+    # Resume checkpoint'i mevcut ortamı tanımlamalı; ilk ortam ayrı provenance olarak saklanır.
+    current_runtime = build_run_meta(tokenizer_hash=tokenizer_hash, model_cfg=model_cfg, train_cfg=train_cfg,
+                                     git_commit=supplied_meta.get("git_commit"))
+    for key in ("git_commit", "python_version", "torch_version", "tokenizers_version"):
+        meta[key] = current_runtime[key]
     meta.update({k: v for k, v in supplied_meta.items() if v is not None})
     meta.update(schema_version=1, tokenizer_hash=tokenizer_hash,
                 model_config=to_dict(model_cfg), training_config=to_dict(train_cfg))
@@ -474,6 +495,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                     model = response.get("model", model)
                     optimizer = response.get("optimizer", optimizer)
                     model_cfg = getattr(model, "cfg", model_cfg)
+                    _validate_optimizer_ownership(model, optimizer)
+                    meta["model_config"] = to_dict(model_cfg)
                     event = response.get("event")
                     if event is not None:
                         event = dict(event) if isinstance(event, dict) else {"detail": str(event)}

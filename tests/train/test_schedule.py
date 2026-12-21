@@ -37,3 +37,9 @@ def test_warmup_constant_uses_explicit_warmup_then_holds_peak():
     assert [lr_at(i, cfg) for i in range(4)] == pytest.approx([0.5e-3, 1e-3, 1.5e-3, 2e-3])
     assert lr_at(4, cfg) == pytest.approx(2e-3)
     assert lr_at(19, cfg) == pytest.approx(2e-3)
+
+
+def test_train_config_keeps_legacy_positional_decay_argument():
+    cfg = TrainConfig(128, 8, 1, 200, 3e-4, 0.0, 0.02, 0.25)
+    assert cfg.decay_frac == pytest.approx(0.25)
+    assert cfg.warmup_steps is None and cfg.lr_schedule == "wsd"

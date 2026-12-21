@@ -70,6 +70,22 @@ def _has_split(path: Path, split: str) -> bool:
         return False
 
 
+def resolve_dataset_identity(dataset_meta: dict, index: dict, prior_meta: dict, data_name: str,
+                             *, env_id: str | None = None, env_version: str | None = None) -> tuple[str, str | None]:
+    """Explicit config/env wins; resume provenance wins over inferred path/index defaults."""
+    configured_id = dataset_meta.get("dataset_id")
+    configured_version = dataset_meta.get("dataset_version")
+    if configured_id == "unspecified":
+        configured_id = None
+    if configured_version == "unspecified":
+        configured_version = None
+    dataset_id = (configured_id or env_id or prior_meta.get("dataset_id")
+                  or index.get("dataset_id") or data_name)
+    dataset_version = (configured_version or env_version or prior_meta.get("dataset_version")
+                       or index.get("dataset_version") or index.get("version"))
+    return str(dataset_id), str(dataset_version) if dataset_version is not None else None
+
+
 def _dir_streams(kind: str, path: Path, tok, batch: int, seq_len: int, seed: int):
     try:
         if kind == "sft":
@@ -269,11 +285,14 @@ def main(argv: list[str] | None = None) -> int:
     dataset_meta = doc if doc else {}
     index_path = data_path / "index.json" if data_path.is_dir() else None
     index = json.loads(index_path.read_text(encoding="utf-8")) if index_path and index_path.is_file() else {}
+    prior_meta = (resume_state or {}).get("meta") or {}
+    dataset_id, dataset_version = resolve_dataset_identity(
+        dataset_meta, index, prior_meta, data_path.name,
+        env_id=os.environ.get("NYXZOS_DATASET_ID"), env_version=os.environ.get("NYXZOS_DATASET_VERSION"),
+    )
     run_meta = {
-        "dataset_id": dataset_meta.get("dataset_id") or os.environ.get("NYXZOS_DATASET_ID")
-                      or index.get("dataset_id") or data_path.name,
-        "dataset_version": dataset_meta.get("dataset_version") or os.environ.get("NYXZOS_DATASET_VERSION")
-                           or index.get("dataset_version") or index.get("version"),
+        "dataset_id": dataset_id,
+        "dataset_version": dataset_version,
         "dataset_path": str(data_path.resolve()),
         "git_commit": dataset_meta.get("git_commit") or os.environ.get("NYXZOS_GIT_COMMIT"),
     }

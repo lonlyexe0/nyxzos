@@ -10,9 +10,10 @@ from safetensors.torch import load_file
 from nyxzos.common.config import ModelConfig, TrainConfig
 from nyxzos.common.interfaces import EOS_ID, ByteTokenizer, ListTokenStream, iter_texts
 from nyxzos.train import latest_checkpoint, train
-from nyxzos.train.__main__ import main as cli_main
+from nyxzos.train.__main__ import main as cli_main, resolve_dataset_identity
 from nyxzos.train.checkpoint import upgrade_checkpoint_state
-from nyxzos.train.loop import build_run_meta
+from nyxzos.train.loop import build_run_meta, make_optimizer
+from nyxzos.model import Transformer
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "tests/fixtures/tiny_corpus.txt"
@@ -201,3 +202,80 @@ def test_warmup_constant_resume_matches_uninterrupted(tmp_path):
     b = load_file(str(latest_checkpoint(tmp_path / "wc-split") / "model.safetensors"))
     for name in a:
         torch.testing.assert_close(a[name], b[name], atol=1e-6, rtol=1e-6)
+
+
+def test_metadata_only_resume_keeps_dataset_identity():
+    dataset_id, version = resolve_dataset_identity(
+        {}, {}, {"dataset_id": "corpus-v5", "dataset_version": "rev-3"}, "shards"
+    )
+    assert (dataset_id, version) == ("corpus-v5", "rev-3")
+    assert resolve_dataset_identity({"dataset_id": "new-id"}, {},
+                                    {"dataset_id": "corpus-v5"}, "shards")[0] == "new-id"
+
+
+def test_growth_replacement_requires_optimizer_for_new_parameters(tmp_path):
+    cfg = _tcfg(total_steps=2, micro_batch=2, grad_accum=1, seq_len=16, eval_every=1)
+    stream, val = _streams(cfg)
+    with pytest.raises(ValueError, match="optimizer yeni modelin tüm trainable parametrelerine bağlı"):
+        train(MCFG, cfg, stream, tmp_path / "bad-growth", val_stream=val, resume=False,
+              growth_trial_hook=lambda _payload: {"model": Transformer(MCFG)})
+
+
+def test_growth_replacement_refreshes_model_meta_and_checkpoint(tmp_path):
+    cfg = _tcfg(total_steps=2, micro_batch=2, grad_accum=1, seq_len=16,
+                eval_every=1, milestone_every=1)
+    grown_cfg = ModelConfig(vocab_size=265, d_model=128, n_layers=3, n_heads=4, d_ff=256, max_seq_len=64)
+    stream, val = _streams(cfg)
+    calls = []
+
+    def growth(payload):
+        calls.append(payload["step"])
+        if len(calls) > 1:
+            return None
+        grown = Transformer(grown_cfg)
+        return {"model": grown, "optimizer": make_optimizer(grown, cfg), "event": {"accepted": True}}
+
+    run = tmp_path / "grown"
+    result = train(MCFG, cfg, stream, run, val_stream=val, resume=False,
+                   growth_trial_hook=growth, run_meta={"dataset_id": "growth-fixture"})
+    state = json.loads((latest_checkpoint(run) / "state.json").read_text())
+    report = json.loads((run / "report-1.json").read_text())
+    assert result["n_params"] == Transformer(grown_cfg).num_params()
+    assert state["model_config"] == state["meta"]["model_config"] == report["run_meta"]["model_config"]
+    assert state["model_config"]["d_model"] == 128
+
+
+def test_resume_refreshes_runtime_versions_and_retains_original_provenance(tmp_path, monkeypatch):
+    import nyxzos.train.loop as loop_module
+
+    cfg = _tcfg(total_steps=2, micro_batch=2, grad_accum=1, seq_len=16, eval_every=0, ckpt_every=1)
+    stream, _ = _streams(cfg)
+    run = tmp_path / "runtime"
+    train(MCFG, cfg, stream, run, resume=False, stop_after=1, run_meta={"git_commit": "old-sha"})
+    generation = latest_checkpoint(run)
+    state_path = generation / "state.json"
+    state = json.loads(state_path.read_text())
+    state["meta"].update(git_commit="old-sha", python_version="old-python", torch_version="old-torch",
+                         tokenizers_version="old-tokenizers")
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    digest = hashlib.sha256(state_path.read_bytes()).hexdigest()
+    manifest = generation / "manifest.sha256"
+    lines = [line for line in manifest.read_text().splitlines() if not line.endswith("state.json")]
+    manifest.write_text("\n".join([*lines, f"{digest}  state.json"]) + "\n", encoding="utf-8")
+    actual_builder = loop_module.build_run_meta
+
+    def current_runtime(**kwargs):
+        result = actual_builder(**kwargs)
+        result.update(git_commit="new-sha", python_version="new-python", torch_version="new-torch",
+                      tokenizers_version="new-tokenizers")
+        return result
+
+    monkeypatch.setattr(loop_module, "build_run_meta", current_runtime)
+    resumed_stream, _ = _streams(cfg)
+    train(MCFG, cfg, resumed_stream, run)
+    resumed_meta = json.loads((latest_checkpoint(run) / "state.json").read_text())["meta"]
+    assert resumed_meta["git_commit"] == "new-sha"
+    assert resumed_meta["python_version"] == "new-python"
+    assert resumed_meta["torch_version"] == "new-torch"
+    assert resumed_meta["tokenizers_version"] == "new-tokenizers"
+    assert resumed_meta["original_runtime"]["git_commit"] == "old-sha"

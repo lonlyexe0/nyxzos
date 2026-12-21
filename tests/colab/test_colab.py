@@ -119,3 +119,25 @@ def test_top_level_train_resume_evaluate_chat_routes():
     assert COMMAND_MODULES["resume"] == "nyxzos.train.resume"
     assert COMMAND_MODULES["evaluate"] == "nyxzos.eval.lm"
     assert COMMAND_MODULES["chat"] == "nyxzos.cli.chat"
+
+
+def test_drive_mountpoint_without_mydrive_is_mounted_and_verified(tmp_path):
+    mount_root = tmp_path / "drive"
+    mount_root.mkdir()
+    calls = []
+
+    def mount(path, force_remount):
+        calls.append((path, force_remount))
+        (mount_root / "MyDrive").mkdir()
+
+    colab._ensure_drive_mounted(mount_root / "runs", mount_root, mount=mount)
+    assert calls == [(str(mount_root), False)]
+
+
+def test_drive_mount_failure_stops_before_any_output_is_written(tmp_path):
+    mount_root = tmp_path / "drive"
+    mount_root.mkdir()
+
+    with pytest.raises(FileNotFoundError, match="mount doğrulanamadı"):
+        colab._ensure_drive_mounted(mount_root / "runs", mount_root,
+                                    mount=lambda *_args, **_kwargs: None)

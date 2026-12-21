@@ -60,8 +60,6 @@ class TrainConfig:
     peak_lr: float = 3e-4
     min_lr_frac: float = 0.0          # azalma sonunda tepe × bu oran
     warmup_frac: float = 0.02
-    warmup_steps: int | None = None   # verilirse warmup_frac yerine sabit adım sayısı
-    lr_schedule: str = "wsd"          # wsd | warmup_constant; mevcut varsayılan davranış korunur
     decay_frac: float = 0.2           # son %20 doğrusal azalma
     weight_decay: float = 0.1
     betas: tuple[float, float] = (0.9, 0.95)
@@ -74,6 +72,8 @@ class TrainConfig:
     device: str = "auto"              # auto → cuda > mps > cpu
     dtype: str = "float32"            # float32 | bfloat16 (yalnız cuda)
     log_every: int = 10
+    warmup_steps: int | None = None   # verilirse warmup_frac yerine sabit adım sayısı
+    lr_schedule: str = "wsd"          # wsd | warmup_constant; mevcut varsayılan davranış korunur
     max_minutes: float | None = None  # oturum başına güvenli duruş tavanı; None = sınırsız
     milestone_every: int = 0          # 0 = kapalı; N > 0 → report-N.json, report-2N.json, ...
 

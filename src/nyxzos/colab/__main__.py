@@ -49,6 +49,30 @@ def _atomic_json(path: Path, value: dict) -> None:
     os.replace(tmp, path)
 
 
+def _ensure_drive_mounted(out: Path, drive_mount: Path, *, dry_run: bool = False, mount=None) -> None:
+    """Drive altına yazarken yalnız mountpoint değil, gerçek MyDrive ağacını da doğrula."""
+    if dry_run:
+        return
+    try:
+        out.resolve().relative_to(drive_mount.resolve())
+    except ValueError:
+        return
+    my_drive = drive_mount / "MyDrive"
+    if my_drive.is_dir():
+        return
+    if mount is None:
+        try:
+            from google.colab import drive
+        except ImportError as exc:
+            raise FileNotFoundError(
+                "Drive bağlı değil; Colab'da çalıştırın veya --out ile bağlı bir dizin verin"
+            ) from exc
+        mount = drive.mount
+    mount(str(drive_mount), force_remount=False)
+    if not my_drive.is_dir():
+        raise FileNotFoundError(f"Drive mount doğrulanamadı: {my_drive} bulunamadı")
+
+
 def _write_yaml(path: Path, values: dict) -> None:
     import yaml
 
@@ -362,14 +386,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         drive_mount = Path(os.environ.get("NYXZOS_DRIVE_MOUNT", "/content/drive"))
-        if not args.dry_run and str(args.out).startswith(str(drive_mount) + os.sep) and not drive_mount.is_dir():
-            try:
-                from google.colab import drive
-            except ImportError as exc:
-                raise FileNotFoundError(
-                    "Drive bağlı değil; Colab'da çalıştırın veya --out ile bağlı bir dizin verin"
-                ) from exc
-            drive.mount(str(drive_mount), force_remount=False)
+        _ensure_drive_mounted(args.out, drive_mount, dry_run=args.dry_run)
         result = run_steps(args.adim, out=args.out, dry_run=args.dry_run, resume=args.resume)
     except (FileNotFoundError, ValueError, RuntimeError, TimeoutError) as exc:
         parser.error(str(exc))
