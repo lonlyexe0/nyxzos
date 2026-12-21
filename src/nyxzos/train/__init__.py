@@ -8,6 +8,9 @@
     train(model_cfg, train_cfg, stream: TokenStream, out_dir, val_stream=None,
           tokenizer_hash="", resume=True, stop_after: int | None = None) -> dict  # özet: son loss'lar, adım
         # stop_after: test için N adım sonra (checkpoint yazıp) çık — kesinti simülasyonu
+    # bulut yüklemesi (V5 P0.4): nyxzos.train.upload — UploadBackend/LocalDirBackend, CheckpointUploader
+    #   (on_checkpoint(gen_path, state=None, tags=()) eğitim kancası; arka plan kuyruğu, A/B yuva, kilometre
+    #   taşları, oturum kilidi, close(final=...)), restore_latest(backend, run, dest_root) -> dict | None
     python -m nyxzos.train --model configs/model/X.yaml --train configs/train/Y.yaml --data <shard_dir|metin.txt> --out runs/Z
 """
 from nyxzos.train.schedule import lr_at  # noqa: F401

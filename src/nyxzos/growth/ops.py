@@ -25,7 +25,11 @@ from nyxzos.model import Transformer
 
 def _like(model: Transformer, cfg: ModelConfig) -> Transformer:
     p = next(model.parameters())
-    return Transformer(cfg).to(device=p.device, dtype=p.dtype)
+    new = Transformer(cfg).to(device=p.device, dtype=p.dtype)
+    split = getattr(model, "ffn_split", None)
+    if split is not None:  # parçalı FFN hesabı (set_ffn_split) büyümeden sonra da sürer
+        new.set_ffn_split(*split)
+    return new
 
 
 def _full_index(t: torch.Tensor) -> list[list[int]]:
