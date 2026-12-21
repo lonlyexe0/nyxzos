@@ -79,8 +79,10 @@ class ParquetStream:
         self.tokenizer_hash = str(getattr(tokenizer, "hash", ""))
         self.B, self.T = int(batch_size), int(seq_len)
         self.seed, self.shuffle = int(seed), bool(shuffle)
+        benchmark_paths = list(benchmark_paths)
         self.document_filter = ParquetDocumentFilter(filter_config, benchmark_paths)
         self.filter_version = self.document_filter.version
+        self.benchmark_paths = [str(Path(path).expanduser().resolve()) for path in benchmark_paths]
         configured_capacity = self.document_filter.config.dedup_capacity
         self.dedup_capacity = configured_capacity if dedup_capacity is None else int(dedup_capacity)
         self.row_counts = [[parquet.metadata.row_group(i).num_rows
@@ -234,6 +236,7 @@ class ParquetStream:
             "seen_content_hashes": list(self.seen_content_hashes),
             "filter_version": self.filter_version,
             "filter_params": self.document_filter.config.__dict__.copy(),
+            "benchmark_paths": list(self.benchmark_paths),
             "tokenizer_hash": self.tokenizer_hash,
             "batch_size": self.B, "seq_len": self.T, "consumed_batches": self.consumed_batches,
             "consumed_tokens": self.consumed_tokens, "source_consumption": dict(self.source_consumption),

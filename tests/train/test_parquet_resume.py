@@ -4,12 +4,14 @@ from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 import torch
 
 from nyxzos.common.config import ModelConfig, TrainConfig
 from nyxzos.common.interfaces import ByteTokenizer
 from nyxzos.data.parquet_stream import ParquetStream
 from nyxzos.train import latest_checkpoint, load_checkpoint, train
+from nyxzos.train.__main__ import parquet_split_paths, restore_parquet_resume_settings
 from nyxzos.model import Transformer
 
 
@@ -101,3 +103,36 @@ def test_train_config_routes_parquet_filters_and_benchmarks(tmp_path, monkeypatc
     assert captured["filters"] == {"min_chars": 500, "min_words": 65, "min_alpha_word_ratio": 0.75}
     assert captured["benchmarks"] == [benchmark]
     assert '"data_kind": "parquet"' in capsys.readouterr().out
+
+
+def test_parquet_resume_restores_filter_and_benchmark_paths_unless_explicitly_overridden(tmp_path):
+    benchmark = tmp_path / "exam.jsonl"
+    saved = {"data_state": {"train": {"kind": "parquet", "filter_params": {"min_chars": 500},
+                                       "benchmark_paths": [str(benchmark)]}}}
+    filters, paths = restore_parquet_resume_settings(saved, {}, [], filter_configured=False,
+                                                      benchmarks_configured=False)
+    assert filters == {"min_chars": 500}
+    assert paths == [benchmark]
+    explicit_filters, explicit_paths = restore_parquet_resume_settings(
+        saved, {"min_chars": 100}, [], filter_configured=True, benchmarks_configured=True)
+    assert explicit_filters == {"min_chars": 100} and explicit_paths == []
+
+
+def test_parquet_split_paths_never_mix_validation_or_test_into_training(tmp_path):
+    paths = [tmp_path / split / "part.parquet" for split in ("train", "validation", "test")]
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    train_paths, val_paths = parquet_split_paths(tmp_path)
+    assert train_paths == [paths[0]]
+    assert val_paths == [paths[1]]
+    assert paths[2] not in train_paths and paths[2] not in val_paths
+
+
+def test_parquet_split_paths_rejects_unlabeled_files_in_a_partitioned_tree(tmp_path):
+    train_path = tmp_path / "train" / "part.parquet"
+    train_path.parent.mkdir(parents=True)
+    train_path.touch()
+    (tmp_path / "mystery.parquet").touch()
+    with pytest.raises(SystemExit, match="kapsamı belirsiz"):
+        parquet_split_paths(tmp_path)
