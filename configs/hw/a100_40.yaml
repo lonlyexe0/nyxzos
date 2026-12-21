@@ -1,0 +1,8 @@
+name: a100_40
+device: cuda
+micro_batch: 2
+grad_accum: 8
+dtype: bfloat16
+gradient_checkpointing: true
+torch_compile: false
+hourly_credits_env: NYXZOS_A100_40_CREDITS_PER_HOUR

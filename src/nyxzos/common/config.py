@@ -76,6 +76,10 @@ class TrainConfig:
     lr_schedule: str = "wsd"          # wsd | warmup_constant; mevcut varsayılan davranış korunur
     max_minutes: float | None = None  # oturum başına güvenli duruş tavanı; None = sınırsız
     milestone_every: int = 0          # 0 = kapalı; N > 0 → report-N.json, report-2N.json, ...
+    profile_every: int = 50           # profil JSONL satırı aralığı; 0 = yalnız son profil
+    gradient_checkpointing: bool = False
+    torch_compile: bool = False
+    oom_fallback: bool = True         # OOM'da B/2, grad_accum*2; token/update sabit kalır
 
     def __post_init__(self) -> None:
         if self.lr_schedule not in {"wsd", "warmup_constant"}:
@@ -86,6 +90,8 @@ class TrainConfig:
             raise ValueError("max_minutes pozitif olmalı")
         if self.milestone_every < 0:
             raise ValueError("milestone_every negatif olamaz")
+        if self.profile_every < 0:
+            raise ValueError("profile_every negatif olamaz")
 
 
 def _filter(cls: type, data: dict[str, Any]) -> dict[str, Any]:

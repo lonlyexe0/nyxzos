@@ -168,6 +168,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m nyxzos.train")
     ap.add_argument("--config", type=Path, default=None, help="model/training/data/out içeren tek YAML")
     ap.add_argument("--resume-run", type=Path, default=None, help="run metadata'sından güvenli devam")
+    ap.add_argument("--hw-profile", type=Path, default=None, help="configs/hw/*.yaml ayarlarını uygula")
+    ap.add_argument("--upload-dir", type=Path, default=None, help="Checkpoint upload deposu (örn. bağlı Drive dizini)")
+    ap.add_argument("--upload-run", default=None, help="upload deposundaki run anahtarı")
     ap.add_argument("--model", type=Path, default=None, help="model yaml (--init-from varsa isteğe bağlı)")
     ap.add_argument("--train", type=Path, default=None)
     ap.add_argument("--data", type=Path, default=None)
@@ -272,6 +275,11 @@ def main(argv: list[str] | None = None) -> int:
             model_cfg = model_config_from_yaml(args.model) if args.model is not None else None
             data_path, out_path, tok_path = args.data, args.out, args.tok
 
+    hw = {}
+    if args.hw_profile is not None:
+        hw = load_yaml(args.hw_profile)
+        keys = ("micro_batch", "grad_accum", "dtype", "device", "gradient_checkpointing", "torch_compile")
+        train_cfg = replace(train_cfg, **{key: hw[key] for key in keys if key in hw})
     if args.steps is not None:
         train_cfg = replace(train_cfg, total_steps=args.steps)
     if args.device is not None:
@@ -293,11 +301,18 @@ def main(argv: list[str] | None = None) -> int:
     if mcfg is None:
         raise SystemExit("--model gerekli (ya da --init-from ile ebeveyn verin)")
 
+    tokenization_seconds = tokenizer_load_seconds = stream_prepare_seconds = 0.0
     if kind == "text":
+        setup_started = time.perf_counter()
         tok, stream, val = _text_streams(data_path, train_cfg.micro_batch, train_cfg.seq_len, train_cfg.seed)
+        tokenization_seconds = time.perf_counter() - setup_started
     else:
+        setup_started = time.perf_counter()
         tok = _find_tokenizer(data_path, tok_path, parent_run or (args.resume_run if args.resume_run else None))
+        tokenizer_load_seconds = time.perf_counter() - setup_started
+        setup_started = time.perf_counter()
         stream, val = _dir_streams(kind, data_path, tok, train_cfg.micro_batch, train_cfg.seq_len, train_cfg.seed)
+        stream_prepare_seconds = time.perf_counter() - setup_started
     if mcfg.vocab_size == 0:  # yaml'da vocab_size: 0 → tokenizer'dan al
         mcfg = replace(mcfg, vocab_size=tok.vocab_size)
     if tok.vocab_size > mcfg.vocab_size:
@@ -325,12 +340,30 @@ def main(argv: list[str] | None = None) -> int:
         "dataset_path": str(data_path.resolve()),
         "git_commit": dataset_meta.get("git_commit") or os.environ.get("NYXZOS_GIT_COMMIT"),
     }
+    if hw:
+        run_meta["hardware_profile"] = hw.get("name")
+        run_meta["hourly_credits_env"] = hw.get("hourly_credits_env")
     if resume_state is not None:
         run_meta = {**(resume_state.get("meta") or {}), **run_meta}
-    summary = train(mcfg, train_cfg, stream, out_path, val_stream=val, tokenizer_hash=checkpoint_tokenizer_hash,
-                    rand_pos_offset=args.rand_pos_offset, rand_pos_mode=args.rand_pos_mode,
-                    resume=not args.no_resume or args.resume_run is not None, init_from=parent_gen,
-                    run_meta=run_meta)
+    setup_metrics = ({"tokenization": tokenization_seconds} if kind == "text" else
+                     {"tokenizer_load": tokenizer_load_seconds, "data_prepare": stream_prepare_seconds})
+    uploader = None
+    if args.upload_dir is not None:
+        from nyxzos.train.upload import CheckpointUploader, LocalDirBackend
+
+        uploader = CheckpointUploader(LocalDirBackend(args.upload_dir), args.upload_run or out_path.name,
+                                      status_path=out_path / "upload_status.json").start()
+    try:
+        summary = train(mcfg, train_cfg, stream, out_path, val_stream=val, tokenizer_hash=checkpoint_tokenizer_hash,
+                        rand_pos_offset=args.rand_pos_offset, rand_pos_mode=args.rand_pos_mode,
+                        resume=not args.no_resume or args.resume_run is not None, init_from=parent_gen,
+                        run_meta=run_meta, on_checkpoint=uploader.on_checkpoint if uploader else None,
+                        setup_metrics=setup_metrics)
+    finally:
+        if uploader is not None:
+            from nyxzos.train.checkpoint import latest_checkpoint
+
+            uploader.close(final=latest_checkpoint(out_path), timeout=600)
     summary["data_kind"] = kind
     print(json.dumps(summary, ensure_ascii=False))
     return 0

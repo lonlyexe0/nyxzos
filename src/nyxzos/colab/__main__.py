@@ -103,6 +103,12 @@ def _call_train(ctx: StepContext, *, data: Path, run: Path, model: Path | None =
         "log_every": 1 if ctx.dry_run else 10,
     })
     argv = ["--train", str(cfg), "--data", str(data), "--out", str(run), "--device", ctx.device]
+    upload_dir = os.environ.get("NYXZOS_UPLOAD_DIR")
+    if upload_dir and not ctx.dry_run:
+        argv += ["--upload-dir", upload_dir, "--upload-run", run.name]
+    hw_profile = os.environ.get("NYXZOS_HW_PROFILE")
+    if hw_profile and not ctx.dry_run:
+        argv += ["--hw-profile", hw_profile]
     if model is not None:
         argv += ["--model", str(model)]
     if sft:
@@ -387,6 +393,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         drive_mount = Path(os.environ.get("NYXZOS_DRIVE_MOUNT", "/content/drive"))
         _ensure_drive_mounted(args.out, drive_mount, dry_run=args.dry_run)
+        if os.environ.get("NYXZOS_UPLOAD_DIR"):
+            _ensure_drive_mounted(Path(os.environ["NYXZOS_UPLOAD_DIR"]), drive_mount, dry_run=args.dry_run)
         result = run_steps(args.adim, out=args.out, dry_run=args.dry_run, resume=args.resume)
     except (FileNotFoundError, ValueError, RuntimeError, TimeoutError) as exc:
         parser.error(str(exc))
