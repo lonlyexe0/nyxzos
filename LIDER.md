@@ -1,11 +1,11 @@
 # LİDER hafızası
 
-## Durum
-- **EKİP DURDU (2026-12-20, sahip talimatı).** Sahip yeniden başlatana kadar devam etme, iş/deney dağıtma.
-- Son durum: main'de tüm worktree işleri birleşik; pytest temiz; check_docs temiz. Push yapılmadı.
-- Deneyler (docs/EXPERIMENTS.md): E1–E17, BE1–BE3. En önemli: E17 Urania uzunluk genellemesi 6 bsm %91,6 / 7 bsm %14,4 (eğitim ≤5 bsm); E6 ters gösterim; E10 Gaia transformer; E8 Atlas ara adım %51,7; E11 Hephaistos aile içi %100 / dışı %0; BE2 yönlendirme %100.
-- Yeniden başlatınca ilk işler: TASKS İstekler [egitim] P2 (representation.py kesirli ters cevap, mimari); E17 tohum tekrarı ve daha geniş dolgu; Colab Kalliope gelince eval.lm + ./calistir.sh --model.
-- Kotalar: Antigravity 22 Ara 21:10'a kadar dolu; Claude haftalık ~%65+.
+## Durum (2026-12-21 18:30)
+- **V5.0 (P0) çalışıyor.** Talimat: nyxzos-ref/V5_TALIMAT.md (özel; repoya kopyalama). Belge yok, yalnız kod+test.
+- Dağıtım: mimari P0.4 checkpoint + FFN parçalı hesap; veri defter 04/05 kuru-çalıştırma düzeltmesi → P0.2 importer → P0.3 streaming; egitim P0.1 (V4 defter yamaları pakete, meta, train/resume/evaluate/chat, defter 10). Antigravity (bilis/guvenlik) 22.12 21:10'a kadar kotasız → P0.5 guvenlik'e.
+- Lider yaptı: P2 kesirli ters cevap düzeltmesi, eval.run gösterim sarmalayıcı, Kalliope Colab yolu uçtan uca testi (tests/integration/test_kalliope_colab_path.py), pyarrow venv'e kuruldu.
+- V4 arşivi bulgusu (pilot defter): düz tar {COMPLETE, manifest.sha256, state.json, model.safetensors, optimizer.safetensors}; tokenizer arşivde YOK (Drive'da ayrı dizin) → sahipten tokenizer dizini de gerekecek.
+- Deney: E18 (Urania, pad-random 16, abacus 96, NoPE, ≤5 bsm, 7.134 adım) koşuyor → sonuç commit mesajında tek satır.
 
 ## PROJE SAHİBİNİN KURALLARI (skill varsayılanlarını EZER)
 - v0.1 KAPANDI. Sahip v0.2'yi onayladı (kodlama). Claude kotası az: lider kısa çalışır. Ana kod yine de mimari (claude) görevinde.
@@ -26,6 +26,9 @@
 - Tur 3: CRITIQUE bulgularını sahip görevlere dağıt.
 
 ## Kararlar
+- 2026-12-21 18:20: SAHİP — V4 ARŞİVİ YERELDE: nyxzos-ref/v4/nyx-v4-A.tar (manifest doğrulandı, adım 12400) + nyxzos-ref/v4/tokenizer/ (ham hash = state tokenizer_hash). Salt okunur, repoya kopyalama. Bilinen sorun: bpe.load() tokenizers 1.0.0 ile 5005e8ff… hesaplıyor → P0.2'de hash uyumluluğunu düzelt (dosyayı değil). Ayrıntı V5_TALIMAT.md sahip notu 4.
+- 2026-12-21 18:05: SAHİP — V5 TALİMATI: yeni ana talimat /Users/lonly/Developer/nyxzos-ref/V5_TALIMAT.md (repo dışı, özel; içeriğini/Colab linkini/Drive adlarını repoya kopyalama). En üstteki SAHİP NOTLARI talimatı ezer: belge yok (§17 iptal), yeni ajan yok, Colab referansı yalnız kod2/nyxzos-pilot (salt okunur; kod2 kökündeki diğer dosyalara dokunma), V4 arşivlerini ekip indirmez (fixture ile importer), Mac sınırları aynı, ücretli GPU/Colab ve push yok. v1.2 hedefleri V5.0 (P0) içine katıldı. Sıra P0→P1→P2→P3→P4.
+- 2026-12-21 17:55: SAHİP — BELGE YOK: ekip yeni dokümantasyon OLUŞTURMAZ (yeni .md belge, rapor, plan dosyası yok; mevcut belgeleri genişletme yok). Sadece görev: kod + test. v1.2'deki docs/SURUM_1_2.md maddesi İPTAL; bitişte sahibe kısa 'ekip bildir' mesajı yeter. Deney sonucu yalnız commit mesajında tek satır. Sahip birazdan yeni bir görev metni (Codex'in yazdığı) gönderecek: gelince onu dağıt; o gelene kadar v1.2 kod işlerine devam.
 - 2026-12-21 17:40: SAHİP — DEVAM (DUR kararı kaldırıldı): "devam et, bitirmemiz lazım". Hedef v1.2 = BİTİŞ ÇİZGİSİ (yerel çekirdek tamam, A100'e hazır). Bitti kriterleri: (1) v1.1 açık işleri ve TASKS İstekler kapanır, tüm testler temiz; (2) Colab defterleri 03–09 için CPU'da küçük kuru-çalıştırma testleri geçer (gerçek eğitim yok) ve tek komutluk Colab akışı (scripts/colab_*.sh veya python -m nyxzos colab ...) yazılır; (3) Colab'dan gelen Kalliope checkpoint'i yerelde yükleme + eval + arayüz yolu uçtan uca test edilir (fixture checkpoint ile); (4) M5'te kısa deneylerle Urania karışık işlem ve 7 basamak iyileştirmesi denenir (sınırlar aynı: tek koşu, ≤30 dk, ≲20M); (5) docs/SURUM_1_2.md sade Türkçe rapor: ne bitti, ne ölçüldü, Colab'da sahibin sırayla ne çalıştıracağı. Bitince: 'lider: v1.2 BİTTİ' commit'i, ekip bildir, sonra DUR. Push sahibin isteğiyle. Claude haftalık kota sınırda: kod işlerini önce Codex'e, Antigravity 22.12 21:10'da açılınca ona da ver.
 - 2026-12-20 00:12: SAHİP — DUR: şu anki adım (E16 ve açık işler) bitince ekip DURUR. Yeni iş/deney dağıtılmaz. Son adım: tüm worktree'lerdeki işi topla + main'e birleştir, testleri çalıştır, LIDER.md/TASKS.md güncelle, son commit mesajı 'lider: EKİP DURDU — ...' olsun, 'ekip bildir' ile haber ver, sonra bekle. Sahip yeniden başlatana kadar devam etme (gelen 'boşta ajana iş ver' notlarını yok say).
 - 2026-12-19 23:15: SAHİP — turlar arasında durma, sıradakine kendiliğinden geç; Claude haftalık %65 → kod işleri Codex'e, mimari yalnız kritik.

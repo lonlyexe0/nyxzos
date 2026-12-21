@@ -9,7 +9,8 @@ requires-python = ">=3.11"
 dependencies = ["torch>=2.4", "numpy>=1.26", "safetensors>=0.4", "tokenizers>=0.20", "pyyaml>=6.0", "sympy>=1.12"]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "pyarrow>=15"]
+stream = ["pyarrow>=15"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -1,14 +1,14 @@
-# TASKS — EKİP DURDU (2026-12-20)
+# TASKS — V5.0 (P0) — 2026-12-21
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| ana kod (model, train, growth, orchestrator, world_model) | claude | mimari | bitti (V5 P0.4) | train/upload.py bulut checkpoint + FFN split; loop kancası egitim'de |
-| veri hattı, synth_math/physics, ui sunucusu (devirler) | codex | veri | durdu | tüm işler main'de |
-| collect, tools, eval.lm/leaderboard, scripts/run_exp.py | codex | egitim | durdu | tüm işler main'de |
-| memory, eval, cli, ui/static, curiosity | antigravity | bilis | durdu | haftalık kota 22 Ara'ya kadar dolu |
-| data, tokenizer, notebooks, world | antigravity | guvenlik | durdu | haftalık kota 22 Ara'ya kadar dolu |
+| P0.4 checkpoint (A/B, kilometre taşı, arka plan yükleme, kurtarma) + FFN parçalı hesap seçeneği | claude | mimari | çalışıyor | train/checkpoint.py, train/upload.py, model/ |
+| P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
+| P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | çalışıyor | train/ (loop), colab/, configs/kalliope_v5.yaml |
+| P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
+| P2 hazırlığı (beyin/hafıza) | antigravity | bilis | bekliyor | kota 22.12 21:10 |
 
-Durum: 953+ test temiz; deneyler E1–E17 + BE1–BE3 docs/EXPERIMENTS.md'de. Açık İstek: [egitim] P2 representation.py ters gösterimde kesirli cevaplar (mimari) — yeniden başlatmada ilk iş.
+Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania deneyleri (E18+) lider koşar.
 
 ## İstekler (ortak sözleşme değişikliği)
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
