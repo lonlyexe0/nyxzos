@@ -1,0 +1,10 @@
+{"id": "mantik-01", "category": "mantik", "prompt": "Diziyi tamamla: 2, 4, 6, 8, ...", "answer": "10.", "expected_answer": "10.", "source": "el-yazımı"}
+{"id": "mantik-02", "category": "mantik", "prompt": "Bütün kediler memelidir. Pati bir kedidir. Pati memeli midir?", "answer": "Evet, Pati memelidir.", "expected_answer": "Evet, Pati memelidir.", "source": "el-yazımı"}
+{"id": "mantik-03", "category": "mantik", "prompt": "Bir kutuda yalnız kırmızı toplar var. Kutudan alınan top ne renktir?", "answer": "Kırmızı.", "expected_answer": "Kırmızı.", "source": "el-yazımı"}
+{"id": "mantik-04", "category": "mantik", "prompt": "Diziyi tamamla: pazartesi, salı, çarşamba, ...", "answer": "Perşembe.", "expected_answer": "Perşembe.", "source": "el-yazımı"}
+{"id": "mantik-05", "category": "mantik", "prompt": "Saat 10’dan bir saat sonra saat kaç olur?", "answer": "11.", "expected_answer": "11.", "source": "el-yazımı"}
+{"id": "mantik-06", "category": "mantik", "prompt": "Üç kişi sırada: Ada önde, Can arkada. Ortadaki kim?", "answer": "Bu bilgiyle ortadaki kişi belirlenemez.", "expected_answer": "Bu bilgiyle ortadaki kişi belirlenemez.", "source": "el-yazımı"}
+{"id": "mantik-07", "category": "mantik", "prompt": "Bir çift eldivende kaç eldiven vardır?", "answer": "İki.", "expected_answer": "İki.", "source": "el-yazımı"}
+{"id": "mantik-08", "category": "mantik", "prompt": "Diziyi tamamla: A, C, E, ...", "answer": "G.", "expected_answer": "G.", "source": "el-yazımı"}
+{"id": "mantik-09", "category": "mantik", "prompt": "Ali, Bora’dan uzun; Bora, Cem’den uzun. En kısa kim?", "answer": "Cem.", "expected_answer": "Cem.", "source": "el-yazımı"}
+{"id": "mantik-10", "category": "mantik", "prompt": "Bir kapı kapalıdır. İçeri girmek için önce ne yapılmalı?", "answer": "Kapı açılmalı.", "expected_answer": "Kapı açılmalı.", "source": "el-yazımı"}

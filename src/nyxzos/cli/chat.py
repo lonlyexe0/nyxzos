@@ -193,15 +193,25 @@ def make_dil_expert_callable(
     max_new_tokens: int = 128,
     temperature: float = 0.7,
     top_k: int | None = 50,
+    repetition_penalty: float = 1.0,
+    no_repeat_ngram_size: int = 0,
+    top_p: float = 1.0,
+    min_new_tokens: int = 0,
     seed: int | None = None,
 ) -> Callable[[str], str]:
     """`Brain` dil uzmanı için rol kimliklerini (`SYSTEM`/`USER`/`END_TURN`/`ASSISTANT`) kullanan sarmalayıcı."""
     eff_top_k = top_k if (top_k is not None and top_k > 0) else None
     default_max_new, default_temperature = max_new_tokens, temperature
+    default_repetition_penalty = float(repetition_penalty)
+    default_no_repeat_ngram_size = int(no_repeat_ngram_size)
+    default_top_p = float(top_p)
+    default_min_new_tokens = int(min_new_tokens)
     gen = make_generator(seed, loaded.device)
 
     def _call(prompt: str, max_new_tokens: int | None = None, max_new: int | None = None,
-              temperature: float | None = None, top_k: int | None = None) -> str:
+              temperature: float | None = None, top_k: int | None = None,
+              repetition_penalty: float | None = None, no_repeat_ngram_size: int | None = None,
+              top_p: float | None = None, min_new_tokens: int | None = None) -> str:
         """İstek kapsamlı parametreler; None → yapıcı varsayılanı (make_expert_callable ile aynı kural)."""
         import nyxzos.model as nyx_model
 
@@ -210,8 +220,13 @@ def make_dil_expert_callable(
             n = max(0, min(n, int(max_new_tokens)))
         temp = default_temperature if temperature is None else float(temperature)
         k = eff_top_k if top_k is None else (int(top_k) if int(top_k) > 0 else None)
+        rep = repetition_penalty if repetition_penalty is not None else default_repetition_penalty
+        no_repeat = no_repeat_ngram_size if no_repeat_ngram_size is not None else default_no_repeat_ngram_size
+        nucleus = top_p if top_p is not None else default_top_p
+        minimum = min_new_tokens if min_new_tokens is not None else default_min_new_tokens
         prompt_ids = encode_dil_expert_prompt(loaded.tokenizer, prompt, loaded.model_config.max_seq_len)
         idx = torch.tensor([prompt_ids], dtype=torch.long, device=loaded.device)
+        gen_options = _generation_options(rep, no_repeat, nucleus, minimum)
         out = nyx_model.generate(
             loaded.model,
             idx,
@@ -220,6 +235,7 @@ def make_dil_expert_callable(
             top_k=k,
             eos_id=END_TURN_ID,
             generator=gen,
+            **gen_options,
         )
         new_ids = out[0, idx.size(1) :].tolist()
         return loaded.tokenizer.decode(truncate_at_stop(new_ids, STOP_IDS))
@@ -233,15 +249,25 @@ def make_expert_callable(
     max_new_tokens: int = 128,
     temperature: float = 0.7,
     top_k: int | None = 50,
+    repetition_penalty: float = 1.0,
+    no_repeat_ngram_size: int = 0,
+    top_p: float = 1.0,
+    min_new_tokens: int = 0,
     seed: int | None = None,
 ) -> Callable[[str], str]:
     """Yüklenmiş bir run'ı `Brain` uzman arayüzüne (`Callable[[str], str]`) sarar."""
     eff_top_k = top_k if (top_k is not None and top_k > 0) else None
     default_max_new, default_temperature = max_new_tokens, temperature
+    default_repetition_penalty = float(repetition_penalty)
+    default_no_repeat_ngram_size = int(no_repeat_ngram_size)
+    default_top_p = float(top_p)
+    default_min_new_tokens = int(min_new_tokens)
     gen = make_generator(seed, loaded.device)
 
     def _call(prompt: str, max_new_tokens: int | None = None, max_new: int | None = None,
-              temperature: float | None = None, top_k: int | None = None) -> str:
+              temperature: float | None = None, top_k: int | None = None,
+              repetition_penalty: float | None = None, no_repeat_ngram_size: int | None = None,
+              top_p: float | None = None, min_new_tokens: int | None = None) -> str:
         """İstek kapsamlı parametreler (Brain.answer/answer_stream'den): max_new_tokens = Brain'in kalan
         bütçesi (üst sınır), max_new/temperature/top_k = istek değerleri; None → yapıcı varsayılanı."""
         import nyxzos.model as nyx_model
@@ -251,10 +277,15 @@ def make_expert_callable(
             n = max(0, min(n, int(max_new_tokens)))
         temp = default_temperature if temperature is None else float(temperature)
         k = eff_top_k if top_k is None else (int(top_k) if int(top_k) > 0 else None)
+        rep = default_repetition_penalty if repetition_penalty is None else float(repetition_penalty)
+        no_repeat = default_no_repeat_ngram_size if no_repeat_ngram_size is None else int(no_repeat_ngram_size)
+        nucleus = default_top_p if top_p is None else float(top_p)
+        minimum = default_min_new_tokens if min_new_tokens is None else int(min_new_tokens)
         prompt_ids = [BOS_ID] + loaded.tokenizer.encode(prompt)
         if len(prompt_ids) > loaded.model_config.max_seq_len:
             prompt_ids = prompt_ids[-loaded.model_config.max_seq_len :]
         idx = torch.tensor([prompt_ids], dtype=torch.long, device=loaded.device)
+        gen_options = _generation_options(rep, no_repeat, nucleus, minimum)
         out = nyx_model.generate(
             loaded.model,
             idx,
@@ -263,11 +294,27 @@ def make_expert_callable(
             top_k=k,
             eos_id=END_TURN_ID,
             generator=gen,
+            **gen_options,
         )
         new_ids = out[0, idx.size(1) :].tolist()
         return loaded.tokenizer.decode(truncate_at_stop(new_ids, STOP_IDS))
 
     return _call
+
+
+def _generation_options(repetition_penalty: float, no_repeat_ngram_size: int,
+                        top_p: float, min_new_tokens: int) -> dict[str, float | int]:
+    """Disabled settings are omitted to preserve exact legacy calls and fake adapters."""
+    options: dict[str, float | int] = {}
+    if repetition_penalty != 1.0:
+        options["repetition_penalty"] = repetition_penalty
+    if no_repeat_ngram_size:
+        options["no_repeat_ngram_size"] = no_repeat_ngram_size
+    if top_p != 1.0:
+        options["top_p"] = top_p
+    if min_new_tokens:
+        options["min_new_tokens"] = min_new_tokens
+    return options
 
 
 def handle_memory_command(msg: str, memory: MemoryStore | None) -> str | None:

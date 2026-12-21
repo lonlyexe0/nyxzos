@@ -414,7 +414,8 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             except PayloadTooLarge as e: return self._json(413,{"error":str(e)})
             except ValueError as e: return self._json(400,{"error":str(e)})
             valid={"tool_mode":{"arac","aracsiz"},"temperature":None,"max_new":None,
-                   "memory":None,"curiosity":None,"router":{"rules","learned"}}
+                   "memory":None,"curiosity":None,"router":{"rules","learned"},
+                   "repetition_penalty":None,"no_repeat_ngram_size":None,"top_p":None,"min_new_tokens":None}
             for k,v in data.items():
                 if k not in valid: return self._json(400,{"error":f"Bilinmeyen ayar: {k}"})
                 if k=="tool_mode" and v not in valid[k]: return self._json(400,{"error":"tool_mode geçersiz"})
@@ -425,6 +426,9 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                     return self._json(400,{"error":"Bellek açılamadı: brain config içinde memory_db yolu gerekli"})
                 if k=="temperature" and (not isinstance(v,(int,float)) or not 0<=v<=2): return self._json(400,{"error":"temperature 0–2 olmalı"})
                 if k=="max_new" and (not isinstance(v,int) or isinstance(v,bool) or not 1<=v<=8192): return self._json(400,{"error":"max_new 1–8192 olmalı"})
+                if k=="repetition_penalty" and (not isinstance(v,(int,float)) or isinstance(v,bool) or v<=0): return self._json(400,{"error":"repetition_penalty pozitif olmalı"})
+                if k=="top_p" and (not isinstance(v,(int,float)) or isinstance(v,bool) or not 0<v<=1): return self._json(400,{"error":"top_p (0, 1] aralığında olmalı"})
+                if k in ("no_repeat_ngram_size","min_new_tokens") and (not isinstance(v,int) or isinstance(v,bool) or v<0): return self._json(400,{"error":f"{k} negatif olmayan tamsayı olmalı"})
                 if k in ("memory","curiosity") and not isinstance(v,bool): return self._json(400,{"error":f"{k} boolean olmalı"})
             return self._json(200,store.update_settings(data))
         def _stream(self,cid,content):
@@ -470,7 +474,8 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 except Exception: pass
         def _invoke(self, function, content, settings):
             """Ayarları yalnız API imzasının kabul ettiği Brain parametrelerine ilet."""
-            kwargs={key:settings[key] for key in ("temperature","max_new","tool_mode","memory","curiosity","router") if key in settings}
+            kwargs={key:settings[key] for key in ("temperature","max_new","tool_mode","memory","curiosity","router",
+                                                  "repetition_penalty","no_repeat_ngram_size","top_p","min_new_tokens") if key in settings}
             try:
                 params=inspect.signature(function).parameters.values()
                 accepts_kwargs=any(p.kind==p.VAR_KEYWORD for p in params)
@@ -513,9 +518,7 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                     budget.max_tokens=min(budget.max_tokens,limit)
                     return budget
                 brain.budget_factory=budget_factory
-            # Brain.answer/answer_stream currently accept only text; temperature reaches
-            # richer/fake APIs through _invoke, but the real expert generator needs the API
-            # extension recorded in TASKS.md before this value can change generation.
+            # Generation controls are forwarded through Brain.answer / answer_stream.
 
         def _stream_brain(self, cid, content, brain, emit, start, settings):
             events = self._invoke(brain.answer_stream, content, settings)

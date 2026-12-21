@@ -210,12 +210,17 @@ class Brain:
         return route(text, available=avail)
 
     def answer_stream(self, text: str, *, temperature: float | None = None, max_new: int | None = None,
-                      top_k: int | None = None):
+                      top_k: int | None = None, repetition_penalty: float | None = None,
+                      no_repeat_ngram_size: int | None = None, top_p: float | None = None,
+                      min_new_tokens: int | None = None):
         """Olay iterator'ı (meta → token… → [replace] → final meta → done); done içindeki sözlük
         answer(text, …) ile aynıdır. Ayrıntı: orchestrator/streaming.py."""
         from nyxzos.orchestrator.streaming import answer_stream
 
-        return answer_stream(self, text, temperature=temperature, max_new=max_new, top_k=top_k)
+        return answer_stream(self, text, temperature=temperature, max_new=max_new, top_k=top_k,
+                             repetition_penalty=repetition_penalty,
+                             no_repeat_ngram_size=no_repeat_ngram_size, top_p=top_p,
+                             min_new_tokens=min_new_tokens)
 
     @classmethod
     def from_config(cls, path) -> "Brain":
@@ -329,14 +334,19 @@ class Brain:
 
     # -------------------------------------------------------------- ana akış
     def answer(self, text: str, *, temperature: float | None = None, max_new: int | None = None,
-               top_k: int | None = None) -> dict:
+               top_k: int | None = None, repetition_penalty: float | None = None,
+               no_repeat_ngram_size: int | None = None, top_p: float | None = None,
+               min_new_tokens: int | None = None) -> dict:
         """temperature / max_new / top_k: istek kapsamlı üretim parametreleri. None → uzmanın kendi
         varsayılanı (eski davranış). Yalnız kabul eden uzmanlara iletilir; max_new ayrıca kalan token
         bütçesiyle sınırlanır."""
         task_id = new_task_id()
         trace: list[Message] = []
         budget = self.budget_factory()
-        budget.gen = {"temperature": temperature, "max_new": max_new, "top_k": top_k}  # istek kapsamlı
+        budget.gen = {"temperature": temperature, "max_new": max_new, "top_k": top_k,
+                      "repetition_penalty": repetition_penalty,
+                      "no_repeat_ngram_size": no_repeat_ngram_size,
+                      "top_p": top_p, "min_new_tokens": min_new_tokens}  # istek kapsamlı
         dec = self._route(text)
         if dec.query is not None:  # doğrudan seslenme: uzmana isim çıkarılmış metin gider
             text = dec.query

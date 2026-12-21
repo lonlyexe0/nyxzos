@@ -43,6 +43,26 @@ def test_from_config_builds_and_answers(tmp_path):
     assert r["answer_source"] in ("expert", "tool")
 
 
+def test_generation_controls_are_accepted_and_reach_loaded_expert(tmp_path, monkeypatch):
+    import nyxzos.model as nyx_model
+
+    fake_run(tmp_path / "dil")
+    fake_run(tmp_path / "mat")
+    captured = []
+
+    def spy(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None, **options):
+        captured.append(options)
+        return idx
+
+    monkeypatch.setattr(nyx_model, "generate", spy)
+    config = write_cfg(tmp_path, generation={"max_new_tokens": 12},
+                       dil_generation={"repetition_penalty": 1.15, "no_repeat_ngram_size": 4,
+                                       "top_p": 0.9, "min_new_tokens": 2})
+    Brain.from_config(config).answer("Selam")
+    assert captured and captured[0] == {"repetition_penalty": 1.15, "no_repeat_ngram_size": 4,
+                                       "top_p": 0.9, "min_new_tokens": 2}
+
+
 @pytest.mark.parametrize("bad,msg", [({"mat_run": "yok"}, "bulunamadı"), ({"dil_run": None}, "zorunlu"),
                                      ({"tool_mode": "x"}, "tool_mode"), ({"budget": {"zz": 1}}, "budget"),
                                      ({"mat_ckpt": "gen-00000099"}, "checkpoint")])

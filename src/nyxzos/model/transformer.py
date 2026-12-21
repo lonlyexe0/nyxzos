@@ -284,19 +284,54 @@ class Transformer(nn.Module):
 
 @torch.no_grad()
 def generate_stream(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None,
-                    pos_offset: int = 0):
+                    pos_offset: int = 0, *, repetition_penalty: float = 1.0,
+                    no_repeat_ngram_size: int = 0, top_p: float = 1.0,
+                    min_new_tokens: int = 0):
     """Token kimliği (int) üreten iterator; örnekleme ve determinizm `generate` ile birebir aynı.
     idx [1, T]; bağlam max_seq_len'i aşarsa model girdisi soldan kırpılır. temperature=0 → argmax.
     eos_id üretilince o kimlik de verilir ve akış biter. `generator` örneklemeyi deterministik yapar.
     pos_offset: model girdisinin ilk token'ının RoPE konumu (her adımda aynı; varsayılan 0 → eski davranış)."""
+    if not isinstance(repetition_penalty, (int, float)) or isinstance(repetition_penalty, bool) or \
+            not math.isfinite(repetition_penalty) or repetition_penalty <= 0:
+        raise ValueError("repetition_penalty pozitif olmalı")
+    if (not isinstance(no_repeat_ngram_size, int) or isinstance(no_repeat_ngram_size, bool) or
+            not isinstance(min_new_tokens, int) or isinstance(min_new_tokens, bool) or
+            no_repeat_ngram_size < 0 or min_new_tokens < 0):
+        raise ValueError("no_repeat_ngram_size ve min_new_tokens negatif olamaz")
+    if not isinstance(top_p, (int, float)) or isinstance(top_p, bool) or not math.isfinite(top_p) or not 0 < top_p <= 1:
+        raise ValueError("top_p (0, 1] aralığında olmalı")
     was_training = model.training
     model.eval()
     max_len = model.cfg.max_seq_len
     seq = idx
     try:
+        generated = 0
         for _ in range(max_new_tokens):
             logits, _ = model(seq[:, -max_len:], pos_offset=pos_offset)
             logits = logits[:, -1, :].float()
+            unmasked_logits = logits.clone()
+            if repetition_penalty != 1.0:
+                seen = torch.unique(seq[0])
+                vals = logits[0, seen]
+                logits[0, seen] = torch.where(vals < 0, vals * repetition_penalty, vals / repetition_penalty)
+            if no_repeat_ngram_size:
+                n = no_repeat_ngram_size
+                if n == 1:
+                    banned = seq[0].tolist()
+                elif seq.size(1) >= n - 1:
+                    prefix = seq[0, -(n - 1):].tolist()
+                    history = seq[0].tolist()
+                    banned = [history[i + n - 1] for i in range(len(history) - n + 1)
+                              if history[i:i + n - 1] == prefix]
+                else:
+                    banned = []
+                if banned:
+                    logits[0, torch.tensor(sorted(set(banned)), device=logits.device)] = float("-inf")
+                    # Tiny vocabularies can exhaust all candidates; retain the best original token.
+                    if not torch.isfinite(logits).any():
+                        logits[0, int(torch.argmax(unmasked_logits[0]))] = unmasked_logits[0].max()
+            if eos_id is not None and generated < min_new_tokens:
+                logits[:, eos_id] = float("-inf")
             if temperature == 0:
                 nxt = logits.argmax(dim=-1, keepdim=True)
             else:
@@ -305,6 +340,12 @@ def generate_stream(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos
                     # eşit logitlerde bile tam k aday: topk indeksleri dışındaki her şey -inf
                     vals, ix = torch.topk(logits, top_k, dim=-1)
                     logits = torch.full_like(logits, float("-inf")).scatter(-1, ix, vals)
+                if top_p < 1.0:
+                    sorted_logits, sorted_indices = torch.sort(logits, descending=True, dim=-1)
+                    probs_sorted = torch.softmax(sorted_logits, dim=-1)
+                    remove = probs_sorted.cumsum(dim=-1) - probs_sorted > top_p
+                    sorted_logits = sorted_logits.masked_fill(remove, float("-inf"))
+                    logits = torch.full_like(logits, float("-inf")).scatter(-1, sorted_indices, sorted_logits)
                 probs = torch.softmax(logits, dim=-1)
                 if generator is not None:  # örneklemeyi generator'ün cihazında yap
                     probs = probs.to(generator.device)
@@ -312,6 +353,7 @@ def generate_stream(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos
             seq = torch.cat((seq, nxt), dim=1)
             tok = int(nxt.item())
             yield tok
+            generated += 1
             if eos_id is not None and tok == eos_id:
                 break
     finally:
@@ -320,9 +362,13 @@ def generate_stream(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos
 
 @torch.no_grad()
 def generate(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None,
-             pos_offset: int = 0):
+             pos_offset: int = 0, *, repetition_penalty: float = 1.0,
+             no_repeat_ngram_size: int = 0, top_p: float = 1.0, min_new_tokens: int = 0):
     """idx [1, T] → [1, T+k]; generate_stream'in topladığı kimlikler (aynı örnekleme)."""
-    toks = list(generate_stream(model, idx, max_new_tokens, temperature, top_k, eos_id, generator, pos_offset))
+    toks = list(generate_stream(model, idx, max_new_tokens, temperature, top_k, eos_id, generator, pos_offset,
+                                repetition_penalty=repetition_penalty,
+                                no_repeat_ngram_size=no_repeat_ngram_size, top_p=top_p,
+                                min_new_tokens=min_new_tokens))
     if not toks:
         return idx
     return torch.cat((idx, torch.tensor([toks], dtype=idx.dtype, device=idx.device)), dim=1)

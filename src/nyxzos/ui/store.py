@@ -8,7 +8,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-DEFAULT_SETTINGS = {"tool_mode": "aracsiz", "temperature": 0.7, "max_new": 128, "memory": False, "curiosity": False}
+DEFAULT_SETTINGS = {"tool_mode": "aracsiz", "temperature": 0.7, "max_new": 128, "memory": False,
+                    "curiosity": False, "repetition_penalty": 1.15, "no_repeat_ngram_size": 4,
+                    "top_p": 0.9, "min_new_tokens": 0}
 
 
 def _serialized(method):

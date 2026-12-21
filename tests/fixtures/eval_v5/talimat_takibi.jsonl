@@ -1,0 +1,10 @@
+{"id": "talimat_takibi-01", "category": "talimat_takibi", "prompt": "Yalnız “merhaba” kelimesini yaz.", "answer": "merhaba", "expected_answer": "merhaba", "source": "el-yazımı"}
+{"id": "talimat_takibi-02", "category": "talimat_takibi", "prompt": "“Kırmızı, mavi, yeşil” listesini alfabetik sıraya koy.", "answer": "kırmızı, mavi, yeşil", "expected_answer": "kırmızı, mavi, yeşil", "source": "el-yazımı"}
+{"id": "talimat_takibi-03", "category": "talimat_takibi", "prompt": "Aşağıdaki sayıyı ters yaz: 482.", "answer": "284", "expected_answer": "284", "source": "el-yazımı"}
+{"id": "talimat_takibi-04", "category": "talimat_takibi", "prompt": "Tek kelimeyle yanıtla: Bir haftada kaç gün vardır?", "answer": "Yedi.", "expected_answer": "Yedi.", "source": "el-yazımı"}
+{"id": "talimat_takibi-05", "category": "talimat_takibi", "prompt": "“elma armut muz” içindeki meyve adlarını virgülle ayır.", "answer": "elma, armut, muz", "expected_answer": "elma, armut, muz", "source": "el-yazımı"}
+{"id": "talimat_takibi-06", "category": "talimat_takibi", "prompt": "Şu cümleyi soru yap: “Ayşe eve geldi.”", "answer": "Ayşe eve geldi mi?", "expected_answer": "Ayşe eve geldi mi?", "source": "el-yazımı"}
+{"id": "talimat_takibi-07", "category": "talimat_takibi", "prompt": "Sadece 7 sayısını yaz.", "answer": "7", "expected_answer": "7", "source": "el-yazımı"}
+{"id": "talimat_takibi-08", "category": "talimat_takibi", "prompt": "“iyi günler” ifadesini büyük harfle yaz.", "answer": "İYİ GÜNLER", "expected_answer": "İYİ GÜNLER", "source": "el-yazımı"}
+{"id": "talimat_takibi-09", "category": "talimat_takibi", "prompt": "Üç sözcüklü bir teşekkür cümlesi yaz.", "answer": "Çok teşekkür ederim.", "expected_answer": "Çok teşekkür ederim.", "source": "el-yazımı"}
+{"id": "talimat_takibi-10", "category": "talimat_takibi", "prompt": "“Ankara Türkiye’dedir.” cümlesini değiştirmeden kopyala.", "answer": "Ankara Türkiye’dedir.", "expected_answer": "Ankara Türkiye’dedir.", "source": "el-yazımı"}

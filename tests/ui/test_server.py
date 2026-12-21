@@ -187,11 +187,18 @@ def test_settings_are_forwarded_to_brain_and_applied_to_runtime(tmp_path):
             return {"answer":"ok","speaker":"Nyx","speaker_key":"brain","route":[],"verified":None}
     app,thread,base=start(tmp_path,ConfigurableBrain)
     cid=json.loads(request(base+"/api/chats","POST",{})[2])["id"]
-    selected={"temperature":0.4,"max_new":37,"tool_mode":"aracsiz","memory":False,"curiosity":False,"router":"rules"}
+    selected={"temperature":0.4,"max_new":37,"tool_mode":"aracsiz","memory":False,"curiosity":False,
+              "router":"rules","repetition_penalty":1.15,"no_repeat_ngram_size":4,"top_p":0.9,
+              "min_new_tokens":2}
     assert request(base+"/api/settings","PUT",selected)[0]==200
+    assert request(base+"/api/settings","PUT",{"top_p":0})[0]==400
+    assert request(base+"/api/settings","PUT",{"no_repeat_ngram_size":-1})[0]==400
     request(base+f"/api/chats/{cid}/messages","POST",{"content":"ayar testi"})
     kwargs,budget,tool_mode,router,memory,curiosity=seen[-1]
-    assert kwargs==selected
+    expected={"temperature":0.4,"max_new":37,"tool_mode":"aracsiz","memory":False,"curiosity":False,
+              "router":"rules","repetition_penalty":1.15,"no_repeat_ngram_size":4,"top_p":0.9,
+              "min_new_tokens":2}
+    assert kwargs==expected
     assert budget==37 and tool_mode=="aracsiz" and router=="rules"
     assert memory is None and curiosity is None
     app.shutdown(); thread.join(); app.server_close(); app.store.close()

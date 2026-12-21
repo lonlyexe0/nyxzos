@@ -153,7 +153,9 @@ def status_of(res: dict) -> str | None:
 
 
 def answer_stream(brain, text: str, *, temperature: float | None = None, max_new: int | None = None,
-                  top_k: int | None = None) -> Iterator[dict[str, Any]]:
+                  top_k: int | None = None, repetition_penalty: float | None = None,
+                  no_repeat_ngram_size: int | None = None, top_p: float | None = None,
+                  min_new_tokens: int | None = None) -> Iterator[dict[str, Any]]:
     """Brain.answer ile AYNI mantık (aynı cevap sözlüğü), uzman metni üretilirken olay olarak akıtılır.
     Uzmanlar bir çalışan iş parçacığında çağrılır; olaylar bu üreticiden sırayla alınır."""
     from nyxzos.common.names import display
@@ -214,7 +216,11 @@ def answer_stream(brain, text: str, *, temperature: float | None = None, max_new
 
     def worker():
         try:
-            result["res"] = shadow.answer(text, temperature=temperature, max_new=max_new, top_k=top_k)
+            result["res"] = shadow.answer(
+                text, temperature=temperature, max_new=max_new, top_k=top_k,
+                repetition_penalty=repetition_penalty, no_repeat_ngram_size=no_repeat_ngram_size,
+                top_p=top_p, min_new_tokens=min_new_tokens,
+            )
         except BaseException as e:  # noqa: BLE001 - üretici tarafında yeniden yükseltilir
             result["err"] = e
         finally:
