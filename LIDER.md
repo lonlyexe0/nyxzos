@@ -8,7 +8,8 @@
 - 19:20 main 52cb117: P0.1 (egitim), P0.2+P0.3 (veri), P0.4 (mimari) birleşti, 1052 test temiz (her dal Codex incelemesinden geçti, P1'ler düzeltildi).
 - P0.2 KABUL: gerçek nyx-v4-A.tar → runs/kalliope_v4 (6,5 sn, 103.828.224 param, tokenizer ham dosya hash eşleşti); ./calistir.sh --model runs/kalliope_v4 arayüzde Kalliope=içe aktarılmış V4 gösteriyor. Kalite: akıcı Türkçe ama ağır tekrar döngüsü (yalnız ön eğitim, açgözlü) → P1: tekrar cezası/n-gram engeli + SFT.
 - Tur 2: egitim P0.5 profil + yükleme kancası; veri P0.3 eğitime bağlama + V4 filtre zinciri; mimari P1 büyüme taşıma/doğrulama.
-- Deneyler: E18 olumsuz (6 bsm %14,8); E19 yalnız çarpma 2/3 bsm %17/%2,4; E20 karışık işlem + Abacus/NoPE/ters işlenen koşuyor.
+- 20:50 main 1110 test: P0.3 (parquet eğitime bağlı, V4 filtre zinciri), P0.5 (profil, hw profilleri, OOM küçülme, grad ckpt, yükleme kancası), P1 büyüme (growth/trial.py), tekrar kontrolü (V4'te döngü kalktı, içerik hâlâ zayıf), eval/dialog. Sırada: mimari P1.3 SFT; Codex kotası 22:37'de açılır; Antigravity 22.12 21:10.
+- Deneyler: E20b karışık işlem+Abacus/NoPE: 3 bsm toplama %96,2, çıkarma %92,2, bölme %76,2, çarpma %2,6. E18 olumsuz (6 bsm %14,8); E19 yalnız çarpma 2/3 bsm %17/%2,4; E20 karışık işlem + Abacus/NoPE/ters işlenen koşuyor.
 
 ## PROJE SAHİBİNİN KURALLARI (skill varsayılanlarını EZER)
 - v0.1 KAPANDI. Sahip v0.2'yi onayladı (kodlama). Claude kotası az: lider kısa çalışır. Ana kod yine de mimari (claude) görevinde.
