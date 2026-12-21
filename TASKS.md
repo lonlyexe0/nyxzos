@@ -7,6 +7,7 @@
 | data, tokenizer, notebooks, README, calistir.sh | antigravity | guvenlik | bitti | |
 | ui sunucusu | codex | egitim | bitti | |
 | ui uçtan uca testleri | codex | veri | bitti | |
+| Colab 03–06 CPU dry-run testleri | codex | veri | bitti | Her defter için NYXZOS_DRY_RUN=1; Drive/pip/GPU adımları atlanır; tests/notebooks/test_nb03_06_dryrun.py ayrı testler içerir. |
 
 Rapor: docs/SURUM_1.md. 517 test.
 
