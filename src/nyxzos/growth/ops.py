@@ -83,7 +83,8 @@ def widen_ffn(model: Transformer, new_d_ff: int, noise_std: float = 0.0, *, spli
                 w1[f_old:] += torch.randn(w1[f_old:].shape, generator=generator, device="cpu").to(w1) * noise_std
     new.growth_mapping = mapping
     new.growth_event = {"op": "widen_ffn", "method": "split" if split else "zero", "noise_std": noise_std,
-                        "from_cfg": to_dict(old_cfg), "to_cfg": to_dict(new_cfg)}
+                        "from_cfg": to_dict(old_cfg), "to_cfg": to_dict(new_cfg),
+                        "ffn_split": list(new.ffn_split) if new.ffn_split else None}
     return new
 
 

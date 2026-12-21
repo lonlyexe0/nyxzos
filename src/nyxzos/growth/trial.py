@@ -134,7 +134,9 @@ def _clone_optimizer(opt, model, clone):
     groups = [{k: v for k, v in g.items() if k != "params"} | {"params": [pmap[id(p)] for p in g["params"]]}
               for g in opt.param_groups]
     new = type(opt)(groups)
-    new.load_state_dict(opt.state_dict())
+    # state_dict() canlı moment tensörlerine başvurur ve load_state_dict aynı aygıt/dtype'ta kopyalamaz →
+    # derin kopya olmadan kopya optimizer'ı eğitmek ASIL optimizer'ın step/exp_avg/exp_avg_sq'sunu değiştirir.
+    new.load_state_dict(copy.deepcopy(opt.state_dict()))
     return new
 
 
@@ -151,7 +153,7 @@ class GrowthTrialController:
     def __init__(self, policy: GrowthPolicy | None = None, *, eval_fn: Callable[[Any], float] | None = None,
                  val_batches: list | None = None, train_batches: Callable[[], list] | None = None,
                  state: dict | None = None, out_dir=None, history_fn: Callable[[], list[dict]] | None = None,
-                 clock: Callable[[], float] = time.time):
+                 diagnose_config=None, probes=None, clock: Callable[[], float] = time.time):
         self.policy = policy or GrowthPolicy()
         if eval_fn is None and not val_batches:
             raise ValueError("eval_fn veya val_batches gerekli")
@@ -159,12 +161,17 @@ class GrowthTrialController:
             raise ValueError("mode='inline' için train_batches gerekli")
         self.eval_fn, self.val_batches, self.train_batches = eval_fn, val_batches, train_batches
         self.history_fn = history_fn
+        # D3 (unique_train_tokens, tokens_per_step), D5 (source_dup_rates), D6 (routing_error_share) girdileri:
+        # dict | DiagnoseConfig | çağrılabilir (her teşhiste güncel değer). Verilmeyen dal "degerlendirilemedi".
+        self.diagnose_config, self.probes = diagnose_config, probes
+        self._last_batches: list | None = None
         self._clock = clock
         self.out_dir = Path(out_dir) if out_dir else None
         pol = dict((state or {}).get("growth_policy") or {}) if state and "growth_policy" in state else dict(state or {})
         self.recent: list[float] = [float(v) for v in pol.get("recent", [])]
         self.retry: int = int(pol.get("retry", 0))
         self._loaded = bool(pol)
+        self._widen_rng = None
         self.trial = self.trial_opt = None
         self.started = self.before = None
         self.trial_info: dict = {}
@@ -255,6 +262,7 @@ class GrowthTrialController:
 
     def on_train_step(self, step: int, batches, lr: float, pos_kw=None, train_config=None) -> None:
         """mode="tandem": loop'un her eğitim adımında (taban optimizer.step'ten sonra) aynı batch'lerle çağrılır."""
+        self._last_batches = list(batches)  # tandem: koruma denetimi için gerçek eğitim batch'leri
         if self.trial is None:
             return
         try:
@@ -311,8 +319,16 @@ class GrowthTrialController:
             return None
         from nyxzos.growth.diagnose import diagnose
 
+        from dataclasses import asdict as _asdict
+
+        from nyxzos.growth.diagnose import DiagnoseConfig
+
         hist = self.history_fn() if self.history_fn is not None else self._hist
-        res = diagnose(hist, {"window": self.policy.window})
+        dc = self.diagnose_config() if callable(self.diagnose_config) else self.diagnose_config
+        dc = _asdict(dc) if isinstance(dc, DiagnoseConfig) else dict(dc or {})
+        dc.setdefault("window", self.policy.window)
+        probes = self.probes() if callable(self.probes) else self.probes
+        res = diagnose(hist, dc, probes)
         b = res["branch"]
         lr_high = b == "D2" and res["evidence"].get("D2", {}).get("alt_dal") == "LR fazla"
         if b in self.policy.block_branches or lr_high:
@@ -346,8 +362,14 @@ class GrowthTrialController:
         try:
             if self.policy.ffn_split and getattr(model, "ffn_split", None) is None:
                 model.set_ffn_split(cfg.d_ff, self.policy.d_ff_step)  # n ≤ width → tabanın hesabı aynen
+            src = self._check_source()
+            if not src:
+                self._event(step, "growth_skipped", neden="fonksiyon koruma için batch yok (val_batches/"
+                            "train_batches verin ya da tandem modda on_train_step çağrılsın)")
+                return None
+            self._widen_rng = capture_rng()  # kabulde eğitilmemiş denemeyi birebir yeniden kurmak için
             trial = widen_ffn(model, new_ff)
-            check = self._check(model, trial)
+            check = self._check(model, trial, src)
             if not check["ok"]:
                 self._event(step, "growth_preservation_failed", koruma=check)
                 return None
@@ -369,8 +391,14 @@ class GrowthTrialController:
             restore_rng(rng)
         return None
 
-    def _check(self, old, new) -> dict:
-        src = self.val_batches or (self.train_batches() if self.train_batches else [])
+    def _check_source(self) -> list:
+        if self.val_batches:
+            return list(self.val_batches)
+        if self.train_batches is not None:
+            return list(self.train_batches())
+        return list(self._last_batches or [])
+
+    def _check(self, old, new, src) -> dict:
         xs = [(b[0] if isinstance(b, (tuple, list)) else b)[:1, : self.policy.check_seq]
               for b in src[: self.policy.check_batches]]
         if not xs:
@@ -392,7 +420,7 @@ class GrowthTrialController:
                 self._train_step(base, base_opt, batches, lr, tcfg)
                 self._train_step(self.trial, self.trial_opt, batches, lr, tcfg)
                 self.trial_updates += 1
-            return self._decide(step, base, tcfg, inline=True)
+            return self._decide(step, base, tcfg, inline=True, live_model=model, live_optimizer=optimizer)
         except (FloatingPointError, RuntimeError) as e:
             if isinstance(e, RuntimeError) and not _is_oom(e):
                 raise
@@ -402,7 +430,19 @@ class GrowthTrialController:
         finally:
             del base, base_opt
 
-    def _decide(self, step, baseline_model, tcfg, inline: bool = False) -> dict | None:
+    def _fresh_trial(self, model, optimizer):
+        from nyxzos.train.checkpoint import capture_rng, restore_rng
+
+        now = capture_rng()
+        try:
+            restore_rng(self._widen_rng)
+            fresh = widen_ffn(model, self.trial_info["to_d_ff"])
+        finally:
+            restore_rng(now)
+        return fresh, grow_optimizer_state(model, fresh, optimizer)
+
+    def _decide(self, step, baseline_model, tcfg, inline: bool = False, live_model=None,
+                live_optimizer=None) -> dict | None:
         try:
             baseline = self.evaluate(baseline_model, tcfg)
             score = self.evaluate(self.trial, tcfg)
@@ -425,6 +465,12 @@ class GrowthTrialController:
             self._drop_trial()
             return None
         trial, trial_opt = self.trial, self.trial_opt
+        if inline:
+            # Inline deneme trial_steps ek güncelleme gördü; loop'un adım/token/LR sayaçları bunları bilmez →
+            # karşılaştırma bir sondadır: kurulan model, tabandan aynı RNG ile yeniden genişletilmiş EĞİTİLMEMİŞ
+            # deneme (fonksiyonu tabanla aynı) + tabanın optimizer'ından moment aktarımı.
+            trial, trial_opt = self._fresh_trial(live_model, live_optimizer)
+            info["kurulan"] = "egitilmemis_genisletilmis (inline sonda)"
         koruma = self.trial_info.get("koruma", {})
         event = dict(getattr(trial, "growth_event", {}) or {})
         event.update(step=step, trial_start=self.started, max_abs_dlogit=koruma.get("max_abs_dlogit"),

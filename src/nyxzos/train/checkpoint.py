@@ -346,6 +346,22 @@ def prepare_model_for_checkpoint(model, path) -> None:
             n_pos = int(fh.get_slice("abacus.emb.weight").get_shape()[0])
             ids = fh.get_tensor("abacus.digit_ids").tolist()
             model.enable_abacus(ids, n_positions=n_pos)
+    split = ffn_split_from_state(path)
+    if split is not None and hasattr(model, "set_ffn_split") and getattr(model, "ffn_split", None) is None:
+        model.set_ffn_split(*split)  # büyüme sonrası parçalı FFN hesabı devamda da aynı (birebir sürdürme)
+
+
+def ffn_split_from_state(path) -> tuple[int, int] | None:
+    """state.json growth_history'de "ffn_split" alanı taşıyan SON olayın değeri (None/[] → kapalı)."""
+    try:
+        st = json.loads((Path(path) / CKPT_STATE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for ev in reversed(st.get("growth_history") or []):
+        if isinstance(ev, dict) and "ffn_split" in ev:
+            v = ev["ffn_split"]
+            return (int(v[0]), int(v[1])) if v else None
+    return None
 
 
 def load_checkpoint(path, model, optimizer=None, map_location="cpu") -> dict:

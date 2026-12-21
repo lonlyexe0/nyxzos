@@ -8,7 +8,8 @@
 Mantık (DECISION_ORDER): önce bozukluk dalları D5 (veri bozuk mu) ve D1 (sayısal); sonra D0 KAPISI POZİTİF
 olmalıdır (gerçek plato); ardından alternatif nedenler D2 → D4 → D3 → D6 sırasıyla test edilir ve hepsi
 NEGATİF olmalıdır:
-  D5 veri kalitesi       : aşırı val kaybının > %50'si tek kaynaktan (≥3 kaynak) veya kaynak tekrar oranı > %10
+  D5 veri kalitesi       : aşırı val kaybının > %50'si tek kaynaktan (≥3 kaynak) VE o kaynak medyandan
+                           ≥ 0,25 nat yüksek, veya kaynak tekrar oranı > %10
   D1 sayısal/boru hattı  : sonlu olmayan kayıp/val, gradyan patlaması (grad_norm > 10× medyan)
   D2 LR / çizelge        : LR fazla (kayıp sıçramaları, ıraksama) · LR henüz azaltılmamış ve cooldown
                            sondası yok · cooldown sondası Δ ≥ max(0,03, 3σ_eval)
@@ -67,6 +68,7 @@ class DiagnoseConfig:
     overfit_gap_rise: float = 0.1      # D4
     overfit_trend_evals: int = 3
     source_excess_share: float = 0.5   # D5
+    source_excess_min: float = 0.25    # D5: en kötü kaynağın medyan üstü farkı (nat) en az bu kadar olmalı
     max_source_dup_rate: float = 0.10
     source_dup_rates: dict[str, float] = field(default_factory=dict)
     routing_error_share: float | None = None   # D6 girdisi
@@ -211,10 +213,15 @@ def _d5(history, cfg) -> tuple[bool, dict]:
         if tot > 0:
             top = max(excess, key=excess.get)
             share = excess[top] / tot
-            ev.update({"en_kotu_kaynak": top, "asiri_kayip_payi": share})
+            ev.update({"en_kotu_kaynak": top, "asiri_kayip_payi": share, "medyan_ustu_fark": excess[top],
+                       "fark_esigi": cfg.source_excess_min})
     elif not cfg.source_dup_rates:
         ev["degerlendirilemedi"] = "kaynak başına val kaybı ve tekrar oranı yok"
-    return bool(dup) or (share is not None and share > cfg.source_excess_share), ev
+    # Pay tek başına kanıt değil (3 kaynakta medyan üstünde yalnız biri kalır → pay hep %100): en kötü kaynak
+    # medyandan anlamlı (≥ source_excess_min nat) sapmalı.
+    dominant = (share is not None and share > cfg.source_excess_share
+                and ev.get("medyan_ustu_fark", 0.0) >= cfg.source_excess_min)
+    return bool(dup) or dominant, ev
 
 
 def _d6(cfg) -> tuple[bool, dict]:

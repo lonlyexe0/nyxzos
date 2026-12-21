@@ -64,16 +64,52 @@ def test_plateau_rule_matches_v4():
     assert GrowthPolicy.from_dict({"check_dtypes": ["float32"], "max_params": 5}).max_params == 5
 
 
-def test_inline_accept_returns_grown_model_and_valid_optimizer(tmp_path):
+def _init_opt_state(model, opt):
+    for b in _batches(2, seed=77):
+        _, loss = model(*b)
+        loss.backward()
+        opt.step()
+        opt.zero_grad(set_to_none=True)
+
+
+def _opt_snapshot(opt):
+    return {i: {k: (v.clone() if torch.is_tensor(v) else v) for k, v in st.items()}
+            for i, st in enumerate(opt.state.values())}
+
+
+def test_inline_accept_installs_untrained_widened_model(tmp_path, monkeypatch):
+    """[P1] Kabulde inline deneme sayaçlara yansımayan trial_steps güncelleme görmüştür → loop'a EĞİTİLMEMİŞ
+    (deneme başlangıcıyla birebir aynı) genişletilmiş model + tabandan moment aktarımı kurulur."""
+    import nyxzos.growth.trial as tr
+
+    first = []
+    orig = tr.widen_ffn
+
+    def spy(m, n):
+        out = orig(m, n)
+        first.append({k: v.clone() for k, v in out.state_dict().items()})
+        return out
+
+    monkeypatch.setattr(tr, "widen_ffn", spy)
     model, opt, pol, tb = _setup()
+    _init_opt_state(model, opt)
+    base_step = float(next(iter(opt.state.values()))["step"])
     ctl = GrowthTrialController(pol, eval_fn=lambda m: 3.9 if m.cfg.d_ff > 64 else 4.0, train_batches=tb,
                                 state=_plateau_state())
     resp = ctl(_ctx(100, model, opt, out=tmp_path))
     assert resp is not None and resp["model"].cfg.d_ff == 64 + pol.d_ff_step
     _validate_optimizer_ownership(resp["model"], resp["optimizer"])
+    assert all(torch.equal(first[0][k], v) for k, v in resp["model"].state_dict().items())
+    assert {float(st["step"]) for st in resp["optimizer"].state.values()} == {base_step}
+    from nyxzos.growth.protocol import measure_function_preservation
+
+    rep = measure_function_preservation(model, resp["model"], [b[0] for b in _batches(2, seed=3)],
+                                        dtypes=("float32",), tf32_modes=(False,))
+    assert rep["sonuclar"]["float32/tf32_off"]["max_abs"] == 0.0
     ev = resp["event"]
     assert ev["op"] == "widen_ffn" and ev["max_abs_dlogit"] == 0.0 and ev["trial_updates"] == 3
     assert ev["baseline"] == 4.0 and ev["score"] == 3.9 and ev["mode"] == "inline"
+    assert ev["kurulan"].startswith("egitilmemis") and ev["ffn_split"] == [64, 256]
     assert model.cfg.d_ff == 64  # taban değişmedi
     kinds = [json.loads(line)["event"] for line in (tmp_path / "growth_trials.jsonl").read_text().splitlines()]
     assert kinds == ["growth_trial", "growth_accepted"]
@@ -82,11 +118,17 @@ def test_inline_accept_returns_grown_model_and_valid_optimizer(tmp_path):
 
 def test_reject_keeps_baseline_and_sets_retry(tmp_path):
     model, opt, pol, tb = _setup()
+    _init_opt_state(model, opt)  # [P1] dolu optimizer durumu: kopya eğitimi asıl momentleri değiştirmemeli
+    opt_before = _opt_snapshot(opt)
     before = {k: v.clone() for k, v in model.state_dict().items()}
     ctl = GrowthTrialController(pol, eval_fn=lambda m: 4.02 if m.cfg.d_ff > 64 else 4.0, train_batches=tb,
                                 state=_plateau_state())
     assert ctl(_ctx(100, model, opt, out=tmp_path)) is None
     assert all(torch.equal(before[k], v) for k, v in model.state_dict().items())  # inline: taban kopyada eğitildi
+    after = _opt_snapshot(opt)
+    for i, st in opt_before.items():
+        for k, v in st.items():
+            assert (torch.equal(v, after[i][k]) if torch.is_tensor(v) else v == after[i][k]), (i, k)
     assert ctl.retry == 2100 and ctl.trial is None
     assert ctl(_ctx(105, model, opt, out=tmp_path)) is None  # retry'dan önce yeni deneme yok
     assert [e["event"] for e in ctl.events] == ["growth_trial", "growth_rejected"]
@@ -158,6 +200,15 @@ def test_tandem_mode_trains_with_loop_batches_and_requires_updates():
     assert ctl.trial_updates == 4 and not torch.equal(ctl.trial.blocks[0].ffn.w2.weight[:, 64:], w)
     resp = ctl(_ctx(104, model, opt))
     assert resp is not None and resp["event"]["mode"] == "tandem"
+    # [P2] yalnız eval_fn: koruma batch'i yok → istisna değil "growth_skipped"; on_train_step batch'leri verince başlar
+    model, opt, _, _ = _setup()
+    ctl = GrowthTrialController(pol, eval_fn=lambda m: 4.0, state=_plateau_state())
+    assert ctl(_ctx(100, model, opt)) is None and ctl.trial is None
+    assert ctl.events[-1]["event"] == "growth_skipped" and "batch yok" in ctl.events[-1]["neden"]
+    ctl.retry = 0
+    ctl.on_train_step(101, _batches(1, seed=2), 1e-3, train_config=TCFG)
+    ctl(_ctx(105, model, opt))
+    assert ctl.trial is not None and ctl.events[-1]["event"] == "growth_trial"
     # on_train_step hiç çağrılmazsa: deneme eğitilmedi → ret (gerekçeli)
     model, opt, _, _ = _setup()
     ctl = GrowthTrialController(pol, eval_fn=lambda m: 3.9 if m.cfg.d_ff > 64 else 4.0, val_batches=vb,
@@ -188,3 +239,29 @@ def test_loop_integration_accept_then_resume(tmp_path):
     assert st["model_config"]["d_ff"] == 64 + 256 and st["growth_history"][0]["op"] == "widen_ffn"
     res2 = train(CFG, tc, ListTokenStream(ids, 2, 16, seed=1), out, resume=True, stop_after=5)
     assert res2["step"] == 17 and math.isfinite(res2["train_loss"])
+    from nyxzos.train.checkpoint import prepare_model_for_checkpoint
+    from nyxzos.train.loop import model_config_from_dict
+
+    g = latest_checkpoint(out)
+    fresh = Transformer(model_config_from_dict(json.loads((g / "state.json").read_text())["model_config"]))
+    prepare_model_for_checkpoint(fresh, g)
+    assert fresh.ffn_split == (64, 256)  # [P2] devamda parçalı FFN hesabı geri kurulur
+
+
+def test_diagnose_inputs_reach_blocking_branches():
+    """[P2] D3/D5/D6 girdileri (diagnose_config) teşhise ulaşır ve denemeyi engeller."""
+    flat = []
+    for s in range(10, 1010, 10):
+        flat.append({"step": s, "loss": 1.9 + 0.0005 * math.sin(s), "lr": 1e-4})
+        if s % 100 == 0:
+            flat.append({"step": s, "val_loss": 2.0 + 0.0005 * math.sin(s + 5)})
+    cases = [({"source_dup_rates": {"forum": 0.4}}, "D5"),
+             (lambda: {"unique_train_tokens": 1000, "tokens_per_step": 100}, "D3"),
+             ({"routing_error_share": 0.6}, "D6")]
+    for dc, branch in cases:
+        model, opt, pol, tb = _setup()
+        ctl = GrowthTrialController(pol, eval_fn=lambda m: 1.0, train_batches=tb, state=_plateau_state(),
+                                    history_fn=lambda: flat, diagnose_config=dc,
+                                    probes={"cooldown_delta": 0.0})
+        assert ctl(_ctx(100, model, opt)) is None, branch
+        assert ctl.events[-1]["event"] == "growth_blocked_by_diagnosis" and ctl.events[-1]["branch"] == branch

@@ -133,6 +133,7 @@ def test_grown_neurons_receive_gradient():
 
 def test_checkpoint_resume_after_growth_is_bitwise(tmp_path):
     m, opt = _trained()
+    m.set_ffn_split(96, 32)  # [P2] parçalı FFN ile büyütülmüş model → devamda da parçalı
     new = widen_ffn(m, 128)
     nopt = grow_optimizer_state(m, new, opt)
     x = _xs(1, seed=7)[0]
@@ -147,7 +148,8 @@ def test_checkpoint_resume_after_growth_is_bitwise(tmp_path):
     back = Transformer(new.cfg)
     bopt = make_optimizer(back, TC)
     st = load_checkpoint(gen, back, bopt)
-    assert st["growth_history"][0]["op"] == "widen_ffn"
+    assert st["growth_history"][0]["op"] == "widen_ffn" and st["growth_history"][0]["ffn_split"] == [96, 32]
+    assert back.ffn_split == (96, 32)
     for a, b in ((new, nopt), (back, bopt)):  # aynı adım iki kopyada → birebir aynı ağırlık
         _, loss = a(x[:, :-1], x[:, 1:])
         loss.backward()
@@ -193,3 +195,12 @@ def test_two_source_share_is_not_evidence():
     h = _h(extra=lambda s: {"val_by_source": {"a": 2.0, "b": 2.4}})
     r = diagnose(h)
     assert r["branch"] != "D5" and "≥3 kaynak" in r["evidence"]["D5"]["pay_olcutu"]
+
+
+def test_three_close_sources_are_not_data_corruption():
+    """[P2] 3 kaynakta medyan üstünde yalnız biri kalır (pay hep %100): anlamsız fark (0,01 nat) D5 değil."""
+    h = _h(extra=lambda s: {"val_by_source": {"a": 2.00, "b": 2.01, "c": 2.02}})
+    r = diagnose(h)
+    assert r["branch"] != "D5" and r["evidence"]["D5"]["asiri_kayip_payi"] == 1.0
+    h = _h(extra=lambda s: {"val_by_source": {"a": 2.00, "b": 2.01, "c": 2.60}})
+    assert diagnose(h)["branch"] == "D5"
