@@ -5,7 +5,10 @@
 - Dağıtım: mimari P0.4 checkpoint + FFN parçalı hesap; veri defter 04/05 kuru-çalıştırma düzeltmesi → P0.2 importer → P0.3 streaming; egitim P0.1 (V4 defter yamaları pakete, meta, train/resume/evaluate/chat, defter 10). Antigravity (bilis/guvenlik) 22.12 21:10'a kadar kotasız → P0.5 guvenlik'e.
 - Lider yaptı: P2 kesirli ters cevap düzeltmesi, eval.run gösterim sarmalayıcı, Kalliope Colab yolu uçtan uca testi (tests/integration/test_kalliope_colab_path.py), pyarrow venv'e kuruldu.
 - V4 arşivi bulgusu (pilot defter): düz tar {COMPLETE, manifest.sha256, state.json, model.safetensors, optimizer.safetensors}; tokenizer arşivde YOK (Drive'da ayrı dizin) → sahipten tokenizer dizini de gerekecek.
-- Deney: E18 (Urania, pad-random 16, abacus 96, NoPE, ≤5 bsm, 7.134 adım) koşuyor → sonuç commit mesajında tek satır.
+- 19:20 main 52cb117: P0.1 (egitim), P0.2+P0.3 (veri), P0.4 (mimari) birleşti, 1052 test temiz (her dal Codex incelemesinden geçti, P1'ler düzeltildi).
+- P0.2 KABUL: gerçek nyx-v4-A.tar → runs/kalliope_v4 (6,5 sn, 103.828.224 param, tokenizer ham dosya hash eşleşti); ./calistir.sh --model runs/kalliope_v4 arayüzde Kalliope=içe aktarılmış V4 gösteriyor. Kalite: akıcı Türkçe ama ağır tekrar döngüsü (yalnız ön eğitim, açgözlü) → P1: tekrar cezası/n-gram engeli + SFT.
+- Tur 2: egitim P0.5 profil + yükleme kancası; veri P0.3 eğitime bağlama + V4 filtre zinciri; mimari P1 büyüme taşıma/doğrulama.
+- Deneyler: E18 olumsuz (6 bsm %14,8); E19 yalnız çarpma 2/3 bsm %17/%2,4; E20 karışık işlem + Abacus/NoPE/ters işlenen koşuyor.
 
 ## PROJE SAHİBİNİN KURALLARI (skill varsayılanlarını EZER)
 - v0.1 KAPANDI. Sahip v0.2'yi onayladı (kodlama). Claude kotası az: lider kısa çalışır. Ana kod yine de mimari (claude) görevinde.
