@@ -56,7 +56,7 @@ PY
 
 dur() {
   local stopped=0
-  if pkill -f "[Pp]ython.*-m nyxzos\.train" 2>/dev/null; then
+  if pkill -f "[Pp]ython.*-m nyxzos\.train( |$)" 2>/dev/null; then
     echo "durduruldu: nyxzos.train"
     stopped=1
   fi
