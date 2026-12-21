@@ -12,6 +12,12 @@
         # büyüt → kısa devam → eval_fn → forgetting_decision: accept (yeni LATEST) | review (ayrı dal) |
         # rollback (büyüme öncesine dön); diğer uzmanların hash'i değişirse zorla rollback (growth/gate.py)
     protocol.py: eşit-FLOP kol bütçesi c = 6N + 6·L·T·d (ASSUMPTIONS §2), equal_flop_tokens(cfgs, C, T) -> dict
+    measure_function_preservation(old, new, batches, dtypes=("float32","bfloat16"), tf32_modes=(False,True))
+        # maks/göreli fark, KL, top-1/top-k değişimi; dtype'a göre gerekçeli tolerans (preservation_tolerance)
+    trial.py: GrowthPolicy (otomatik sınır max_params=118M=K2), growth_levels(cfg) -> K0/K1/K2,
+        GrowthTrialController(policy, eval_fn|val_batches, train_batches) — train(growth_trial_hook=ctl);
+        mode="tandem" için loop her adımda ctl.on_train_step(step, batches, lr, pos_kw) çağırmalı
+    diagnose.DECISION_ORDER: veri bozuk → sayısal → LR → aşırı öğrenme → tekrar/çeşitlilik → yanlış uzman → kapasite
 """
 from nyxzos.growth.ops import add_layers, widen_ffn  # noqa: E402,F401
 from nyxzos.growth.optim_transfer import grow_optimizer_state  # noqa: E402,F401
@@ -23,3 +29,5 @@ from nyxzos.growth.protocol import (  # noqa: E402,F401
 )
 from nyxzos.growth.run import grow_run  # noqa: E402,F401
 from nyxzos.growth.gate import grow_and_gate  # noqa: E402,F401
+from nyxzos.growth.protocol import measure_function_preservation, preservation_tolerance  # noqa: E402,F401
+from nyxzos.growth.trial import GrowthPolicy, GrowthTrialController, growth_levels  # noqa: E402,F401

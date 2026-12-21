@@ -5,14 +5,15 @@
     → {"branch": "D0".."D7" | "belirsiz", "label", "evidence": {...}, "recommendation": None | {...}}
     python -m nyxzos.growth.diagnose --run runs/X [--probes probes.json]
 
-Mantık: D0 bir KAPIdır ve POZİTİF olmalıdır (gerçek plato). Ardından alternatif nedenler sırayla
-test edilir ve hepsi NEGATİF olmalıdır:
+Mantık (DECISION_ORDER): önce bozukluk dalları D5 (veri bozuk mu) ve D1 (sayısal); sonra D0 KAPISI POZİTİF
+olmalıdır (gerçek plato); ardından alternatif nedenler D2 → D4 → D3 → D6 sırasıyla test edilir ve hepsi
+NEGATİF olmalıdır:
+  D5 veri kalitesi       : aşırı val kaybının > %50'si tek kaynaktan (≥3 kaynak) veya kaynak tekrar oranı > %10
   D1 sayısal/boru hattı  : sonlu olmayan kayıp/val, gradyan patlaması (grad_norm > 10× medyan)
   D2 LR / çizelge        : LR fazla (kayıp sıçramaları, ıraksama) · LR henüz azaltılmamış ve cooldown
                            sondası yok · cooldown sondası Δ ≥ max(0,03, 3σ_eval)
-  D3 veri miktarı/tekrar : benzersiz token başına epoch > 4 (Muennighoff vd. 2305.16264)
   D4 aşırı uyum          : (val − train) farkı bazal G0'dan > 0,1 nat açıldı ve val yükselirken train düşüyor
-  D5 veri kalitesi       : aşırı val kaybının > %50'si tek kaynaktan veya kaynak tekrar oranı > %10
+  D3 veri miktarı/tekrar : benzersiz token başına epoch > 4 (Muennighoff vd. 2305.16264) — çeşitlilik
   D6 yanlış modül        : görev hatalarının > %30'u yanlış uzmana yönlendirilmiş
 D7 kapasite: D0 pozitif, D1–D6 negatif, (b) train de düz ve fark ≈ G0, (c) ×1,5 vekil sondası
 Δ ≥ max(0,03, 2σ_seed). Sonda verilmemişse öneri "sonda_gerekli" durumundadır.
@@ -40,6 +41,12 @@ LABELS = {
     "D7": "kapasite",
     "belirsiz": "plato var ama hiçbir dal net değil",
 }
+
+
+# Karar sırası (V5 P1, sahip): veri bozuk mu → sayısal → LR → aşırı öğrenme → çeşitlilik/tekrar → yanlış uzman
+# → kapasite. D0 (plato) kapısı bozukluk dallarından (D5, D1) sonra, alternatif nedenlerden önce.
+DECISION_ORDER = ("D5", "D1", "D2", "D4", "D3", "D6", "D7")
+PRE_GATE = ("D5", "D1")
 
 
 @dataclass
@@ -194,7 +201,9 @@ def _d5(history, cfg) -> tuple[bool, dict]:
     ev["yuksek_tekrar_kaynaklari"] = dup
     by_src = [r["val_by_source"] for r in history if isinstance(r.get("val_by_source"), dict)]
     share = None
-    if by_src:
+    if by_src and len(by_src[-1]) < 3:
+        ev["pay_olcutu"] = "≥3 kaynak gerekli (2 kaynakta medyan-üstü pay her zaman %100)"
+    elif by_src:
         last = by_src[-1]
         med = statistics.median(last.values())
         excess = {k: max(0.0, v - med) for k, v in last.items()}
@@ -238,16 +247,22 @@ def diagnose(history: list[dict], cfg: DiagnoseConfig | dict | None = None, prob
     def out(branch, rec=None):
         return {"branch": branch, "label": LABELS[branch], "evidence": evidence, "recommendation": rec}
 
-    d1, evidence["D1"] = _d1(history, train, val, cfg)   # sayısal sorun platoyu da bozar: önce bak
-    if d1:
-        return out("D1")
+    evidence["sira"] = list(DECISION_ORDER)
+    # Bozukluk dalları (veri, sayısal) platoya bakmadan önce: bozuk veri/sayı plato sinyalini de geçersiz kılar.
+    for name in PRE_GATE:
+        pos, evidence[name] = (_d5(history, cfg) if name == "D5" else _d1(history, train, val, cfg))
+        if pos:
+            return out(name)
     d0, evidence["D0"] = _d0(val, cfg)
     if not d0:
         return out("D0")
     sigma = evidence["D0"].get("sigma_eval")
-    for name, (pos, ev) in (("D2", _d2(train, lr, probes, sigma, cfg)), ("D3", _d3(train, cfg)),
-                            ("D4", _d4(train, val, cfg)), ("D5", _d5(history, cfg)), ("D6", _d6(cfg))):
-        evidence[name] = ev
+    checks = {"D2": lambda: _d2(train, lr, probes, sigma, cfg), "D4": lambda: _d4(train, val, cfg),
+              "D3": lambda: _d3(train, cfg), "D6": lambda: _d6(cfg)}
+    for name in DECISION_ORDER:
+        if name in PRE_GATE or name == "D7":
+            continue
+        pos, evidence[name] = checks[name]()
         if pos:
             return out(name)
     # D7

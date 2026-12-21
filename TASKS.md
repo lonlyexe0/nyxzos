@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| P0.4 checkpoint (A/B, kilometre taşı, arka plan yükleme, kurtarma) + FFN parçalı hesap seçeneği | claude | mimari | bitti (inceleme turu P1×6+P2×2 düzeltildi) | train/checkpoint.py, train/upload.py, model/ |
+| V5 P1 dinamik büyüme (deneme API'si, koruma ölçümü, karar sırası, K0–K2) | claude | mimari | bitti | growth/trial.py, growth/protocol.py, growth/diagnose.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
@@ -12,6 +12,8 @@ Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania
 
 ## İstekler (ortak sözleşme değişikliği)
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
+- [mimari → egitim] V5 P1: `growth.trial.GrowthTrialController` bugünkü `growth_trial_hook` ile "inline" modda çalışır (taban kopyası + deneme ayrı `train_batches` ile 100 adım). V4 ile birebir "tandem" mod için loop her eğitim adımında `optimizer.step()` sonrası `ctl.on_train_step(step, batches, lr, pos_kw, train_config)` çağırmalı (aynı batch'ler; yeni kanca örn. `train_step_hook`).
+- [mimari → lider] V5 P1: `configs/kalliope_v5.yaml`'a `growth:` bölümü (GrowthPolicy.from_dict alanları; en az `max_params: 118000000`, `mode`, `trial_steps: 100`, `retry_after: 2000`, `d_ff_step: 256`) — otomatik büyüme sınırı K2=117.984.000.
 - [mimari → egitim] V5 P0.4: loop.py `on_checkpoint` kancası `CheckpointUploader.on_checkpoint(path, state=None, *, tags=())` imzasına bağlanır (path = save_checkpoint dönüşü; hızlı döner, hiç yükseltmez); büyüme/SFT öncesi-sonrası için `tags=["pre_growth"|"post_growth"|"pre_sft"|"post_sft"]`, eğitim sonunda `up.close(final=latest_checkpoint(out))`.
 - [mimari → guvenlik/veri] main'de de kırmızı (mimari değişikliğinden bağımsız, temiz main worktree'de doğrulandı): `tests/notebooks/test_notebooks_audit.py` 03–06 (pip `--no-deps`/3b sürüm hücresi yok, NameError) ve `test_nb03_06_dryrun.py` nb04 (KeyError device) + nb05 (`python -m nyxzos.train` fixture shard dizininde tokenizer bulamıyor → defter `--tok` vermeli).
 - [İŞLENDİ 21.12 lider] [mimari] BE1 düzeltmesi Brain.from_config yolunda (orchestrator/representation: run'daki gosterim.json/results.json → ters işlenen/cevap, dolgu otomatik; config `experts.<k>.gosterim` / `mat_gosterim` ile geçersiz kılınır). (1) `src/nyxzos/eval/run.py` (`_build_brain_answer_fn`, ~L34–80, egitim/bilis) uzmanları `make_expert_callable` ile kendisi kuruyor → aynı sarmalama yok; öneri: `from nyxzos.orchestrator.representation import read_representation, wrap_expert` ile `wrap_expert(fn, read_representation(run_dir))`. (2) `configs/brain_exp.yaml` (lider) sondaki "Brain/uzman çağrı yolu bu metadata'yı henüz okumuyor" yorumu artık geçersiz.
