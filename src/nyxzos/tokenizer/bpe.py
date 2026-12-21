@@ -71,6 +71,53 @@ def _canonical_hf_json_bytes(hf_tok: HFTokenizer) -> bytes:
     return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+def _canonical_hf_data_bytes(obj: dict[str, Any]) -> bytes:
+    """Eski canonical JSON hash'ini loaded file içeriğinden doğrudan yeniden kur."""
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _stable_hf_identity_bytes(obj: dict[str, Any]) -> bytes:
+    """HF sürümünün alan sıralaması/biçimlemesi dışında BPE davranışını kanonikleştir.
+
+    Tokenizers sürümleri aynı yapıyı farklı JSON baytlarıyla yazabildiğinden hash
+    yalnız davranışı belirleyen vocab, merge sırası, normalizer, pre-tokenizer,
+    decoder, post-processor ve added-token tanımlarından türetilir.
+    """
+    model = obj.get("model") or {}
+    merges = model.get("merges") or []
+    normalized_merges = []
+    for merge in merges:
+        if isinstance(merge, str):
+            normalized_merges.append(merge.split())
+        elif isinstance(merge, (tuple, list)):
+            normalized_merges.append(list(merge))
+        else:
+            normalized_merges.append(merge)
+    added = obj.get("added_tokens") or []
+    if isinstance(added, list):
+        added = sorted(added, key=lambda item: (item.get("id", -1), item.get("content", ""))
+                       if isinstance(item, dict) else (-1, str(item)))
+    payload = {
+        "schema": "nyxzos-bpe-content-v1",
+        "model": {
+            key: model.get(key)
+            for key in (
+                "type", "vocab", "unk_token", "continuing_subword_prefix",
+                "end_of_word_suffix", "fuse_unk", "byte_fallback", "ignore_merges", "dropout",
+            ) if key in model
+        },
+        "merges": normalized_merges,
+        "normalizer": obj.get("normalizer"),
+        "pre_tokenizer": obj.get("pre_tokenizer"),
+        "decoder": obj.get("decoder"),
+        "post_processor": obj.get("post_processor"),
+        "added_tokens": added,
+        "truncation": obj.get("truncation"),
+        "padding": obj.get("padding"),
+    }
+    return json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
 def _build_hf_tokenizer(vocab: dict[str, int], merges: list[tuple[str, str]]) -> HFTokenizer:
     """Özel tokenlar (0–8), NFC, Digits(individual_digits=True), Split ve ByteLevel ile HF Tokenizer kurar."""
     # 0.23 silently ignores byte_level on BPE. Map bytes exactly once.
@@ -132,10 +179,14 @@ def _validate_special_tokens(hf_tok: HFTokenizer, compiled: Any) -> None:
             )
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
+def _atomic_write_bytes(path: Path, content: bytes) -> None:
     tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-    tmp.write_text(content, encoding="utf-8")
+    tmp.write_bytes(content)
     os.replace(tmp, path)
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    _atomic_write_bytes(path, content.encode("utf-8"))
 
 
 class BPETokenizer:
@@ -143,13 +194,27 @@ class BPETokenizer:
 
     kind = "bpe"
 
-    def __init__(self, hf_tok: HFTokenizer) -> None:
+    def __init__(self, hf_tok: HFTokenizer, *, identity_data: dict[str, Any] | None = None,
+                 source_hf_bytes: bytes | None = None) -> None:
         self._hf_tok = hf_tok
         self._dec = hf_tok.compile() if hasattr(hf_tok, "compile") else hf_tok
         _validate_special_tokens(hf_tok, self._dec)
         self._enc = _compile_plain_encoder(hf_tok)
         self.vocab_size: int = int(self._dec.get_vocab_size())
-        self._hash: str = hashlib.sha256(_canonical_hf_json_bytes(hf_tok)).hexdigest()
+        self._identity_data = identity_data if identity_data is not None else json.loads(hf_tok.to_str(pretty=False))
+        self._source_hf_bytes = source_hf_bytes
+        self._hash: str = hashlib.sha256(_stable_hf_identity_bytes(self._identity_data)).hexdigest()
+        self._hash_aliases: dict[str, str] = {self._hash: "content_sha256_v1"}
+        self._register_hash_alias(hashlib.sha256(_canonical_hf_json_bytes(hf_tok)).hexdigest(),
+                                  "legacy_canonical_hf_json_sha256")
+
+    def _register_hash_alias(self, value: Any, method: str) -> None:
+        if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{64}", value):
+            self._hash_aliases.setdefault(value.lower(), method)
+
+    def hash_match(self, value: str) -> str | None:
+        """Verilen checkpoint hash'ini tanır ve kullanılan kimlik yöntemini döndürür."""
+        return self._hash_aliases.get(str(value).lower())
 
     def encode(self, text: str) -> list[int]:
         """Özel token eklemez; metin içindeki '<user>' gibi dizileri düz metin kodlar."""
@@ -184,8 +249,11 @@ class BPETokenizer:
         out_dir = Path(directory)
         out_dir.mkdir(parents=True, exist_ok=True)
         hf_file = "hf_tokenizer.json"
-        hf_bytes = _canonical_hf_json_bytes(self._hf_tok)
-        _atomic_write_text(out_dir / hf_file, hf_bytes.decode("utf-8"))
+        hf_bytes = self._source_hf_bytes or _canonical_hf_json_bytes(self._hf_tok)
+        _atomic_write_bytes(out_dir / hf_file, hf_bytes)
+        self._source_hf_bytes = hf_bytes
+        raw_hash = hashlib.sha256(hf_bytes).hexdigest()
+        self._register_hash_alias(raw_hash, "raw_hf_file_sha256")
         meta = {
             "kind": "bpe",
             "hf_file": hf_file,
@@ -196,6 +264,7 @@ class BPETokenizer:
             "pretoken_pattern": PRETOKEN_PATTERN,
             "tokenizers_version": tokenizers.__version__,
             "hash": self._hash,
+            "hash_scheme": "nyxzos-bpe-content-v1",
         }
         _atomic_write_text(
             out_dir / "tokenizer.json",
@@ -204,7 +273,7 @@ class BPETokenizer:
 
     @property
     def hash(self) -> str:
-        """Kanonik HF tokenizer paketi SHA-256 özeti."""
+        """HF serializer sürümünden bağımsız tokenizer içerik SHA-256 özeti."""
         return self._hash
 
 
@@ -387,10 +456,17 @@ def load(directory: str | Path) -> BPETokenizer:
         raise FileNotFoundError(f"HF tokenizer dosyası bulunamadı: {hf_path}")
 
     try:
+        source_hf_bytes = hf_path.read_bytes()
+        raw_identity_data = json.loads(source_hf_bytes.decode("utf-8"))
         hf_tok = HFTokenizer.from_file(str(hf_path))
     except Exception as exc:
         raise ValueError(f"HF tokenizer dosyası bozuk veya okunamadı ({hf_path}): {exc}") from exc
-    tok = BPETokenizer(hf_tok)
+    tok = BPETokenizer(hf_tok, identity_data=raw_identity_data, source_hf_bytes=source_hf_bytes)
+    tok._register_hash_alias(hashlib.sha256(source_hf_bytes).hexdigest(), "raw_hf_file_sha256")
+    tok._register_hash_alias(hashlib.sha256(_canonical_hf_data_bytes(raw_identity_data)).hexdigest(),
+                             "legacy_canonical_hf_json_sha256")
+    # meta.hash kendi başına güvenilir değildir: yalnız yukarıda tokenizer
+    # içeriğinden bağımsız üretilen bir özetle eşleşirse tanınmış olur.
     expected_specials = meta.get("special_tokens")
     if expected_specials is not None and (
         not isinstance(expected_specials, list) or list(expected_specials) != list(SPECIAL_TOKENS)

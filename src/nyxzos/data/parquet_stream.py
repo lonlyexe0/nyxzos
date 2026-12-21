@@ -1,0 +1,262 @@
+"""Parquet kaynaklarından doğrudan konumlu, deterministik token akışı.
+
+Akış durumunda kaynak kimliği, row-group/satır imleci, geçerli belgenin token
+konumu ve batch sınırındaki token tamponu tutulur. Devam etmek önceki belge
+satırlarını dolaşmaz; yalnız imlecin bulunduğu row group okunur.
+"""
+from __future__ import annotations
+
+import hashlib
+import random
+import time
+from bisect import bisect_right
+from collections import deque
+from pathlib import Path
+from typing import Any
+
+import pyarrow.parquet as pq
+import torch
+
+
+FILTER_VERSION = "parquet-stream-v1"
+
+
+def _file_identity(path: Path) -> dict[str, Any]:
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return {"path": str(path.resolve()), "size_bytes": path.stat().st_size, "sha256": h.hexdigest()}
+
+
+class ParquetStream:
+    """Bir Parquet dosyasını sabit uzunluklu LM batch'lerine dönüştürür.
+
+    Beklenen metin sütunu varsayılan olarak ``text``; isteğe bağlı ``document_id``
+    tekrarlı belgeleri atlamak için kullanılır. `state_dict` tam devam durumudur.
+    """
+
+    def __init__(
+        self,
+        source: str | Path | list[str | Path] | tuple[str | Path, ...],
+        tokenizer: Any,
+        batch_size: int,
+        seq_len: int,
+        *,
+        text_column: str = "text",
+        id_column: str = "document_id",
+        seed: int = 0,
+        shuffle: bool = False,
+        dedup_capacity: int = 100_000,
+        state: dict[str, Any] | None = None,
+    ) -> None:
+        if batch_size < 1 or seq_len < 1 or dedup_capacity < 0:
+            raise ValueError("batch_size/seq_len pozitif ve dedup_capacity >= 0 olmalı")
+        raw_paths = list(source) if isinstance(source, (list, tuple)) else [source]
+        if not raw_paths:
+            raise ValueError("En az bir Parquet kaynağı gerekli")
+        self.paths = []
+        self.identities = []
+        self.parquets = []
+        for item in raw_paths:
+            raw_path = Path(item).expanduser()
+            if raw_path.is_symlink():
+                raise ValueError(f"Parquet kaynağı symlink olamaz: {raw_path}")
+            path = raw_path.resolve()
+            if not path.is_file():
+                raise ValueError(f"Parquet kaynağı normal dosya olmalı: {path}")
+            parquet = pq.ParquetFile(path)
+            if text_column not in parquet.schema_arrow.names:
+                raise ValueError(f"Parquet metin sütunu yok ({path}): {text_column}")
+            self.paths.append(path)
+            self.identities.append(_file_identity(path))
+            self.parquets.append(parquet)
+        self.text_column, self.id_column = text_column, id_column
+        self.has_ids = [id_column in parquet.schema_arrow.names for parquet in self.parquets]
+        self.tokenizer = tokenizer
+        self.tokenizer_hash = str(getattr(tokenizer, "hash", ""))
+        self.B, self.T = int(batch_size), int(seq_len)
+        self.seed, self.shuffle = int(seed), bool(shuffle)
+        self.dedup_capacity = int(dedup_capacity)
+        self.row_counts = [[parquet.metadata.row_group(i).num_rows
+                            for i in range(parquet.num_row_groups)] for parquet in self.parquets]
+        self._row_groups: list[tuple[int, int]] = []
+        self._row_group_ends: list[int] = []
+        total_rows = 0
+        for file_no, counts in enumerate(self.row_counts):
+            for row_group, count in enumerate(counts):
+                total_rows += count
+                self._row_groups.append((file_no, row_group))
+                self._row_group_ends.append(total_rows)
+        self._rows = range(total_rows)  # lazy-sized sequence; no per-document tuple allocation
+        if not self._rows:
+            raise ValueError("Parquet kaynağında belge yok")
+        self.epoch = 0
+        self._row_order = self._make_row_order() if state is None else []
+        self.row_order_pos = 0
+        self.file_index = 0
+        self.row_group = 0
+        self.row = 0
+        self.document_id: str | None = None
+        self.document_tokens: list[int] = []
+        self.document_token_pos = 0
+        self.unused_tokens: list[int] = []
+        self.unused_sources: list[int] = []
+        self.seen_ids: deque[str] = deque()
+        self._seen: set[str] = set()
+        self._loaded_row_group: tuple[int, int] | None = None
+        self._loaded_table = None
+        self.consumed_batches = 0
+        self.consumed_tokens = 0
+        self.source_consumption = {str(path): 0 for path in self.paths}
+        self.resume_seconds = 0.0
+        if state is not None:
+            start = time.perf_counter()
+            self.load_state_dict(state)
+            self.resume_seconds = time.perf_counter() - start
+
+    def _make_row_order(self) -> range | list[int]:
+        if not self.shuffle:
+            return range(len(self._rows))
+        order = list(range(len(self._rows)))
+        random.Random(self.seed + self.epoch).shuffle(order)
+        return order
+
+    def _row_at(self, position: int) -> tuple[int, int, int]:
+        row_index = self._row_order[position]
+        group_index = bisect_right(self._row_group_ends, row_index)
+        previous_end = self._row_group_ends[group_index - 1] if group_index else 0
+        file_no, row_group = self._row_groups[group_index]
+        return file_no, row_group, row_index - previous_end
+
+    def _next_document(self) -> bool:
+        visited = 0
+        while True:
+            if visited >= len(self._rows):
+                return False
+            if self.row_order_pos >= len(self._rows):
+                self.epoch += 1
+                self.row_order_pos = 0
+                self._row_order = self._make_row_order()
+                self.seen_ids.clear()
+                self._seen.clear()
+            self.file_index, self.row_group, self.row = self._row_at(self.row_order_pos)
+            self.row_order_pos += 1
+            visited += 1
+            loaded_key = (self.file_index, self.row_group)
+            if self._loaded_row_group != loaded_key:
+                parquet = self.parquets[self.file_index]
+                self._loaded_table = parquet.read_row_group(
+                    self.row_group, columns=[self.text_column] + ([self.id_column] if self.has_ids[self.file_index] else [])
+                )
+                self._loaded_row_group = loaded_key
+            table = self._loaded_table
+            text = table[self.text_column][self.row].as_py()
+            raw_id = table[self.id_column][self.row].as_py() if self.has_ids[self.file_index] else None
+            doc_id = str(raw_id) if raw_id is not None else None
+            if not isinstance(text, str):
+                continue
+            if doc_id is not None and self.dedup_capacity and doc_id in self._seen:
+                continue
+            if doc_id is not None and self.dedup_capacity:
+                if len(self.seen_ids) >= self.dedup_capacity:
+                    self._seen.discard(self.seen_ids.popleft())
+                self.seen_ids.append(doc_id)
+                self._seen.add(doc_id)
+            self.document_id = doc_id
+            self.document_tokens = list(self.tokenizer.encode(text))
+            self.document_token_pos = 0
+            if self.document_tokens:
+                return True
+
+    def _fill(self, wanted: int) -> None:
+        while len(self.unused_tokens) < wanted:
+            if self.document_token_pos >= len(self.document_tokens):
+                if not self._next_document():
+                    raise StopIteration
+            remaining = self.document_tokens[self.document_token_pos:]
+            self.unused_tokens.extend(int(t) for t in remaining)
+            self.unused_sources.extend([self.file_index] * len(remaining))
+            self.document_token_pos += len(remaining)
+
+    def next_batch(self) -> tuple[torch.Tensor, torch.Tensor]:
+        xs, ys = [], []
+        for _ in range(self.B):
+            self._fill(self.T + 1)
+            chunk = self.unused_tokens[: self.T + 1]
+            used_sources = self.unused_sources[: self.T]
+            del self.unused_tokens[: self.T]
+            del self.unused_sources[: self.T]
+            tensor = torch.as_tensor(chunk, dtype=torch.long)
+            xs.append(tensor[:-1])
+            ys.append(tensor[1:])
+            for file_no in used_sources:
+                path = str(self.paths[file_no])
+                self.source_consumption[path] = self.source_consumption.get(path, 0) + 1
+        self.consumed_batches += 1
+        self.consumed_tokens += self.B * self.T
+        return torch.stack(xs), torch.stack(ys)
+
+    def state_dict(self) -> dict[str, Any]:
+        return {
+            "kind": "parquet", "sources": [dict(x) for x in self.identities], "text_column": self.text_column,
+            "id_column": self.id_column, "has_ids": list(self.has_ids),
+            "row_group_counts": [list(x) for x in self.row_counts], "row_group": self.row_group, "row": self.row,
+            "file_index": self.file_index, "row_order_pos": self.row_order_pos, "epoch": self.epoch,
+            "document_id": self.document_id, "document_tokens": list(self.document_tokens),
+            "document_token_pos": self.document_token_pos, "unused_tokens": list(self.unused_tokens),
+            "unused_token_sources": list(self.unused_sources),
+            "seed": self.seed, "shuffle": self.shuffle, "random_state": random.Random(self.seed + self.epoch).getstate(),
+            "seen_ids": list(self.seen_ids), "dedup_capacity": self.dedup_capacity,
+            "filter_version": FILTER_VERSION, "tokenizer_hash": self.tokenizer_hash,
+            "batch_size": self.B, "seq_len": self.T, "consumed_batches": self.consumed_batches,
+            "consumed_tokens": self.consumed_tokens, "source_consumption": dict(self.source_consumption),
+            "resume_seconds": self.resume_seconds,
+        }
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        resume_started = time.perf_counter()
+        if state.get("kind") != "parquet":
+            raise ValueError("Resume durumu parquet akışına ait değil")
+        if [_file_identity(path) for path in self.paths] != state.get("sources"):
+            raise ValueError("Parquet kaynak dosyası değişmiş (yol/boyut/SHA-256 uyuşmuyor)")
+        if state.get("tokenizer_hash", "") != self.tokenizer_hash:
+            raise ValueError("Resume tokenizer hash uyuşmazlığı")
+        if state.get("text_column") != self.text_column or state.get("id_column") != self.id_column:
+            raise ValueError("Resume Parquet sütunları uyuşmuyor")
+        if state.get("filter_version") != FILTER_VERSION:
+            raise ValueError("Resume filtre sürümü uyuşmuyor")
+        if int(state.get("batch_size", -1)) != self.B or int(state.get("seq_len", -1)) != self.T:
+            raise ValueError("Resume batch_size/seq_len uyuşmazlığı")
+        if int(state.get("dedup_capacity", -1)) != self.dedup_capacity:
+            raise ValueError("Resume dedup kapasitesi uyuşmazlığı")
+        if state.get("row_group_counts") != self.row_counts:
+            raise ValueError("Resume Parquet row-group yapısı değişmiş")
+        self.seed, self.shuffle = int(state["seed"]), bool(state["shuffle"])
+        self.epoch, self.row_order_pos = int(state["epoch"]), int(state["row_order_pos"])
+        self._row_order = self._make_row_order()
+        if not 0 <= self.row_order_pos <= len(self._rows):
+            raise ValueError("Resume row imleci aralık dışında")
+        self.file_index, self.row_group, self.row = (
+            int(state["file_index"]), int(state["row_group"]), int(state["row"])
+        )
+        if not 0 <= self.file_index < len(self.paths):
+            raise ValueError("Resume Parquet dosya numarası aralık dışında")
+        self._loaded_row_group, self._loaded_table = None, None
+        self.document_id = state.get("document_id")
+        self.document_tokens = [int(x) for x in state.get("document_tokens", [])]
+        self.document_token_pos = int(state.get("document_token_pos", 0))
+        self.unused_tokens = [int(x) for x in state.get("unused_tokens", [])]
+        self.unused_sources = [int(x) for x in state.get("unused_token_sources", [])]
+        if len(self.unused_sources) != len(self.unused_tokens) or any(
+            source_no < 0 or source_no >= len(self.paths) for source_no in self.unused_sources
+        ):
+            raise ValueError("Resume kullanılmamış token kaynak tamponu geçersiz")
+        self.seen_ids = deque(str(x) for x in state.get("seen_ids", []))
+        self._seen = set(self.seen_ids)
+        if len(self.seen_ids) > self.dedup_capacity:
+            raise ValueError("Resume dedup durumu kapasiteyi aşıyor")
+        self.consumed_batches = int(state.get("consumed_batches", 0))
+        self.consumed_tokens = int(state.get("consumed_tokens", 0))
+        self.source_consumption = dict(state.get("source_consumption", {}))
+        self.resume_seconds = time.perf_counter() - resume_started

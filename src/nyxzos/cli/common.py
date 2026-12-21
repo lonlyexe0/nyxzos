@@ -123,7 +123,11 @@ def load_run(
             f"Tokenizer sözlüğü ({tokenizer.vocab_size}) model kapasitesini ({model_cfg.vocab_size}) aşıyor"
         )
     saved_tok_hash = state.get("tokenizer_hash")
-    if isinstance(saved_tok_hash, str) and saved_tok_hash.strip() and saved_tok_hash != tokenizer.hash:
+    hash_match = getattr(tokenizer, "hash_match", None)
+    match_method = hash_match(saved_tok_hash) if isinstance(saved_tok_hash, str) and callable(hash_match) else (
+        "exact" if saved_tok_hash == tokenizer.hash else None
+    )
+    if isinstance(saved_tok_hash, str) and saved_tok_hash.strip() and match_method is None:
         raise ValueError(
             f"Tokenizer hash uyuşmazlığı: checkpoint={saved_tok_hash!r}, run={tokenizer.hash!r}"
         )

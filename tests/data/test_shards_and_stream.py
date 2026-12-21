@@ -275,6 +275,37 @@ def test_synthetic_shards_multi_shard_and_stream_compatible(tmp_path: Path):
     assert torch.equal(x[:, 1:], y[:, :-1])
 
 
+def test_append_lm_and_sft_splits_accept_verified_legacy_tokenizer_hash(tmp_path: Path):
+    from nyxzos.data.sft import write_sft_shards
+
+    class AliasTokenizer(ByteTokenizer):
+        def __init__(self, value, legacy=None):
+            self.value, self.legacy = value, legacy
+
+        @property
+        def hash(self):
+            return self.value
+
+        def hash_match(self, value):
+            return "raw_hf_file_sha256" if value == self.legacy else None
+
+    old = AliasTokenizer("legacy-hash")
+    current = AliasTokenizer("content-hash", "legacy-hash")
+    lm_dir = tmp_path / "lm"
+    write_shards(["train data"], old, lm_dir, shard_tokens=64, split="train")
+    lm_index = write_shards(["val data"], current, lm_dir, shard_tokens=64, split="val")
+    assert lm_index["tokenizer_hash"] == "legacy-hash"
+    assert set(lm_index["splits"]) == {"train", "val"}
+
+    sft_dir = tmp_path / "sft"
+    train = [[{"role": "user", "content": "selam"}, {"role": "assistant", "content": "merhaba"}]]
+    val = [[{"role": "user", "content": "nasılsın"}, {"role": "assistant", "content": "iyiyim"}]]
+    write_sft_shards(train, old, sft_dir, split="train", shard_tokens=64)
+    sft_index = write_sft_shards(val, current, sft_dir, split="val", shard_tokens=64)
+    assert sft_index["tokenizer_hash"] == "legacy-hash"
+    assert set(sft_index["splits"]) == {"train", "val"}
+
+
 def test_colab_notebooks_are_valid_nbformat():
     for nb_name in ("01_envanter.ipynb", "02_hazirla.ipynb", "03_a100_olcum.ipynb"):
         nb_path = ROOT / "notebooks" / nb_name

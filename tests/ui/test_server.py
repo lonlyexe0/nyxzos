@@ -396,14 +396,120 @@ def test_stats_missing_or_invalid_checkpoint_metadata_returns_optional_nulls(tmp
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
 
-def test_model_summary_uses_short_public_names_for_both_runs(tmp_path):
+def test_model_summary_uses_loaded_weights_step_and_import_source(tmp_path):
+    from nyxzos.common.config import ModelConfig, to_dict
+    from nyxzos.common.interfaces import ByteTokenizer
+    from nyxzos.model import Transformer
+    from nyxzos.train.checkpoint import save_checkpoint
     from nyxzos.ui.__main__ import _model_summary
-    run=tmp_path/"demo"; gen=run/"gen-00000001"
-    gen.mkdir(parents=True); (run/"LATEST").write_text(gen.name)
-    (gen/"state.json").write_text(json.dumps({"model_config":{"vocab_size":100,"d_model":16,"n_layers":1,"d_ff":32}}))
-    cfg=tmp_path/"brain.yaml"
-    cfg.write_text("dil_run: demo\nmat_run: demo\n")
-    assert _model_summary(cfg)=="Kalliope 0,0M · Urania 0,0M"
+
+    run = tmp_path / "kalliope_v4"
+    ByteTokenizer().save(run / "tokenizer")
+    cfg_model = ModelConfig(vocab_size=ByteTokenizer.vocab_size, d_model=16, n_layers=1,
+                            n_heads=2, d_ff=32, max_seq_len=32)
+    save_checkpoint(run, Transformer(cfg_model), None, {
+        "step": 9, "model_config": to_dict(cfg_model), "tokenizer_hash": "byte-v1"
+    })
+    (run / "import.json").write_text(json.dumps({"archive_sha256": "a" * 64}))
+    cfg = tmp_path / "brain.yaml"
+    cfg.write_text(f"dil_run: {run}\nmat_run: {run}\n")
+
+    summary = _model_summary(cfg)
+    assert "Kalliope: içe aktarılmış V4" in summary
+    assert "Urania: içe aktarılmış V4" in summary
+    assert "param" in summary and "adım 9" in summary
+
+
+def test_model_summary_explicitly_marks_untrained_runs(tmp_path):
+    from nyxzos.ui.__main__ import _model_summary
+    cfg = tmp_path / "brain.yaml"
+    cfg.write_text("dil_run: missing-dil\nmat_run: missing-mat\n")
+    summary = _model_summary(cfg)
+    assert "Kalliope: eğitilmemiş" in summary
+    assert "Urania: eğitilmemiş" in summary
+
+
+def test_model_summary_reuses_checkpoint_summary_on_repeated_stats(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import nyxzos.cli.common as common
+    from nyxzos.ui.__main__ import _model_summary
+
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "LATEST").write_text("gen-00000001\n")
+    gen = run / "gen-00000001"
+    gen.mkdir()
+    (gen / "manifest.sha256").write_text("stable")
+    (gen / "state.json").write_text('{"step": 1}')
+    (gen / "optimizer.safetensors").write_bytes(b"optimizer")
+    tok_dir = run / "tokenizer"
+    tok_dir.mkdir()
+    (tok_dir / "tokenizer.json").write_text('{"hf_file":"hf_tokenizer.json"}')
+    (tok_dir / "hf_tokenizer.json").write_text("{}")
+    cfg = tmp_path / "brain.yaml"
+    cfg.write_text(f"dil_run: {run}\n")
+    calls = []
+
+    class Parameter:
+        def numel(self):
+            return 17
+
+    monkeypatch.setattr(common, "load_run", lambda *a, **k: calls.append(1) or SimpleNamespace(
+        model=SimpleNamespace(parameters=lambda: [Parameter()]), state={"step": 1}
+    ))
+    first = _model_summary(cfg)
+    second = _model_summary(cfg)
+    assert first == second
+    assert len(calls) == 1
+
+    (gen / "state.json").write_text('{"step": 2}')
+    st = (gen / "state.json").stat()
+    import os
+    os.utime(gen / "state.json", ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    _model_summary(cfg)
+    assert len(calls) == 2
+    (tok_dir / "tokenizer.json").write_text('{"hf_file":"hf_tokenizer.json","updated":true}')
+    _model_summary(cfg)
+    assert len(calls) == 3
+    (tok_dir / "hf_tokenizer.json").write_text('{"changed":true}')
+    _model_summary(cfg)
+    assert len(calls) == 4
+    (gen / "optimizer.safetensors").unlink()
+    _model_summary(cfg)
+    assert len(calls) == 5
+
+
+def test_model_summary_uses_configured_checkpoint(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import nyxzos.cli.common as common
+    from nyxzos.ui.__main__ import _model_summary
+
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "LATEST").write_text("gen-00000002\n")
+    for step in (1, 2):
+        generation = run / f"gen-0000000{step}"
+        generation.mkdir()
+        (generation / "state.json").write_text(f'{{"step":{step}}}')
+        (generation / "manifest.sha256").write_text(f"{step}")
+    cfg = tmp_path / "brain.yaml"
+    cfg.write_text(f"dil_run: {run}\ndil_ckpt: gen-00000001\n")
+    seen = []
+
+    class Parameter:
+        def numel(self):
+            return 5
+
+    def load(run_dir, ckpt=None, device="auto"):
+        seen.append(ckpt)
+        return SimpleNamespace(model=SimpleNamespace(parameters=lambda: [Parameter()]), state={"step": 1})
+
+    monkeypatch.setattr(common, "load_run", load)
+    summary = _model_summary(cfg)
+    assert "adım 1" in summary
+    assert seen == ["gen-00000001"]
 
 
 def test_stats_include_expert_status_today_and_recent_speed(tmp_path):

@@ -196,15 +196,21 @@ def write_sft_shards(
     index_path = out_path / "index.json"
 
     existing_splits: dict[str, Any] = {}
+    index_tokenizer_hash = tok_hash
     if index_path.is_file():
         prev = json.loads(index_path.read_text(encoding="utf-8"))
         if prev.get("kind") != "sft":
             raise ValueError(f"Mevcut index.json türü 'sft' değil: {prev.get('kind')!r}")
-        if prev.get("tokenizer_hash") != tok_hash:
+        previous_hash = prev.get("tokenizer_hash")
+        hash_match = getattr(tokenizer, "hash_match", None)
+        if previous_hash != tok_hash and not (
+            isinstance(previous_hash, str) and callable(hash_match) and hash_match(previous_hash)
+        ):
             raise ValueError(
-                f"Mevcut index.json tokenizer_hash ({prev.get('tokenizer_hash')!r}) "
+                f"Mevcut index.json tokenizer_hash ({previous_hash!r}) "
                 f"yeni tokenizer ile uyuşmuyor ({tok_hash!r})"
             )
+        index_tokenizer_hash = str(previous_hash)
         if prev.get("dtype") != dtype_name:
             raise ValueError(
                 f"Mevcut index.json dtype ({prev.get('dtype')!r}) yeni dtype ile uyuşmuyor ({dtype_name!r})"
@@ -262,7 +268,7 @@ def write_sft_shards(
         "kind": "sft",
         "dtype": dtype_name,
         "vocab_size": vocab_size,
-        "tokenizer_hash": tok_hash,
+        "tokenizer_hash": index_tokenizer_hash,
         "pad_id": PAD_ID,
         "bos_id": BOS_ID,
         "eos_id": EOS_ID,

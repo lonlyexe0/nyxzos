@@ -1,0 +1,40 @@
+  The summary always passes `ckpt=None`, although `orchestrator/config.py` supports both `dil_ckpt`/`mat_ckpt` and `experts.<key>.ckpt`. When an expert is pinned to an older generation, the UI reports the latest generation's step and parameter count instead of the model actually serving requests. Preserve the configured checkpoint selection and fingerprint that same generation for caching.
+
+- [P2] Invalidate cached summaries when tokenizer artifacts change — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/ui/__main__.py:25-28
+  The cache fingerprint excludes the tokenizer files and `optimizer.safetensors`, although `load_run()` depends on the tokenizer and checkpoint verification checks the optimizer file. Removing or repairing any of these files after the first statistics request leaves the cached trained/untrained status unchanged until an unrelated fingerprinted file changes. Include the artifacts used by validation in the cache key.
+
+- [P2] Preserve legacy compatibility when appending shard splits — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/tokenizer/bpe.py:202-207
+  Changing `BPETokenizer.hash` breaks appending to existing BPE shard directories even though the training reader now recognizes legacy hashes. Both `data/shards.py:290` and `data/sft.py:203` compare the existing index hash directly against the new hash, so adding a validation split to an unchanged legacy dataset fails. Apply verified alias matching in both writers and preserve the existing index identity when appending.
+
+- [P2] Report optimizer availability from validated checkpoint state — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/importer/__init__.py:271-275
+  The importer reports `optimizer_included=True` whenever `--no-optimizer` is absent, even for inference-only checkpoints. `save_checkpoint(..., optimizer=None)` writes an empty optimizer file without optimizer metadata, as in the new importer's own fixture. Such an archive passes validation and is advertised as containing an optimizer, but `load_checkpoint()` rejects it when resuming training. Distinguish usable optimizer state from mere file presence and report or reject inference-only imports accordingly.
+Shuffled Parquet streams fail during construction, legacy BPE fine-tuning remains incompatible, and the new tokenizer identity can accept behaviorally different configurations. The patch also introduces dependency, scalability, and reporting defects. The targeted pytest invocation aborted during native module initialization, so the test suite could not be confirmed.
+
+Full review comments:
+
+- [P1] Initialize the epoch before building the shuffle permutation — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/data/parquet_stream.py:87-88
+  Constructing `ParquetStream(..., shuffle=True)` without a saved state calls `_make_row_order()` before `self.epoch` exists. The shuffle branch reads `self.epoch` at line 114, raising `AttributeError` before the first batch. Initialize the epoch before constructing the permutation; both new shuffled-stream tests exercise this path.
+
+- [P1] Preserve legacy tokenizer identity when fine-tuning from a parent — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/train/__main__.py:193-196
+  For a fresh `--init-from` run using an existing BPE checkpoint, `_save_tokenizer_safely()` returns the new content hash because there is no checkpoint in the output directory. `train/loop.py:206` then compares that hash directly against the parent's legacy hash and rejects the unchanged tokenizer. Verify the parent's hash through `hash_match()` and propagate its compatible identity when initializing a new run.
+
+- [P1] Include encoding-affecting options in the tokenizer identity — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/tokenizer/bpe.py:109-115
+  The new content hash omits the HF tokenizer's top-level `truncation` and `padding` settings. `_compile_plain_encoder()` preserves both settings, so enabling truncation or fixed-length padding changes emitted token IDs without changing the hash. Consequently, checkpoint loading and shard validation can accept a tokenizer that behaves differently from the original. Include these settings in the canonical identity or explicitly reject unsupported configurations.
+
+- [P2] Declare PyArrow for the Parquet stream and its tests — /Users/lonly/Developer/nyxzos-ekip/veri/tests/data/test_parquet_stream.py:5-6
+  The new test module imports PyArrow unconditionally, but `pyproject.toml` declares it in neither runtime nor development dependencies. A clean installation of the declared development environment therefore fails pytest collection, while the new stream itself cannot be imported. Coordinate the dependency declaration through `TASKS.md` as required by [AGENTS.md:4–5](AGENTS.md#L4-L5), ensuring the full test environment includes PyArrow.
+
+- [P2] Avoid materializing every Parquet row during stream startup — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/data/parquet_stream.py:82-87
+  Even with `shuffle=False`, initialization allocates one Python tuple per document plus a second list containing every row index. Construction and checkpoint restoration therefore require memory and initialization work proportional to the entire corpus, undermining direct-position streaming for large Parquet datasets. Use cumulative row-group offsets to resolve sequential positions and allocate shuffle-specific state only when requested.
+
+- [P2] Honor explicitly configured checkpoints in UI summaries — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/ui/__main__.py:75-77
+  The summary always passes `ckpt=None`, although `orchestrator/config.py` supports both `dil_ckpt`/`mat_ckpt` and `experts.<key>.ckpt`. When an expert is pinned to an older generation, the UI reports the latest generation's step and parameter count instead of the model actually serving requests. Preserve the configured checkpoint selection and fingerprint that same generation for caching.
+
+- [P2] Invalidate cached summaries when tokenizer artifacts change — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/ui/__main__.py:25-28
+  The cache fingerprint excludes the tokenizer files and `optimizer.safetensors`, although `load_run()` depends on the tokenizer and checkpoint verification checks the optimizer file. Removing or repairing any of these files after the first statistics request leaves the cached trained/untrained status unchanged until an unrelated fingerprinted file changes. Include the artifacts used by validation in the cache key.
+
+- [P2] Preserve legacy compatibility when appending shard splits — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/tokenizer/bpe.py:202-207
+  Changing `BPETokenizer.hash` breaks appending to existing BPE shard directories even though the training reader now recognizes legacy hashes. Both `data/shards.py:290` and `data/sft.py:203` compare the existing index hash directly against the new hash, so adding a validation split to an unchanged legacy dataset fails. Apply verified alias matching in both writers and preserve the existing index identity when appending.
+
+- [P2] Report optimizer availability from validated checkpoint state — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/importer/__init__.py:271-275
+  The importer reports `optimizer_included=True` whenever `--no-optimizer` is absent, even for inference-only checkpoints. `save_checkpoint(..., optimizer=None)` writes an empty optimizer file without optimizer metadata, as in the new importer's own fixture. Such an archive passes validation and is advertised as containing an optimizer, but `load_checkpoint()` rejects it when resuming training. Distinguish usable optimizer state from mere file presence and report or reject inference-only imports accordingly.

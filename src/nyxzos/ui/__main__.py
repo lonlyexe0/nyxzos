@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
+import threading
 import webbrowser
 from pathlib import Path
 
@@ -11,26 +13,114 @@ from nyxzos.ui.server import create_app
 from nyxzos.common.names import DISPLAY_NAMES
 
 
-def _model_summary(config_path):
-    """Summarize configured runs from JSON checkpoint metadata without torch."""
-    config_path=Path(config_path).resolve()
-    text=config_path.read_text(encoding="utf-8")
-    runs={key:value.strip().strip("\"'") for key,value in re.findall(r"^\s*(dil_run|mat_run):\s*(.+?)\s*$",text,re.M)}
-    items=[]
-    for key,raw in runs.items():
-        run=(config_path.parent/raw).resolve()
-        latest=run/"LATEST"
-        if not latest.is_file(): continue
-        generation=latest.read_text(encoding="utf-8").strip()
-        if not re.fullmatch(r"gen-[A-Za-z0-9_-]+",generation): continue
+_SUMMARY_CACHE: dict[tuple, str] = {}
+_SUMMARY_LOCK = threading.RLock()
+
+
+def _summary_run_fingerprint(run: Path, ckpt: str | None = None) -> tuple:
+    """Checkpoint artefact kimliği; her stats isteğinde model ağırlığı okunmaz."""
+    try:
+        latest = (run / "LATEST").read_text(encoding="utf-8").strip()
+    except OSError:
+        latest = ""
+    if ckpt is None:
+        generation = run / latest if latest else run / "__missing_latest__"
+    else:
+        candidate = Path(ckpt).expanduser()
+        if not candidate.is_absolute() and (run / candidate).is_dir():
+            generation = run / candidate
+        elif candidate.is_absolute() or candidate.is_dir():
+            generation = candidate
+        else:
+            generation = run / candidate
+    paths = [run / "LATEST", run / "import.json", run / "tokenizer" / "tokenizer.json",
+             run / "tokenizer" / "hf_tokenizer.json"]
+    paths.extend(generation / name for name in (
+        "manifest.sha256", "state.json", "model.safetensors", "optimizer.safetensors", "COMPLETE"
+    ))
+    result = [str(run), latest, str(generation), str(ckpt)]
+    try:
+        meta = json.loads((run / "tokenizer" / "tokenizer.json").read_text(encoding="utf-8"))
+        hf_name = meta.get("hf_file") if isinstance(meta, dict) else None
+        if isinstance(hf_name, str) and hf_name:
+            paths.append(run / "tokenizer" / hf_name)
+    except (OSError, ValueError):
+        pass
+    for path in paths:
         try:
-            cfg=json.loads((run/generation/"state.json").read_text(encoding="utf-8"))["model_config"]
-            d=cfg["d_model"]
-            n=cfg["vocab_size"]*d+cfg["n_layers"]*(4*d*d+3*d*cfg["d_ff"]+2*d)+d
-        except (OSError,ValueError,KeyError,TypeError): continue
-        label=DISPLAY_NAMES["dil" if key=="dil_run" else "mat"]
-        items.append(f"{label} {n/1_000_000:.1f}M".replace(".",","))
-    return " · ".join(items) if items else "yerel (henüz checkpoint yok)"
+            stat = path.stat()
+            result.append((path.name, stat.st_size, stat.st_mtime_ns))
+        except OSError:
+            result.append((path.name, None, None))
+    return tuple(result)
+
+
+def _model_summary(config_path):
+    """UI için gerçek checkpoint, yüklenen ağırlık sayısı ve kaynak durumunu özetle."""
+    import yaml
+
+    from nyxzos.cli.common import load_run
+
+    config_path = Path(config_path).expanduser().resolve()
+    cfg = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    specs: dict[str, dict[str, str | None]] = {}
+    for key in ("dil", "mat"):
+        if cfg.get(f"{key}_run"):
+            specs[key] = {"run": cfg[f"{key}_run"], "ckpt": cfg.get(f"{key}_ckpt")}
+    for key, spec in (cfg.get("experts") or {}).items():
+        specs[key] = ({"run": spec.get("run"), "ckpt": spec.get("ckpt")}
+                      if isinstance(spec, dict) else {"run": spec, "ckpt": None})
+
+    resolved_specs = {
+        key: {"run": (config_path.parent / str(spec["run"])).resolve(), "ckpt": spec.get("ckpt")}
+        for key, spec in sorted(specs.items()) if spec.get("run")
+    }
+    config_hash = hashlib.sha256(config_path.read_bytes()).hexdigest()
+    cache_key = (
+        str(config_path), config_hash, str(cfg.get("device") or "auto"),
+        tuple((key, _summary_run_fingerprint(spec["run"], spec.get("ckpt")))
+              for key, spec in resolved_specs.items()),
+    )
+
+    with _SUMMARY_LOCK:
+        cached = _SUMMARY_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        parts = []
+        for key, label_key in (("dil", "dil"), ("mat", "mat"), ("fizik", "fizik"),
+                               ("kod", "kod"), ("dunya", "dunya"), ("bellek", "bellek"), ("merak", "merak")):
+            if key not in resolved_specs:
+                continue
+            label = DISPLAY_NAMES.get(label_key, label_key)
+            spec = resolved_specs[key]
+            run, ckpt = spec["run"], spec.get("ckpt")
+            try:
+                loaded = load_run(run, ckpt=ckpt, device=cfg.get("device") or "auto")
+            except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+                source = "demo (eğitilmemiş)" if run.name.casefold() == "demo" else "eğitilmemiş"
+                parts.append(f"{label}: {source}")
+                continue
+
+            params = sum(int(param.numel()) for param in loaded.model.parameters())
+            step = int(loaded.state.get("step", 0))
+            imported = run / "import.json"
+            if imported.is_file():
+                try:
+                    meta = json.loads(imported.read_text(encoding="utf-8"))
+                    source = "içe aktarılmış V4" if meta.get("archive_sha256") else "içe aktarılmış"
+                except (OSError, ValueError):
+                    source = "yerel checkpoint"
+            elif run.name.casefold() == "demo":
+                source = "demo"
+            else:
+                source = "yerel model"
+            parts.append(f"{label}: {source} · {params:,} param · adım {step}".replace(",", " "))
+
+        summary = " · ".join(parts) if parts else "Kalliope: eğitilmemiş · Urania: eğitilmemiş"
+        if len(_SUMMARY_CACHE) >= 64:
+            _SUMMARY_CACHE.clear()
+        _SUMMARY_CACHE[cache_key] = summary
+        return summary
 
 
 def build_parser():
