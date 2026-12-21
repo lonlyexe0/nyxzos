@@ -51,7 +51,7 @@ def param_count(cfg: ModelConfig) -> int:
 
 @dataclass
 class TrainConfig:
-    """Eğitim döngüsü ayarları. LR çizelgesi WSD (ASSUMPTIONS §6)."""
+    """Eğitim ayarları; WSD varsayılanı, isteğe bağlı warmup-constant takvimi."""
 
     seq_len: int = 128
     micro_batch: int = 8
@@ -72,6 +72,20 @@ class TrainConfig:
     device: str = "auto"              # auto → cuda > mps > cpu
     dtype: str = "float32"            # float32 | bfloat16 (yalnız cuda)
     log_every: int = 10
+    warmup_steps: int | None = None   # verilirse warmup_frac yerine sabit adım sayısı
+    lr_schedule: str = "wsd"          # wsd | warmup_constant; mevcut varsayılan davranış korunur
+    max_minutes: float | None = None  # oturum başına güvenli duruş tavanı; None = sınırsız
+    milestone_every: int = 0          # 0 = kapalı; N > 0 → report-N.json, report-2N.json, ...
+
+    def __post_init__(self) -> None:
+        if self.lr_schedule not in {"wsd", "warmup_constant"}:
+            raise ValueError("lr_schedule ∈ {wsd, warmup_constant} olmalı")
+        if self.warmup_steps is not None and self.warmup_steps < 0:
+            raise ValueError("warmup_steps negatif olamaz")
+        if self.max_minutes is not None and self.max_minutes <= 0:
+            raise ValueError("max_minutes pozitif olmalı")
+        if self.milestone_every < 0:
+            raise ValueError("milestone_every negatif olamaz")
 
 
 def _filter(cls: type, data: dict[str, Any]) -> dict[str, Any]:

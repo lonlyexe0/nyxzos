@@ -11,6 +11,8 @@ COMMAND_MODULES = {
     "ui": "nyxzos.ui.__main__",
     "chat": "nyxzos.cli.chat",
     "train": "nyxzos.train.__main__",
+    "resume": "nyxzos.train.resume",
+    "evaluate": "nyxzos.eval.lm",
     "eval": "nyxzos.eval.run",
     "collect": "nyxzos.collect.__main__",
     "world": "nyxzos.world.gen",

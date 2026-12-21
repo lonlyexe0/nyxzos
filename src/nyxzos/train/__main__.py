@@ -17,12 +17,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
 from dataclasses import replace
 from pathlib import Path
 
-from nyxzos.common.config import model_config_from_yaml, train_config_from_yaml
+from nyxzos.common.config import ModelConfig, TrainConfig, load_yaml, model_config_from_yaml, train_config_from_yaml
 from nyxzos.common.interfaces import CKPT_STATE, EOS_ID, ByteTokenizer, ListTokenStream, iter_texts, load_tokenizer
+from nyxzos.train.checkpoint import latest_checkpoint, upgrade_checkpoint_state
 from nyxzos.train.loop import model_config_from_dict, resolve_generation, train
 
 
@@ -65,6 +68,22 @@ def _has_split(path: Path, split: str) -> bool:
         return split in (json.loads((path / "index.json").read_text(encoding="utf-8")).get("splits") or {})
     except (OSError, ValueError):
         return False
+
+
+def resolve_dataset_identity(dataset_meta: dict, index: dict, prior_meta: dict, data_name: str,
+                             *, env_id: str | None = None, env_version: str | None = None) -> tuple[str, str | None]:
+    """Explicit config/env wins; resume provenance wins over inferred path/index defaults."""
+    configured_id = dataset_meta.get("dataset_id")
+    configured_version = dataset_meta.get("dataset_version")
+    if configured_id == "unspecified":
+        configured_id = None
+    if configured_version == "unspecified":
+        configured_version = None
+    dataset_id = (configured_id or env_id or prior_meta.get("dataset_id")
+                  or index.get("dataset_id") or data_name)
+    dataset_version = (configured_version or env_version or prior_meta.get("dataset_version")
+                       or index.get("dataset_version") or index.get("version"))
+    return str(dataset_id), str(dataset_version) if dataset_version is not None else None
 
 
 def _dir_streams(kind: str, path: Path, tok, batch: int, seq_len: int, seed: int):
@@ -124,10 +143,12 @@ def _save_tokenizer_safely(tok, out: Path, resume: bool) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m nyxzos.train")
+    ap.add_argument("--config", type=Path, default=None, help="model/training/data/out içeren tek YAML")
+    ap.add_argument("--resume-run", type=Path, default=None, help="run metadata'sından güvenli devam")
     ap.add_argument("--model", type=Path, default=None, help="model yaml (--init-from varsa isteğe bağlı)")
-    ap.add_argument("--train", required=True, type=Path)
-    ap.add_argument("--data", required=True, type=Path)
-    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--train", type=Path, default=None)
+    ap.add_argument("--data", type=Path, default=None)
+    ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--steps", type=int, default=None, help="total_steps'i geçersiz kılar")
     ap.add_argument("--device", default=None, help="auto|cpu|mps|cuda")
     ap.add_argument("--tok", type=Path, default=None, help="dizin verisi için tokenizer dizini")
@@ -142,44 +163,145 @@ def main(argv: list[str] | None = None) -> int:
                          "sıralı rastgele konumlar")
     args = ap.parse_args(argv)
 
-    tcfg = train_config_from_yaml(args.train)
-    if args.steps is not None:
-        tcfg = replace(tcfg, total_steps=args.steps)
-    if args.device is not None:
-        tcfg = replace(tcfg, device=args.device)
+    def expand(value):
+        if isinstance(value, str):
+            def sub(match):
+                key, fallback = match.group(1), match.group(2)
+                result = os.environ.get(key, fallback)
+                if result is None:
+                    raise SystemExit(f"Yapılandırma için ortam değişkeni gerekli: {key}")
+                return result
+            return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}", sub, value)
+        if isinstance(value, list):
+            return [expand(item) for item in value]
+        if isinstance(value, dict):
+            return {key: expand(item) for key, item in value.items()}
+        return value
 
-    if not args.data.exists():
-        raise SystemExit(f"veri bulunamadı: {args.data}")
+    doc = expand(load_yaml(args.config)) if args.config else {}
+    if doc and not isinstance(doc, dict):
+        raise SystemExit("--config YAML kökünde sözlük olmalı")
+    resume_state = None
+    if args.resume_run is not None:
+        ck = latest_checkpoint(args.resume_run)
+        if ck is None:
+            raise SystemExit(f"resume için doğrulanmış checkpoint bulunamadı: {args.resume_run}")
+        resume_state = upgrade_checkpoint_state(json.loads((ck / CKPT_STATE).read_text(encoding="utf-8")))
+
+    if resume_state is not None:
+        model_raw = resume_state.get("model_config")
+        if model_raw:
+            model_cfg = model_config_from_dict(model_raw)
+        elif isinstance(doc.get("model"), dict):
+            model_cfg = ModelConfig(**doc["model"])
+        elif args.model is not None:
+            model_cfg = model_config_from_yaml(args.model)
+        else:
+            raise SystemExit("checkpoint'te model_config yok; --config veya --model sağlayın")
+        saved_train = resume_state.get("train_config") or resume_state.get("meta", {}).get("training_config")
+        configured_train = doc.get("training")
+        if saved_train:
+            train_cfg = TrainConfig(**saved_train)
+        elif isinstance(configured_train, dict):
+            train_cfg = TrainConfig(**configured_train)
+        elif args.train is not None:
+            train_cfg = train_config_from_yaml(args.train)
+        else:
+            raise SystemExit("checkpoint'te V5 training_config yok; --config veya --train ile ayar sağlayın")
+        saved_meta = resume_state.get("meta") or {}
+        data_value = args.data or doc.get("data") or saved_meta.get("dataset_path")
+        if not data_value:
+            raise SystemExit("run metadata'sında dataset_path yok; V4 run'ı için --data verin")
+        data_path = Path(data_value)
+        out_path = args.resume_run
+        tok_path = args.tok or (Path(doc["tokenizer"]) if doc.get("tokenizer") else out_path / "tokenizer")
+    else:
+        if doc:
+            try:
+                model_cfg = ModelConfig(**doc["model"]) if isinstance(doc.get("model"), dict) else None
+            except (KeyError, TypeError, ValueError) as exc:
+                raise SystemExit(f"--config model alanı geçersiz: {exc}") from exc
+            if model_cfg is None and args.model is None:
+                raise SystemExit("--config içinde model sözlüğü veya --model dosyası gerekli")
+            training = doc.get("training")
+            if isinstance(training, dict):
+                try:
+                    train_cfg = TrainConfig(**training)
+                except (TypeError, ValueError) as exc:
+                    raise SystemExit(f"--config training alanı geçersiz: {exc}") from exc
+            elif args.train is not None:
+                train_cfg = train_config_from_yaml(args.train)
+            else:
+                raise SystemExit("--config içinde training sözlüğü veya --train dosyası gerekli")
+            data_value = args.data or doc.get("data")
+            out_value = args.out or doc.get("out")
+            tok_value = args.tok or doc.get("tokenizer")
+            if not data_value or not out_value:
+                raise SystemExit("--config içinde data ve out gerekli (yolları ${ENV_VAR} ile verilebilir)")
+            data_path, out_path = Path(data_value), Path(out_value)
+            tok_path = Path(tok_value) if tok_value else None
+            if args.model is not None:
+                model_cfg = model_config_from_yaml(args.model)
+        else:
+            if args.train is None or args.data is None or args.out is None:
+                raise SystemExit("--config gerekli veya --train, --data, --out üçlüsünü verin")
+            train_cfg = train_config_from_yaml(args.train)
+            model_cfg = model_config_from_yaml(args.model) if args.model is not None else None
+            data_path, out_path, tok_path = args.data, args.out, args.tok
+
+    if args.steps is not None:
+        train_cfg = replace(train_cfg, total_steps=args.steps)
+    if args.device is not None:
+        train_cfg = replace(train_cfg, device=args.device)
+
+    if not data_path.exists():
+        raise SystemExit(f"veri bulunamadı: {data_path}")
     kind = "sft" if args.sft else args.data_kind
     if kind == "auto":
-        kind = detect_data_kind(args.data)
-    if kind == "text" and args.data.is_dir():
+        kind = detect_data_kind(data_path)
+    if kind == "text" and data_path.is_dir():
         raise SystemExit("--data-kind text bir .txt dosyası ister")
 
     parent_gen = resolve_generation(args.init_from) if args.init_from else None
     parent_run = parent_gen.parent if parent_gen is not None else None
-    if args.model is not None:
-        mcfg = model_config_from_yaml(args.model)
-    elif parent_gen is not None:
+    mcfg = model_cfg
+    if mcfg is None and parent_gen is not None:
         mcfg = model_config_from_dict(json.loads((parent_gen / CKPT_STATE).read_text(encoding="utf-8"))["model_config"])
-    else:
+    if mcfg is None:
         raise SystemExit("--model gerekli (ya da --init-from ile ebeveyn verin)")
 
     if kind == "text":
-        tok, stream, val = _text_streams(args.data, tcfg.micro_batch, tcfg.seq_len, tcfg.seed)
+        tok, stream, val = _text_streams(data_path, train_cfg.micro_batch, train_cfg.seq_len, train_cfg.seed)
     else:
-        tok = _find_tokenizer(args.data, args.tok, parent_run)
-        stream, val = _dir_streams(kind, args.data, tok, tcfg.micro_batch, tcfg.seq_len, tcfg.seed)
+        tok = _find_tokenizer(data_path, tok_path, parent_run or (args.resume_run if args.resume_run else None))
+        stream, val = _dir_streams(kind, data_path, tok, train_cfg.micro_batch, train_cfg.seq_len, train_cfg.seed)
     if mcfg.vocab_size == 0:  # yaml'da vocab_size: 0 → tokenizer'dan al
         mcfg = replace(mcfg, vocab_size=tok.vocab_size)
     if tok.vocab_size > mcfg.vocab_size:
         raise SystemExit(f"tokenizer vocab_size {tok.vocab_size} > model vocab_size {mcfg.vocab_size}")
     # model V ≥ tokenizer V: fazla gömme satırları hiç üretilmeyen kimliklerdir (hizalama için olağan)
 
-    _save_tokenizer_safely(tok, args.out, resume=not args.no_resume)
-    summary = train(mcfg, tcfg, stream, args.out, val_stream=val, tokenizer_hash=tok.hash,
+    _save_tokenizer_safely(tok, out_path, resume=not args.no_resume or args.resume_run is not None)
+    dataset_meta = doc if doc else {}
+    index_path = data_path / "index.json" if data_path.is_dir() else None
+    index = json.loads(index_path.read_text(encoding="utf-8")) if index_path and index_path.is_file() else {}
+    prior_meta = (resume_state or {}).get("meta") or {}
+    dataset_id, dataset_version = resolve_dataset_identity(
+        dataset_meta, index, prior_meta, data_path.name,
+        env_id=os.environ.get("NYXZOS_DATASET_ID"), env_version=os.environ.get("NYXZOS_DATASET_VERSION"),
+    )
+    run_meta = {
+        "dataset_id": dataset_id,
+        "dataset_version": dataset_version,
+        "dataset_path": str(data_path.resolve()),
+        "git_commit": dataset_meta.get("git_commit") or os.environ.get("NYXZOS_GIT_COMMIT"),
+    }
+    if resume_state is not None:
+        run_meta = {**(resume_state.get("meta") or {}), **run_meta}
+    summary = train(mcfg, train_cfg, stream, out_path, val_stream=val, tokenizer_hash=tok.hash,
                     rand_pos_offset=args.rand_pos_offset, rand_pos_mode=args.rand_pos_mode,
-                    resume=not args.no_resume, init_from=parent_gen)
+                    resume=not args.no_resume or args.resume_run is not None, init_from=parent_gen,
+                    run_meta=run_meta)
     summary["data_kind"] = kind
     print(json.dumps(summary, ensure_ascii=False))
     return 0
