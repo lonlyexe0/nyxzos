@@ -13,6 +13,8 @@ from nyxzos.common.config import TrainConfig
 def phase_bounds(cfg: TrainConfig) -> tuple[int, int]:
     total = cfg.total_steps
     warmup = min(total, cfg.warmup_steps if cfg.warmup_steps is not None else round(cfg.warmup_frac * total))
+    if cfg.lr_schedule == "warmup_constant":  # sönüm yok: sabit evre eğitimin sonuna kadar
+        return warmup, total
     decay = min(total - warmup, round(cfg.decay_frac * total))
     return warmup, total - decay
 
