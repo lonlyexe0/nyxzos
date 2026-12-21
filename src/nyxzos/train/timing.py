@@ -124,7 +124,8 @@ class PhaseProfiler:
     def add_time(self, phase: str, seconds: float) -> None:
         self._wall[phase] = self._wall.get(phase, 0.0) + max(0.0, float(seconds))
 
-    def snapshot(self, *, step: int, tokens_seen: int, upload_status: dict | None = None) -> dict[str, Any]:
+    def snapshot(self, *, step: int, tokens_seen: int, timed_tokens_seen: int | None = None,
+                 upload_status: dict | None = None) -> dict[str, Any]:
         gpu_compute = 0.0
         gpu_phase_seconds: dict[str, float] = {}
         if self._cuda_events:
@@ -151,11 +152,14 @@ class PhaseProfiler:
             phases["gpu_compute"] = None
             gpu_allocated = gpu_reserved = None
         self._cuda_events.clear()
+        rate_tokens = int(tokens_seen if timed_tokens_seen is None else timed_tokens_seen)
         record = {
             "event": "profil",
             "step": int(step),
             "tokens_seen": int(tokens_seen),
-            "end_to_end_tok_s": int(tokens_seen) / max(now - self.started, 1e-12),
+            "timed_tokens_seen": rate_tokens,
+            "end_to_end_wall_s": max(now - self.started, 1e-12),
+            "end_to_end_tok_s": rate_tokens / max(now - self.started, 1e-12),
             "interval_wall_s": wall_delta,
             "cpu_process_s": cpu_delta,
             "cpu_util_pct": 100.0 * cpu_delta / wall_delta,

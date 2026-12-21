@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,7 @@ from nyxzos.model import Transformer
 from nyxzos.train import loop
 from nyxzos.train.optimization import enable_gradient_checkpointing, enable_torch_compile
 from nyxzos.train.profile import summarize_run
-from nyxzos.train.upload import CheckpointUploader, LocalDirBackend, list_records
+from nyxzos.train.upload import CheckpointUploader, LocalDirBackend, list_records, read_state
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG = ModelConfig(vocab_size=97, d_model=32, n_layers=2, n_heads=4, d_ff=64, max_seq_len=16)
@@ -50,6 +51,30 @@ def test_oom_fallback_halves_microbatch_and_doubles_accumulation(tmp_path, monke
     cfg = TrainConfig(seq_len=8, micro_batch=2, grad_accum=2, total_steps=2, eval_every=0,
                       ckpt_every=2, log_every=1, profile_every=0, device="cpu", oom_fallback=True)
     stream = ListTokenStream(list(range(9, 97)) * 4, 2, 8, seed=21)
+    class StrictValStream:
+        def __init__(self):
+            self.inner = ListTokenStream(list(range(9, 97)) * 4, 2, 8, seed=22)
+
+        @property
+        def B(self):
+            return self.inner.B
+
+        @B.setter
+        def B(self, value):
+            self.inner.B = value
+
+        def next_batch(self):
+            return self.inner.next_batch()
+
+        def state_dict(self):
+            return self.inner.state_dict() | {"batch_size": self.B}
+
+        def load_state_dict(self, state):
+            if state["batch_size"] != self.B:
+                raise ValueError("batch-size mismatch")
+            self.inner.load_state_dict(state)
+
+    val = StrictValStream()
     real_accumulate = loop.accumulate_step
     calls = []
 
@@ -60,13 +85,15 @@ def test_oom_fallback_halves_microbatch_and_doubles_accumulation(tmp_path, monke
         return real_accumulate(model, batches, device, autocast, pos_kwargs)
 
     monkeypatch.setattr(loop, "accumulate_step", fail_once)
-    result = loop.train(CFG, cfg, stream, tmp_path / "oom", resume=False)
+    result = loop.train(CFG, cfg, stream, tmp_path / "oom", val_stream=val, resume=False)
     state = json.loads((loop.latest_checkpoint(tmp_path / "oom") / "state.json").read_text())
     events = [json.loads(line) for line in (tmp_path / "oom" / "log.jsonl").read_text().splitlines()]
     assert result["step"] == 2 and stream.B == 1
+    assert val.B == 1
     assert state["train_config"]["micro_batch"] == 1
     assert state["train_config"]["grad_accum"] == 4
     assert state["data_state"]["train"]["pos"] == 8
+    assert state["data_state"]["val0"]["batch_size"] == 1
     assert any(row.get("event") == "oom_fallback" and row["tokens_per_update_preserved"] for row in events)
 
 
@@ -150,3 +177,57 @@ def test_train_uses_upload_manager_from_colab_environment(tmp_path, monkeypatch)
     loop.train(CFG, cfg, stream, tmp_path / "auto", resume=False)
     records = list_records(LocalDirBackend(remote), "colab-fixture")
     assert records and records[-1]["step"] == 1
+
+
+def test_resume_profile_excludes_legacy_tokens_without_saved_timing(tmp_path):
+    cfg = TrainConfig(seq_len=8, micro_batch=2, grad_accum=1, total_steps=2,
+                      eval_every=0, ckpt_every=1, device="cpu", profile_every=0)
+    run = tmp_path / "legacy-profile"
+    first = ListTokenStream(list(range(9, 97)) * 4, 2, 8, seed=3)
+    loop.train(CFG, cfg, first, run, resume=False, stop_after=1)
+    generation = loop.latest_checkpoint(run)
+    state_path = generation / "state.json"
+    state = json.loads(state_path.read_text())
+    state.pop("wall_seconds_seen", None)
+    state.pop("timed_tokens_seen", None)
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    manifest = generation / "manifest.sha256"
+    lines = [line for line in manifest.read_text().splitlines() if not line.endswith("state.json")]
+    digest = hashlib.sha256(state_path.read_bytes()).hexdigest()
+    manifest.write_text("\n".join([*lines, f"{digest}  state.json"]) + "\n", encoding="utf-8")
+
+    resumed = ListTokenStream(list(range(9, 97)) * 4, 2, 8, seed=3)
+    loop.train(CFG, cfg, resumed, run)
+    rows = [json.loads(line) for line in (run / "log.jsonl").read_text().splitlines()]
+    profile = [row for row in rows if row.get("event") == "profil"][-1]
+    assert profile["tokens_seen"] == 32
+    assert profile["timed_tokens_seen"] == 16
+    assert profile["end_to_end_tok_s"] == pytest.approx(16 / profile["end_to_end_wall_s"])
+
+
+def test_auto_uploader_is_not_started_when_initial_validation_fails(tmp_path, monkeypatch):
+    cfg = TrainConfig(seq_len=8, micro_batch=2, grad_accum=1, total_steps=1,
+                      eval_every=1, device="cpu")
+    remote = tmp_path / "remote"
+    monkeypatch.setenv("NYXZOS_UPLOAD_DIR", str(remote))
+    monkeypatch.setenv("NYXZOS_UPLOAD_RUN", "init-failure")
+    monkeypatch.setattr(loop, "_evaluate", lambda *_args: (_ for _ in ()).throw(RuntimeError("val failed")))
+    stream = ListTokenStream(list(range(9, 97)) * 4, 2, 8)
+    val = ListTokenStream(list(range(9, 97)) * 4, 2, 8, seed=1)
+    with pytest.raises(RuntimeError, match="val failed"):
+        loop.train(CFG, cfg, stream, tmp_path / "run", val_stream=val, resume=False)
+    assert not remote.exists()
+
+
+def test_auto_uploader_releases_lock_when_training_initialization_fails(tmp_path, monkeypatch):
+    cfg = TrainConfig(seq_len=8, micro_batch=2, grad_accum=1, total_steps=1,
+                      eval_every=0, device="cpu")
+    remote = tmp_path / "remote"
+    monkeypatch.setenv("NYXZOS_UPLOAD_DIR", str(remote))
+    monkeypatch.setenv("NYXZOS_UPLOAD_RUN", "loop-failure")
+    monkeypatch.setattr(loop, "accumulate_step", lambda *_args: (_ for _ in ()).throw(RuntimeError("bad batch")))
+    stream = ListTokenStream(list(range(9, 97)) * 4, 2, 8)
+    with pytest.raises(RuntimeError, match="bad batch"):
+        loop.train(CFG, cfg, stream, tmp_path / "run", resume=False)
+    state = read_state(LocalDirBackend(remote), "loop-failure")
+    assert state is not None and state["owner"] is None

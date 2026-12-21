@@ -49,6 +49,19 @@ def _atomic_json(path: Path, value: dict) -> None:
     os.replace(tmp, path)
 
 
+@contextlib.contextmanager
+def _without_upload_env(enabled: bool):
+    """Dry-run handler'ları gerçek remote upload ortam değişkenlerinden izole et."""
+    if not enabled:
+        yield
+        return
+    saved = {key: os.environ.pop(key) for key in ("NYXZOS_UPLOAD_DIR", "NYXZOS_UPLOAD_RUN") if key in os.environ}
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
+
+
 def _ensure_drive_mounted(out: Path, drive_mount: Path, *, dry_run: bool = False, mount=None) -> None:
     """Drive altına yazarken yalnız mountpoint değil, gerçek MyDrive ağacını da doğrula."""
     if dry_run:
@@ -374,7 +387,8 @@ def run_steps(step: str, *, out: str | Path = DEFAULT_OUT, dry_run: bool = False
                 summaries.append({"step": name, "status": "skipped_done"})
                 continue
         ctx = StepContext(root, root / name, dry_run, resume, FIXTURES)
-        result = runners[name](ctx)
+        with _without_upload_env(dry_run):
+            result = runners[name](ctx)
         record = {"step": name, "notebook": NOTEBOOKS[name], "status": "done",
                   "dry_run": bool(dry_run), "finished_at": time.time(), "result": result}
         _atomic_json(marker, record)

@@ -324,6 +324,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
 
     step = 0
     tokens_seen = 0
+    timed_tokens_seen = 0
     saved_meta: dict[str, Any] = {}
     preserved_state_fields: dict[str, Any] = {}
     prior_wall_seconds = 0.0
@@ -336,7 +337,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         st = load_checkpoint(ckpt, model, optimizer, map_location=device)
         known_state_fields = {
             "step", "model_config", "train_config", "data_state", "rng", "tokenizer_hash",
-            "tokens_seen", "schema_version", "meta", "growth_history", "parent", "val_loss_first",
+            "tokens_seen", "timed_tokens_seen", "schema_version", "meta", "growth_history", "parent", "val_loss_first",
             "val_loss_last", "train_loss", "train_options", "params", "optimizer", "wall_seconds_seen",
         }
         preserved_state_fields = {k: v for k, v in st.items() if k not in known_state_fields}
@@ -349,6 +350,13 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         tokens_seen = int(st.get("tokens_seen", step * int(old_cfg.get("micro_batch", train_cfg.micro_batch))
                                 * int(old_cfg.get("seq_len", train_cfg.seq_len))
                                 * int(old_cfg.get("grad_accum", train_cfg.grad_accum))))
+        if "timed_tokens_seen" in st:
+            timed_tokens_seen = int(st["timed_tokens_seen"])
+        elif "wall_seconds_seen" in st:
+            timed_tokens_seen = tokens_seen
+        else:
+            # Eski checkpoint'teki toplam token sayısı için süre bilgisi yok; yeni hız ölçümüne katma.
+            timed_tokens_seen = 0
         saved_meta = dict(st.get("meta") or {})
         prior_wall_seconds = max(0.0, float(st.get("wall_seconds_seen", 0.0)))
         profiler.started -= prior_wall_seconds
@@ -387,15 +395,6 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 model_config=to_dict(model_cfg), training_config=to_dict(train_cfg))
 
     owned_uploader = None
-    if on_checkpoint is None and os.environ.get("NYXZOS_UPLOAD_DIR"):
-        from nyxzos.train.upload import CheckpointUploader, LocalDirBackend
-
-        owned_uploader = CheckpointUploader(
-            LocalDirBackend(os.environ["NYXZOS_UPLOAD_DIR"]),
-            os.environ.get("NYXZOS_UPLOAD_RUN") or out.name,
-            status_path=out / "upload_status.json",
-        ).start()
-        on_checkpoint = owned_uploader.on_checkpoint
 
     if stop_after is not None and stop_after < 0:
         raise ValueError("stop_after negatif olamaz")
@@ -420,6 +419,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             "rng": capture_rng(),
             "tokenizer_hash": tokenizer_hash,
             "tokens_seen": tokens_seen,
+            "timed_tokens_seen": timed_tokens_seen,
             "wall_seconds_seen": prior_wall_seconds + max(0.0, time.perf_counter() - session_started),
             "schema_version": 1,
             "meta": meta,
@@ -460,6 +460,15 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     skipped, skipped_run = 0, 0
     last_profile_step = None
     try:
+        if on_checkpoint is None and os.environ.get("NYXZOS_UPLOAD_DIR"):
+            from nyxzos.train.upload import CheckpointUploader, LocalDirBackend
+
+            owned_uploader = CheckpointUploader(
+                LocalDirBackend(os.environ["NYXZOS_UPLOAD_DIR"]),
+                os.environ.get("NYXZOS_UPLOAD_RUN") or out.name,
+                status_path=out / "upload_status.json",
+            ).start()
+            on_checkpoint = owned_uploader.on_checkpoint
         while step < train_cfg.total_steps and stop_after != 0:
             if deadline_at is not None and time.monotonic() >= deadline_at:
                 if last_saved != step:
@@ -499,6 +508,9 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 stream.B = new_batch
                 if val_stream is not None and hasattr(val_stream, "B"):
                     val_stream.B = new_batch
+                    val_state0 = dict(val_state0 or val_stream.state_dict())
+                    if "batch_size" in val_state0:
+                        val_state0["batch_size"] = new_batch
                 train_cfg.micro_batch = new_batch
                 train_cfg.grad_accum *= 2
                 if train_cfg.eval_batches:
@@ -511,6 +523,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 continue
             tok_count += step_tokens
             tokens_seen += step_tokens
+            timed_tokens_seen += step_tokens
             if n_valid == 0:
                 # tamamen maskeli adım: optimizer (momentum/weight decay) ve adım sayacı ilerlemez
                 optimizer.zero_grad(set_to_none=True)
@@ -585,6 +598,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 uploader = getattr(on_checkpoint, "__self__", None)
                 status_fn = getattr(uploader, "status", None)
                 log(profiler.snapshot(step=step, tokens_seen=tokens_seen,
+                                      timed_tokens_seen=timed_tokens_seen,
                                       upload_status=status_fn() if callable(status_fn) else None))
                 last_profile_step = step
             if stop_after is not None and done_here >= stop_after:
@@ -603,6 +617,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             uploader = getattr(on_checkpoint, "__self__", None)
             status_fn = getattr(uploader, "status", None)
             log(profiler.snapshot(step=step, tokens_seen=tokens_seen,
+                                  timed_tokens_seen=timed_tokens_seen,
                                   upload_status=status_fn() if callable(status_fn) else None))
         log_fh.close()
         if owned_uploader is not None:

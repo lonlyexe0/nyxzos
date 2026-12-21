@@ -1,40 +1,40 @@
-Full review comments:
+                        ("--device", args.device)):
+        if value is not None:
+            forwarded += [flag, value]
+    return train_main(forwarded)
 
-- [P1] Validate optimizer ownership after growth replaces the model — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:474-476
-  If `growth_trial_hook` returns a replacement model without an optimizer, the loop keeps the optimizer bound to the old parameters. Subsequent backward passes compute gradients on the new model, but `optimizer.step()` updates the old one, silently preventing learning on replaced parameters. The resulting checkpoint can also fail optimizer restoration because `_optimizer_payload` records unmatched parameter names. Require a compatible optimizer whenever parameters change, or verify parameter ownership before continuing.
 
-- [P1] Verify Drive is mounted before writing Colab outputs — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/colab/__main__.py:364-365
-  An existing `/content/drive` directory does not establish that Google Drive is mounted. If the mount point exists but is empty after a disconnection or failed mount, this condition skips `drive.mount()` and allows `run_steps` to write outputs to ephemeral local storage. Restore a check for the mounted Drive contents, such as `drive_mount / 'MyDrive'`, or otherwise verify the mount before proceeding.
+if __name__ == "__main__":
+    raise SystemExit(main())
 
-- [P2] Preserve the saved dataset identity on metadata-only resume — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/__main__.py:272-281
-  When a run was created with an explicit `dataset_id` and later resumed using only `resume --run`, the fallback to `data_path.name` overwrites that saved identifier. For example, a dataset recorded as `corpus-v5` under `/data/shards` becomes `shards` in the next checkpoint. Prefer the checkpoint's existing dataset identity and version over inferred defaults when no explicit override is supplied.
-
-- [P2] Refresh model metadata after an accepted growth trial — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:474-477
-  A growth hook that returns a larger model updates `model_cfg`, but `meta['model_config']` remains the architecture captured before training. Checkpoints consequently contain conflicting top-level and nested model configurations, and milestone reports describe the old architecture. Refresh the metadata from the accepted model before saving checkpoints or reports.
-
-- [P2] Record the current runtime versions on resumed checkpoints — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:345-348
-  The saved metadata overwrites the freshly collected Python, Torch and tokenizers versions on every resume. It also replaces the current Git SHA when no explicit SHA is supplied. Resuming in a different Colab image or after a code update therefore attributes newly computed weights to the previous environment. Keep the current runtime information in the checkpoint and store original-run provenance separately if it must be retained.
-
-- [P2] Preserve positional TrainConfig constructor compatibility — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/common/config.py:63-64
-  Inserting `warmup_steps` and `lr_schedule` before `decay_frac` shifts every subsequent positional argument in the existing dataclass constructor. An existing caller passing the decay fraction positionally now sets `warmup_steps` instead, silently changing the learning-rate schedule or raising during validation. Append the new fields after the existing fields or make them keyword-only to preserve the shared configuration interface described in [AGENTS.md](AGENTS.md#L3).
-The growth hook can silently stop updating replacement model parameters, and the Colab mount check can leave checkpoints on ephemeral storage. Resume provenance and constructor compatibility also need correction. The targeted pytest run could not complete because the local Python runtime failed during native-library loading.
+codex
+The upload integration can cause unintended remote writes during dry runs and leak session locks on initialization failures. The profiling and OOM recovery paths also have correctness issues affecting existing checkpoints and Parquet validation streams.
 
 Full review comments:
 
-- [P1] Validate optimizer ownership after growth replaces the model — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:474-476
-  If `growth_trial_hook` returns a replacement model without an optimizer, the loop keeps the optimizer bound to the old parameters. Subsequent backward passes compute gradients on the new model, but `optimizer.step()` updates the old one, silently preventing learning on replaced parameters. The resulting checkpoint can also fail optimizer restoration because `_optimizer_payload` records unmatched parameter names. Require a compatible optimizer whenever parameters change, or verify parameter ownership before continuing.
+- [P1] Prevent Colab dry runs from uploading checkpoints — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:389-397
+  When `NYXZOS_UPLOAD_DIR` is set, `colab._call_train()` deliberately omits upload arguments during `--dry-run`, but `train()` independently reads the same environment variable and starts an uploader anyway. This can publish fixture checkpoints under real run names such as `dil_v0_t0`, acquire production session locks, and write to an unverified Drive mount. Ensure dry-run execution explicitly disables environment-based uploads, including direct `train()` calls from Colab handlers.
 
-- [P1] Verify Drive is mounted before writing Colab outputs — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/colab/__main__.py:364-365
-  An existing `/content/drive` directory does not establish that Google Drive is mounted. If the mount point exists but is empty after a disconnection or failed mount, this condition skips `drive.mount()` and allows `run_steps` to write outputs to ephemeral local storage. Restore a check for the mounted Drive contents, such as `drive_mount / 'MyDrive'`, or otherwise verify the mount before proceeding.
+- [P2] Exclude untimed historical tokens from resumed throughput — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:353-354
+  Checkpoints created before this patch have `tokens_seen` but no `wall_seconds_seen`. Resuming one restores all historical tokens while initializing elapsed time to zero, so `PhaseProfiler.snapshot()` divides the entire run's token count by only the new session's duration. This substantially inflates throughput and understates the credit cost reported by `nyxzos profile`. Track a token baseline when historical timing is unavailable and persist the corresponding timed-token count across subsequent resumes.
 
-- [P2] Preserve the saved dataset identity on metadata-only resume — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/__main__.py:272-281
-  When a run was created with an explicit `dataset_id` and later resumed using only `resume --run`, the fallback to `data_path.name` overwrites that saved identifier. For example, a dataset recorded as `corpus-v5` under `/data/shards` becomes `shards` in the next checkpoint. Prefer the checkpoint's existing dataset identity and version over inferred defaults when no explicit override is supplied.
+- [P2] Release the automatic uploader on initialization failures — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:393-398
+  The environment-created uploader starts its worker and heartbeat threads before argument validation, log initialization, and the initial validation pass, but its cleanup is inside a `finally` that begins only at the training loop. If any earlier operation raises, including an OOM during initial validation, the uploader continues renewing its remote session lock while the process remains alive, preventing a retry from acquiring the run. Enclose all operations after uploader startup in the cleanup scope or defer startup until initialization succeeds.
 
-- [P2] Refresh model metadata after an accepted growth trial — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:474-477
-  A growth hook that returns a larger model updates `model_cfg`, but `meta['model_config']` remains the architecture captured before training. Checkpoints consequently contain conflicting top-level and nested model configurations, and milestone reports describe the old architecture. Refresh the metadata from the accepted model before saving checkpoints or reports.
+- [P2] Update validation stream state after OOM batch resizing — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:499-505
+  The fallback changes `val_stream.B` without updating `val_state0`, which `_evaluate()` reloads before every validation and which is also saved in checkpoints. With a `ParquetStream` validation stream, `load_state_dict()` explicitly rejects a saved `batch_size` different from `self.B`, so the first validation after an otherwise successful fallback fails with a batch-size mismatch. Rebuild a compatible initial validation state when resizing the stream while preserving its original cursor.
+The upload integration can cause unintended remote writes during dry runs and leak session locks on initialization failures. The profiling and OOM recovery paths also have correctness issues affecting existing checkpoints and Parquet validation streams.
 
-- [P2] Record the current runtime versions on resumed checkpoints — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:345-348
-  The saved metadata overwrites the freshly collected Python, Torch and tokenizers versions on every resume. It also replaces the current Git SHA when no explicit SHA is supplied. Resuming in a different Colab image or after a code update therefore attributes newly computed weights to the previous environment. Keep the current runtime information in the checkpoint and store original-run provenance separately if it must be retained.
+Full review comments:
 
-- [P2] Preserve positional TrainConfig constructor compatibility — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/common/config.py:63-64
-  Inserting `warmup_steps` and `lr_schedule` before `decay_frac` shifts every subsequent positional argument in the existing dataclass constructor. An existing caller passing the decay fraction positionally now sets `warmup_steps` instead, silently changing the learning-rate schedule or raising during validation. Append the new fields after the existing fields or make them keyword-only to preserve the shared configuration interface described in [AGENTS.md](AGENTS.md#L3).
+- [P1] Prevent Colab dry runs from uploading checkpoints — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:389-397
+  When `NYXZOS_UPLOAD_DIR` is set, `colab._call_train()` deliberately omits upload arguments during `--dry-run`, but `train()` independently reads the same environment variable and starts an uploader anyway. This can publish fixture checkpoints under real run names such as `dil_v0_t0`, acquire production session locks, and write to an unverified Drive mount. Ensure dry-run execution explicitly disables environment-based uploads, including direct `train()` calls from Colab handlers.
+
+- [P2] Exclude untimed historical tokens from resumed throughput — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:353-354
+  Checkpoints created before this patch have `tokens_seen` but no `wall_seconds_seen`. Resuming one restores all historical tokens while initializing elapsed time to zero, so `PhaseProfiler.snapshot()` divides the entire run's token count by only the new session's duration. This substantially inflates throughput and understates the credit cost reported by `nyxzos profile`. Track a token baseline when historical timing is unavailable and persist the corresponding timed-token count across subsequent resumes.
+
+- [P2] Release the automatic uploader on initialization failures — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:393-398
+  The environment-created uploader starts its worker and heartbeat threads before argument validation, log initialization, and the initial validation pass, but its cleanup is inside a `finally` that begins only at the training loop. If any earlier operation raises, including an OOM during initial validation, the uploader continues renewing its remote session lock while the process remains alive, preventing a retry from acquiring the run. Enclose all operations after uploader startup in the cleanup scope or defer startup until initialization succeeds.
+
+- [P2] Update validation stream state after OOM batch resizing — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:499-505
+  The fallback changes `val_stream.B` without updating `val_state0`, which `_evaluate()` reloads before every validation and which is also saved in checkpoints. With a `ParquetStream` validation stream, `load_state_dict()` explicitly rejects a saved `batch_size` different from `self.B`, so the first validation after an otherwise successful fallback fails with a batch-size mismatch. Rebuild a compatible initial validation state when resizing the stream while preserving its original cursor.

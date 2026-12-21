@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import importlib.util
+import os
 from pathlib import Path
 import sys
 import types
@@ -162,3 +163,18 @@ def test_train_stage_forwards_upload_and_hardware_profile_env(tmp_path, monkeypa
     assert "--upload-dir" in seen and str(tmp_path / "drive") in seen
     assert "--upload-run" in seen and run.name in seen
     assert "--hw-profile" in seen and "configs/hw/a100_80.yaml" in seen
+
+
+def test_dry_run_handlers_cannot_see_or_start_upload_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("NYXZOS_UPLOAD_DIR", str(tmp_path / "real-drive"))
+    monkeypatch.setenv("NYXZOS_UPLOAD_RUN", "production-run")
+    seen = []
+
+    def handler(_ctx):
+        seen.append((os.environ.get("NYXZOS_UPLOAD_DIR"), os.environ.get("NYXZOS_UPLOAD_RUN")))
+        return {"ok": True}
+
+    colab.run_steps("olcum", out=tmp_path / "dry", dry_run=True, handlers={"olcum": handler})
+    assert seen == [(None, None)]
+    assert os.environ["NYXZOS_UPLOAD_DIR"] == str(tmp_path / "real-drive")
+    assert os.environ["NYXZOS_UPLOAD_RUN"] == "production-run"
