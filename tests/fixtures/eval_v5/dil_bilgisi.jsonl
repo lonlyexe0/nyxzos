@@ -1,0 +1,10 @@
+{"id": "dil_bilgisi-01", "category": "dil_bilgisi", "prompt": "Birinci tekil şahısta “gelmek” fiilini şimdiki zamanda çek.", "answer": "Ben geliyorum.", "expected_answer": "Ben geliyorum.", "source": "el-yazımı"}
+{"id": "dil_bilgisi-02", "category": "dil_bilgisi", "prompt": "“Kitaplar masada.” cümlesinde çoğul eki hangisidir?", "answer": "Çoğul eki -lar’dır.", "expected_answer": "Çoğul eki -lar’dır.", "source": "el-yazımı"}
+{"id": "dil_bilgisi-03", "category": "dil_bilgisi", "prompt": "“Güzel” sözcüğünün zıt anlamlısını yaz.", "answer": "Çirkin.", "expected_answer": "Çirkin.", "source": "el-yazımı"}
+{"id": "dil_bilgisi-04", "category": "dil_bilgisi", "prompt": "“Evde” sözcüğündeki hâl ekini belirt.", "answer": "Bulunma hâli eki -de.", "expected_answer": "Bulunma hâli eki -de.", "source": "el-yazımı"}
+{"id": "dil_bilgisi-05", "category": "dil_bilgisi", "prompt": "“Yarın okula gideceğim.” cümlesinin zamanını söyle.", "answer": "Gelecek zaman.", "expected_answer": "Gelecek zaman.", "source": "el-yazımı"}
+{"id": "dil_bilgisi-06", "category": "dil_bilgisi", "prompt": "“Hızlıca” sözcüğü hangi türdedir?", "answer": "Zarftır.", "expected_answer": "Zarftır.", "source": "el-yazımı"}
+{"id": "dil_bilgisi-07", "category": "dil_bilgisi", "prompt": "“Çocuk bahçede oynuyor.” cümlesinde özne kimdir?", "answer": "Çocuk.", "expected_answer": "Çocuk.", "source": "el-yazımı"}
+{"id": "dil_bilgisi-08", "category": "dil_bilgisi", "prompt": "“Su” sözcüğünün çoğulunu yaz.", "answer": "Sular.", "expected_answer": "Sular.", "source": "el-yazımı"}
+{"id": "dil_bilgisi-09", "category": "dil_bilgisi", "prompt": "“Ağaçtan” sözcüğündeki ayrılma hâli ekini göster.", "answer": "-tan.", "expected_answer": "-tan.", "source": "el-yazımı"}
+{"id": "dil_bilgisi-10", "category": "dil_bilgisi", "prompt": "“Sessiz” sözcüğünün kökü nedir?", "answer": "Ses.", "expected_answer": "Ses.", "source": "el-yazımı"}

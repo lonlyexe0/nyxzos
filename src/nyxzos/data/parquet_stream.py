@@ -17,8 +17,8 @@ from typing import Any
 import pyarrow.parquet as pq
 import torch
 
-
-FILTER_VERSION = "parquet-stream-v1"
+from nyxzos.common.interfaces import EOS_ID
+from nyxzos.data.parquet_filter import ParquetDocumentFilter, ParquetFilterConfig
 
 
 def _file_identity(path: Path) -> dict[str, Any]:
@@ -47,10 +47,12 @@ class ParquetStream:
         id_column: str = "document_id",
         seed: int = 0,
         shuffle: bool = False,
-        dedup_capacity: int = 100_000,
+        dedup_capacity: int | None = None,
+        filter_config: ParquetFilterConfig | dict[str, Any] | None = None,
+        benchmark_paths: list[str | Path] | tuple[str | Path, ...] = (),
         state: dict[str, Any] | None = None,
     ) -> None:
-        if batch_size < 1 or seq_len < 1 or dedup_capacity < 0:
+        if batch_size < 1 or seq_len < 1 or (dedup_capacity is not None and dedup_capacity < 0):
             raise ValueError("batch_size/seq_len pozitif ve dedup_capacity >= 0 olmalı")
         raw_paths = list(source) if isinstance(source, (list, tuple)) else [source]
         if not raw_paths:
@@ -77,7 +79,12 @@ class ParquetStream:
         self.tokenizer_hash = str(getattr(tokenizer, "hash", ""))
         self.B, self.T = int(batch_size), int(seq_len)
         self.seed, self.shuffle = int(seed), bool(shuffle)
-        self.dedup_capacity = int(dedup_capacity)
+        benchmark_paths = list(benchmark_paths)
+        self.document_filter = ParquetDocumentFilter(filter_config, benchmark_paths)
+        self.filter_version = self.document_filter.version
+        self.benchmark_paths = [str(Path(path).expanduser().resolve()) for path in benchmark_paths]
+        configured_capacity = self.document_filter.config.dedup_capacity
+        self.dedup_capacity = configured_capacity if dedup_capacity is None else int(dedup_capacity)
         self.row_counts = [[parquet.metadata.row_group(i).num_rows
                             for i in range(parquet.num_row_groups)] for parquet in self.parquets]
         self._row_groups: list[tuple[int, int]] = []
@@ -104,6 +111,8 @@ class ParquetStream:
         self.unused_sources: list[int] = []
         self.seen_ids: deque[str] = deque()
         self._seen: set[str] = set()
+        self.seen_content_hashes: deque[str] = deque()
+        self._seen_content_hashes: set[str] = set()
         self._loaded_row_group: tuple[int, int] | None = None
         self._loaded_table = None
         self.consumed_batches = 0
@@ -140,6 +149,8 @@ class ParquetStream:
                 self._row_order = self._make_row_order()
                 self.seen_ids.clear()
                 self._seen.clear()
+                self.seen_content_hashes.clear()
+                self._seen_content_hashes.clear()
             self.file_index, self.row_group, self.row = self._row_at(self.row_order_pos)
             self.row_order_pos += 1
             visited += 1
@@ -156,15 +167,29 @@ class ParquetStream:
             doc_id = str(raw_id) if raw_id is not None else None
             if not isinstance(text, str):
                 continue
-            if doc_id is not None and self.dedup_capacity and doc_id in self._seen:
+            prepared = self.document_filter.prepare(text)
+            if prepared is None:
                 continue
-            if doc_id is not None and self.dedup_capacity:
+            cleaned, content_hash = prepared
+            deduplicate = self.document_filter.config.deduplicate and self.dedup_capacity > 0
+            if deduplicate and doc_id is not None and doc_id in self._seen:
+                continue
+            if deduplicate and content_hash in self._seen_content_hashes:
+                continue
+            if self.document_filter.leakage.check(cleaned).blocked:
+                continue
+            if deduplicate and doc_id is not None:
                 if len(self.seen_ids) >= self.dedup_capacity:
                     self._seen.discard(self.seen_ids.popleft())
                 self.seen_ids.append(doc_id)
                 self._seen.add(doc_id)
+            if deduplicate:
+                if len(self.seen_content_hashes) >= self.dedup_capacity:
+                    self._seen_content_hashes.discard(self.seen_content_hashes.popleft())
+                self.seen_content_hashes.append(content_hash)
+                self._seen_content_hashes.add(content_hash)
             self.document_id = doc_id
-            self.document_tokens = list(self.tokenizer.encode(text))
+            self.document_tokens = list(self.tokenizer.encode(cleaned)) + [EOS_ID]
             self.document_token_pos = 0
             if self.document_tokens:
                 return True
@@ -208,7 +233,11 @@ class ParquetStream:
             "unused_token_sources": list(self.unused_sources),
             "seed": self.seed, "shuffle": self.shuffle, "random_state": random.Random(self.seed + self.epoch).getstate(),
             "seen_ids": list(self.seen_ids), "dedup_capacity": self.dedup_capacity,
-            "filter_version": FILTER_VERSION, "tokenizer_hash": self.tokenizer_hash,
+            "seen_content_hashes": list(self.seen_content_hashes),
+            "filter_version": self.filter_version,
+            "filter_params": self.document_filter.config.__dict__.copy(),
+            "benchmark_paths": list(self.benchmark_paths),
+            "tokenizer_hash": self.tokenizer_hash,
             "batch_size": self.B, "seq_len": self.T, "consumed_batches": self.consumed_batches,
             "consumed_tokens": self.consumed_tokens, "source_consumption": dict(self.source_consumption),
             "resume_seconds": self.resume_seconds,
@@ -224,7 +253,7 @@ class ParquetStream:
             raise ValueError("Resume tokenizer hash uyuşmazlığı")
         if state.get("text_column") != self.text_column or state.get("id_column") != self.id_column:
             raise ValueError("Resume Parquet sütunları uyuşmuyor")
-        if state.get("filter_version") != FILTER_VERSION:
+        if state.get("filter_version") != self.filter_version:
             raise ValueError("Resume filtre sürümü uyuşmuyor")
         if int(state.get("batch_size", -1)) != self.B or int(state.get("seq_len", -1)) != self.T:
             raise ValueError("Resume batch_size/seq_len uyuşmazlığı")
@@ -254,8 +283,12 @@ class ParquetStream:
             raise ValueError("Resume kullanılmamış token kaynak tamponu geçersiz")
         self.seen_ids = deque(str(x) for x in state.get("seen_ids", []))
         self._seen = set(self.seen_ids)
+        self.seen_content_hashes = deque(str(x) for x in state.get("seen_content_hashes", []))
+        self._seen_content_hashes = set(self.seen_content_hashes)
         if len(self.seen_ids) > self.dedup_capacity:
             raise ValueError("Resume dedup durumu kapasiteyi aşıyor")
+        if len(self.seen_content_hashes) > self.dedup_capacity:
+            raise ValueError("Resume içerik dedup durumu kapasiteyi aşıyor")
         self.consumed_batches = int(state.get("consumed_batches", 0))
         self.consumed_tokens = int(state.get("consumed_tokens", 0))
         self.source_consumption = dict(state.get("source_consumption", {}))

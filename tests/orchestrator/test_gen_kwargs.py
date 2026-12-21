@@ -36,6 +36,26 @@ def test_defaults_unchanged():
     assert c["max_new_tokens"] == 1024  # yalnız bütçe üst sınırı (eski davranış)
 
 
+def test_new_generation_controls_reach_regular_and_streaming_experts():
+    seen = []
+
+    def fn(prompt, max_new_tokens=None, max_new=None, temperature=None, top_k=None,
+           repetition_penalty=None, no_repeat_ngram_size=None, top_p=None, min_new_tokens=None):
+        seen.append((repetition_penalty, no_repeat_ngram_size, top_p, min_new_tokens))
+        return "Yanıt."
+
+    settings = dict(repetition_penalty=1.15, no_repeat_ngram_size=4, top_p=0.9, min_new_tokens=2)
+    Brain({"dil": fn, "mat": KwSpy()}).answer("Selam", **settings)
+    assert seen[-1] == (1.15, 4, 0.9, 2)
+
+    def stream_fn(prompt, limit=None, **kwargs):
+        seen.append(tuple(kwargs.get(key) for key in
+                          ("repetition_penalty", "no_repeat_ngram_size", "top_p", "min_new_tokens")))
+        yield "Yanıt."
+    list(Brain({"dil": StreamingExpert(stream_fn), "mat": KwSpy()}).answer_stream("Selam", **settings))
+    assert seen[-1] == (1.15, 4, 0.9, 2)
+
+
 def test_legacy_prompt_only_expert_still_works_with_kwargs():
     r = Brain({"dil": lambda p: "Selam", "mat": lambda p: "x"}).answer("Merhaba", temperature=1.2, max_new=5)
     assert r["answer"] == "Selam"
@@ -85,3 +105,26 @@ def test_cli_loaders_take_request_params(monkeypatch, factory):
     f("Merhaba", max_new_tokens=1024, max_new=200, temperature=0.1, top_k=5)
     f("Merhaba", max_new_tokens=30)
     assert calls == [(64, 0.7, 50), (200, 0.1, 5), (30, 0.7, 50)]
+
+
+@pytest.mark.parametrize("factory", ["make_expert_callable", "make_dil_expert_callable"])
+def test_cli_loader_passes_enabled_generation_controls(monkeypatch, factory):
+    import nyxzos.cli.chat as chat
+    import nyxzos.model as nm
+    from nyxzos.cli.common import LoadedRun
+
+    cfg = ModelConfig(vocab_size=265, d_model=32, n_layers=1, n_heads=2, d_ff=64, max_seq_len=64)
+    loaded = LoadedRun(run_dir=Path("."), ckpt_path=Path("."), model_config=cfg, model=Transformer(cfg),
+                       tokenizer=ByteTokenizer(), state={}, device=torch.device("cpu"))
+    captured = {}
+
+    def spy(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None, **options):
+        captured.update(options)
+        return idx
+
+    monkeypatch.setattr(nm, "generate", spy)
+    callable_fn = getattr(chat, factory)(loaded, repetition_penalty=1.15, no_repeat_ngram_size=4, top_p=0.9,
+                                        min_new_tokens=2)
+    callable_fn("test")
+    assert captured == {"repetition_penalty": 1.15, "no_repeat_ngram_size": 4,
+                        "top_p": 0.9, "min_new_tokens": 2}

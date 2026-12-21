@@ -123,6 +123,6 @@ def test_null_document_ids_are_not_collapsed_by_dedup(tmp_path):
             return super().encode(text)
 
     tok = TrackingTokenizer()
-    stream = ParquetStream(path, tok, 1, 1, dedup_capacity=10)
+    stream = ParquetStream(path, tok, 1, 2, dedup_capacity=10)
     _batch(stream)
     assert tok.encoded[:2] == ["a", "b"]

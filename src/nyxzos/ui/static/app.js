@@ -284,6 +284,10 @@
         max_new: 128,
         memory: true,
         curiosity: true,
+        repetition_penalty: 1.15,
+        no_repeat_ngram_size: 4,
+        top_p: 0.9,
+        min_new_tokens: 0,
       },
       mnemosyne: [
         { id: "0199-mock-01", text: "Ankara Türkiye'nin başkentidir." },
@@ -794,6 +798,10 @@
       max_new: 128,
       memory: true,
       curiosity: true,
+      repetition_penalty: 1.15,
+      no_repeat_ngram_size: 4,
+      top_p: 0.9,
+      min_new_tokens: 0,
     },
     memoryRecords: [],
     memoryQuery: "",
@@ -1175,6 +1183,23 @@
           W
         )
       );
+
+      const repLabel = cfg.repetition_penalty > 1 ? "[ 1.15 ]" : "[ KAPALI ]";
+      const r6Prefix = "tekrar cezasi                 : ";
+      rows.push(renderPanelRow(esc(r6Prefix) + B(repLabel, "set:repeat_penalty"),
+        visLen(r6Prefix) + visLen(repLabel), W));
+      const ngLabel = cfg.no_repeat_ngram_size ? "[ 4 ]" : "[ KAPALI ]";
+      const r7Prefix = "no-repeat n-gram              : ";
+      rows.push(renderPanelRow(esc(r7Prefix) + B(ngLabel, "set:no_repeat"),
+        visLen(r7Prefix) + visLen(ngLabel), W));
+      const nucleusLabel = cfg.top_p < 1 ? "[ 0.90 ]" : "[ KAPALI ]";
+      const r8Prefix = "top_p                         : ";
+      rows.push(renderPanelRow(esc(r8Prefix) + B(nucleusLabel, "set:top_p"),
+        visLen(r8Prefix) + visLen(nucleusLabel), W));
+      const minLabel = cfg.min_new_tokens ? "[ " + String(cfg.min_new_tokens) + " ]" : "[ 0 ]";
+      const r9Prefix = "min_new_tokens                : ";
+      rows.push(renderPanelRow(esc(r9Prefix) + B(minLabel, "set:min_new"),
+        visLen(r9Prefix) + visLen(minLabel), W));
 
       if (appState.panelNotice) {
         for (const wl of wrapText(appState.panelNotice, inner)) {
@@ -1973,6 +1998,18 @@
       appState.settings.curiosity = !appState.settings.curiosity;
       appState.panelNotice = null;
       appState.panelError = null;
+      renderPanel();
+    } else if (action === "set:repeat_penalty") {
+      appState.settings.repetition_penalty = appState.settings.repetition_penalty > 1 ? 1 : 1.15;
+      renderPanel();
+    } else if (action === "set:no_repeat") {
+      appState.settings.no_repeat_ngram_size = appState.settings.no_repeat_ngram_size ? 0 : 4;
+      renderPanel();
+    } else if (action === "set:top_p") {
+      appState.settings.top_p = appState.settings.top_p < 1 ? 1 : 0.9;
+      renderPanel();
+    } else if (action === "set:min_new") {
+      appState.settings.min_new_tokens = appState.settings.min_new_tokens ? 0 : 8;
       renderPanel();
     } else if (action === "settings:save") {
       try {

@@ -1,0 +1,10 @@
+{"id": "temel_matematik-01", "category": "temel_matematik", "prompt": "18 + 7 kaç eder?", "answer": "25", "expected_answer": "25", "source": "el-yazımı"}
+{"id": "temel_matematik-02", "category": "temel_matematik", "prompt": "9 × 6 kaç eder?", "answer": "54", "expected_answer": "54", "source": "el-yazımı"}
+{"id": "temel_matematik-03", "category": "temel_matematik", "prompt": "45’i 5’e böl.", "answer": "9", "expected_answer": "9", "source": "el-yazımı"}
+{"id": "temel_matematik-04", "category": "temel_matematik", "prompt": "80 − 27 kaç eder?", "answer": "53", "expected_answer": "53", "source": "el-yazımı"}
+{"id": "temel_matematik-05", "category": "temel_matematik", "prompt": "Bir kalem 12 TL. İki kalem kaç TL?", "answer": "24 TL", "expected_answer": "24 TL", "source": "el-yazımı"}
+{"id": "temel_matematik-06", "category": "temel_matematik", "prompt": "3/4 kesrinin paydası nedir?", "answer": "4", "expected_answer": "4", "source": "el-yazımı"}
+{"id": "temel_matematik-07", "category": "temel_matematik", "prompt": "1,5 metre kaç santimetredir?", "answer": "150 cm", "expected_answer": "150 cm", "source": "el-yazımı"}
+{"id": "temel_matematik-08", "category": "temel_matematik", "prompt": "Bir üçgenin kenar sayısı kaçtır?", "answer": "3", "expected_answer": "3", "source": "el-yazımı"}
+{"id": "temel_matematik-09", "category": "temel_matematik", "prompt": "6 + 2 × 4 işleminin sonucu nedir?", "answer": "14", "expected_answer": "14", "source": "el-yazımı"}
+{"id": "temel_matematik-10", "category": "temel_matematik", "prompt": "100’ün yüzde onu kaçtır?", "answer": "10", "expected_answer": "10", "source": "el-yazımı"}

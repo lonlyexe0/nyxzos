@@ -16,6 +16,13 @@ generation:
   temperature: 0.0
   top_k: null
   seed: 0
+  min_new_tokens: 0
+
+dil_generation:
+  repetition_penalty: 1.15
+  no_repeat_ngram_size: 4
+  top_p: 0.9
+  temperature: 0.7
 
 # exp6_mat/bpe/gosterim.json reverse_answer=true bilgisini taşır.
 # Brain.from_config ve eval.run bu metadata'yı okuyup uzman çağrısına uygular (orchestrator/representation.py).

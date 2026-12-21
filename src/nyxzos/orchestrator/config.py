@@ -14,7 +14,8 @@ brain.yaml:
     curiosity: true              # isteğe bağlı; true → CuriosityQueue(budget_steps=100)
     budget: {max_calls: 4, max_calls_per_expert: 2, max_tokens: 1024}
     device: auto                 # isteğe bağlı
-    generation: {max_new_tokens: 64, temperature: 0.0, top_k: null, seed: 0}   # isteğe bağlı
+    generation: {max_new_tokens: 64, temperature: 0.0, top_k: null, seed: 0,
+                 repetition_penalty: 1.0, no_repeat_ngram_size: 0, top_p: 1.0, min_new_tokens: 0}   # isteğe bağlı
     # Sayı gösterimi (orchestrator/representation): run'daki gosterim.json/results.json'dan OTOMATİK okunur
     # (reverse_answer, reverse_operands, pad_width, answer_pad); geçersiz kılmak için:
     #   experts: {mat: {run: runs/mat, gosterim: {reverse_answer: false}}}   veya   mat_gosterim: {...}
@@ -30,13 +31,33 @@ import yaml
 from nyxzos.orchestrator.budget import Budget
 
 KNOWN = {"dil_run", "mat_run", "dil_ckpt", "mat_ckpt", "dil_gosterim", "mat_gosterim", "experts", "tool_mode",
-         "memory_db", "curiosity", "budget", "device", "generation"}
-GEN_KEYS = {"max_new_tokens", "temperature", "top_k", "seed"}
+         "dil_generation", "mat_generation", "memory_db", "curiosity", "budget", "device", "generation"}
+GEN_KEYS = {"max_new_tokens", "temperature", "top_k", "seed", "repetition_penalty",
+            "no_repeat_ngram_size", "top_p", "min_new_tokens"}
 CURIOSITY_STEPS = 100
 
 
 class BrainConfigError(ValueError):
     pass
+
+
+def _validate_generation(g: Any, label: str) -> dict[str, Any]:
+    if g is None:
+        return {}
+    if not isinstance(g, dict):
+        raise BrainConfigError(f"{label} sözlük olmalı")
+    if set(g) - GEN_KEYS:
+        raise BrainConfigError(f"{label}: bilinmeyen alanlar {sorted(set(g) - GEN_KEYS)}")
+    if "repetition_penalty" in g and (not isinstance(g["repetition_penalty"], (int, float)) or
+                                      isinstance(g["repetition_penalty"], bool) or g["repetition_penalty"] <= 0):
+        raise BrainConfigError(f"{label}.repetition_penalty pozitif olmalı")
+    if "top_p" in g and (not isinstance(g["top_p"], (int, float)) or isinstance(g["top_p"], bool) or
+                          not 0 < g["top_p"] <= 1):
+        raise BrainConfigError(f"{label}.top_p (0, 1] aralığında olmalı")
+    for key in ("no_repeat_ngram_size", "min_new_tokens"):
+        if key in g and (not isinstance(g[key], int) or isinstance(g[key], bool) or g[key] < 0):
+            raise BrainConfigError(f"{label}.{key} negatif olmayan tamsayı olmalı")
+    return dict(g)
 
 
 def _resolve(base: Path, p: str | None) -> Path | None:
@@ -70,15 +91,17 @@ def load_brain_config(path: str | Path) -> dict[str, Any]:
         if key not in allowed:
             raise BrainConfigError(f"experts: bilinmeyen uzman {key!r} (geçerli: {sorted(allowed)})")
         spec = {"run": spec} if isinstance(spec, str) else dict(spec or {})
-        if set(spec) - {"run", "ckpt", "gosterim"} or not spec.get("run"):
-            raise BrainConfigError(f"experts.{key}: {{run: yol, ckpt?: nesil, gosterim?: {{...}}}} biçiminde olmalı")
+        if set(spec) - {"run", "ckpt", "gosterim", "generation"} or not spec.get("run"):
+            raise BrainConfigError(f"experts.{key}: run/ckpt/gosterim/generation alanlarıyla yapılandırılmalı")
+        spec["generation"] = _validate_generation(spec.get("generation"), f"experts.{key}.generation")
         specs[key] = spec
     for key in ("dil", "mat"):  # eski alanlar (geri uyum)
         if cfg.get(f"{key}_run"):
             if key in specs:
                 raise BrainConfigError(f"{key} hem {key}_run hem experts.{key} ile verilmiş")
             specs[key] = {"run": cfg[f"{key}_run"], "ckpt": cfg.get(f"{key}_ckpt"),
-                          "gosterim": cfg.get(f"{key}_gosterim")}
+                          "gosterim": cfg.get(f"{key}_gosterim"),
+                          "generation": _validate_generation(cfg.get(f"{key}_generation"), f"{key}_generation")}
         elif cfg.get(f"{key}_gosterim") is not None:
             raise BrainConfigError(f"{key}_gosterim yalnız {key}_run ile; experts.{key}.gosterim kullanın")
 
@@ -115,7 +138,8 @@ def load_brain_config(path: str | Path) -> dict[str, Any]:
 
             if not isinstance(gos, dict) or set(gos) - set(KEYS):
                 raise BrainConfigError(f"{key}: gosterim {{{', '.join(KEYS)}}} alanlı sözlük olmalı")
-        experts[key] = {"run": run, "ckpt": spec.get("ckpt"), "gosterim": gos}
+        experts[key] = {"run": run, "ckpt": spec.get("ckpt"), "gosterim": gos,
+                        "generation": spec.get("generation", {})}
     cfg["_experts"], cfg["skipped_experts"] = experts, skipped
     cfg["dil_run"], cfg["mat_run"] = experts["dil"]["run"], experts["mat"]["run"]
     tm = cfg.get("tool_mode", "arac")
@@ -127,10 +151,7 @@ def load_brain_config(path: str | Path) -> dict[str, Any]:
     if bad:
         raise BrainConfigError(f"budget: bilinmeyen alanlar {sorted(bad)}")
     cfg["budget"] = b
-    g = cfg.get("generation") or {}
-    if set(g) - GEN_KEYS:
-        raise BrainConfigError(f"generation: bilinmeyen alanlar {sorted(set(g) - GEN_KEYS)}")
-    cfg["generation"] = g
+    cfg["generation"] = _validate_generation(cfg.get("generation"), "generation")
     cfg["memory_db"] = _resolve(base, cfg.get("memory_db"))
     return cfg
 
@@ -141,7 +162,9 @@ def build_brain(path: str | Path, brain_cls):
     from nyxzos.cli.common import load_run
 
     dev = cfg.get("device") or "auto"
-    gen = {"max_new_tokens": 64, "temperature": 0.0, "top_k": None, "seed": 0} | cfg["generation"]
+    gen = {"max_new_tokens": 64, "temperature": 0.0, "top_k": None, "seed": 0,
+           "repetition_penalty": 1.0, "no_repeat_ngram_size": 0, "top_p": 1.0,
+           "min_new_tokens": 0} | cfg["generation"]
     from nyxzos.orchestrator.representation import read_representation, wrap_expert
 
     experts, counters, reps = {}, {}, {}
@@ -149,8 +172,12 @@ def build_brain(path: str | Path, brain_cls):
         loaded = load_run(spec["run"], ckpt=spec.get("ckpt"), device=dev)
         counters[name] = (lambda text, _t=loaded.tokenizer: len(_t.encode(text)))  # gerçek token sayısı
         seed = None if gen["seed"] is None else gen["seed"] + i
-        fn = make_expert_callable(loaded, max_new_tokens=gen["max_new_tokens"],
-                                  temperature=gen["temperature"], top_k=gen["top_k"], seed=seed)
+        expert_gen = gen | spec.get("generation", {})
+        fn = make_expert_callable(loaded, max_new_tokens=expert_gen["max_new_tokens"],
+                                  temperature=expert_gen["temperature"], top_k=expert_gen["top_k"],
+                                  repetition_penalty=expert_gen["repetition_penalty"],
+                                  no_repeat_ngram_size=expert_gen["no_repeat_ngram_size"], top_p=expert_gen["top_p"],
+                                  min_new_tokens=expert_gen["min_new_tokens"], seed=seed)
         rep = read_representation(spec["run"], spec.get("gosterim"))  # run gösterimi (ters/dolgu) → istem/çıktı
         reps[name] = rep
         experts[name] = wrap_expert(fn, rep)

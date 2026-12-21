@@ -1,0 +1,10 @@
+{"id": "baglam_hafiza-01", "category": "baglam_hafiza", "prompt": "Not: toplantı odası Mavi Salon. Sonra sor: Toplantı odasının adı ne?", "answer": "Mavi Salon.", "expected_answer": "Mavi Salon.", "source": "el-yazımı"}
+{"id": "baglam_hafiza-02", "category": "baglam_hafiza", "prompt": "Not: kargo kodum 731. Sonra sor: Kargo kodum ne?", "answer": "731.", "expected_answer": "731.", "source": "el-yazımı"}
+{"id": "baglam_hafiza-03", "category": "baglam_hafiza", "prompt": "Not: sunum cuma günü. Sonra sor: Sunum hangi gün?", "answer": "Cuma günü.", "expected_answer": "Cuma günü.", "source": "el-yazımı"}
+{"id": "baglam_hafiza-04", "category": "baglam_hafiza", "prompt": "Not: bilet koltuğum 18A. Sonra sor: Koltuk numaram ne?", "answer": "18A.", "expected_answer": "18A.", "source": "el-yazımı"}
+{"id": "baglam_hafiza-05", "category": "baglam_hafiza", "prompt": "Not: proje adı Lale. Sonra sor: Projenin adı ne?", "answer": "Lale.", "expected_answer": "Lale.", "source": "el-yazımı"}
+{"id": "baglam_hafiza-06", "category": "baglam_hafiza", "prompt": "Not: alışveriş listemde pirinç var. Sonra sor: Listemde hangi yiyecek var?", "answer": "Pirinç.", "expected_answer": "Pirinç.", "source": "el-yazımı"}
+{"id": "baglam_hafiza-07", "category": "baglam_hafiza", "prompt": "Not: buluşma yeri saat kulesi. Sonra sor: Nerede buluşacağız?", "answer": "Saat kulesinde.", "expected_answer": "Saat kulesinde.", "source": "el-yazımı"}
+{"id": "baglam_hafiza-08", "category": "baglam_hafiza", "prompt": "Not: kitap yazarı Elif Kaya. Sonra sor: Yazarın adı ne?", "answer": "Elif Kaya.", "expected_answer": "Elif Kaya.", "source": "el-yazımı"}
+{"id": "baglam_hafiza-09", "category": "baglam_hafiza", "prompt": "Not: teslim saati 14.30. Sonra sor: Teslim saati kaç?", "answer": "14.30.", "expected_answer": "14.30.", "source": "el-yazımı"}
+{"id": "baglam_hafiza-10", "category": "baglam_hafiza", "prompt": "Not: klasör rengi turuncu. Sonra sor: Klasör ne renk?", "answer": "Turuncu.", "expected_answer": "Turuncu.", "source": "el-yazımı"}
