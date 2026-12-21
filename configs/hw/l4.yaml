@@ -1,0 +1,8 @@
+name: l4
+device: cuda
+micro_batch: 1
+grad_accum: 16
+dtype: bfloat16
+gradient_checkpointing: true
+torch_compile: false
+hourly_credits_env: NYXZOS_L4_CREDITS_PER_HOUR

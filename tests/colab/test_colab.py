@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import importlib.util
+import os
 from pathlib import Path
 import sys
 import types
@@ -94,6 +95,7 @@ def test_v5_config_and_notebook_are_valid_and_use_environment_paths():
     assert "pip', 'install', '-e'" in code
     assert "'nyxzos', 'train', '--config', 'configs/kalliope_v5.yaml'" in code
     assert "NYXZOS_DATA_DIR" in code and "NYXZOS_TOKENIZER_DIR" in code and "NYXZOS_RUN_DIR" in code
+    assert "NYXZOS_UPLOAD_DIR" in code and "--upload-dir" in code
 
 
 def test_resume_command_forwards_args_to_train(monkeypatch):
@@ -118,6 +120,7 @@ def test_top_level_train_resume_evaluate_chat_routes():
     assert COMMAND_MODULES["train"] == "nyxzos.train.__main__"
     assert COMMAND_MODULES["resume"] == "nyxzos.train.resume"
     assert COMMAND_MODULES["evaluate"] == "nyxzos.eval.lm"
+    assert COMMAND_MODULES["profile"] == "nyxzos.train.profile"
     assert COMMAND_MODULES["chat"] == "nyxzos.cli.chat"
 
 
@@ -141,3 +144,37 @@ def test_drive_mount_failure_stops_before_any_output_is_written(tmp_path):
     with pytest.raises(FileNotFoundError, match="mount doğrulanamadı"):
         colab._ensure_drive_mounted(mount_root / "runs", mount_root,
                                     mount=lambda *_args, **_kwargs: None)
+
+
+def test_train_stage_forwards_upload_and_hardware_profile_env(tmp_path, monkeypatch):
+    seen = []
+    package = types.ModuleType("nyxzos.train")
+    package.__path__ = []
+    train_module = types.ModuleType("nyxzos.train.__main__")
+    train_module.main = lambda argv: seen.extend(argv) or 0
+    monkeypatch.setitem(sys.modules, "nyxzos.train", package)
+    monkeypatch.setitem(sys.modules, "nyxzos.train.__main__", train_module)
+    monkeypatch.setenv("NYXZOS_UPLOAD_DIR", str(tmp_path / "drive"))
+    monkeypatch.setenv("NYXZOS_HW_PROFILE", "configs/hw/a100_80.yaml")
+    ctx = colab.StepContext(tmp_path, tmp_path / "t0t1", False, False, colab.FIXTURES)
+    run = tmp_path / "dil_v0_t0"
+    data = colab.FIXTURES / "tiny_corpus.txt"
+    assert colab._call_train(ctx, data=data, run=run) == 0
+    assert "--upload-dir" in seen and str(tmp_path / "drive") in seen
+    assert "--upload-run" in seen and run.name in seen
+    assert "--hw-profile" in seen and "configs/hw/a100_80.yaml" in seen
+
+
+def test_dry_run_handlers_cannot_see_or_start_upload_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("NYXZOS_UPLOAD_DIR", str(tmp_path / "real-drive"))
+    monkeypatch.setenv("NYXZOS_UPLOAD_RUN", "production-run")
+    seen = []
+
+    def handler(_ctx):
+        seen.append((os.environ.get("NYXZOS_UPLOAD_DIR"), os.environ.get("NYXZOS_UPLOAD_RUN")))
+        return {"ok": True}
+
+    colab.run_steps("olcum", out=tmp_path / "dry", dry_run=True, handlers={"olcum": handler})
+    assert seen == [(None, None)]
+    assert os.environ["NYXZOS_UPLOAD_DIR"] == str(tmp_path / "real-drive")
+    assert os.environ["NYXZOS_UPLOAD_RUN"] == "production-run"

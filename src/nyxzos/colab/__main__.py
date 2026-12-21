@@ -49,6 +49,19 @@ def _atomic_json(path: Path, value: dict) -> None:
     os.replace(tmp, path)
 
 
+@contextlib.contextmanager
+def _without_upload_env(enabled: bool):
+    """Dry-run handler'ları gerçek remote upload ortam değişkenlerinden izole et."""
+    if not enabled:
+        yield
+        return
+    saved = {key: os.environ.pop(key) for key in ("NYXZOS_UPLOAD_DIR", "NYXZOS_UPLOAD_RUN") if key in os.environ}
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
+
+
 def _ensure_drive_mounted(out: Path, drive_mount: Path, *, dry_run: bool = False, mount=None) -> None:
     """Drive altına yazarken yalnız mountpoint değil, gerçek MyDrive ağacını da doğrula."""
     if dry_run:
@@ -103,6 +116,12 @@ def _call_train(ctx: StepContext, *, data: Path, run: Path, model: Path | None =
         "log_every": 1 if ctx.dry_run else 10,
     })
     argv = ["--train", str(cfg), "--data", str(data), "--out", str(run), "--device", ctx.device]
+    upload_dir = os.environ.get("NYXZOS_UPLOAD_DIR")
+    if upload_dir and not ctx.dry_run:
+        argv += ["--upload-dir", upload_dir, "--upload-run", run.name]
+    hw_profile = os.environ.get("NYXZOS_HW_PROFILE")
+    if hw_profile and not ctx.dry_run:
+        argv += ["--hw-profile", hw_profile]
     if model is not None:
         argv += ["--model", str(model)]
     if sft:
@@ -368,7 +387,8 @@ def run_steps(step: str, *, out: str | Path = DEFAULT_OUT, dry_run: bool = False
                 summaries.append({"step": name, "status": "skipped_done"})
                 continue
         ctx = StepContext(root, root / name, dry_run, resume, FIXTURES)
-        result = runners[name](ctx)
+        with _without_upload_env(dry_run):
+            result = runners[name](ctx)
         record = {"step": name, "notebook": NOTEBOOKS[name], "status": "done",
                   "dry_run": bool(dry_run), "finished_at": time.time(), "result": result}
         _atomic_json(marker, record)
@@ -387,6 +407,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         drive_mount = Path(os.environ.get("NYXZOS_DRIVE_MOUNT", "/content/drive"))
         _ensure_drive_mounted(args.out, drive_mount, dry_run=args.dry_run)
+        if os.environ.get("NYXZOS_UPLOAD_DIR"):
+            _ensure_drive_mounted(Path(os.environ["NYXZOS_UPLOAD_DIR"]), drive_mount, dry_run=args.dry_run)
         result = run_steps(args.adim, out=args.out, dry_run=args.dry_run, resume=args.resume)
     except (FileNotFoundError, ValueError, RuntimeError, TimeoutError) as exc:
         parser.error(str(exc))

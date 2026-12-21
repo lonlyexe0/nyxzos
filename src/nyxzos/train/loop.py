@@ -36,7 +36,8 @@ from nyxzos.train.checkpoint import (
     verify_generation,
 )
 from nyxzos.train.schedule import lr_at
-from nyxzos.train.timing import StepTimer, mfu_fields, model_param_counts
+from nyxzos.train.optimization import enable_gradient_checkpointing, enable_torch_compile
+from nyxzos.train.timing import PhaseProfiler, StepTimer, mfu_fields, model_param_counts
 
 
 def _archive_stale_log(log_path: Path, step: int) -> None:
@@ -223,7 +224,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
           rand_pos_mode: str | None = None, abacus_digit_ids=None, abacus_positions: int = 128,
           abacus_rand_offset: int | None = None, nope: bool = False,
           run_meta: dict[str, Any] | None = None, on_checkpoint=None,
-          growth_trial_hook=None) -> dict:
+          growth_trial_hook=None, setup_metrics: dict[str, float] | None = None) -> dict:
     """init_from: ince ayar için ebeveyn run dizini veya gen-* nesli. Yalnız `out_dir`'de devam
     edilecek checkpoint YOKSA kullanılır: ağırlıklar (ve mimari) ebeveynden, optimizer/adım/veri
     imleci sıfırdan; state.json'a "parent" kaydı ve ebeveynin growth_history'si yazılır.
@@ -242,6 +243,12 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     dağılım değişimi yerine). Kayıt yoksa (eski checkpoint) varsayılan 0 / "offset"."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    profiler = PhaseProfiler(train_cfg.device if train_cfg.device != "auto" else pick_device("auto"))
+    for phase, seconds in (setup_metrics or {}).items():
+        profiler.add_time(phase, seconds)
+    setup_elapsed = sum(max(0.0, float(seconds)) for seconds in (setup_metrics or {}).values())
+    profiler.started -= setup_elapsed
+    session_started = profiler.started
     device = pick_device(train_cfg.device)
     use_bf16 = train_cfg.dtype == "bfloat16"
     if use_bf16 and device != "cuda":
@@ -298,31 +305,40 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         model.enable_abacus(abacus_digit_ids, n_positions=abacus_positions)
     if nope:
         model.disable_rope()
-    for src in (parent_ckpt, ckpt):  # optimizer'dan önce: checkpoint'teki isteğe bağlı modüller
-        if src is not None:
-            prepare_model_for_checkpoint(model, src)
+    with profiler.measure("checkpoint_prepare"):
+        for src in (parent_ckpt, ckpt):  # optimizer'dan önce: checkpoint'teki isteğe bağlı modüller
+            if src is not None:
+                prepare_model_for_checkpoint(model, src)
     if abacus_rand_offset and model.abacus is None:
         raise ValueError("abacus_rand_offset için abacus_digit_ids gerekli")
     if model.abacus is not None and abacus_rand_offset >= model.abacus.n_positions:
         raise ValueError("abacus_rand_offset < abacus_positions olmalı")
     if parent_ckpt is not None:
-        load_checkpoint(parent_ckpt, model, None)  # yalnız ağırlıklar; optimizer taze
+        with profiler.measure("model_load", gpu=True):
+            load_checkpoint(parent_ckpt, model, None)  # yalnız ağırlıklar; optimizer taze
+    if train_cfg.gradient_checkpointing:
+        enable_gradient_checkpointing(model)
+    if train_cfg.torch_compile:
+        enable_torch_compile(model)
     optimizer = make_optimizer(model, train_cfg)
 
     step = 0
     tokens_seen = 0
+    timed_tokens_seen = 0
     saved_meta: dict[str, Any] = {}
     preserved_state_fields: dict[str, Any] = {}
+    prior_wall_seconds = 0.0
     val_loss_first: float | None = None
     last_loss: float | None = None
     last_val: float | None = None
     val_state0 = val_stream.state_dict() if val_stream is not None else None
     if ckpt is not None:
+        resume_started = time.perf_counter()
         st = load_checkpoint(ckpt, model, optimizer, map_location=device)
         known_state_fields = {
             "step", "model_config", "train_config", "data_state", "rng", "tokenizer_hash",
-            "tokens_seen", "schema_version", "meta", "growth_history", "parent", "val_loss_first",
-            "val_loss_last", "train_loss", "train_options", "params", "optimizer",
+            "tokens_seen", "timed_tokens_seen", "schema_version", "meta", "growth_history", "parent", "val_loss_first",
+            "val_loss_last", "train_loss", "train_options", "params", "optimizer", "wall_seconds_seen",
         }
         preserved_state_fields = {k: v for k, v in st.items() if k not in known_state_fields}
         if tokenizer_hash and st.get("tokenizer_hash") and st["tokenizer_hash"] != tokenizer_hash:
@@ -334,7 +350,16 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         tokens_seen = int(st.get("tokens_seen", step * int(old_cfg.get("micro_batch", train_cfg.micro_batch))
                                 * int(old_cfg.get("seq_len", train_cfg.seq_len))
                                 * int(old_cfg.get("grad_accum", train_cfg.grad_accum))))
+        if "timed_tokens_seen" in st:
+            timed_tokens_seen = int(st["timed_tokens_seen"])
+        elif "wall_seconds_seen" in st:
+            timed_tokens_seen = tokens_seen
+        else:
+            # Eski checkpoint'teki toplam token sayısı için süre bilgisi yok; yeni hız ölçümüne katma.
+            timed_tokens_seen = 0
         saved_meta = dict(st.get("meta") or {})
+        prior_wall_seconds = max(0.0, float(st.get("wall_seconds_seen", 0.0)))
+        profiler.started -= prior_wall_seconds
         data_state = st.get("data_state") or {}
         if "train" in data_state:
             stream.load_state_dict(data_state["train"])
@@ -344,6 +369,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         val_loss_first = st.get("val_loss_first")
         last_val, last_loss = st.get("val_loss_last"), st.get("train_loss")
         restore_rng(st.get("rng") or {})
+        profiler.add_time("resume", time.perf_counter() - resume_started)
 
     supplied_meta = dict(run_meta or {})
     meta = build_run_meta(tokenizer_hash=tokenizer_hash, model_cfg=model_cfg, train_cfg=train_cfg,
@@ -368,6 +394,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     meta.update(schema_version=1, tokenizer_hash=tokenizer_hash,
                 model_config=to_dict(model_cfg), training_config=to_dict(train_cfg))
 
+    owned_uploader = None
+
     if stop_after is not None and stop_after < 0:
         raise ValueError("stop_after negatif olamaz")
     log_path = out / "log.jsonl"
@@ -391,6 +419,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             "rng": capture_rng(),
             "tokenizer_hash": tokenizer_hash,
             "tokens_seen": tokens_seen,
+            "timed_tokens_seen": timed_tokens_seen,
+            "wall_seconds_seen": prior_wall_seconds + max(0.0, time.perf_counter() - session_started),
             "schema_version": 1,
             "meta": meta,
             "growth_history": growth_history,
@@ -400,12 +430,16 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             "train_loss": last_loss,
             "train_options": {"rand_pos_offset": rand_pos_offset, "rand_pos_mode": rand_pos_mode,
                               "abacus_rand_offset": abacus_rand_offset, "nope": bool(model.nope),
-                              "abacus_positions": model.abacus.n_positions if model.abacus is not None else None},
+                              "abacus_positions": model.abacus.n_positions if model.abacus is not None else None,
+                              "gradient_checkpointing": train_cfg.gradient_checkpointing,
+                              "torch_compile": train_cfg.torch_compile},
             "params": model_param_counts(model),
         }
-        saved_path = save_checkpoint(out, model, optimizer, state)
+        with profiler.measure("checkpoint_write"):
+            saved_path = save_checkpoint(out, model, optimizer, state)
         if on_checkpoint is not None:
-            on_checkpoint(saved_path, state)
+            with profiler.measure("upload_enqueue"):
+                on_checkpoint(saved_path, state)
         return saved_path
 
     if step == 0 and val_loss_first is None:
@@ -424,7 +458,17 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                    if train_cfg.max_minutes is not None else None)
     deadline_reached = False
     skipped, skipped_run = 0, 0
+    last_profile_step = None
     try:
+        if on_checkpoint is None and os.environ.get("NYXZOS_UPLOAD_DIR"):
+            from nyxzos.train.upload import CheckpointUploader, LocalDirBackend
+
+            owned_uploader = CheckpointUploader(
+                LocalDirBackend(os.environ["NYXZOS_UPLOAD_DIR"]),
+                os.environ.get("NYXZOS_UPLOAD_RUN") or out.name,
+                status_path=out / "upload_status.json",
+            ).start()
+            on_checkpoint = owned_uploader.on_checkpoint
         while step < train_cfg.total_steps and stop_after != 0:
             if deadline_at is not None and time.monotonic() >= deadline_at:
                 if last_saved != step:
@@ -436,16 +480,50 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             for g in optimizer.param_groups:
                 g["lr"] = lr
             timer.start()
-            batches = [stream.next_batch() for _ in range(train_cfg.grad_accum)]
-            step_tokens = sum(x.numel() for x, _ in batches)
+            retry_state = stream.state_dict() if train_cfg.oom_fallback else None
+            retry_rng = capture_rng() if train_cfg.oom_fallback else None
+            try:
+                with profiler.measure("data_wait"):
+                    batches = [stream.next_batch() for _ in range(train_cfg.grad_accum)]
+                step_tokens = sum(x.numel() for x, _ in batches)
+                pos_kw = (random_position_kwargs(batches, rand_pos_offset, rand_pos_mode, train_cfg.seed, step)
+                          if rand_pos_offset > 0 else None)
+                if abacus_rand_offset > 0:
+                    ab = abacus_offset_kwargs(batches, abacus_rand_offset, train_cfg.seed, step)
+                    pos_kw = [a | b for a, b in zip(pos_kw, ab)] if pos_kw else ab
+                with profiler.measure("compute", gpu=True):
+                    loss_val, n_valid = accumulate_step(model, batches, device, autocast, pos_kw)
+            except RuntimeError as exc:
+                is_oom = "out of memory" in str(exc).lower()
+                stream_batch = getattr(stream, "B", None)
+                if not (is_oom and train_cfg.oom_fallback and retry_state is not None
+                        and stream_batch is not None and int(stream_batch) > 1 and int(stream_batch) % 2 == 0):
+                    raise
+                optimizer.zero_grad(set_to_none=True)
+                restore_rng(retry_rng)
+                stream.load_state_dict(retry_state)
+                new_batch = max(1, int(stream_batch) // 2)
+                if new_batch == int(stream_batch):
+                    raise
+                stream.B = new_batch
+                if val_stream is not None and hasattr(val_stream, "B"):
+                    val_stream.B = new_batch
+                    val_state0 = dict(val_state0 or val_stream.state_dict())
+                    if "batch_size" in val_state0:
+                        val_state0["batch_size"] = new_batch
+                train_cfg.micro_batch = new_batch
+                train_cfg.grad_accum *= 2
+                if train_cfg.eval_batches:
+                    train_cfg.eval_batches *= 2
+                meta["training_config"] = to_dict(train_cfg)
+                log({"step": step, "event": "oom_fallback", "micro_batch": new_batch,
+                     "grad_accum": train_cfg.grad_accum, "tokens_per_update_preserved": True})
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                continue
             tok_count += step_tokens
             tokens_seen += step_tokens
-            pos_kw = (random_position_kwargs(batches, rand_pos_offset, rand_pos_mode, train_cfg.seed, step)
-                      if rand_pos_offset > 0 else None)
-            if abacus_rand_offset > 0:
-                ab = abacus_offset_kwargs(batches, abacus_rand_offset, train_cfg.seed, step)
-                pos_kw = [a | b for a, b in zip(pos_kw, ab)] if pos_kw else ab
-            loss_val, n_valid = accumulate_step(model, batches, device, autocast, pos_kw)
+            timed_tokens_seen += step_tokens
             if n_valid == 0:
                 # tamamen maskeli adım: optimizer (momentum/weight decay) ve adım sayacı ilerlemez
                 optimizer.zero_grad(set_to_none=True)
@@ -455,10 +533,11 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                     raise RuntimeError("art arda 1000 tamamen maskeli batch: veri akışını denetleyin")
                 continue
             skipped_run = 0
-            if train_cfg.grad_clip and train_cfg.grad_clip > 0:
-                torch.nn.utils.clip_grad_norm_(model.parameters(), train_cfg.grad_clip)
-            optimizer.step()
-            optimizer.zero_grad(set_to_none=True)
+            with profiler.measure("optimizer", gpu=True):
+                if train_cfg.grad_clip and train_cfg.grad_clip > 0:
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), train_cfg.grad_clip)
+                optimizer.step()
+                optimizer.zero_grad(set_to_none=True)
             timer.stop(step_tokens)
             step += 1
             done_here += 1
@@ -481,7 +560,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                                   or step == train_cfg.total_steps)
             if val_stream is not None and validation_due:
                 rng_state = capture_rng()
-                last_val = _evaluate(model, val_stream, val_state0, train_cfg.eval_batches, device, autocast)
+                with profiler.measure("validation", gpu=True):
+                    last_val = _evaluate(model, val_stream, val_state0, train_cfg.eval_batches, device, autocast)
                 restore_rng(rng_state)
                 log({"step": step, "val_loss": last_val})
             if growth_trial_hook is not None and validation_due:
@@ -495,6 +575,10 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                     model = response.get("model", model)
                     optimizer = response.get("optimizer", optimizer)
                     model_cfg = getattr(model, "cfg", model_cfg)
+                    if train_cfg.gradient_checkpointing:
+                        enable_gradient_checkpointing(model)
+                    if train_cfg.torch_compile:
+                        enable_torch_compile(model)
                     _validate_optimizer_ownership(model, optimizer)
                     meta["model_config"] = to_dict(model_cfg)
                     event = response.get("event")
@@ -510,6 +594,13 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 report = {"schema_version": 1, "step": step, "loss": last_loss, "val_loss": last_val,
                           "tokens_seen": tokens_seen, "run_meta": meta, "created_at": time.time()}
                 _atomic_json(out / f"report-{step}.json", report)
+            if train_cfg.profile_every and step % train_cfg.profile_every == 0:
+                uploader = getattr(on_checkpoint, "__self__", None)
+                status_fn = getattr(uploader, "status", None)
+                log(profiler.snapshot(step=step, tokens_seen=tokens_seen,
+                                      timed_tokens_seen=timed_tokens_seen,
+                                      upload_status=status_fn() if callable(status_fn) else None))
+                last_profile_step = step
             if stop_after is not None and done_here >= stop_after:
                 if last_saved != step:
                     checkpoint()
@@ -522,7 +613,15 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 deadline_reached = True
                 break
     finally:
+        if last_profile_step != step:
+            uploader = getattr(on_checkpoint, "__self__", None)
+            status_fn = getattr(uploader, "status", None)
+            log(profiler.snapshot(step=step, tokens_seen=tokens_seen,
+                                  timed_tokens_seen=timed_tokens_seen,
+                                  upload_status=status_fn() if callable(status_fn) else None))
         log_fh.close()
+        if owned_uploader is not None:
+            owned_uploader.close(final=latest_checkpoint(out), timeout=600)
 
     return {"step": step, "n_params": model.num_params(), "growth_events": len(growth_history),
             "train_loss": last_loss, "val_loss_first": val_loss_first, "val_loss_last": last_val,
