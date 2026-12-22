@@ -26,7 +26,7 @@ from typing import Any, Sequence
 
 from nyxzos.data.clean import clean_text
 from nyxzos.data.dedup import StreamingDedupIndex
-from nyxzos.data.leakage import GSM8K_CANARY_GUID, LeakageFilter
+from nyxzos.data.leakage import GSM8K_CANARY_GUID, LeakageFilter, auto_exam_filter, merge_leakage_filters
 from nyxzos.data.sft_schema import load_sft_pilot, validate_conversation, validate_pilot_record
 from nyxzos.data.sft_synth import generate_conversations
 
@@ -584,7 +584,8 @@ def build_sft_mix(
         raise ValueError("Karışım için 0 geçerli sohbet kaydı üretildi")
 
     # Eval hash listesi + 13-gram/canary LeakageFilter; ardından exact ve MinHash/LSH.
-    leakage = LeakageFilter(exact_hashes=_load_eval_hashes(eval_hashes_path))
+    leakage = merge_leakage_filters(LeakageFilter(exact_hashes=_load_eval_hashes(eval_hashes_path)),
+                                    auto_exam_filter())
     leakage_kept: list[dict[str, Any]] = []
     for row in combined:
         texts = [str(message["content"]) for message in row["messages"]]

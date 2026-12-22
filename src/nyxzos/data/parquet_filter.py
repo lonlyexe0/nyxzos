@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from nyxzos.data.clean import clean_text
-from nyxzos.data.leakage import LeakageFilter, load_benchmark_texts
+from nyxzos.data.leakage import LeakageFilter, auto_exam_filter, load_benchmark_texts, merge_leakage_filters
 from nyxzos.data.quality import check_quality
 
 
@@ -81,11 +81,13 @@ class ParquetDocumentFilter:
                     raise ValueError(f"Benchmark SHA-256 satırı geçersiz: {path}")
                 exact_hashes.append(value)
         benchmark_texts = load_benchmark_texts(text_paths) if text_paths else []
-        self.leakage = LeakageFilter(benchmark_texts, ngram_size=self.config.ngram_size,
-                                     exact_hashes=exact_hashes)
+        self.leakage = merge_leakage_filters(
+            LeakageFilter(benchmark_texts, ngram_size=self.config.ngram_size, exact_hashes=exact_hashes),
+            auto_exam_filter(), ngram_size=self.config.ngram_size)
         bench_digests = sorted(hashlib.sha256(text.encode("utf-8")).hexdigest() for text in benchmark_texts)
         identity = {"schema": FILTER_SCHEMA, "config": asdict(self.config), "benchmark_sha256": bench_digests,
-                    "exact_hashes": sorted(self.leakage.exact_hashes)}
+                    "exact_hashes": sorted(self.leakage.exact_hashes),
+                    "leakage_signature_sha256": self.leakage.signature_sha256}
         digest = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False,
                                            separators=(",", ":")).encode("utf-8")).hexdigest()
         self.version = f"{FILTER_SCHEMA}:{digest}"

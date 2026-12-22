@@ -12,7 +12,8 @@ from typing import Any, Sequence
 
 from nyxzos.common.interfaces import BOS_ID, EOS_ID, PAD_ID, ByteTokenizer, Tokenizer, load_tokenizer
 from nyxzos.data.clean import clean_text
-from nyxzos.data.leakage import GSM8K_CANARY_GUID, LeakageFilter, load_benchmark_texts
+from nyxzos.data.leakage import (GSM8K_CANARY_GUID, LeakageFilter, auto_exam_filter, load_benchmark_texts,
+                                 merge_leakage_filters)
 from nyxzos.data.sft import validate_conversation, write_sft_shards
 from nyxzos.data.split import SplitLedger
 
@@ -115,11 +116,11 @@ def prepare_sft_dataset(
             if masked_b and masked_b != bdoc:
                 bench_variants.append(masked_b)
 
-    leak_filter = LeakageFilter(
+    leak_filter = merge_leakage_filters(LeakageFilter(
         bench_variants,
         ngram_size=ngram_size,
         canaries=(GSM8K_CANARY_GUID,),
-    )
+    ), auto_exam_filter(), ngram_size=ngram_size)
 
     raw_items = _load_input_conversations([Path(p) for p in input_paths])
 

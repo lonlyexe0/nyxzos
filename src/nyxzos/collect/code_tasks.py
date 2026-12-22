@@ -838,7 +838,11 @@ def generate_tasks(n: int = 3000, seed: int = 21, *, timeout: float = 2.0) -> li
         candidate += 1
     if len(tasks) != n:
         raise RuntimeError(f"{n} doğrulanmış görev üretilemedi; yalnız {len(tasks)} görev geçti")
-    return tasks
+    from nyxzos.data.leakage import filter_generated_records
+    filtered = filter_generated_records(tasks, lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True))
+    if len(filtered) != len(tasks):
+        raise ValueError(f"Sınav sızıntı filtresi {len(tasks) - len(filtered)} kod görevini reddetti; eğitim durduruldu")
+    return filtered
 
 
 def diversity_report(tasks: list[dict[str, str]], *, target_unique_ratio: float = 0.8) -> dict[str, object]:

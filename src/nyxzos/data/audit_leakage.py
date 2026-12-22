@@ -8,7 +8,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
-from nyxzos.data.leakage import load_benchmark_texts, normalize_for_leakage_tr, normalize_for_leakage_unicode
+from nyxzos.data.leakage import (LeakageFilter, auto_exam_filter, load_benchmark_texts,
+                                 normalize_for_leakage_tr, normalize_for_leakage_unicode)
 
 REQUIRED_PRODUCERS = frozenset({"synth_math", "synth_physics", "code_tasks", "sft_mix"})
 ALL_PRODUCERS = REQUIRED_PRODUCERS | {"replay_pool"}
@@ -70,7 +71,7 @@ def _digests(text: str) -> set[str]:
 
 
 def audit_leakage(hash_files: Iterable[str | Path], producer_files: dict[str, Any],
-                  eval_files: Iterable[str | Path] = ()) -> dict[str, Any]:
+                  eval_files: Iterable[str | Path] = (), exam_filter: LeakageFilter | None = None) -> dict[str, Any]:
     """Check producer artifacts against normalized evaluation text hashes."""
     hashes: set[str] = set()
     for path in hash_files:
@@ -95,11 +96,14 @@ def audit_leakage(hash_files: Iterable[str | Path], producer_files: dict[str, An
             texts.extend(_read_artifact(Path(path_value)))
         matched = 0
         for text in texts:
-            matched += bool(_digests(text) & hashes)
+            matched += bool(_digests(text) & hashes) or bool(exam_filter and exam_filter.check(text).blocked)
         reports[name] = {"status": "denetlendi", "paths": [str(Path(p)) for p in paths],
                          "texts_checked": len(texts), "matches": int(matched)}
         total_matches += matched
-    return {"schema_version": 1, "hash_count": len(hashes), "eval_texts_loaded": len(eval_texts), "producers": reports,
+    return {"schema_version": 1, "hash_count": len(hashes), "eval_texts_loaded": len(eval_texts),
+            "exam_hashes_loaded": bool(exam_filter),
+            "exam_signature_count": (len(exam_filter.exact_hashes) + exam_filter.num_ngrams) if exam_filter else 0,
+            "producers": reports,
             "matches": total_matches, "passed": total_matches == 0}
 
 
@@ -165,6 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=20261222)
     parser.add_argument("--out", type=Path, help="İsteğe bağlı JSON raporu")
     args = parser.parse_args(argv)
+    exam_filter = auto_exam_filter()
     files: dict[str, Any] = {}
     for spec in args.producer:
         name, sep, raw_path = spec.partition("=")
@@ -181,7 +186,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             with tempfile.TemporaryDirectory(prefix="nyxzos-audit-leakage-") as temp:
                 files, generated_eval = _sample_artifacts(Path(temp), args.sample, args.seed)
-                report = audit_leakage([default_hashes, *args.hashes], files, [*generated_eval, *eval_files])
+                report = audit_leakage([default_hashes, *args.hashes], files, [*generated_eval, *eval_files],
+                                       exam_filter=exam_filter)
         except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
             parser.error(str(exc))
         else:
@@ -190,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
                 item["paths"] = ["<sabit-tohumlu geçici örneklem>" if p.startswith(temp) else p for p in item["paths"]]
             return _emit_report(report, args.out)
     try:
-        report = audit_leakage([default_hashes, *args.hashes], files, eval_files)
+        report = audit_leakage([default_hashes, *args.hashes], files, eval_files, exam_filter=exam_filter)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         parser.error(str(exc))
     return _emit_report(report, args.out)
@@ -202,7 +208,7 @@ def _emit_report(report: dict[str, Any], out: Path | None) -> int:
     for name, row in sorted(report["producers"].items()):
         print(f"{name:<16} {row['status']:<9} {row['texts_checked']:>7} {row['matches']:>8}")
     print(f"Toplam: {report['matches']} sızıntı eşleşmesi; hash={report['hash_count']}; "
-          f"eval metni={report['eval_texts_loaded']}")
+          f"eval metni={report['eval_texts_loaded']}; sınav imzaları={report['exam_signature_count']}")
     encoded = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True)
     if out:
         out.parent.mkdir(parents=True, exist_ok=True)

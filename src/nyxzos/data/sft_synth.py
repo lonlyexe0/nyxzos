@@ -479,6 +479,8 @@ def generate_conversations(n: int, *, seed: int = 42, min_turns: int = 2, max_tu
             records.append(record)
         finally:
             _ACTIVE_SUFFIX_AUDIT.reset(audit_token)
+    from nyxzos.data.leakage import filter_generated_records
+    records = filter_generated_records(records, lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True))
     family_splits = assign_family_splits([row["family_id"] for row in records],
                                          val_ratio=val_ratio, test_ratio=test_ratio, seed=seed)
     for record in records:

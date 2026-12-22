@@ -15,9 +15,11 @@ import pyarrow.parquet as pq
 
 from nyxzos.data.leakage import (
     LeakageFilter,
+    auto_exam_filter,
     load_benchmark_texts,
     normalize_for_leakage_tr,
     normalize_for_leakage_unicode,
+    merge_leakage_filters,
 )
 from nyxzos.data.parquet_filter import ParquetDocumentFilter, ParquetFilterConfig
 
@@ -166,10 +168,10 @@ def extract_replay_pool(
             exact_hashes.append(hashlib.sha256(normalized.encode("utf-8")).hexdigest())
     base = ParquetDocumentFilter(filter_config, ())
     document_filter = base
-    document_filter.leakage = LeakageFilter(
+    document_filter.leakage = merge_leakage_filters(LeakageFilter(
         [*benchmark_texts, *validation_texts], ngram_size=base.config.ngram_size,
         exact_hashes=exact_hashes,
-    )
+    ), auto_exam_filter(), ngram_size=base.config.ngram_size)
 
     token_counter: Callable[[str], int]
     token_method: str

@@ -14,7 +14,8 @@ from typing import Any, Iterator, Sequence
 from nyxzos.common.interfaces import EOS_ID, ByteTokenizer, Tokenizer, load_tokenizer
 from nyxzos.data.clean import clean_text
 from nyxzos.data.dedup import StreamingDedupIndex
-from nyxzos.data.leakage import GSM8K_CANARY_GUID, LeakageFilter, load_benchmark_texts
+from nyxzos.data.leakage import (GSM8K_CANARY_GUID, LeakageFilter, auto_exam_filter, load_benchmark_texts,
+                                 merge_leakage_filters)
 from nyxzos.data.quality import check_quality, detect_language
 from nyxzos.data.shards import StreamingShardWriter, write_lm_index
 from nyxzos.data.split import SplitLedger
@@ -154,11 +155,11 @@ def prepare_dataset(
             if masked_b and masked_b != bdoc:
                 bench_variants.append(masked_b)
 
-    leak_filter = LeakageFilter(
+    leak_filter = merge_leakage_filters(LeakageFilter(
         bench_variants,
         ngram_size=ngram_size,
         canaries=(GSM8K_CANARY_GUID,),
-    )
+    ), auto_exam_filter(), ngram_size=ngram_size)
 
     reject_reasons: Counter[str] = Counter()
     pii_totals: Counter[str] = Counter()

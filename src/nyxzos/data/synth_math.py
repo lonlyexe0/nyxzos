@@ -1260,7 +1260,8 @@ def generate_problems(
                 reverse_answer=reverse_answer,
             )
         problems.append(prob)
-    return problems
+    from nyxzos.data.leakage import filter_generated_records
+    return filter_generated_records(problems, lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True))
 
 
 def build_math_steps(

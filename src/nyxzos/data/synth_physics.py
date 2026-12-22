@@ -1033,7 +1033,9 @@ def generate_physics_problems(
     for i in range(n):
         kind = kind_list[i % len(kind_list)]
         problems.append(_GENERATORS[kind](rng))
-    return problems
+    from nyxzos.data.leakage import filter_generated_records
+    import json
+    return filter_generated_records(problems, lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True))
 
 
 def _fmt_factor(val: Fraction) -> str:
