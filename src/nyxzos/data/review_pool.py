@@ -20,6 +20,7 @@ from nyxzos.data.sft_schema import validate_pilot_record
 STATUSES = frozenset({"bekliyor", "onayli", "red"})
 SOURCE_TYPES = frozenset({"research_memory", "positive_feedback", "pandora_experiment"})
 UNKNOWN_LICENSE = "unknown; owner review required"
+MIN_REVIEW_CONFIDENCE = 0.7
 
 
 def _canonical_id(source_type: str, source_ref: str, messages: list[dict[str, str]]) -> str:
@@ -108,6 +109,10 @@ class ReviewPool:
         for row in rows:
             if row.get("namespace") != "research" or row.get("verification_status") != "dogrulandi":
                 continue
+            confidence = row.get("confidence")
+            if (isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or
+                    float(confidence) < MIN_REVIEW_CONFIDENCE):
+                continue
             text = str(row.get("text") or "").strip()
             if not text:
                 continue
@@ -116,7 +121,7 @@ class ReviewPool:
             messages = [{"role": "user", "content": question}, {"role": "assistant", "content": text}]
             added += self._insert("research_memory", str(row["id"]), str(row.get("source") or row["id"]),
                                   str(meta.get("license") or "internal-verified-research"),
-                                  float(row.get("confidence") or 0.0), messages) is not None
+                                  float(confidence), messages) is not None
         return added
 
     def ingest_feedback(self, ui_store: Any) -> int:
@@ -157,6 +162,8 @@ class ReviewPool:
             first = next((item for item in sources if isinstance(item, dict)), {})
             license_name = str(first.get("license") or UNKNOWN_LICENSE)
             confidence = float(row.get("confidence") if row.get("confidence") is not None else 0.0)
+            if confidence < MIN_REVIEW_CONFIDENCE:
+                continue
             prompt = "Araştırma sorusu: " + str(row.get("question") or "")
             if row.get("hypothesis"):
                 prompt += "\nHipotez: " + str(row["hypothesis"])

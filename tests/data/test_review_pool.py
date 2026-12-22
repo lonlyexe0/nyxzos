@@ -82,3 +82,14 @@ def test_rejected_candidate_does_not_enter_sft_export(tmp_path):
         assert pool.review(candidate_id, "red", note="Kaynak uygun değil")
         assert pool.approved_records() == []
         assert pool.list_candidates(status="red")[0]["id"] == candidate_id
+
+
+def test_low_confidence_research_memory_is_not_a_review_candidate(tmp_path):
+    with MemoryStore(tmp_path / "memory.sqlite") as memory, \
+            ReviewPool(tmp_path / "review.sqlite") as pool:
+        # A stale/manual verification label must not bypass the confidence gate.
+        memory.add("Düşük güvenli iddia", namespace="research", kind="research",
+                   verification_status="dogrulandi", confidence=0.4, source="research:low",
+                   meta={"question": "Bu iddia doğru mu?"})
+        assert pool.ingest_research(memory) == 0
+        assert pool.list_candidates() == []
