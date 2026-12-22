@@ -29,9 +29,12 @@ def test_aracsiz_unverified_answer_is_marked(q):
 
 
 def test_arac_word_problem_unverified_is_marked():
-    q = "Ali 3 elma aldı, sonra 5 elma daha aldı. Toplam kaç elması var?"
-    r = Brain({"dil": lambda p: "Cevap: 8 elma", "mat": lambda p: "Cevap: 8 elma"}).answer(q)
-    assert r["verified"] is None and UNVERIFIED_NOTE in r["answer"]
+    # sözel çözücünün çözemediği problem + katı olmayan mod → uzman cevabı doğrulanmamış işaretiyle (eski yol)
+    q = "Bir sınıftaki kızların sayısı erkeklerin sayısının 2 katından 3 eksiktir. Sınıfta 21 öğrenci varsa kaç kız var?"
+    r = Brain({"dil": lambda p: "Cevap: 13", "mat": lambda p: "Cevap: 13"}, word_solver_strict=False).answer(q)
+    assert r["verified"] is None and UNVERIFIED_NOTE in r["answer"] and r["sozel_cozucu"]["durum"] == "cozemedim"
+    s = Brain({"dil": lambda p: "Cevap: 13", "mat": lambda p: "Cevap: 13"}).answer(q)  # varsayılan katı: uydurma yok
+    assert s["answer"].startswith("Bu sözel problemi güvenle çözemedim") and s["answer_source"] == "cozucu"
 
 
 def test_verified_answer_has_no_note():

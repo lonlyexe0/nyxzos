@@ -231,7 +231,8 @@ class Brain:
                  curiosity=None, token_counter=None, router: str = "rules", learned_router=None,
                  code_timeout: float = 5.0, chain: bool = True, chain_workers: int = 4,
                  world_predictor=None, research_journal=None, uncertainty=None, persona=None, pandora=None,
-                 social: bool = False, reply_filter: bool | str = False, sft_chat: dict | None = None):
+                 social: bool = False, reply_filter: bool | str = False, sft_chat: dict | None = None,
+                 word_solver_strict: bool = True):
         if tool_mode not in TOOL_MODES:
             raise ValueError(f"tool_mode {TOOL_MODES} olmalı")
         if router not in ("rules", "learned"):
@@ -290,6 +291,8 @@ class Brain:
         else:
             self.reply_filter, self.reply_filter_mode = bool(reply_filter), "tam"
         self.social = bool(social)
+        # Araçlı modda sözel çözücü ayrıştıramazsa: True → "çözemedim" (uzman tahmini sunulmaz); False → eski yol.
+        self.word_solver_strict = bool(word_solver_strict)
 
     def _expert_attr(self, name: str, attr: str):
         """Uzmanın sarmalayıcı zincirinde (akış `.inner`, gösterim) ilk bulunan öznitelik; yoksa None."""
@@ -989,6 +992,21 @@ class Brain:
                 expected = fmt(evaluate(dec.expression))
             except ArithError:
                 expected = None
+        if self.tool_mode == "arac" and dec.intent == "math_word" and dec.intent != "physics":
+            # Çok adımlı sözel problem (araçlı SİSTEM; model başarısı değil): kural+kalıp ayrıştırma + SymPy adımları
+            # + arith doğrulaması. Çözülürse beklenen değer olur (uzman uyuşmazsa araç cevabı); çözülemezse dürüstçe
+            # "çözemedim" — uzman tahmini doğrulanmamış cevap olarak sunulmaz (uydurma yok).
+            from nyxzos.orchestrator.word_solver import solve_word_problem
+
+            sol = solve_word_problem(text)
+            res["sozel_cozucu"] = sol
+            if sol["durum"] == "cozuldu":
+                expected = sol["cevap"]
+            elif self.word_solver_strict:
+                res["answer"] = f"Bu sözel problemi güvenle çözemedim ({sol['neden']})."
+                res["answer_source"], res["verified"], res["value"] = "cozucu", False, None
+                res["fallback"] = "sozel_cozucu: " + sol["neden"]
+                return
         prompt = mat_prompt(text)
         if first_out is _DEFAULT:
             out = self._call(task_id, ex, prompt, trace, budget, expected_type="number")
