@@ -74,3 +74,54 @@ def test_two_process_gloo_matches_single_process_accumulated_update(tmp_path):
     assert distributed["stop_any"] is True
     for name, value in reference.state_dict().items():
         assert torch.allclose(distributed["weights"][name], value, atol=1e-7, rtol=1e-6)
+
+
+def _ddp_nonfinite_worker(rank, port, out_dir, snap_dir):
+    import os
+
+    os.environ.update(RANK=str(rank), WORLD_SIZE="2", LOCAL_RANK=str(rank), MASTER_ADDR="127.0.0.1",
+                      MASTER_PORT=str(port))
+    import nyxzos.train.loop as loop
+    from nyxzos.common.config import ModelConfig, TrainConfig
+    from nyxzos.common.interfaces import ListTokenStream
+
+    orig = loop.accumulate_step
+    calls = {"n": 0}
+
+    def poisoned(model, batches, device, autocast, pos_kwargs=None):
+        calls["n"] += 1
+        if calls["n"] == 5:  # 3 sonlu adım + 1 atlanan adımdan sonraki ağırlıklar
+            base = model.module if hasattr(model, "module") else model
+            torch.save({k: v.detach().clone() for k, v in base.state_dict().items()}, f"{snap_dir}/rank{rank}.pt")
+        loss, n = orig(model, batches, device, autocast, pos_kwargs)
+        if calls["n"] == 3 and rank == 1:  # YALNIZ rank1'de sonlu olmayan gradyan
+            for q in model.parameters():
+                if q.grad is not None:
+                    q.grad.fill_(float("nan"))
+            return float("nan"), n
+        return loss, n
+
+    loop.accumulate_step = poisoned
+    ids = torch.randint(1, 64, (4000,), generator=torch.Generator().manual_seed(rank)).tolist()
+    cfg = ModelConfig(vocab_size=64, d_model=16, n_layers=1, n_heads=2, d_ff=32, max_seq_len=16)
+    tc = TrainConfig(seq_len=8, micro_batch=2, grad_accum=1, total_steps=10, peak_lr=1e-2, warmup_steps=1,
+                     lr_schedule="warmup_constant", decay_frac=0.0, eval_every=0, ckpt_every=100, keep_last=2,
+                     device="cpu", log_every=1, seed=1)
+    res = loop.train(cfg, tc, ListTokenStream(ids, 2, 8, seed=rank), out_dir, stop_after=4)
+    torch.save(res, f"{snap_dir}/res{rank}.pt")
+    dist.destroy_process_group()
+
+
+@pytest.mark.skipif(not dist.is_available() or not dist.is_gloo_available(), reason="Gloo unavailable")
+def test_ddp_nonfinite_decision_consistent_across_ranks(tmp_path):
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    mp.spawn(_ddp_nonfinite_worker, args=(port, str(tmp_path / "run"), str(tmp_path)), nprocs=2, join=True)
+    a, b = torch.load(tmp_path / "rank0.pt"), torch.load(tmp_path / "rank1.pt")
+    assert all(torch.equal(a[k], b[k]) for k in a)  # rank0 de adım atmadı → ağırlıklar ayrışmadı
+    assert all(torch.isfinite(v).all() for v in a.values())
+    r0, r1 = torch.load(tmp_path / "res0.pt"), torch.load(tmp_path / "res1.pt")
+    assert r0["nonfinite_skipped"] == r1["nonfinite_skipped"] == 1 and r0["step"] == r1["step"] == 4

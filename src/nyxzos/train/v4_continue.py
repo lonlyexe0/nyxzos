@@ -152,6 +152,11 @@ def resolve_start(run: Path, upload_dir: Path | None, upload_run: str, tok_dir: 
         return local, local_desc
     from nyxzos.train.upload import LocalDirBackend, list_records, restore_latest
 
+    if not Path(upload_dir).is_dir() and not local_v4:
+        # Yeni VM'de depo yolu yoksa (Drive bağlanmamış) LocalDirBackend sessizce BOŞ yerel dizin açar → V4'ten /
+        # sıfırdan yeniden eğitim riski. Depo yalnız ilk (V4 eski biçim) oturumda oluşturulabilir.
+        raise SystemExit(f"depo dizini yok: {upload_dir} (Drive bağlı mı?). Önceki kayıtlara erişilemeden devam "
+                         "edilmez; ilk oturum değilse depoyu bağlayın.")
     backend = LocalDirBackend(upload_dir)
     recs = list_records(backend, upload_run)
     remote_step = max((int(r["step"]) for r in recs if "step" in r), default=-1)
@@ -345,6 +350,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="depo kirasını hemen devral (önceki oturumun ÖLDÜĞÜNDEN eminseniz)")
     ap.add_argument("--upload-close-timeout", type=float, default=1800.0,
                     help="kapanışta son kaydın yüklenip doğrulanmasını bekleme süresi (sn)")
+    ap.add_argument("--divergence", choices=("raise", "rollback"), default="raise",
+                    help="art arda sonlu olmayan adım / val sıçramasında: dur veya son sağlam nesle dön")
     ap.add_argument("--hw-profile", type=Path, default=None)
     ap.add_argument("--device", default=None)
     ap.add_argument("--stop-after", type=int, default=None, help="bu oturumda en çok N adım (test/duman)")
@@ -473,7 +480,7 @@ def main(argv: list[str] | None = None) -> int:
         res = train(model_config_from_dict(state["model_config"]), tc, stream, a.run, val_stream=val,
                     tokenizer_hash=ckpt_hash, resume=True, stop_after=a.stop_after, legacy_data_state="v4-reset",
                     run_meta=run_meta, on_checkpoint=uploader.on_checkpoint if uploader else None,
-                    growth_trial_hook=chain_hooks(*hooks), extra_state=extra_state)
+                    growth_trial_hook=chain_hooks(*hooks), extra_state=extra_state, divergence=a.divergence)
     finally:
         upload_ok = True
         if uploader is not None:
