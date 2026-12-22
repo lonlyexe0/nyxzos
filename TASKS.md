@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| V5.1 P1.3 Türkçe sohbet SFT (tek şablon, taban koruması, pilot veri, config) | claude | mimari | bitti | data/sft.py, cli/chat.py, train/, colab, configs/kalliope_v5_sft.yaml, data/sft_pilot |
+| V5 P2.1 Nyx çok uzmanlı zincir (ayrıştırma, paralel uzman, araç+birim doğrulayıcı, Pandora, bütçe) | claude | mimari | bitti | orchestrator/chain.py, brain.py, budget.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
