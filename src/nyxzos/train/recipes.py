@@ -1234,7 +1234,9 @@ def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 12
     rdir.mkdir(parents=True)
     tok.save(rdir / "tokenizer")
     stream = CurriculumProblemStream(tok, stages, [b1, b2], batch, seq_len, seed=seed)
+    t_train = time.perf_counter()
     summ = train(mcfg, tcfg, stream, rdir, tokenizer_hash=tok.hash)
+    train_s = time.perf_counter() - t_train  # run_exp.py hız ölçümü bu alanı okur
     preds: list = []
     mx = 16 if steps_format == "none" else seq_len * 3 // 4
     evs = {name: evaluate_expert_aracsiz(rdir, items, dev, steps_format=steps_format, preds=preds,
@@ -1255,7 +1257,7 @@ def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 12
     baselines = ({name: maj(items) for name, items in val_sets.items()} if v5_mode else
                  {"konu_ici": maj(val_in), "konu_disi": maj(val_out)})
     ozet = {"recipe": "atlas_smoke", "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı (yalnız lider koşar)",
-            "device": dev, "params": n_params, "vocab": tok.vocab_size, "steps": steps,
+            "device": dev, "params": n_params, "vocab": tok.vocab_size, "steps": steps, "train_saniye": train_s,
             "steps_format": steps_format, "seq_len": seq_len, "preds": "preds.jsonl",
             "train": {"kinds": sorted(train_kinds),
                       "stages": [{"kinds": list(k), "n": len(st), "uzun_atilan": d, "batches": b}
