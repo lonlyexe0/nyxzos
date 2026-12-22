@@ -208,7 +208,7 @@ class Brain:
                  budget_factory: Callable[[], Budget] = Budget, tool_mode: str = "arac", memory=None,
                  curiosity=None, token_counter=None, router: str = "rules", learned_router=None,
                  code_timeout: float = 5.0, chain: bool = True, chain_workers: int = 4,
-                 world_predictor=None, research_journal=None, uncertainty=None, persona=None):
+                 world_predictor=None, research_journal=None, uncertainty=None, persona=None, pandora=None):
         if tool_mode not in TOOL_MODES:
             raise ValueError(f"tool_mode {TOOL_MODES} olmalı")
         if router not in ("rules", "learned"):
@@ -246,6 +246,8 @@ class Brain:
         # Persona (V5.1, memory.persona.PersonaStore | None): summary() sohbet sistem istemine; kullanıcının açık stil
         # komutları ("kısa cevap ver") tercihleri günceller; length=short → sohbet cevabı ilk cümleye kısalır.
         self.persona = persona
+        # Pandora döngüsü (V5.3, orchestrator/pandora.PandoraLoop | None): belirsiz ve araştırılabilir soru kuyruğa.
+        self.pandora = pandora
 
     def available_experts(self) -> list[str]:
         """Çalışan uzman anahtarları: yüklü uzmanlar (from_config'te geçerli checkpoint'i olanlar) +
@@ -568,18 +570,29 @@ class Brain:
                 "persona_update": changes, "speaker_key": "brain", "speaker": display("brain"), "status": None}
 
     def _knowledge(self, text: str, out: str, res: dict) -> dict | None:
-        """Bilgi sorusunda araştırma kaydı: doğrulanmış → kaynak etiketi; çelişkili → iki kayıt birlikte."""
-        if self.memory is None:
+        """Bilgi sorusunda araştırma kaydı: doğrulanmış → kaynak etiketi; çelişkili → iki kayıt birlikte. Pandora
+        bulgusu Brain'in hafıza ayarından bağımsızdır (döngünün kendi hafızası; UI'da 'bellek' kapalı olabilir)."""
+        if self.memory is None and self.pandora is None:
             return None
         from nyxzos.orchestrator.knowledge import knowledge_note, research_lookup
         from nyxzos.orchestrator.uncertainty import question_flags
 
-        if not question_flags(text)["bilgi_sorusu"]:
+        rows = []
+        if self.pandora is not None:  # V5.3: aynı soru Pandora'da araştırıldıysa doğrudan o bulgu
+            try:
+                rec, _row = self.pandora.answer_record(text)
+            except Exception:  # noqa: BLE001
+                rec = None
+            if rec is not None:
+                from nyxzos.orchestrator.knowledge import _norm_row
+
+                rows = [_norm_row(rec)]
+        if not rows and not question_flags(text)["bilgi_sorusu"]:
             return None
-        note = knowledge_note(research_lookup(self.memory, text), out)
+        note = knowledge_note(rows or research_lookup(self.memory, text), out)
         if note is not None:
             res["knowledge"] = note
-            res["_speaker"] = "dil" if note.get("kullanilan") == "model" else "bellek"
+            res["_speaker"] = {"model": "dil", "arastirma": "merak"}.get(note.get("kullanilan"), "bellek")
         return note
 
     def _run_code(self, request: str, out: str, res: dict) -> None:
@@ -680,6 +693,25 @@ class Brain:
         res["_speaker"] = "brain"
         if a.get("clarify"):
             res["clarify"] = a["clarify"]
+        if self.pandora is not None and "kisisel" not in a["reasons"]:
+            # V5.3: araştırılabilir bilinmeyen → Pandora günlük kuyruğu (merak puanı = belirsizlik puanı); kişisel
+            # bilgi araştırılmaz (açıklama istenir). İşçi araştırınca aynı soru 'Araştırdım: …' ile cevaplanır.
+            try:
+                info = self.pandora.enqueue(text, score=float(a["score"]), origin="brain")
+            except Exception as e:  # noqa: BLE001
+                res["research_error"] = f"{type(e).__name__}: {e}"
+            else:
+                res["research"] = info
+                if not info.get("new") and info.get("status") in ("failed", "parked_unlearnable"):
+                    st = self.pandora.status(info["id"]) or {}
+                    res["answer"] = (f"{res['answer']} Daha önce araştırdım ama doğrulayamadım (Pandora #{info['id']}"
+                                     + (f": {st.get('failure_reason')}" if st.get("failure_reason") else "") + ").")
+                    return
+                res["answer"] = f"{res['answer']} Araştırma kuyruğuna aldım (Pandora #{info['id']})."
+                wake = getattr(self.pandora, "wake", None)
+                if callable(wake):
+                    wake()
+                return
         if self.curiosity is not None:
             try:
                 item_id = self.curiosity.propose(topic=" ".join(text.split())[:120], novelty=0.5,

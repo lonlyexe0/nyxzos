@@ -7,7 +7,9 @@
 knowledge_note:
   - çelişkili kayıt (verification_status=celiskili; conflicts listesi) → {"tur": "celiski"}: iki (veya daha çok)
     kayıt kimlik ve güvenleriyle BİRLİKTE söylenir, hangisinin doğru olduğu iddia edilmez.
-  - doğrulanmış kayıt (dogrulandi) → {"tur": "dogrulanmis", "etiket": "(kaynak: araştırma #id, güven 0,95)"};
+  - doğrulanmış araştırma günlüğü kaydı (research_id; Pandora) → "Araştırdım: <bulgu> (kaynak: araştırma #NYX-…,
+    güven 0,85)" (V5.3);
+  - günlüksüz doğrulanmış kayıt (dogrulandi) → {"tur": "dogrulanmis", "etiket": "(kaynak: araştırma #id, güven 0,95)"};
     model cevabı kaydın anahtar değerlerini (sayılar / içerik sözcüklerinin yarısı) içeriyorsa model cevabı + etiket,
     içermiyorsa kayıt metni + etiket (küçük modelin uydurmasına doğrulanmış etiket yapıştırılmaz).
 Persona: yalnız KULLANICININ açık komutları (explicit=True) tercihleri değiştirir; summary() sistem istemine girer.
@@ -24,7 +26,8 @@ _WORD = re.compile(r"[^\W\d_]{4,}", re.UNICODE)
 def _norm_row(r: dict) -> dict:
     return {"id": str(r.get("id")), "text": str(r.get("text", "")), "namespace": r.get("namespace", "research"),
             "verification_status": r.get("verification_status"), "confidence": r.get("confidence"),
-            "conflicts": list(r.get("conflicts") or []), "source": r.get("source")}
+            "conflicts": list(r.get("conflicts") or []), "source": r.get("source"),
+            "research_id": r.get("research_id") or (r.get("meta") or {}).get("research_id")}
 
 
 def research_lookup(memory, text: str, k: int = 3) -> list[dict]:
@@ -74,7 +77,12 @@ def _conf(r: dict) -> str:
 
 
 def source_label(r: dict) -> str:
-    return f"(kaynak: araştırma #{_short(r['id'])}, güven {_conf(r)})"
+    rid = r.get("research_id") or _short(r["id"])  # günlük kimliği (NYX-…) varsa o, yoksa kayıt kimliği sonu
+    return f"(kaynak: araştırma #{rid}, güven {_conf(r)})"
+
+
+def _clean_finding(text: str) -> str:
+    return re.sub(r"^\[[A-Z]+-\d+\]\s*", "", " ".join(str(text).split()))
 
 
 def _supports(answer: str, record: str) -> bool:
@@ -101,6 +109,10 @@ def knowledge_note(rows: list[dict], answer: str = "") -> dict | None:
     if not verified:
         return None
     best = max(verified, key=lambda r: float(r.get("confidence") or 0.0))
+    if best.get("research_id"):  # Pandora / araştırma günlüğü kaydı: kaynaklı cevap doğrudan araştırmadan
+        return {"tur": "dogrulanmis", "kayit": best["id"], "research_id": best["research_id"],
+                "etiket": source_label(best), "kullanilan": "arastirma",
+                "metin": f"Araştırdım: {_clean_finding(best['text'])} {source_label(best)}"}
     use_model = _supports(answer, best["text"])
     body = " ".join((answer if use_model else best["text"]).split())
     return {"tur": "dogrulanmis", "kayit": best["id"], "etiket": source_label(best),

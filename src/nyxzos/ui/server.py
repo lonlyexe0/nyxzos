@@ -194,6 +194,28 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 shared_research = ResearchJournal(research_path)
             return shared_research
 
+    pandora_settings = getattr(brain_factory, "pandora_settings", None)
+    shared_pandora = {"loop": getattr(brain_factory, "pandora_loop", None), "worker": None}
+
+    def pandora_resource(start_worker=True):
+        """V5.3 Pandora: paylaşılan PandoraLoop (UI hafızası + araştırma günlüğü) + tek arka plan işçisi.
+        brain.yaml'da `pandora:` yoksa None. Web yalnız pandora.web: true + izin listesiyle (salt okunur)."""
+        with resource_lock:
+            if shared_pandora["loop"] is None and pandora_settings is not None:
+                memory = memory_resource()
+                if memory is None:
+                    return None
+                from nyxzos.orchestrator.pandora import loop_from_settings
+                shared_pandora["loop"] = loop_from_settings(memory, research_resource(), pandora_settings)
+            loop = shared_pandora["loop"]
+            if loop is not None and start_worker and shared_pandora["worker"] is None and \
+                    (pandora_settings or {}).get("worker", True):
+                from nyxzos.orchestrator.pandora import PandoraWorker
+                shared_pandora["worker"] = PandoraWorker(loop, interval=float((pandora_settings or {}).get(
+                    "interval_s", 2.0)))
+                shared_pandora["worker"].start()
+            return loop
+
     def human_eval_payload(session_id=None):
         sessions = store.list_human_eval_sessions()
         public_sessions = [{key: row[key] for key in ("id", "mode", "created_at", "total", "reviewed", "complete")}
@@ -229,6 +251,18 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 shared_curiosity = candidate_curiosity
             if shared_curiosity is not None and hasattr(brain, "curiosity"):
                 brain.curiosity = shared_curiosity
+        if hasattr(brain, "pandora") and pandora_settings is not None:
+            loop = pandora_resource()
+            if loop is not None:
+                own = getattr(brain, "pandora", None)
+                if own is not None and own is not loop:  # from_config'in kendi döngüsü/günlüğü kapatılır
+                    for res in (own, getattr(own, "journal", None)):
+                        close = getattr(res, "close", None)
+                        if callable(close) and res is not research_resource():
+                            close()
+                    if getattr(brain, "research_journal", None) is getattr(own, "journal", None):
+                        brain.research_journal = research_resource()
+                brain.pandora = loop  # Brain kuyruğa alır; UI işçisi araştırır (tek paylaşılan döngü)
         return brain
 
     def _params_from_run(run_dir, ckpt=None):
@@ -783,6 +817,20 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                                             "parked": parked, "logs": logs})
                 except Exception as exc:
                     return self._json(500, {"error": f"Merak kuyruğu okunamadı: {exc}"})
+            if path == "/api/research/notifications":
+                query = parse_qs(parsed.query, keep_blank_values=True)
+                loop = pandora_resource()
+                if loop is None:
+                    return self._json(200, {"enabled": False, "events": [], "now": time.time()})
+                try:
+                    since = float(query.get("since", ["0"])[0] or 0)
+                except ValueError:
+                    return self._json(400, {"error": "since sayı olmalı"})
+                events = [{k: e.get(k) for k in ("id", "question", "status", "method", "time", "uyusan_kaynak")}
+                          for e in loop.notifications(since)]
+                return self._json(200, {"enabled": True, "events": events, "now": time.time(),
+                                        "pending": len(loop.pending()), "used": loop.used, "budget": loop.budget,
+                                        "web": loop.web_enabled})
             if path == "/api/research":
                 query = parse_qs(parsed.query, keep_blank_values=True)
                 try:
@@ -878,6 +926,20 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                     return self._json(400, {"error": str(exc)})
                 except Exception as exc:
                     return self._json(500, {"error": f"Persona geri alınamadı: {exc}"})
+            if path == "/api/research/enqueue":
+                if not isinstance(data, dict) or set(data) - {"question"} or not isinstance(data.get("question"), str) \
+                        or not data["question"].strip():
+                    return self._json(400, {"error": "yalnız boş olmayan question alanı kabul edilir"})
+                loop = pandora_resource()
+                if loop is None:
+                    return self._json(409, {"error": "Pandora kapalı: brain.yaml'da pandora: ve memory_db gerekli"})
+                try:
+                    info = loop.enqueue(data["question"][:500], score=0.6, origin="ui")
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                if shared_pandora["worker"] is not None:
+                    shared_pandora["worker"].wake()
+                return self._json(200, info)
             if path == "/api/human-eval/import":
                 try:
                     source_name, items, mode = _human_eval_import(data)
@@ -1263,4 +1325,13 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
     server=LocalServer(("127.0.0.1",port),Handler)
     server.store=store
     server.persona=persona
+    server.pandora=shared_pandora  # {"loop", "worker"} (testler/kapatma)
+    _close = server.server_close
+
+    def server_close():
+        worker = shared_pandora.get("worker")
+        if worker is not None:
+            worker.stop()
+        _close()
+    server.server_close = server_close
     return server

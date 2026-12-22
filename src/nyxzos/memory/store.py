@@ -538,8 +538,13 @@ class MemoryStore:
                 meta = meta_by_id.get(str(record["id"]), record.get("meta", {}))
                 source = str(record.get("source") or "").strip()
                 research_id = str(meta.get("research_id") or "")
+                # Pandora yerel deneyi (curiosity.research.run_research) bulguyu source=<araştırma kimliği> ile yazar;
+                # kaynağı deneyin kendisidir: meta'da doğrulayıcı ve yerel alan (mat/fizik) varsa kabul edilir.
+                # Doğrulayıcısız, kaynağı yalnız kimlik olan kayıt yine reddedilir.
+                local_experiment = (source == research_id and bool(meta.get("verifier"))
+                                    and meta.get("domain") in {"mat", "fizik"})
                 return (record.get("namespace") == "research" and record.get("kind") in {"research", "arastirma_sonucu"}
-                        and bool(source) and bool(research_id) and source != research_id)
+                        and bool(source) and bool(research_id) and (source != research_id or local_experiment))
 
             selected: list[dict[str, Any]] = []
             selected_ids: set[str] = set()

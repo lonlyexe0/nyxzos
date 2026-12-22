@@ -152,6 +152,24 @@ def make_brain_factory(config_path):
     brain_factory.model_summary=lambda: _model_summary(config_path)
     brain_factory.ui_settings={key:value for key,value in settings.items() if key!="memory_db_path"}
     brain_factory.memory_db_path=settings.get("memory_db_path")
+    # V5.3 Pandora: arka plan işçisi UI sürecinde (server.pandora_resource); ayarlar brain.yaml `pandora:` anahtarından
+    try:
+        import yaml
+        raw=yaml.safe_load(config_text) or {}
+    except Exception:
+        raw={}
+    pan=raw.get("pandora") if isinstance(raw,dict) else None
+    if pan is not None and pan is not False:
+        pan={} if pan is True else dict(pan)
+        base=Path(config_path).resolve().parent
+        rdb=pan.get("research_db")
+        if rdb:
+            pan["research_db"]=str((base/rdb).resolve()) if not Path(rdb).is_absolute() else rdb
+        elif settings.get("memory_db_path") is not None:
+            pan["research_db"]=str(Path(settings["memory_db_path"]).with_name("research.sqlite"))
+        brain_factory.pandora_settings=pan
+        if pan.get("research_db"):
+            brain_factory.research_db_path=Path(pan["research_db"])
     return brain_factory
 
 

@@ -99,12 +99,13 @@ def test_verified_research_label_and_conflict_both_stated(stores):
             verification_status="dogrulandi", confidence=0.9)  # günlük kaydı yok → research_lookup almaz
     b, _ = _brain(mem, per)
     r = b.answer("Türkiye'nin başkenti neresi?")
-    assert r["knowledge"]["tur"] == "dogrulanmis" and r["knowledge"]["kullanilan"] == "model"
-    assert r["answer"].endswith(f"(kaynak: araştırma #{rid[-8:]}, güven 0,90)") and r["answer"].startswith("Ankara")
+    # V5.3: günlük destekli (research_id) kayıt → doğrudan araştırmadan, günlük kimliğiyle
+    expect = "Araştırdım: Ankara Türkiye'nin başkentidir. (kaynak: araştırma #NYX-000001, güven 0,90)"
+    assert r["knowledge"]["tur"] == "dogrulanmis" and r["knowledge"]["kullanilan"] == "arastirma"
+    assert r["answer"] == expect and r["knowledge"]["kayit"] == rid and r["speaker_key"] == "merak"
     wrong, _ = _brain(mem, per, Dil("İstanbul."))
     w = wrong.answer("Türkiye'nin başkenti neresi?")
-    assert w["knowledge"]["kullanilan"] == "kayit" and w["answer"].startswith("Ankara Türkiye'nin başkentidir.")
-    assert w["answer_raw"] == "İstanbul." and w["speaker_key"] == "bellek"  # uydurmaya doğrulanmış etiket yok
+    assert w["answer"] == expect and w["answer_raw"] == "İstanbul."  # uydurma model cevabı kullanılmaz
     a = mem.add("Zorlu tepesinin yüksekliği 1200 metredir.", kind="arastirma_sonucu", source="pandora",
                 namespace="research", meta={"research_id": "NYX-000002"},
                 verification_status="dogrulandi")
@@ -161,3 +162,16 @@ def test_store_research_lookup_keyword_fallback(stores):
     assert [r["id"] for r in got["records"]] == [j] and low not in [r["id"] for r in got["records"]]
     assert mem.research_lookup("Türkiye başkent")["records"][0]["id"] == j  # ana yol değişmedi
     assert mem.research_lookup("Mars neresi?")["records"] == []
+
+
+def test_store_accepts_pandora_local_experiment_records_only_with_verifier(stores):
+    """Pandora yerel deneyi source=<araştırma kimliği> yazar; doğrulayıcı + yerel alan meta'sı varsa research_lookup
+    kabul eder, doğrulayıcısız kimlik-kaynaklı kayıt yine reddedilir (veri sözleşmesi korunur)."""
+    mem, _ = stores
+    ok = mem.add("[NYX-000009] Matematik kesin sonucu: 12 * 7 + 5 = 89.", kind="arastirma_sonucu", source="NYX-000009",
+                 namespace="research", verification_status="dogrulandi", confidence=0.85,
+                 meta={"research_id": "NYX-000009", "domain": "mat", "verifier": "orchestrator.arith+eval.math_verify"})
+    mem.add("[NYX-000010] Matematik kesin sonucu: 12 * 7 + 6 = 90.", kind="arastirma_sonucu", source="NYX-000010",
+            namespace="research", verification_status="dogrulandi", confidence=0.85, meta={"research_id": "NYX-000010"})
+    got = mem.research_lookup("Matematik kesin sonucu 12 * 7")["records"]
+    assert [r["id"] for r in got] == [ok]

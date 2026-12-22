@@ -487,6 +487,12 @@
       async getMessages(id) {
         return (state.messages[id] || []).map((m) => Object.assign({}, m));
       },
+      async enqueueResearch(question) {
+        return { id: "NYX-000000", status: "planned", new: true, mock: true, question: question };
+      },
+      async researchNotifications(since) {
+        return { events: [], now: Date.now() / 1000, pending: 0, enabled: false, since: since };
+      },
       async submitFeedback(chatId, messageId, rating, note) {
         const message = (state.messages[chatId] || []).find((item) => item.id === messageId && item.role === "assistant");
         if (!message) throw new Error("Asistan mesajı bulunamadı");
@@ -747,6 +753,16 @@
       getMessages(id) {
         return jsonFetch("/api/chats/" + encodeURIComponent(id) + "/messages");
       },
+      enqueueResearch(question) {
+        return jsonFetch("/api/research/enqueue", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question: question }),
+        });
+      },
+      researchNotifications(since) {
+        return jsonFetch("/api/research/notifications?since=" + encodeURIComponent(String(since || 0)));
+      },
       submitFeedback(chatId, messageId, rating, note) {
         return jsonFetch("/api/chats/" + encodeURIComponent(chatId) + "/messages/" +
           encodeURIComponent(messageId) + "/feedback", {
@@ -858,6 +874,7 @@
     currentChatId: null,
     messages: [],
     feedbackDrafts: {},
+    research: { since: 0, unseen: 0, last: null, queued: {}, enabled: true },
     stats: {
       chats: 0,
       messages: 0,
@@ -1948,6 +1965,11 @@
             '" placeholder="istege bagli not" style="width:20ch">';
         const feedbackWidth = visLen(feedbackText.replace(/<[^>]*>/g, ""));
         rows.push([" " + feedbackText, Math.min(innerBw + 1, feedbackWidth + 1)]);
+        const queued = appState.research.queued[m.id];
+        const researchText = queued
+          ? "Pandora: " + esc(queued.id) + " (" + esc(queued.status) + ")"
+          : B("[araştır]", "message:research", ' data-id="' + esc(m.id) + '" aria-label="Bu soruyu Pandora ile araştır"');
+        rows.push([" " + researchText, Math.min(innerBw + 1, visLen(researchText.replace(/<[^>]*>/g, "")) + 1)]);
       }
     }
 
@@ -2022,6 +2044,12 @@
       { html: " model: " + esc(modelName) + " ", plain: " model: " + modelName + " " },
       { html: " " + esc(tokS.toFixed(1)) + " tok/s " + esc(speedBar) + " ", plain: " " + tokS.toFixed(1) + " tok/s " + speedBar + " " },
     ];
+    if (appState.research.unseen > 0) {
+      const last = appState.research.last;
+      const txt = " Pandora: " + appState.research.unseen + " araştırma bitti" +
+        (last ? " (" + last.id + " " + (last.status === "verified" ? "doğrulandı" : "doğrulanamadı") + ")" : "") + " ";
+      segs.push({ html: '<span class="ok">' + esc(txt) + "</span>", plain: txt });
+    }
 
     // Alanları '~' ile kesmeden satırlara sığdır; tek satıra sığmazsa yeni satıra sar.
     const rowLines = [];
@@ -2278,6 +2306,31 @@
     renderAll();
   }
 
+  function startResearchPolling() {
+    // Pandora bildirimleri: arka plan işçisi araştırmayı bitirince rozet (alt çubuk) + kuyruğa alınan mesajın durumu
+    async function poll() {
+      try {
+        const r = await api.researchNotifications(appState.research.since);
+        appState.research.enabled = r.enabled !== false;
+        const events = Array.isArray(r.events) ? r.events : [];
+        if (events.length) {
+          appState.research.unseen += events.length;
+          appState.research.last = events[events.length - 1];
+          appState.research.since = Math.max.apply(null, events.map((e) => Number(e.time || 0)).concat([appState.research.since]));
+          for (const key of Object.keys(appState.research.queued)) {
+            const ev = events.find((e) => e.id === appState.research.queued[key].id);
+            if (ev) appState.research.queued[key].status = ev.status;
+          }
+          renderAll();
+        }
+      } catch (_e) {
+        /* bildirim hatası sohbeti engellemez */
+      }
+      if (appState.research.enabled) setTimeout(poll, 5000);
+    }
+    setTimeout(poll, 3000);
+  }
+
   async function initApp() {
     measureGeometry();
     renderAll();
@@ -2291,6 +2344,7 @@
       appState.currentChatId = appState.chats[0].id;
       appState.bannerErr = null;
       await loadMessages(appState.currentChatId);
+      startResearchPolling();
     } catch (err) {
       appState.bannerErr = "sunucuya ulasilamadi — gelistirme icin ?mock=1 deneyin (" + err.message + ")";
       renderAll();
@@ -2486,6 +2540,20 @@
     const action = btn.dataset.action;
     const id = btn.dataset.id;
 
+    if (action === "message:research") {
+      const idx = appState.messages.findIndex((item) => item.id === id && item.role === "assistant");
+      const question = idx > 0 ? appState.messages.slice(0, idx).reverse().find((item) => item.role === "user") : null;
+      if (!question) return;
+      try {
+        const info = await api.enqueueResearch(question.content);
+        appState.research.queued[id] = { id: info.id, status: info.status };
+        appState.bannerErr = null;
+      } catch (err) {
+        appState.bannerErr = "araştırma kuyruğuna alınamadı (" + err.message + ")";
+      }
+      renderAll();
+      return;
+    }
     if (action === "message:feedback") {
       const message = appState.messages.find((item) => item.id === id && item.role === "assistant");
       if (!message || !appState.currentChatId) return;

@@ -16,6 +16,8 @@ brain.yaml:
     device: auto                 # isteğe bağlı
     generation: {max_new_tokens: 64, temperature: 0.0, top_k: null, seed: 0,
                  repetition_penalty: 1.0, no_repeat_ngram_size: 0, top_p: 1.0, min_new_tokens: 0}   # isteğe bağlı
+    pandora: {web: false}        # isteğe bağlı (V5.3): belirsiz soru → Pandora kuyruğu → araştırma → 'Araştırdım: …'
+                                 #   web yalnız {web: true, web_allowlist: [alan], web_urls: [url]} ile (salt okunur)
     persona_db: runs/persona.db  # isteğe bağlı (V5.1): tercihler sistem istemine; "kısa cevap ver" → kısa cevap
     uncertainty: {threshold: 0.5}  # isteğe bağlı (V5 P2.1): belirsizlikte 'bilmiyorum' + Pandora; true = varsayılan
     # Sayı gösterimi (orchestrator/representation): run'daki gosterim.json/results.json'dan OTOMATİK okunur
@@ -34,7 +36,7 @@ from nyxzos.orchestrator.budget import Budget
 
 KNOWN = {"dil_run", "mat_run", "dil_ckpt", "mat_ckpt", "dil_gosterim", "mat_gosterim", "experts", "tool_mode",
          "dil_generation", "mat_generation", "memory_db", "curiosity", "budget", "device", "generation",
-         "uncertainty", "persona_db"}
+         "uncertainty", "persona_db", "pandora"}
 GEN_KEYS = {"max_new_tokens", "temperature", "top_k", "seed", "repetition_penalty",
             "no_repeat_ngram_size", "top_p", "min_new_tokens"}
 CURIOSITY_STEPS = 100
@@ -157,6 +159,22 @@ def load_brain_config(path: str | Path) -> dict[str, Any]:
     cfg["generation"] = _validate_generation(cfg.get("generation"), "generation")
     cfg["memory_db"] = _resolve(base, cfg.get("memory_db"))
     cfg["persona_db"] = _resolve(base, cfg.get("persona_db"))
+    pan = cfg.get("pandora")
+    if pan is not None and pan is not False:
+        pan = {} if pan is True else pan
+        okk = {"research_db", "web", "web_allowlist", "web_urls", "web_request_budget", "web_timeout", "web_max_bytes",
+               "budget", "cooldown_seconds", "min_agree", "worker", "interval_s"}
+        if not isinstance(pan, dict) or set(pan) - okk:
+            raise BrainConfigError(f"pandora: true veya {sorted(okk)} alanlı sözlük olmalı")
+        if pan.get("web") and not pan.get("web_allowlist"):
+            raise BrainConfigError("pandora.web: true için pandora.web_allowlist gerekli")
+        if cfg.get("memory_db") is None:
+            raise BrainConfigError("pandora için memory_db gerekli (doğrulanmış bulgular research ns'e yazılır)")
+        pan = dict(pan)
+        pan["research_db"] = _resolve(base, pan.get("research_db")) or Path(cfg["memory_db"]).with_name("research.sqlite")
+        cfg["pandora"] = pan
+    else:
+        cfg["pandora"] = None
     u = cfg.get("uncertainty")
     if u is not None and u is not False:
         u = {} if u is True else u
@@ -221,6 +239,13 @@ def build_brain(path: str | Path, brain_cls):
         curiosity = CuriosityQueue(budget_steps=CURIOSITY_STEPS)
     budget_kw = dict(cfg["budget"])
     extra_kw = {}
+    if cfg.get("pandora") is not None and memory is not None:
+        from nyxzos.curiosity.research_store import ResearchJournal
+        from nyxzos.orchestrator.pandora import loop_from_settings
+
+        journal = ResearchJournal(cfg["pandora"]["research_db"])
+        extra_kw["pandora"] = loop_from_settings(memory, journal, cfg["pandora"])
+        extra_kw["research_journal"] = journal
     if cfg.get("persona_db") is not None:
         from nyxzos.memory.persona import PersonaStore
 

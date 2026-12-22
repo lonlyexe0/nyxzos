@@ -23,6 +23,12 @@ tool_mode: arac
 memory_db: ../runs/brain_v5_mem.db
 persona_db: ../runs/brain_v5_persona.db
 curiosity: true
+# V5.3 Pandora: belirsiz soru → kuyruk → yerel deney (SymPy/arith, world sim) → doğrulanmış hafıza → 'Araştırdım: …'.
+# Web varsayılan KAPALI; açmak için (salt okunur, GET, robots, bütçe): web: true, web_allowlist: [alan], web_urls: [url]
+pandora:
+  web: false
+  budget: 20
+  cooldown_seconds: 300
 uncertainty:
   threshold: 0.5   # eval_v5 kalibrasyonu (V4, kategori başına 10: doğru reddetme 10/10, gereksiz 1/83)
 device: auto
