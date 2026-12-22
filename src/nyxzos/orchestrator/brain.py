@@ -32,6 +32,11 @@ from nyxzos.orchestrator.router import route
 
 _CHAIN_DONE = object()
 MAX_HISTORY_TURNS = 6  # en yeni K (kullanıcı, asistan) çifti; ayrıca dil uzmanı token bütçesiyle eskiden kırpar
+# Süzgeç modları: "tam" = tüm nedenler (V5.1, ön-SFT); "acik" = yalnız açık bozukluk (SEO/şablon metin, yıl başlığı,
+# URL/e-posta, rol taklidi) — SFT modelin kısa/serbest cevapları alakasızlık/tekrar sezgisiyle bastırılmaz.
+FILTER_MODES = ("tam", "acik")
+OPEN_FILTER_REASONS = frozenset({"url_eposta", "sablon_metin", "yil_basligi", "rol_taklidi"})
+SFT_CHAT_DEFAULTS = {"social": False, "reply_filter": "acik", "history_turns": MAX_HISTORY_TURNS}
 
 
 def _label(hit: dict) -> str:
@@ -226,7 +231,7 @@ class Brain:
                  curiosity=None, token_counter=None, router: str = "rules", learned_router=None,
                  code_timeout: float = 5.0, chain: bool = True, chain_workers: int = 4,
                  world_predictor=None, research_journal=None, uncertainty=None, persona=None, pandora=None,
-                 social: bool = False, reply_filter: bool = False):
+                 social: bool = False, reply_filter: bool | str = False, sft_chat: dict | None = None):
         if tool_mode not in TOOL_MODES:
             raise ValueError(f"tool_mode {TOOL_MODES} olmalı")
         if router not in ("rules", "learned"):
@@ -268,7 +273,35 @@ class Brain:
         self.pandora = pandora
         # Sohbet kalıbı (V5.1, orchestrator/social): kısa sosyal mesajlara kural cevabı (answer_source="kural", model
         # çağrılmaz); alaka süzgeci: dil cevabında URL/şablon/rol taklidi/alakasızlık → "Bunu iyi cevaplayamıyorum."
-        self.social, self.reply_filter = bool(social), bool(reply_filter)
+        # SFT dil uzmanı (cli.chat.make_dil_expert_callable → .chat_mode, run meta'sından): sohbet kalıbı ve süzgeç
+        # sft_chat ile (varsayılan SFT_CHAT_DEFAULTS: sosyal kapalı, süzgeç "acik", son K tur). Taban modelde
+        # social/reply_filter argümanları aynen.
+        self.dil_mode = self._expert_attr("dil", "chat_mode") or {"sft": False}
+        self.history_turns = MAX_HISTORY_TURNS
+        if self.dil_mode.get("sft"):
+            sc = SFT_CHAT_DEFAULTS | dict(sft_chat or {})
+            if set(sc) - set(SFT_CHAT_DEFAULTS):
+                raise ValueError(f"sft_chat: bilinmeyen alanlar {sorted(set(sc) - set(SFT_CHAT_DEFAULTS))}")
+            social, reply_filter, self.history_turns = sc["social"], sc["reply_filter"], int(sc["history_turns"])
+        if isinstance(reply_filter, str):
+            if reply_filter not in FILTER_MODES:
+                raise ValueError(f"reply_filter bool veya {FILTER_MODES} olmalı")
+            self.reply_filter, self.reply_filter_mode = True, reply_filter
+        else:
+            self.reply_filter, self.reply_filter_mode = bool(reply_filter), "tam"
+        self.social = bool(social)
+
+    def _expert_attr(self, name: str, attr: str):
+        """Uzmanın sarmalayıcı zincirinde (akış `.inner`, gösterim) ilk bulunan öznitelik; yoksa None."""
+        fn = self.experts.get(name)
+        for _ in range(4):
+            if fn is None:
+                return None
+            val = getattr(fn, attr, None)
+            if val is not None:
+                return val
+            fn = getattr(fn, "inner", None)
+        return None
 
     def available_experts(self) -> list[str]:
         """Çalışan uzman anahtarları: yüklü uzmanlar (from_config'te geçerli checkpoint'i olanlar) +
@@ -607,6 +640,9 @@ class Brain:
         from nyxzos.orchestrator.social import CANNOT, reply_quality
 
         q = reply_quality(text, res["answer"])
+        if self.reply_filter_mode == "acik":
+            q = {**q, "nedenler": [r for r in q["nedenler"] if r in OPEN_FILTER_REASONS]}
+            q["ok"] = not q["nedenler"]
         if q["ok"]:
             return
         res["answer_raw"] = res.get("answer_raw", res["answer"])
@@ -1140,11 +1176,13 @@ class Brain:
                 res["persona"] = system_parts[-1]
             except Exception as e:  # noqa: BLE001
                 res["persona_error"] = f"{type(e).__name__}: {e}"
-        hist = normalize_history(history, MAX_HISTORY_TURNS)
+        hist = normalize_history(history, self.history_turns)
         system = " | ".join(p for p in system_parts if p)
         messages = ([{"role": "system", "content": system}] if system else []) + hist + \
             [{"role": "user", "content": text}]
         res["history_turns"] = len(hist) // 2
+        if self.dil_mode.get("sft"):
+            res["dil_modu"] = "sft"  # format_chat şablonu + <end_turn>/rol kimliğinde durma (cli.chat)
         plain = f"<system>{system}\n{text}" if system else text
         return plain, messages, mem_ids
 

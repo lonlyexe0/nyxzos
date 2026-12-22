@@ -106,6 +106,7 @@ def test_t1_forwards_config_eval_leakage_and_upload_and_resolves_parent(tmp_path
     monkeypatch.setenv("NYXZOS_T1_UPLOAD_RUN", "t1-target")
     monkeypatch.setenv("NYXZOS_TOKENIZER_DIR", str(tmp_path / "tokenizer"))
     monkeypatch.setenv("NYXZOS_EVAL_SUITE_DIR", str(tmp_path / "fixed-eval"))
+    (tmp_path / "fixed-eval").mkdir()  # _run_t1 sabit eval dizininin varlığını denetler
     for key in ("NYXZOS_DATA_ROOT", "NYXZOS_DATA_TR_GENERAL", "NYXZOS_DATA_TR_EDU_SCI",
                 "NYXZOS_DATA_EN_GENERAL", "NYXZOS_DATA_MATH_LOGIC"):
         monkeypatch.setenv(key, str(tmp_path / key))

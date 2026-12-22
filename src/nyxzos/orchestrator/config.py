@@ -20,6 +20,9 @@ brain.yaml:
                                  #   web yalnız {web: true, web_allowlist: [alan], web_urls: [url]} ile (salt okunur)
     social: true                 # isteğe bağlı (V5.1): selam/teşekkür/veda/hal → kural cevabı (answer_source=kural)
     reply_filter: true           # isteğe bağlı (V5.1): dil cevabı alaka süzgeci → "Bunu iyi cevaplayamıyorum."
+                                 #   true/"tam" = tüm nedenler; "acik" = yalnız SEO/şablon, URL/e-posta, rol taklidi
+    sft_chat: {social: false, reply_filter: acik, history_turns: 6}   # isteğe bağlı: dil run'ı SFT ise (meta
+                                 #   data_kind=sft) social/reply_filter YERİNE bunlar; varsayılan bu satır
     persona_db: runs/persona.db  # isteğe bağlı (V5.1): tercihler sistem istemine; "kısa cevap ver" → kısa cevap
     uncertainty: {threshold: 0.5}  # isteğe bağlı (V5 P2.1): belirsizlikte 'bilmiyorum' + Pandora; true = varsayılan
     # Sayı gösterimi (orchestrator/representation): run'daki gosterim.json/results.json'dan OTOMATİK okunur
@@ -38,7 +41,8 @@ from nyxzos.orchestrator.budget import Budget
 
 KNOWN = {"dil_run", "mat_run", "dil_ckpt", "mat_ckpt", "dil_gosterim", "mat_gosterim", "experts", "tool_mode",
          "dil_generation", "mat_generation", "memory_db", "curiosity", "budget", "device", "generation",
-         "uncertainty", "persona_db", "pandora", "social", "reply_filter"}
+         "uncertainty", "persona_db", "pandora", "social", "reply_filter",
+         "sft_chat"}
 GEN_KEYS = {"max_new_tokens", "temperature", "top_k", "seed", "repetition_penalty",
             "no_repeat_ngram_size", "top_p", "min_new_tokens"}
 CURIOSITY_STEPS = 100
@@ -158,6 +162,18 @@ def load_brain_config(path: str | Path) -> dict[str, Any]:
     if bad:
         raise BrainConfigError(f"budget: bilinmeyen alanlar {sorted(bad)}")
     cfg["budget"] = b
+    for key in ("reply_filter",):
+        if not isinstance(cfg.get(key, False), bool) and cfg.get(key) not in ("tam", "acik"):
+            raise BrainConfigError("reply_filter true/false, 'tam' veya 'acik' olmalı")
+    sc = cfg.get("sft_chat")
+    if sc is not None:
+        if not isinstance(sc, dict) or set(sc) - {"social", "reply_filter", "history_turns"}:
+            raise BrainConfigError("sft_chat: {social, reply_filter, history_turns} sözlüğü olmalı")
+        if not isinstance(sc.get("reply_filter", False), bool) and sc.get("reply_filter") not in ("tam", "acik"):
+            raise BrainConfigError("sft_chat.reply_filter true/false, 'tam' veya 'acik' olmalı")
+        ht = sc.get("history_turns", 0)
+        if not isinstance(ht, int) or isinstance(ht, bool) or ht < 0:
+            raise BrainConfigError("sft_chat.history_turns negatif olmayan tamsayı olmalı")
     cfg["generation"] = _validate_generation(cfg.get("generation"), "generation")
     cfg["memory_db"] = _resolve(base, cfg.get("memory_db"))
     cfg["persona_db"] = _resolve(base, cfg.get("persona_db"))
@@ -240,7 +256,9 @@ def build_brain(path: str | Path, brain_cls):
 
         curiosity = CuriosityQueue(budget_steps=CURIOSITY_STEPS)
     budget_kw = dict(cfg["budget"])
-    extra_kw = {"social": bool(cfg.get("social", False)), "reply_filter": bool(cfg.get("reply_filter", False))}
+    rf = cfg.get("reply_filter", False)
+    extra_kw = {"social": bool(cfg.get("social", False)), "reply_filter": rf if isinstance(rf, str) else bool(rf),
+                "sft_chat": cfg.get("sft_chat")}
     if cfg.get("pandora") is not None and memory is not None:
         from nyxzos.curiosity.research_store import ResearchJournal
         from nyxzos.orchestrator.pandora import loop_from_settings
