@@ -12,6 +12,7 @@ COMMAND_MODULES = {
     "chat": "nyxzos.cli.chat",
     "train": "nyxzos.train.__main__",
     "resume": "nyxzos.train.resume",
+    "rollback": "nyxzos.train.versions",
     "evaluate": "nyxzos.eval.lm",
     "eval": "nyxzos.eval.run",
     "profile": "nyxzos.train.profile",

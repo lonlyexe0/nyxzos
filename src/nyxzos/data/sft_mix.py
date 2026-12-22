@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -400,6 +401,8 @@ def build_sft_mix(
     synth_ratio: float = 0.70,
     fixture_ratio: float = 0.15,
     donations_ratio: float = 0.15,
+    replay_ratio: float = 0.0,
+    replay_paths: Sequence[str | Path] = (),
     fixture_path: str | Path | None = DEFAULT_FIXTURE_PATH,
     donations_paths: Sequence[str | Path] = (),
     require_approved_donations: bool = True,
@@ -425,10 +428,15 @@ def build_sft_mix(
         ("synth_ratio", synth_ratio),
         ("fixture_ratio", fixture_ratio),
         ("donations_ratio", donations_ratio),
+        ("replay_ratio", replay_ratio),
     ):
-        if val < 0.0:
+        if not math.isfinite(float(val)) or val < 0.0:
             raise ValueError(f"{name} negatif olamaz: {val}")
-    if synth_ratio + fixture_ratio + donations_ratio <= 0.0:
+    if replay_ratio > 1.0:
+        raise ValueError("replay_ratio 1.0 değerini aşamaz")
+    if bool(replay_paths) != (replay_ratio > 0):
+        raise ValueError("replay_paths ve replay_ratio birlikte verilmeli; oran > 0 olmalı")
+    if synth_ratio + fixture_ratio + donations_ratio + replay_ratio <= 0.0:
         raise ValueError("En az bir kaynak oranı > 0 olmalı")
 
     rejected: Counter[str] = Counter()
@@ -450,6 +458,11 @@ def build_sft_mix(
         if don_paths
         else []
     )
+    replay_pool = (_load_jsonl_source(
+        [Path(p) for p in replay_paths], source_name="replay", family_prefix="replay",
+        default_origin="programatik", require_approved=False, mask_pii=mask_pii,
+        allow_memory_sources=allow_memory_sources, rejected=rejected,
+    ) if replay_paths and replay_ratio > 0 else [])
 
     fixture_pool: list[dict[str, Any]] = []
     if fixture_path is not None and fixture_ratio > 0.0:
@@ -483,21 +496,32 @@ def build_sft_mix(
         seen_hashes.add(row["_hash"])
         dedup_fixture.append(row)
 
+    dedup_replay: list[dict[str, Any]] = []
+    for row in replay_pool:
+        if row["_hash"] in seen_hashes:
+            rejected["exact_duplicate"] += 1
+            continue
+        seen_hashes.add(row["_hash"])
+        dedup_replay.append(row)
+
     # 2. Kaynak kotalarını hesapla (aktif kaynak oranlarına göre normalize edilir;
     #    sonlu havuzlar kopyalanmadan en fazla mevcut benzersiz sayıları kadar katkı verir)
     w_synth = float(synth_ratio) if synth_ratio > 0.0 else 0.0
     w_fix = float(fixture_ratio) if (fixture_ratio > 0.0 and dedup_fixture) else 0.0
     w_don = float(donations_ratio) if (donations_ratio > 0.0 and dedup_donations) else 0.0
-    w_sum = w_synth + w_fix + w_don
+    w_replay = float(replay_ratio) if (replay_ratio > 0.0 and dedup_replay) else 0.0
+    w_sum = w_synth + w_fix + w_don + w_replay
     if w_sum <= 0.0:
         raise ValueError("Etkin kaynaklardan 0 geçerli kayıt bulundu (tüm kayıtlar reddedildi veya oranlar 0)")
 
     target_don = int(round(total * (w_don / w_sum))) if w_don > 0 else 0
     target_fix = int(round(total * (w_fix / w_sum))) if w_fix > 0 else 0
+    target_replay = int(round(total * (w_replay / w_sum))) if w_replay > 0 else 0
     chosen_don = _sample_by_family(dedup_donations, min(target_don, len(dedup_donations)), rng=rng)
     chosen_fix = _sample_by_family(dedup_fixture, min(target_fix, len(dedup_fixture)), rng=rng)
+    chosen_replay = _sample_by_family(dedup_replay, min(target_replay, len(dedup_replay)), rng=rng)
 
-    remaining_for_synth = max(0, total - len(chosen_don) - len(chosen_fix))
+    remaining_for_synth = max(0, total - len(chosen_don) - len(chosen_fix) - len(chosen_replay))
     chosen_synth: list[dict[str, Any]] = []
     if w_synth > 0.0 and remaining_for_synth > 0:
         # Birebir tekrara düşenler olursa hedefi karşılamak için kontrollü üretim payı
@@ -554,7 +578,7 @@ def build_sft_mix(
                 if len(chosen_synth) >= remaining_for_synth:
                     break
 
-    combined = chosen_don + chosen_fix + chosen_synth
+    combined = chosen_don + chosen_fix + chosen_replay + chosen_synth
     if not combined:
         raise ValueError("Karışım için 0 geçerli sohbet kaydı üretildi")
 
@@ -686,7 +710,7 @@ def build_sft_mix(
         bucket["examples"] += 1
         bucket["tokens"] += sum(len(message["content"].split()) for message in row["messages"])
         source_license_counts[f'{row["kaynak"]}|{row["lisans"]}'] += 1
-    req_sum = synth_ratio + fixture_ratio + donations_ratio
+    req_sum = synth_ratio + fixture_ratio + donations_ratio + replay_ratio
     report: dict[str, Any] = {
         "schema_version": 1,
         "total_records": n_total,
@@ -698,16 +722,19 @@ def build_sft_mix(
             "synth": round(synth_ratio / req_sum, 4),
             "fixture": round(fixture_ratio / req_sum, 4),
             "donations": round(donations_ratio / req_sum, 4),
+            "replay": round(replay_ratio / req_sum, 4),
         },
         "actual_ratios": {
             "synth": round(source_counts.get("sft_synth", 0) / n_total, 4),
             "fixture": round(source_counts.get("chat_tiny", 0) / n_total, 4),
             "donations": round(source_counts.get("collect_donations", 0) / n_total, 4),
+            "replay": round(source_counts.get("replay", 0) / n_total, 4),
         },
         "source_counts": {
             "sft_synth": int(source_counts.get("sft_synth", 0)),
             "chat_tiny": int(source_counts.get("chat_tiny", 0)),
             "collect_donations": int(source_counts.get("collect_donations", 0)),
+            "replay": int(source_counts.get("replay", 0)),
         },
         "origin_counts": dict(sorted(origin_counts.items())),
         "category_counts": dict(sorted(category_counts.items())),
@@ -748,6 +775,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--synth-ratio", type=float, default=0.70, help="sft_synth (programatik) kaynak oranı")
     parser.add_argument("--fixture-ratio", type=float, default=0.15, help="chat_tiny temel fixture kaynak oranı")
     parser.add_argument("--donations-ratio", type=float, default=0.15, help="collect onaylı bağış kaynak oranı")
+    parser.add_argument("--replay-ratio", type=float, default=0.0, help="eski görev örneklerinin replay oranı")
+    parser.add_argument("--replay", nargs="*", default=[], help="önceki SFT JSONL görev örnekleri")
     parser.add_argument(
         "--fixture",
         default=str(DEFAULT_FIXTURE_PATH),
@@ -790,6 +819,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         synth_ratio=args.synth_ratio,
         fixture_ratio=0.0 if args.no_fixture else args.fixture_ratio,
         donations_ratio=args.donations_ratio,
+        replay_ratio=args.replay_ratio,
+        replay_paths=args.replay,
         fixture_path=fixture_arg,
         donations_paths=args.donations,
         val_ratio=args.val_ratio,

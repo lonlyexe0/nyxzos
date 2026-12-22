@@ -111,6 +111,8 @@ def restore_parquet_resume_settings(resume_state: dict, filter_config, benchmark
 
 def configured_parquet_sources(data_path: Path, source_specs) -> tuple[list[dict], list[dict]]:
     """Config kaynaklarını train/validation Parquet dosyalarına çözer."""
+    from nyxzos.train.replay import validate_replay_sources
+
     if source_specs is None:
         train_paths, val_paths = parquet_split_paths(data_path)
         name = data_path.name or "parquet"
@@ -118,6 +120,7 @@ def configured_parquet_sources(data_path: Path, source_specs) -> tuple[list[dict
                 [{"name": name, "ratio": 1.0, "paths": val_paths}] if val_paths else [])
     if not isinstance(source_specs, list) or not source_specs:
         raise SystemExit("data.sources liste ve boş olmayan kaynaklar içermeli")
+    validate_replay_sources(source_specs)
     train_sources, val_sources = [], []
     names = set()
     for i, spec in enumerate(source_specs):
@@ -125,7 +128,8 @@ def configured_parquet_sources(data_path: Path, source_specs) -> tuple[list[dict
             raise SystemExit(f"data.sources[{i}] name/path|paths/ratio alanlı sözlük olmalı")
         name = str(spec.get("name", "")).strip()
         ratio = spec.get("ratio", spec.get("weight"))
-        if (not name or name in names or not isinstance(ratio, (int, float)) or isinstance(ratio, bool) or
+        if (set(spec) - {"name", "path", "paths", "val_paths", "ratio", "weight", "replay"} or
+                not name or name in names or not isinstance(ratio, (int, float)) or isinstance(ratio, bool) or
                 not math.isfinite(ratio) or ratio <= 0):
             raise SystemExit(f"data.sources[{i}] benzersiz name ve pozitif ratio gerekli")
         names.add(name)
@@ -140,9 +144,10 @@ def configured_parquet_sources(data_path: Path, source_specs) -> tuple[list[dict
                 source_path = data_path / source_path
             train_paths, val_paths = parquet_split_paths(source_path)
         if not train_paths:
-            raise SystemExit(f"Parquet kaynak '{name}' için train dosyası bulunamadı: {source_path}")
-        train_sources.append({"name": name, "ratio": float(ratio), "paths": train_paths})
-        if val_paths:
+            raise SystemExit(f"Parquet kaynak '{name}' için train dosyası bulunamadı")
+        train_sources.append({"name": name, "ratio": float(ratio), "paths": train_paths,
+                              "replay": bool(spec.get("replay", name == "replay"))})
+        if val_paths and not spec.get("replay", name == "replay"):
             val_sources.append({"name": name, "ratio": float(ratio), "paths": val_paths})
     return train_sources, val_sources
 

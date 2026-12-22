@@ -365,3 +365,20 @@ def test_sft_mix_checks_each_turn_against_eval_prompt_hashes(tmp_path: Path):
     assert report["rejected"]["eval_leakage:exact_benchmark_sha256"] == 1
     output = [json.loads(line) for line in (tmp_path / "out.jsonl").read_text(encoding="utf-8").splitlines()]
     assert len(output) == 1 and leaked not in json.dumps(output, ensure_ascii=False)
+
+
+def test_sft_mix_replay_source_ratio_and_origin_are_reported(tmp_path: Path):
+    replay = tmp_path / "old_task.jsonl"
+    replay.write_text(json.dumps({"id": "old-1", "origin": "programatik", "messages": [
+        {"role": "user", "content": "Bir soru sor."},
+        {"role": "assistant", "content": "Önceki görevden cevap."},
+    ]}, ensure_ascii=False) + "\n", encoding="utf-8")
+    report = build_sft_mix(tmp_path / "mix.jsonl", total=1, synth_ratio=0, fixture_ratio=0,
+                           donations_ratio=0, replay_ratio=1, replay_paths=[replay],
+                           fixture_path=None, val_ratio=0)
+    assert report["source_counts"]["replay"] == 1
+    assert report["actual_ratios"]["replay"] == 1.0
+    result = json.loads((tmp_path / "mix.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert result["origin"] == "programatik" and result["ingest_source"] == "replay"
+    with pytest.raises(ValueError, match="birlikte verilmeli"):
+        build_sft_mix(tmp_path / "bad.jsonl", total=1, replay_paths=[replay])
