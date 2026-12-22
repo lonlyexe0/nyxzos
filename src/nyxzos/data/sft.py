@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -187,23 +188,17 @@ def cut_reply(ids: Sequence[int], stop_ids: tuple[int, ...] = REPLY_STOP_IDS) ->
     return out
 
 
+_SPECIAL_RE = re.compile("|".join(re.escape(m) for m in SPECIAL_TEXT_MARKERS), re.IGNORECASE)
+_ROLE_LINE_RE = re.compile(r"(?m)^[ \t]*(?:" + "|".join(re.escape(m) for m in ROLE_TEXT_MARKERS) + ")",
+                           re.IGNORECASE)
+
+
 def cut_role_text(text: str) -> str:
     """Metin düzeyinde rol taklidi kesimi: düz metin özel token adı (ör. "<user>") herhangi bir yerde veya
-    satır başında "Kullanıcı:"/"User:"/"Sistem:"/"System:" → o noktadan sonrası atılır, sondaki boşluk kırpılır."""
-    low = text.lower()
-    cut = len(text)
-    for m in SPECIAL_TEXT_MARKERS:
-        k = low.find(m)
-        if k != -1:
-            cut = min(cut, k)
-    pos = 0
-    for line in low.splitlines(keepends=True):
-        stripped = line.lstrip()
-        if any(stripped.startswith(m) for m in ROLE_TEXT_MARKERS):
-            cut = min(cut, pos + (len(line) - len(stripped)))
-            break
-        pos += len(line)
-    return text[:cut].rstrip() if cut < len(text) else text
+    satır başında "Kullanıcı:"/"User:"/"Sistem:"/"System:" → o noktadan sonrası atılır, sondaki boşluk kırpılır.
+    Eşleşme ÖZGÜN metin üzerinde (büyük/küçük harf duyarsız regex) → ofsetler kaymaz ("İ".lower() 2 karakter)."""
+    cuts = [m.start() for m in (_SPECIAL_RE.search(text), _ROLE_LINE_RE.search(text)) if m]
+    return text[:min(cuts)].rstrip() if cuts else text
 
 
 def has_role_imitation(ids: Sequence[int], text: str) -> bool:

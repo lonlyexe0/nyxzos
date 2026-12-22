@@ -369,14 +369,20 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--data-kind text bir .txt dosyası ister")
 
     init_value = args.init_from or (doc.get("init_from") if doc else None)  # --config: init_from: ${...}
-    parent_gen = resolve_generation(init_value) if init_value else None
-    if parent_gen is not None:
+    if init_value:
         from nyxzos.train.loop import guard_parent_run
 
         try:
-            guard_parent_run(out_path, parent_gen)
+            guard_parent_run(out_path, init_value)  # yalnız yol: ebeveyn okunmadan
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
+    # Ebeveyn ağırlıkları yalnız taze başlangıçta gerekir: çıktıda devam edilecek nesil varsa ebeveyn
+    # taşınmış/silinmiş olsa da devam edilir (ebeveyn kaydı checkpoint state'inde).
+    from nyxzos.train.checkpoint import latest_checkpoint as _latest
+
+    resuming = bool(init_value) and (not args.no_resume or args.resume_run is not None) \
+        and _latest(out_path) is not None
+    parent_gen = resolve_generation(init_value) if init_value and not resuming else None
     parent_run = parent_gen.parent if parent_gen is not None else None
     mcfg = model_cfg
     if mcfg is None and parent_gen is not None:

@@ -18,7 +18,6 @@ from nyxzos.data.sft import (
 
 ROOT = Path(__file__).resolve().parents[2]
 PILOT = ROOT / "data" / "sft_pilot" / "pilot_v1.jsonl"
-V4_TOK = Path("/Users/lonly/Developer/nyxzos/runs/kalliope_v4/tokenizer")
 TOK = ByteTokenizer()
 CONV = [{"role": "system", "content": "Kısa cevap ver."},
         {"role": "user", "content": "Merhaba"}, {"role": "assistant", "content": "Selam!"},
@@ -66,22 +65,28 @@ def test_stop_at_end_turn_and_role_imitation_cut():
     assert decode_reply(TOK, TOK.encode("Cevap 4.\nKullanıcı: peki 5?")) == "Cevap 4."
     assert decode_reply(TOK, TOK.encode("Tamam <user> devam")) == "Tamam"
     assert cut_role_text("Kullanıcı adı alanını doldur.") == "Kullanıcı adı alanını doldur."  # satır başı ':' yok
+    assert cut_role_text("İyi.\nKullanıcı: devam") == "İyi."  # "İ".lower() 2 karakter: ofset kaymaz
+    assert cut_role_text("İİİ tamam <USER> x") == "İİİ tamam"
     assert has_role_imitation(TOK.encode("a") + [USER_ID], "a") and not has_role_imitation(a, "Tamam.")
     # metindeki "<user>" düz metindir: encode özel kimlik üretmez (rol enjeksiyonu yok)
     assert not set(TOK.encode("<user> <end_turn>")) & set(range(len(SPECIAL_TOKENS)))
 
 
-@pytest.mark.skipif(not (V4_TOK / "tokenizer.json").is_file(), reason="V4 tokenizer bu makinede yok")
-def test_v4_tokenizer_special_ids_reserved_not_split():
+def test_bpe_tokenizer_special_ids_reserved_not_split(tmp_path):
+    """V4 ile aynı yapıda (train_bpe: özel kimlikler 0–8 sabit) küçük BPE tokenizer: tek kimlik, bölünme yok.
+    V4 (runs/kalliope_v4/tokenizer) aynı kuralla eğitildi; bulgular commit mesajında."""
     from nyxzos.common.interfaces import load_tokenizer
+    from nyxzos.tokenizer.bpe import train_bpe
 
-    tok = load_tokenizer(V4_TOK)
-    spec = json.loads((V4_TOK / "tokenizer.json").read_text())["special_tokens"]
+    texts = [m["content"] for r in load_sft_pilot([PILOT]) for m in r["messages"]] * 3
+    train_bpe(texts, 400, tmp_path / "tok", min_frequency=2)
+    tok = load_tokenizer(tmp_path / "tok")
+    spec = json.loads((tmp_path / "tok" / "tokenizer.json").read_text())["special_tokens"]
     assert spec == list(SPECIAL_TOKENS)  # kimlik 0..8 = aynı adlar, aynı sıra
     for i, name in enumerate(SPECIAL_TOKENS):
         assert tok.decode([i]) == ""          # özel kimlik tek token, decode'da atlanır
         assert i not in tok.encode(name)      # metin "<user>" asla özel kimliğe dönüşmez
-    ids, mask = format_chat(CONV, tok)
+    ids, _ = format_chat(CONV, tok)
     assert [t for t in ids if t < 9] == [BOS_ID, SYSTEM_ID, END_TURN_ID, USER_ID, END_TURN_ID, ASSISTANT_ID,
                                          END_TURN_ID, USER_ID, END_TURN_ID, ASSISTANT_ID, END_TURN_ID, EOS_ID]
     assert max(ids) < tok.vocab_size
@@ -158,10 +163,11 @@ def test_base_run_never_written_and_assistant_loss_drops(base_and_shards):
     root = base_and_shards
     base = root / "base"
     before = _dir_hash(base)
-    for bad_out in (base, base / "alt"):
+    for bad_out in (base, base / "alt", base / "alt" / "derin"):
         with pytest.raises(ValueError, match="tabanı"):
             train(CFG, _tc(), SftStream(root / "shards", 4, 96, seed=1), bad_out, init_from=base,
                   tokenizer_hash=TOK.hash)
+    assert not (base / "alt").exists()  # reddedilen iç içe yol için dizin bile oluşturulmadı
     out = root / "sft"
     train(CFG, _tc(), SftStream(root / "shards", 4, 96, seed=1), out, init_from=base, tokenizer_hash=TOK.hash)
     assert _dir_hash(base) == before  # taban birebir aynı
@@ -175,3 +181,24 @@ def test_base_run_never_written_and_assistant_loss_drops(base_and_shards):
     l0 = _assistant_loss(m0, SftStream(root / "shards", 4, 96, seed=5))
     l1 = _assistant_loss(m1, SftStream(root / "shards", 4, 96, seed=5))
     assert l1 < l0 - 0.3, (l0, l1)  # yalnız asistan tokenlarında ölçülen kayıp belirgin düştü
+
+
+def test_resume_does_not_need_parent_after_first_start(base_and_shards, tmp_path):
+    """Devam: çıktıda nesil varsa ebeveyn taşınmış/silinmiş olsa da eğitim sürer (ebeveyn kaydı state'te)."""
+    import shutil
+
+    from nyxzos.data import SftStream
+    from nyxzos.train import latest_checkpoint, train
+
+    root = base_and_shards
+    parent = tmp_path / "parent"
+    shutil.copytree(root / "base", parent)
+    out = tmp_path / "sft"
+    train(CFG, _tc(total_steps=20, ckpt_every=5), SftStream(root / "shards", 4, 96, seed=1), out,
+          init_from=parent, tokenizer_hash=TOK.hash, stop_after=5)
+    shutil.rmtree(parent)
+    res = train(CFG, _tc(total_steps=20, ckpt_every=5), SftStream(root / "shards", 4, 96, seed=1), out,
+                init_from=parent, tokenizer_hash=TOK.hash, stop_after=5)
+    assert res["step"] == 10
+    st = json.loads((latest_checkpoint(out) / "state.json").read_text())
+    assert st["parent"]["run"] == str(parent.resolve())

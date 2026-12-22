@@ -23,7 +23,7 @@ import numpy as np
 import torch
 
 from nyxzos.common.config import ModelConfig, TrainConfig, to_dict
-from nyxzos.common.interfaces import CKPT_STATE, PAD_ID
+from nyxzos.common.interfaces import CKPT_PREFIX, CKPT_STATE, PAD_ID
 from nyxzos.model import Transformer
 from nyxzos.train.checkpoint import (
     capture_rng,
@@ -66,11 +66,12 @@ def _archive_stale_log(log_path: Path, step: int) -> None:
 
 def guard_parent_run(out_dir, init_from) -> None:
     """SFT/ince ayar çıktısı ebeveyn (taban) run'ın kendisi ya da içi olamaz: aksi halde latest_checkpoint
-    tabanın neslini bulup ona devam eder ve yeni nesilleri (keep_last rotasyonuyla) tabana yazar."""
-    gen = resolve_generation(init_from)
-    base = gen.parent.resolve()
+    tabanın neslini bulup ona devam eder ve yeni nesilleri tabana yazar. Yalnız YOL denetimi (ebeveyn nesli
+    okunmaz/doğrulanmaz → taşınmış/silinmiş ebeveynle devam bozulmaz); dizin oluşturmadan ÖNCE çağrılmalı."""
+    p = Path(init_from).resolve()
+    base = p.parent if p.name.startswith(CKPT_PREFIX) else p
     out = Path(out_dir).resolve()
-    if out == base or base in out.parents or out == gen.resolve() or gen.resolve() in out.parents:
+    if out == base or base in out.parents:
         raise ValueError(f"init_from tabanı ({base}) çıktı dizini olamaz: SFT ayrı run dizinine yazılmalı "
                          f"(out={out})")
 
@@ -253,6 +254,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     yazılır; devamda verilmezse (None) kayıttan geri yüklenir, kayıttan farklı verilirse ValueError (sessiz
     dağılım değişimi yerine). Kayıt yoksa (eski checkpoint) varsayılan 0 / "offset"."""
     out = Path(out_dir)
+    if init_from is not None:
+        guard_parent_run(out, init_from)  # taban içinde dizin bile oluşturulmaz
     out.mkdir(parents=True, exist_ok=True)
     profiler = PhaseProfiler(train_cfg.device if train_cfg.device != "auto" else pick_device("auto"))
     for phase, seconds in (setup_metrics or {}).items():
@@ -267,8 +270,6 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     autocast = torch.autocast("cuda", dtype=torch.bfloat16) if use_bf16 else nullcontext()
 
     _seed_all(train_cfg.seed)
-    if init_from is not None:
-        guard_parent_run(out, init_from)  # ince ayar tabanı asla devam/yazma hedefi olmaz
     ckpt = latest_checkpoint(out) if resume else None
     growth_history: list[dict[str, Any]] = []
     parent: dict[str, Any] | None = None
