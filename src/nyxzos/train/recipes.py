@@ -587,31 +587,34 @@ def write_preds(path: Path, rows: list[dict], append: bool = False) -> None:
 
 def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str, reverse: bool = False,
                            max_new_tokens: int = 8, loaded=None, set_name: str = "val", preds: list | None = None,
-                           extra: dict | None = None, position_coupling: dict | None = None) -> dict:
+                           extra: dict | None = None, position_coupling: dict | None = None,
+                           batch_size: int = 64) -> dict:
     """reverse=True: uzman çıktısının ilk rakam dizisi Brain'e verilmeden geri çevrilir (aynı ölçüm yolu)."""
-    from nyxzos.cli.chat import make_expert_callable
     from nyxzos.cli.common import load_run
-    from nyxzos.orchestrator import Brain
+    from nyxzos.orchestrator.brain import mat_prompt, normalize_mat_output
+    from nyxzos.orchestrator.representation import loaded_position_fn
 
     loaded = loaded if loaded is not None else load_run(run_dir, device=device)
-    pfn = position_coupling_fns(loaded.tokenizer, position_coupling)[1] if position_coupling else None
-    raw = make_expert_callable(loaded, max_new_tokens=max_new_tokens, temperature=0.0, top_k=None, seed=0,
-                               **({"position_fn": pfn} if pfn is not None else {}))
-    raw_log: list = []
-
-    def mat(*a, **k):
-        o = raw(*a, **k)
-        raw_log.append(o)
-        return unreverse_output(o) if reverse else o
-
-    brain = Brain({"dil": lambda s: "", "mat": mat}, tool_mode="aracsiz")
-    from nyxzos.orchestrator.brain import mat_prompt
+    pfn = position_coupling_fns(loaded.tokenizer, position_coupling)[1] if position_coupling else loaded_position_fn(loaded)
 
     T = loaded.model_config.max_seq_len
     over = sum(1 + len(loaded.tokenizer.encode(mat_prompt(p["question"]))) + max_new_tokens > T for p in val)
-    r = scored_eval(lambda q: brain.answer(q)["answer"], val, set_name, preds, raw_log, extra)
+    prompts = [mat_prompt(p["question"]) for p in val]
+    generation_started = time.perf_counter()
+    generated = _batched_greedy_replies(loaded, prompts, max_new_tokens=max_new_tokens,
+                                        batch_size=batch_size, position_fn=pfn)
+    generation_seconds = time.perf_counter() - generation_started
+    answers, raw_log = iter(generated), []
+
+    def ask(_q):
+        raw = next(answers)
+        raw_log.append(raw)
+        return normalize_mat_output(unreverse_output(raw) if reverse else raw)
+
+    r = scored_eval(ask, val, set_name, preds, raw_log, extra)
     # istem + üretim > max_seq_len: üretim sırasında bağlam soldan kırpılır → bu sorular adil değil
-    return r | {"istem_tasan": over, "max_seq_len": T}
+    return r | {"istem_tasan": over, "max_seq_len": T, "generation_seconds": generation_seconds,
+                "eval_batch_size": batch_size}
 
 
 def heldout_tur(name: str, max_digits: int) -> str:
@@ -628,7 +631,8 @@ def _set_sort_key(name: str):
 
 def evaluate_mat_sets(run_dir: Path, val: list[dict], heldout: dict, device: str,
                       max_digits: int, reverse: bool = False, preds: list | None = None,
-                      extra: dict | None = None, position_coupling: dict | None = None) -> dict:
+                      extra: dict | None = None, position_coupling: dict | None = None,
+                      batch_size: int = 64) -> dict:
     """v0.4 val (geriye dönük) + ayrık setler ({ad: sorular}; eski {d: sorular} da kabul). max_new: en uzun
     beklenen cevap + pay. preds set adları: "v04_val", "d2".. (toplama), "sub_d2".. (diğer türler)."""
     from nyxzos.cli.common import load_run
@@ -637,7 +641,7 @@ def evaluate_mat_sets(run_dir: Path, val: list[dict], heldout: dict, device: str
     loaded = load_run(run_dir, device=device)
     longest = max([len(str(p["answer"])) for items in [val, *heldout.values()] for p in items] + [max_digits + 1])
     kw = {"max_new_tokens": max(8, longest + 4), "loaded": loaded, "preds": preds, "extra": extra,
-          "position_coupling": position_coupling}
+          "position_coupling": position_coupling, "batch_size": batch_size}
     out = {"v04_val": evaluate_brain_aracsiz(run_dir, val, device, reverse, set_name="v04_val", **kw)}
     for name in sorted(heldout, key=_set_sort_key):
         r = evaluate_brain_aracsiz(run_dir, heldout[name], device, reverse, set_name=name, **kw)
@@ -1240,7 +1244,7 @@ def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 12
     preds: list = []
     mx = 16 if steps_format == "none" else seq_len * 3 // 4
     evs = {name: evaluate_expert_aracsiz(rdir, items, dev, steps_format=steps_format, preds=preds,
-                                         max_new_tokens=mx, set_name=name)
+                                         max_new_tokens=mx, set_name=name, batch_size=64)
            for name, items in val_sets.items() if items}
     write_preds(out / "preds.jsonl", preds)
     by_topic: dict = {}
@@ -1284,23 +1288,85 @@ def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 12
 
 
 def evaluate_expert_aracsiz(run_dir: Path, val: list[dict], device: str, steps_format: str = "none",
-                            preds: list | None = None, max_new_tokens: int = 16, set_name: str = "val") -> dict:
+                            preds: list | None = None, max_new_tokens: int = 16, set_name: str = "val",
+                            batch_size: int = 64) -> dict:
     """Uzmanı doğrudan (Brain yönlendirmesi olmadan) eğitim biçimiyle sorar; birimli math_verify.
     steps_format ≠ none: istem "Soru: q\n" (model ara adımları kendisi yazar), cevap = ilk "Cevap:" satırı."""
-    from nyxzos.cli.chat import make_expert_callable
     from nyxzos.cli.common import load_run
     from nyxzos.orchestrator.brain import mat_prompt, normalize_mat_output
+    from nyxzos.orchestrator.representation import loaded_position_fn
 
     loaded = load_run(run_dir, device=device)
-    expert = make_expert_callable(loaded, max_new_tokens=max_new_tokens, temperature=0.0, top_k=None, seed=0)
-    raw_log: list = []
+    prompts = [mat_prompt(p["question"]) if steps_format == "none" else f"Soru: {p['question']}\n" for p in val]
+    generation_started = time.perf_counter()
+    generated = _batched_greedy_replies(loaded, prompts, max_new_tokens=max_new_tokens,
+                                        batch_size=batch_size, position_fn=loaded_position_fn(loaded))
+    generation_seconds = time.perf_counter() - generation_started
+    answers, raw_log = iter(generated), []
 
-    def ask(q: str) -> str:
-        o = expert(mat_prompt(q) if steps_format == "none" else f"Soru: {q}\n")
-        raw_log.append(o)
-        return normalize_mat_output(o)
+    def ask(_q):
+        raw = next(answers)
+        raw_log.append(raw)
+        return normalize_mat_output(raw)
 
-    return scored_eval(ask, val, set_name, preds, raw_log)
+    return scored_eval(ask, val, set_name, preds, raw_log) | {
+        "generation_seconds": generation_seconds, "eval_batch_size": batch_size}
+
+
+@torch.inference_mode()
+def _batched_greedy_replies(loaded, prompts: list[str], *, max_new_tokens: int,
+                            batch_size: int = 64, position_fn=None) -> list[str]:
+    """Repeated greedy expert generation with left padding and a key-padding attention mask."""
+    if batch_size < 1:
+        raise ValueError("batch_size >= 1 olmalı")
+    from nyxzos.cli.chat import decode_reply
+    from nyxzos.common.interfaces import BOS_ID, END_TURN_ID, PAD_ID
+
+    tokenizer, model = loaded.tokenizer, loaded.model
+    max_context = int(loaded.model_config.max_seq_len)
+    encoded = [[BOS_ID] + tokenizer.encode(prompt) for prompt in prompts]
+    encoded = [row[-max_context:] for row in encoded]
+    answers: list[str] = []
+    was_training = model.training
+    model.eval()
+    try:
+        for start in range(0, len(encoded), batch_size):
+            rows = encoded[start:start + batch_size]
+            width = max(map(len, rows), default=0)
+            if width == 0:
+                answers.extend("" for _ in rows)
+                continue
+            width = min(width, max_context)
+            ids = torch.full((len(rows), width), PAD_ID, dtype=torch.long, device=loaded.device)
+            mask = torch.zeros_like(ids, dtype=torch.bool)
+            for i, row in enumerate(rows):
+                row = row[-width:]
+                ids[i, width - len(row):] = torch.tensor(row, dtype=torch.long, device=loaded.device)
+                mask[i, width - len(row):] = True
+            generated: list[list[int]] = [[] for _ in rows]
+            active = torch.ones(len(rows), dtype=torch.bool, device=loaded.device)
+            for _ in range(max(0, int(max_new_tokens))):
+                positions = (mask.long().cumsum(dim=1) - 1).clamp_min(0)
+                if position_fn is not None:
+                    positions = position_fn(ids)
+                logits, _ = model(ids, positions=positions, attention_mask=mask)
+                next_ids = logits[:, -1, :].float().argmax(dim=-1)
+                next_ids = torch.where(active, next_ids, torch.full_like(next_ids, PAD_ID))
+                for i, token in enumerate(next_ids.tolist()):
+                    if bool(active[i]):
+                        generated[i].append(token)
+                        if token == END_TURN_ID:
+                            active[i] = False
+                if not bool(active.any()):
+                    break
+                ids = torch.cat((ids, next_ids[:, None]), dim=1)
+                mask = torch.cat((mask, active[:, None]), dim=1)
+                if ids.size(1) > max_context:
+                    ids, mask = ids[:, -max_context:], mask[:, -max_context:]
+            answers.extend(decode_reply(tokenizer, row) for row in generated)
+    finally:
+        model.train(was_training)
+    return answers
 
 
 # ------------------------------------------------------------------ hephaistos_smoke (kod)

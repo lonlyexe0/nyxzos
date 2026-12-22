@@ -62,15 +62,26 @@ class Attention(nn.Module):
         self.wo = nn.Linear(d, d, bias=False)
         self.dropout = cfg.dropout
 
-    def forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor,
+                attention_mask: torch.Tensor | None = None) -> torch.Tensor:
         b, t, d = x.shape
         q = self.wq(x).view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
         k = self.wk(x).view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
         v = self.wv(x).view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
         q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
-        out = F.scaled_dot_product_attention(
-            q, k, v, is_causal=True, dropout_p=self.dropout if self.training else 0.0
-        )
+        if attention_mask is None:
+            out = F.scaled_dot_product_attention(
+                q, k, v, is_causal=True, dropout_p=self.dropout if self.training else 0.0
+            )
+        else:
+            # bool True = allowed in SDPA. Key padding is combined with causal order;
+            # query padding output is ignored by generation and cannot leak into valid keys.
+            causal = torch.ones((t, t), dtype=torch.bool, device=x.device).tril()
+            allowed = causal[None, None, :, :] & attention_mask[:, None, None, :].to(torch.bool)
+            out = F.scaled_dot_product_attention(
+                q, k, v, attn_mask=allowed, is_causal=False,
+                dropout_p=self.dropout if self.training else 0.0
+            )
         return self.wo(out.transpose(1, 2).reshape(b, t, d))
 
 
@@ -125,8 +136,9 @@ class Block(nn.Module):
         self.ffn = FeedForward(cfg.d_model, cfg.d_ff)
         self.drop = nn.Dropout(cfg.dropout)
 
-    def forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-        x = x + self.drop(self.attn(self.attn_norm(x), cos, sin))
+    def forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor,
+                attention_mask: torch.Tensor | None = None) -> torch.Tensor:
+        x = x + self.drop(self.attn(self.attn_norm(x), cos, sin, attention_mask))
         return x + self.drop(self.ffn(self.ffn_norm(x)))
 
 
@@ -300,8 +312,11 @@ class Transformer(nn.Module):
         return cos, sin
 
     def forward(self, idx: torch.Tensor, targets: torch.Tensor | None = None, *, pos_offset=0,
-                positions: torch.Tensor | None = None, abacus_offset=None):
+                positions: torch.Tensor | None = None, abacus_offset=None,
+                attention_mask: torch.Tensor | None = None):
         b, t = idx.shape
+        if attention_mask is not None and attention_mask.shape != idx.shape:
+            raise ValueError(f"attention_mask şekli {tuple(attention_mask.shape)} ≠ input {tuple(idx.shape)}")
         if t > self.cfg.max_seq_len:
             raise ValueError(f"dizi uzunluğu {t} > max_seq_len {self.cfg.max_seq_len}")
         x = self.tok_emb(idx)
@@ -311,7 +326,7 @@ class Transformer(nn.Module):
             raise ValueError("abacus_offset verildi ama abacus etkin değil")
         cos, sin = self.rope_for(b, t, pos_offset, positions)
         for blk in self.blocks:
-            x = blk(x, cos, sin)
+            x = blk(x, cos, sin, attention_mask)
         logits = self.lm_head(self.norm(x))
         loss = None
         if targets is not None:
