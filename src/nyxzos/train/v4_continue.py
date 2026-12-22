@@ -242,6 +242,94 @@ def _close_and_verify(uploader, a) -> bool:
     return ok
 
 
+# ------------------------------------------------------------------ soğuma (ayrı dal)
+def cooldown_train_config(saved: dict, cmeta: dict, *, max_minutes: float | None):
+    """Soğuma = WSD azalma evresi, adımlar tam S → S+N: total = S+N, decay_frac = N/(S+N) (azalma tam S'de başlar),
+    ısınma yok, tepe = kaynağın S'de GERÇEKTEN kullandığı LR (start_lr; sıçrama yok), taban = min_lr."""
+    from nyxzos.common.config import TrainConfig
+    from nyxzos.train.schedule import phase_bounds
+
+    raw = {k: v for k, v in saved.items() if k in TrainConfig.__dataclass_fields__}
+    if isinstance(raw.get("betas"), list):
+        raw["betas"] = tuple(raw["betas"])
+    S, N = int(cmeta["source_step"]), int(cmeta["steps"])
+    start, floor = float(cmeta["start_lr"]), float(cmeta["min_lr"])
+    tc = replace(TrainConfig(**raw), lr_schedule="wsd", total_steps=S + N, warmup_steps=0, decay_frac=N / (S + N),
+                 peak_lr=start, min_lr_frac=(floor / start) if start > 0 else 0.0, max_minutes=max_minutes)
+    if phase_bounds(tc)[1] != S:
+        raise SystemExit(f"soğuma çizelgesi kurulamadı (azalma başlangıcı {phase_bounds(tc)[1]} ≠ {S})")
+    return tc
+
+
+def prepare_cooldown(a, restore_root: Path | None = None) -> dict:
+    """Soğuma başlangıcı. Hedef depoda (--upload-run) veya çalışma dizininde soğuma kaydı varsa ORADAN sürer (kaynaktan
+    yeniden başlamaz); yoksa kaynağın en yeni doğrulanmış nesli (depoda --source-upload-run, SALT OKUNUR restore; yoksa
+    yerel --run kopyası) çalışma dizinine kurulur. Kaynağa hiçbir şey yazılmaz, kaynak için kira alınmaz."""
+    import shutil
+
+    from nyxzos.common.config import TrainConfig
+    from nyxzos.train.checkpoint import latest_checkpoint
+    from nyxzos.train.loop import is_v4_legacy_data_state
+    from nyxzos.train.schedule import lr_at
+    from nyxzos.train.upload import LocalDirBackend, list_records, restore_latest
+
+    if a.cooldown_steps < 1:
+        raise SystemExit("--cooldown-steps ≥ 1 olmalı")
+    if a.upload_dir is None or not a.upload_run:
+        raise SystemExit("soğuma: --upload-dir ve YENİ hedef --upload-run (ör. kalliope_v5_sogutma) gerekli")
+    if a.source_upload_run and a.source_upload_run == a.upload_run:
+        raise SystemExit(f"soğuma: kaynak ve hedef depo adı aynı ({a.upload_run}) — ana zincire yazılmaz; yeni ad verin")
+    if a.growth:
+        raise SystemExit("soğuma sırasında --growth kullanılamaz")
+    if not Path(a.upload_dir).is_dir():
+        raise SystemExit(f"depo dizini yok: {a.upload_dir} (Drive bağlı mı?)")
+    work = Path(a.cooldown_run) if a.cooldown_run else a.run.parent / f"{a.run.name}.sogutma"
+    if work.resolve() == Path(a.run).resolve():
+        raise SystemExit("soğuma çalışma dizini kaynak run dizini olamaz (--cooldown-run)")
+    dest = Path(restore_root) if restore_root is not None else work
+    dest.mkdir(parents=True, exist_ok=True)
+    tok_src = Path(a.tok) if a.tok else Path(a.run) / "tokenizer"
+    if restore_root is None and not (work / "tokenizer" / "tokenizer.json").is_file():
+        shutil.copytree(tok_src, work / "tokenizer", dirs_exist_ok=True)
+    backend = LocalDirBackend(a.upload_dir)
+    if list_records(backend, a.upload_run) or latest_checkpoint(work) is not None:
+        gen, source = resolve_start(work, Path(a.upload_dir), a.upload_run, tok_src, restore_root=restore_root)
+        st = json.loads((gen / "state.json").read_text(encoding="utf-8"))
+        cmeta = (st.get("meta") or {}).get("cooldown")
+        if not cmeta:
+            raise SystemExit(f"hedef '{a.upload_run}' kaydı bir soğuma kaydı değil (meta.cooldown yok) — başka ad seçin")
+        if int(cmeta["steps"]) != a.cooldown_steps:
+            raise SystemExit(f"hedefteki soğuma {cmeta['steps']} adımlık; --cooldown-steps {a.cooldown_steps} uyuşmuyor")
+        return {"gen": gen, "source": f"hedef soğuma kaydı ({source})", "meta": cmeta, "work": work}
+    if a.source_upload_run:
+        got = restore_latest(backend, a.source_upload_run, dest, require_optimizer=True)  # yalnız okur
+        if got is None:
+            raise SystemExit(f"kaynak depoda ({a.source_upload_run}) doğrulanmış kayıt yok")
+        gen, src_desc = Path(got["path"]), f"depo {a.source_upload_run}"
+    else:
+        g = latest_checkpoint(a.run)
+        if g is None:
+            raise SystemExit(f"yerel kaynak run'da geçerli checkpoint yok: {a.run}")
+        gen = dest / g.name
+        if not gen.exists():
+            shutil.copytree(g, gen)
+        src_desc = f"yerel {a.run}"
+    st = json.loads((gen / "state.json").read_text(encoding="utf-8"))
+    if is_v4_legacy_data_state((st.get("data_state") or {}).get("train")):
+        raise SystemExit("soğuma kaynağı V5 parquet durumu taşımalı (V4 eski biçim değil)")
+    raw = {k: v for k, v in (st.get("train_config") or {}).items() if k in TrainConfig.__dataclass_fields__}
+    if isinstance(raw.get("betas"), list):
+        raw["betas"] = tuple(raw["betas"])
+    S = int(st["step"])
+    start_lr = lr_at(max(0, S - 1), TrainConfig(**raw))  # kaynağın son adımda kullandığı LR (sıçrama yok)
+    if a.cooldown_min_lr < 0 or a.cooldown_min_lr > start_lr:
+        raise SystemExit(f"--cooldown-min-lr 0 ile başlangıç LR'si ({start_lr:.3g}) arasında olmalı")
+    cmeta = {"source_run": a.source_upload_run or str(a.run), "source_step": S, "steps": int(a.cooldown_steps),
+             "min_lr": float(a.cooldown_min_lr), "start_lr": float(start_lr), "target_run": a.upload_run,
+             "kaynak": "arXiv:2405.18392 (WSD soğuma)"}
+    return {"gen": gen, "source": f"{src_desc} (adım {S})", "meta": cmeta, "work": work}
+
+
 # ------------------------------------------------------------------ süre / kredi tahmini
 def measured_step_ms(run: Path, last: int = 50) -> float | None:
     """Run günlüğündeki (log.jsonl) son ölçülmüş step_time_ms değerlerinin medyanı; yoksa None."""
@@ -352,6 +440,15 @@ def main(argv: list[str] | None = None) -> int:
                     help="kapanışta son kaydın yüklenip doğrulanmasını bekleme süresi (sn)")
     ap.add_argument("--divergence", choices=("raise", "rollback"), default="raise",
                     help="art arda sonlu olmayan adım / val sıçramasında: dur veya son sağlam nesle dön")
+    ap.add_argument("--cooldown-steps", type=int, default=0,
+                    help="AYRI dalda soğuma: kaynak zincirin en yeni neslinden S → S+N doğrusal LR azaltma (0 = kapalı)")
+    ap.add_argument("--cooldown-min-lr", type=float, default=0.0,
+                    help="soğuma sonu LR (varsayılan 0: WSD soğumasında sıfıra doğrusal azaltma en iyi sonucu verdi — "
+                         "Hägele vd. 2024, arXiv:2405.18392)")
+    ap.add_argument("--source-upload-run", default=None,
+                    help="soğumanın kaynağı: depodaki ana zincir adı (SALT OKUNUR; yoksa yerel --run)")
+    ap.add_argument("--cooldown-run", type=Path, default=None,
+                    help="soğuma çalışma dizini (varsayılan <run>.sogutma; kaynak run dizinine yazılmaz)")
     ap.add_argument("--hw-profile", type=Path, default=None)
     ap.add_argument("--device", default=None)
     ap.add_argument("--stop-after", type=int, default=None, help="bu oturumda en çok N adım (test/duman)")
@@ -373,9 +470,16 @@ def main(argv: list[str] | None = None) -> int:
     from nyxzos.train.loop import is_v4_legacy_data_state, model_config_from_dict
 
     tmp = tempfile.TemporaryDirectory(prefix="v4c-plan-") if a.dry_plan else None
+    cool = None
     try:
-        gen, source = resolve_start(a.run, a.upload_dir, a.upload_run or a.run.name, a.tok,
-                                    restore_root=Path(tmp.name) if tmp else None)
+        if a.cooldown_steps:
+            cool = prepare_cooldown(a, restore_root=Path(tmp.name) if tmp else None)
+            gen, source = cool["gen"], cool["source"]
+            a.tok = a.tok or a.run / "tokenizer"  # tokenizer kaynak run'dan (çalışma dizinine kopyalandı)
+            a.run = cool["work"]  # bundan sonra her yazma soğuma çalışma dizinine
+        else:
+            gen, source = resolve_start(a.run, a.upload_dir, a.upload_run or a.run.name, a.tok,
+                                        restore_root=Path(tmp.name) if tmp else None)
         state = json.loads((gen / "state.json").read_text(encoding="utf-8"))
     finally:
         if tmp is not None:
@@ -409,10 +513,19 @@ def main(argv: list[str] | None = None) -> int:
     summary["kaynak"] = source
     for line in plan_lines(state, summary):
         print(line)
+    if cool is not None:
+        c = cool["meta"]
+        summary["cooldown"] = c
+        print(f"soğuma: kaynak {c['source_run']} adım {c['source_step']} → {c['source_step'] + c['steps']}, "
+              f"lr {c['start_lr']:.3g} → {c['min_lr']:.3g} (doğrusal), hedef depo {a.upload_run}")
+        if int(state["step"]) >= c["source_step"] + c["steps"]:
+            print(f"soğuma tamamlandı (adım {state['step']}); yapılacak eğitim yok")
+            return 0
     from nyxzos.common.config import load_yaml
 
     hw_raw = load_yaml(a.hw_profile) if a.hw_profile is not None else {}
-    for line in estimate_lines(max(0, a.total_steps - int(state["step"])),
+    total_target = (cool["meta"]["source_step"] + cool["meta"]["steps"]) if cool is not None else a.total_steps
+    for line in estimate_lines(max(0, total_target - int(state["step"])),
                                a.step_ms if a.step_ms is not None else measured_step_ms(a.run), hw_raw,
                                a.max_minutes):
         print(line)
@@ -423,7 +536,10 @@ def main(argv: list[str] | None = None) -> int:
     from nyxzos.data.parquet_stream import ParquetStream
     from nyxzos.train.loop import train
 
-    tc = v5_train_config(state.get("train_config") or {}, total_steps=a.total_steps, max_minutes=a.max_minutes)
+    if cool is not None:
+        tc = cooldown_train_config(state.get("train_config") or {}, cool["meta"], max_minutes=a.max_minutes)
+    else:
+        tc = v5_train_config(state.get("train_config") or {}, total_steps=a.total_steps, max_minutes=a.max_minutes)
     if hw_raw:
         keys = ("micro_batch", "grad_accum", "dtype", "device", "gradient_checkpointing", "torch_compile")
         tc = replace(tc, **{k: hw_raw[k] for k in keys if k in hw_raw})
@@ -444,6 +560,8 @@ def main(argv: list[str] | None = None) -> int:
         val = ShardStream(a.val_shards, tc.micro_batch, tc.seq_len, split="val", seed=V4_VAL_SEED,
                           tokenizer_hash=ckpt_hash)
     run_meta: dict[str, Any] = {"dataset_id": "v4-parquet-continue"}
+    if cool is not None:
+        run_meta["cooldown"] = cool["meta"]
     if is_v4_legacy_data_state(train_state):
         run_meta["data_resume"] = {"start_after_file": summary["last_file"],
                                    "skipped_files": summary["skipped_files_count"],
