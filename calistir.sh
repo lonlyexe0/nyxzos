@@ -22,10 +22,29 @@ RUN=runs/demo
 BRAIN_CFG=configs/brain_demo.yaml
 UI_DB=runs/ui.db
 UI_PORT="${NYXZOS_UI_PORT:-8765}"
+PID_DIR="${NYXZOS_PID_DIR:-runs/.calistir}"
+
+run_tracked() {
+  local name="$1" module="$2" pid pidfile tmp status recorded
+  shift 2
+  mkdir -p "$PID_DIR"
+  pidfile="$PID_DIR/$name.pid"
+  "$@" &
+  pid=$!
+  tmp="$pidfile.tmp.$$"
+  printf '%s %s\n' "$pid" "$module" > "$tmp"
+  mv -f "$tmp" "$pidfile"
+  if wait "$pid"; then status=0; else status=$?; fi
+  if [ -r "$pidfile" ]; then
+    recorded="$(cat "$pidfile" 2>/dev/null || true)"
+    [ "$recorded" = "$pid $module" ] && rm -f "$pidfile"
+  fi
+  return "$status"
+}
 
 egit() {
   rm -rf "$RUN"
-  "$P" -m nyxzos.train --model configs/model/smoke.yaml --train configs/train/smoke.yaml \
+  run_tracked train nyxzos.train "$P" -m nyxzos.train --model configs/model/smoke.yaml --train configs/train/smoke.yaml \
        --data tests/fixtures/tiny_corpus.txt --out "$RUN"
 }
 
@@ -55,17 +74,44 @@ PY
 }
 
 dur() {
-  local stopped=0
-  if pkill -f "[Pp]ython.*-m nyxzos\.train( |$)" 2>/dev/null; then
-    echo "durduruldu: nyxzos.train"
-    stopped=1
+  local pidfile pid module command i found=0 valid=0
+  if [ ! -d "$PID_DIR" ] || ! compgen -G "$PID_DIR/*.pid" >/dev/null; then
+    echo "çalışan süreç kaydı yok"
+    return 0
   fi
-  if pkill -f "[Pp]ython.*-m nyxzos\.ui" 2>/dev/null; then
-    echo "durduruldu: nyxzos.ui"
-    stopped=1
-  fi
-  if [ "$stopped" -eq 0 ]; then
-    echo "çalışan eğitim veya arayüz sunucusu yok"
+  shopt -s nullglob
+  for pidfile in "$PID_DIR"/*.pid; do
+    [ -f "$pidfile" ] || continue
+    found=1
+    read -r pid module < "$pidfile" || true
+    if [[ ! "${pid:-}" =~ ^[0-9]+$ ]] || [ "$pid" -le 1 ] || \
+       [[ "${module:-}" != nyxzos.train && "${module:-}" != nyxzos.ui && "${module:-}" != nyxzos.cli.chat ]]; then
+      echo "geçersiz süreç kaydı: $pidfile" >&2
+      rm -f "$pidfile"
+      continue
+    fi
+    command="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+    if [[ " $command " != *" -m $module "* ]]; then
+      echo "eski süreç kaydı temizlendi: $pidfile"
+      rm -f "$pidfile"
+      continue
+    fi
+    valid=1
+    kill "$pid" 2>/dev/null || true
+    for i in {1..20}; do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      command="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+      if [[ " $command " == *" -m $module "* ]]; then kill -9 "$pid" 2>/dev/null || true; fi
+    fi
+    rm -f "$pidfile"
+    echo "durduruldu: $module (PID $pid)"
+  done
+  shopt -u nullglob
+  if [ "$found" -eq 0 ] || { [ "$valid" -eq 0 ] && ! compgen -G "$PID_DIR/*.pid" >/dev/null; }; then
+    echo "çalışan süreç kaydı yok"
   fi
 }
 
@@ -87,9 +133,9 @@ ui() {
   mkdir -p runs
   echo "NYXZOS arayüzü açılıyor: http://127.0.0.1:${UI_PORT}/ (durdurmak için Ctrl+C)"
   if [ "$UI_PORT" = "8765" ]; then
-    "$P" -m nyxzos.ui --config "$BRAIN_CFG" --db "$UI_DB" --open
+    run_tracked ui nyxzos.ui "$P" -m nyxzos.ui --config "$BRAIN_CFG" --db "$UI_DB" --open
   else
-    "$P" -m nyxzos.ui --config "$BRAIN_CFG" --db "$UI_DB" --port "$UI_PORT" --open
+    run_tracked ui nyxzos.ui "$P" -m nyxzos.ui --config "$BRAIN_CFG" --db "$UI_DB" --port "$UI_PORT" --open
   fi
 }
 
@@ -142,8 +188,9 @@ model_mode() {
   mat_run="$(validate_run 'Mat' "$mat_run")" || return $?
   mkdir -p runs
   if [ "$plain" -eq 1 ]; then
-    exec "$P" -m nyxzos.cli.chat --brain --dil-run "$model_run" --mat-run "$mat_run" \
+    run_tracked model nyxzos.cli.chat "$P" -m nyxzos.cli.chat --brain --dil-run "$model_run" --mat-run "$mat_run" \
       --memory runs/demo_mem.db --device auto
+    return $?
   fi
 
   TEMP_BRAIN_CFG="$(mktemp "${TMPDIR:-/tmp}/nyxzos-brain.XXXXXX")"
@@ -167,7 +214,7 @@ PY
     return 1
   fi
   echo "NYXZOS Colab run arayüzü açılıyor: http://127.0.0.1:${UI_PORT}/ (durdurmak için Ctrl+C)"
-  "$P" -m nyxzos.ui --config "$TEMP_BRAIN_CFG" --db "$UI_DB" --port "$UI_PORT" --open
+  run_tracked model nyxzos.ui "$P" -m nyxzos.ui --config "$TEMP_BRAIN_CFG" --db "$UI_DB" --port "$UI_PORT" --open
 }
 
 case "${1:-}" in
