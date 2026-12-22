@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| Tur 38: Urania Brain ara adımlı yol — Cevap satırı kullanıcıya, adımlar izde + araçla (arith) adım denetimi (tutarsız → dogrulanamadi), gosterim.json'dan otomatik (mul + tür scratchpad'leri), Brain = eval-only testi, brain_v5 E36b yorumu | claude | mimari | bitti | orchestrator/representation.py, orchestrator/brain.py, configs/brain_v5.yaml (yorum) |
+| Tur 39: Brain çok adımlı sözel problem çözücü (araçlı SİSTEM; kural+kalıp ayrıştırma + SymPy adımları + arith doğrulaması, ayrıştıramazsa 'çözemedim'); eval.exam araçlı satırı bu yolu kullanır | claude | mimari | bitti | orchestrator/word_solver.py, orchestrator/brain.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |

@@ -179,10 +179,14 @@ def test_input_repetition_trap_rejected():
     assert res["answer_source"] == "tool" and res["value"] == "19"
 
 
-def test_word_problem_has_no_tool_even_in_arac_mode():
-    mat = Spy("Cevap: 9 elma")  # yanlış ama bağımsız beklenen değer yok
-    res = Brain({"dil": Spy("Cevap: 9 elma"), "mat": mat}, verifier=fake_verify).answer(
-        "Ali 3 elma aldı, sonra 5 elma daha aldı. Toplam kaç elması var?")
+def test_word_problem_tool_only_via_word_solver_in_arac_mode():
+    q = "Ali 3 elma aldı, sonra 5 elma daha aldı. Toplam kaç elması var?"
+    mat = Spy("Cevap: 9 elma")  # yanlış: araçlı modda sözel çözücü (V5 Tur 39) beklenen değeri verir → araç cevabı
+    res = Brain({"dil": Spy("Cevap: 9 elma"), "mat": mat}, verifier=fake_verify).answer(q)
+    assert res["value"] == "8" and res["answer_source"] == "tool" and res["sozel_cozucu"]["durum"] == "cozuldu"
+    # araçsız modda bağımsız beklenen değer YOK (eski davranış)
+    res = Brain({"dil": Spy("Cevap: 9 elma"), "mat": Spy("Cevap: 9 elma")}, verifier=fake_verify,
+                tool_mode="aracsiz").answer(q)
     assert res["verified"] is None and "tool" not in res and res["answer_source"] == "expert"
 
 
@@ -195,13 +199,13 @@ def test_word_problem_mat_then_dil_with_anlat_check():
     mat = Spy("3 + 5 = 8\nCevap: 8 elma")
     dil_ok = Spy("Ali önce 3 sonra 5 elma aldı.\nCevap: 8 elma")
     q = "Ali 3 elma aldı, sonra 5 elma daha aldı. Toplam kaç elması var?"
-    res = Brain({"dil": dil_ok, "mat": mat}, verifier=fake_verify).answer(q)
-    assert res["route"] == ["mat", "dil"] and res["verified"] is None  # bağımsız beklenen değer yok
+    res = Brain({"dil": dil_ok, "mat": mat}, verifier=fake_verify, tool_mode="aracsiz").answer(q)
+    assert res["route"] == ["mat", "dil"] and res["verified"] is None  # araçsız: bağımsız beklenen değer yok
     assert res["answer"].endswith("Cevap: 8 elma [doğrulanamadı]") and "anlat_mismatch" not in res
     assert "8" in dil_ok.calls[0]  # Dil'e Mat sonucu iletildi
     # Dil girdi sayısını tekrar ederse (3) şablon kullanılır
     res2 = Brain({"dil": Spy("Ali'nin 3 elması var.\nCevap: 3 elma"), "mat": Spy("Cevap: 8 elma")},
-                 verifier=fake_verify).answer(q)
+                 verifier=fake_verify, tool_mode="aracsiz").answer(q)
     assert res2["answer"] == "Cevap: 8 elma [doğrulanamadı]" and res2["anlat_mismatch"] is True
     _all_valid(res2)
 
@@ -333,7 +337,8 @@ from nyxzos.curiosity import CuriosityQueue  # noqa: E402
 def test_curiosity_proposed_on_unverified_and_unsure():
     q = CuriosityQueue(budget_steps=10)
     q_text = "Ali 3 elma aldı, sonra 5 elma daha aldı. Toplam kaç elması var?"
-    res = Brain({"dil": Spy("Cevap: 8 elma"), "mat": Spy("Cevap: 8 elma")}, curiosity=q).answer(q_text)
+    res = Brain({"dil": Spy("Cevap: 8 elma"), "mat": Spy("Cevap: 8 elma")}, curiosity=q,
+                tool_mode="aracsiz").answer(q_text)
     assert res["verified"] is None and res["curiosity"]["reason"] == "dogrulanamadi"
     assert res["trace"][-1]["curiosity_id"] == res["curiosity"]["id"]
     _all_valid(res)
