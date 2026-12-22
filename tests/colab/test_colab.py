@@ -227,6 +227,16 @@ def test_sft_epoch_limit_uses_packed_window_count_and_accumulation(monkeypatch, 
                                         seq_len=1024, replay_ratio=0.20) == 6
 
 
+def test_sft_parent_env_wins_then_existing_27500_fallback_then_clear_error(tmp_path):
+    fallback = tmp_path / "runs/kalliope_v5_27500"
+    fallback.mkdir(parents=True)
+    configured = tmp_path / "custom-parent"
+    assert colab._resolve_sft_parent(dry_run=True, env_value=str(configured), fallback=fallback) == configured
+    assert colab._resolve_sft_parent(dry_run=True, env_value=None, fallback=fallback) == fallback
+    with pytest.raises(ValueError, match="NYXZOS_SFT_PARENT|kalliope_v5_27500"):
+        colab._resolve_sft_parent(dry_run=True, env_value=None, fallback=tmp_path / "missing")
+
+
 def test_colab_sft_config_uses_parent_env_epoch_cap_quotas_and_fixed_eval_suite():
     import yaml
 
@@ -277,17 +287,23 @@ def test_call_train_forwards_pretraining_replay_source_and_ratio(monkeypatch, tm
     assert seen[seen.index("--sft-replay-ratio") + 1] == "0.2"
 
 
-def test_kalliope_sft_dry_run_trains_tiny_model_and_writes_result(tmp_path, monkeypatch):
-    monkeypatch.delenv("NYXZOS_SFT_PARENT", raising=False)
+def test_kalliope_sft_dry_run_trains_tiny_model_and_writes_result(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("NYXZOS_SFT_PARENT", str(tmp_path / "configured-parent"))
     monkeypatch.delenv("NYXZOS_SFT_PILOT_DIR", raising=False)
     monkeypatch.delenv("NYXZOS_SFT_EVAL_DIR", raising=False)
     ctx = colab.StepContext(tmp_path, tmp_path / "kalliope_sft", True, False, colab.FIXTURES)
     result = colab._run_kalliope_sft(ctx)
     payload = json.loads((ctx.step_out / "result.json").read_text(encoding="utf-8"))
     assert result["train_returncode"] == 0
-    assert payload["parent_run"] == "runs/kalliope_v4"
+    assert payload["parent_run"] == str(tmp_path / "configured-parent")
     assert Path(payload["sft_run"]).is_dir()
     assert payload["role_imitation"] is not None
+    assert payload["configured_replay_ratio"] == 0.20 and payload["replay_ratio"] == 0.0
+    assert payload["pilot_approved_records"] == 0
+    assert payload["approval_threshold"] == {"minimum": 100, "count": 0, "met": False, "enforced": False}
+    output = capsys.readouterr().out
+    assert "replay_ratio=20% (config; kuru etkili 0%)" in output
+    assert "onayli=0/100" in output and "esik=bilgi amacli" in output
 
 
 def test_sft_compare_script_runs_forgetting_and_dialog_for_both_runs():

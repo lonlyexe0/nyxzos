@@ -157,6 +157,49 @@ def test_sft_pilot_panel_uses_review_api_and_exposes_real_record_fields():
     assert "_atomic_write" in store and "os.replace(tmp, path)" in store
 
 
+def test_review_pool_panel_uses_data_contract_and_has_sft_export():
+    js = APP_JS.read_text(encoding="utf-8")
+    for token in ("/api/review-pool", "panel:review-pool", "review-pool:approve", "review-pool:edit",
+                  "review-pool:reject", "review-pool:note", "review-pool:export", "kaynak_turu",
+                  "record.guven", "reviewPoolToSftPilot", "insan_onayi: true", "review_" ):
+        assert token in js, f"İnceleme Havuzu arayüzünde eksik: {token}"
+
+    node = shutil.which("node")
+    if node is None:
+        return
+    api_match = re.search(r"function createHttpApi\(\) \{[\s\S]*?\n  \}\n\n  const api =", js)
+    export_match = re.search(r"function reviewPoolToSftPilot\(records\) \{[\s\S]*?\n  \}", js)
+    assert api_match and export_match
+    api_code = api_match.group(0).rsplit("\n\n  const api =", 1)[0]
+    script = api_code + "\n" + export_match.group(0) + r'''
+const calls = [];
+const row = {id: "r/1", kaynak_turu: "gundelik", messages: [
+  {role: "user", content: "Selam"}, {role: "assistant", content: "Merhaba"}],
+  kaynak: "test", guven: 0.8, durum: "onayli"};
+global.fetch = async (url, opts = {}) => {
+  calls.push({url, opts});
+  return {ok: true, json: async () => [row]};
+};
+(async () => {
+  const api = createHttpApi();
+  const listed = await api.getReviewPool();
+  const patch = {durum: "onayli", messages: row.messages, not: "kontrol edildi"};
+  await api.updateReviewPool("r/1", patch);
+  if (listed[0].id !== "r/1") throw new Error("GET kayıt biçimi bozuk");
+  if (calls[0].url !== "/api/review-pool" || calls[0].opts.method) throw new Error("GET route/method hatalı");
+  if (calls[1].url !== "/api/review-pool/r%2F1" || calls[1].opts.method !== "PATCH") throw new Error("PATCH route hatalı");
+  if (JSON.parse(calls[1].opts.body).not !== "kontrol edildi") throw new Error("PATCH body biçimi hatalı");
+  const exported = reviewPoolToSftPilot([row]);
+  if (exported.length !== 1 || exported[0].insan_onayi !== true || exported[0].kategori !== "gundelik") {
+    throw new Error("SFT pilot dışa aktarım biçimi bozuk");
+  }
+  if (reviewPoolToSftPilot([{...row, durum: "reddedildi"}]).length !== 0) throw new Error("reddedilen kayıt dışa aktarıldı");
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+'''
+    cp = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
+    assert cp.returncode == 0, f"Sahte review-pool endpoint testi başarısız:\n{cp.stderr}"
+
+
 def test_feedback_controls_and_tool_line_are_part_of_chat_message_rendering():
     js = APP_JS.read_text(encoding="utf-8")
     contract = UI_INIT.read_text(encoding="utf-8")
