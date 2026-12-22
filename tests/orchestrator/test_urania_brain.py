@@ -41,7 +41,8 @@ def test_brain_aracsiz_matches_eval_only_predictions(pc_run):
     mat = brain.experts["mat"]
     assert getattr(mat, "inner", mat).position_fn is not None  # checkpoint'ten OTOMATİK konum şeması
     assert len(preds) >= 20
-    assert ev["runs"]["byte"]["ayrik"]["d2"]["eval_batch_size"] == 1  # batched path opt-in until exact parity
+    assert ev["runs"]["byte"]["ayrik"]["d2"]["eval_batch_size"] == min(
+        64, ev["runs"]["byte"]["ayrik"]["d2"]["total"])
     from nyxzos.eval.math_verify import verify
 
     for p in preds:
