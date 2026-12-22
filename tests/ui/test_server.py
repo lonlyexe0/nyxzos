@@ -655,7 +655,7 @@ def test_answer_stream_events_replace_final_status_and_persist_final_text(tmp_pa
             yield {"type":"token","text":"ara cevap"}
             yield {"type":"replace","text":"Cevap: 84 (araçla hesaplandı)"}
             yield {"type":"meta","final":True,"route":["mat"],"speaker":"Urania","speaker_key":"mat","verified":True,"status":"tool","answer_source":"tool"}
-            yield {"type":"done","answer":{"answer":"Cevap: 84 (araçla hesaplandı)","route":["mat"],"speaker":"Urania","speaker_key":"mat","verified":True,"answer_source":"tool","status":"aracla_hesaplandi","budget":{"tokens":7}}}
+            yield {"type":"done","answer":{"answer":"Cevap: 84 (araçla hesaplandı)","route":["mat"],"speaker":"Urania","speaker_key":"mat","verified":True,"answer_source":"tool","status":"aracla_hesaplandi","tool":{"name":"arith","expression":"12*7","value":84},"budget":{"tokens":7}}}
     app,thread,base=start(tmp_path,StreamingBrain)
     try:
         cid=json.loads(request(base+"/api/chats","POST",{})[2])["id"]
@@ -667,8 +667,11 @@ def test_answer_stream_events_replace_final_status_and_persist_final_text(tmp_pa
         assert history[-1]["content"]=="Cevap: 84 (araçla hesaplandı)"
         assert history[-1]["status"]=="aracla_hesaplandi"
         final=json.loads(blocks[3].split("data: ",1)[1])
+        initial=json.loads(blocks[0].split("data: ",1)[1])
+        assert initial["tools"] == []
         assert final["speaker"]=="Urania"
         assert final["status"]=="aracla_hesaplandi"
+        assert final["tools"] == ["arith"]
     finally:
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
