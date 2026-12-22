@@ -104,30 +104,75 @@ def test_sft_end_turn_and_text_role_cut(runs):
     assert model.calls == len("Tamam.\nKullanıcı: devam".encode()) + 1  # <end_turn>'de durdu
 
 
+def _spy_generation(monkeypatch):
+    """Modele GERÇEKTEN giden istem kimlikleri (generate / generate_stream girişi) — sahte değil, gerçek yol."""
+    seen = []
+    orig_stream = nyx_model.generate_stream
+
+    def stream_spy(model, idx, *a, **kw):
+        seen.append(idx[0].tolist())
+        return orig_stream(model, idx, *a, **kw)
+
+    monkeypatch.setattr(nyx_model, "generate_stream", stream_spy)
+    return seen
+
+
 def test_dialog_eval_uses_sft_chat_factory_and_format_chat_role_ids(runs, monkeypatch):
-    from nyxzos.cli import chat as chat_cli
-    from nyxzos.cli import common as common_cli
-    from nyxzos.eval.dialog import _make_brain
+    """eval.dialog SFT run'ında: dil uzmanı make_dil_expert_callable (chat_mode sft), modele giden istem =
+    data.sft.format_chat(…, add_generation_prompt=True) (BOS … <user> … <end_turn> <assistant>), uçtan uca evaluate.
+    (Eski test cli.chat.format_chat adını izliyordu; dil yolu fit_chat_prompt → data.sft.format_chat kullanır,
+    o yüzden casus hiç çağrılmıyordu — üretim yolu doğruydu, test yanlış yeri gözlüyordu.)"""
+    from pathlib import Path
+
     from nyxzos.common.interfaces import ASSISTANT_ID, BOS_ID
+    from nyxzos.eval.dialog import _make_brain, evaluate, load_dialog_items
 
-    loaded = load_run(runs["sft"], device="cpu")
-    monkeypatch.setattr(common_cli, "load_run", lambda *_a, **_kw: loaded)
-    original_format = chat_cli.format_chat
-    calls = []
-
-    def format_spy(messages, tokenizer, **kwargs):
-        ids = original_format(messages, tokenizer, **kwargs)[0]
-        calls.append((messages, ids, kwargs))
-        return ids, [0] * len(ids)
-
-    monkeypatch.setattr(chat_cli, "format_chat", format_spy)
-    monkeypatch.setattr(nyx_model, "generate_stream", lambda *_a, **_kw: iter([END_TURN_ID]))
+    seen = _spy_generation(monkeypatch)
     brain = _make_brain(runs["sft"], device="cpu")
     fn = brain.experts["dil"]
-    assert fn.chat_mode["sft"] is True
-    fn("Bu run hangi şablonu kullanıyor?")
-    assert calls and calls[0][0][-1]["role"] == "user" and calls[0][2]["add_generation_prompt"] is True
-    assert calls[0][1][0] == BOS_ID and USER_ID in calls[0][1] and calls[0][1][-1] == ASSISTANT_ID
+    assert fn.chat_mode["sft"] is True and brain.dil_mode["sft"] is True
+    rows = load_dialog_items(Path(__file__).parents[1] / "fixtures" / "eval_v5", max_per_cat=1)
+    rep = evaluate(brain, rows)
+    assert rep["count"] == len(rows) and seen  # en az bir soru dil uzmanına (model) gitti
+    chat_rows = [r for r in rep["results"] if r.get("answer_source") not in ("kural",)]
+    assert chat_rows
+    for ids in seen:
+        assert ids[0] == BOS_ID and USER_ID in ids and ids[-1] == ASSISTANT_ID
+    # birebir: ilk model çağrısının istemi, aynı mesajların eğitim şablonu kodlamasıyla aynı
+    first_q = next(r["prompt"] for r in rep["results"] if r.get("answer_source") not in ("kural",))
+    want = format_chat([{"role": "user", "content": first_q}], TOK, add_generation_prompt=True)[0]
+    assert want in seen  # birebir eğitim şablonu, kullanıcı metni dahil
+    # tekrarlanabilirlik: aynı soru iki kez → aynı cevap (reseed_each_call; soru sırasından bağımsız)
+    a1, a2 = brain.answer(first_q)["answer"], brain.answer(first_q)["answer"]
+    assert a1 == a2
+
+
+def test_brain_and_cli_chat_sft_prompts_are_training_template(runs, monkeypatch):
+    """Brain (geçmiş + sistem) ve cli.chat REPL oturumu da SFT run'ında eğitim şablonuyla üretir."""
+    from nyxzos.cli.chat import ChatSession
+    from nyxzos.common.interfaces import ASSISTANT_ID, SYSTEM_ID
+
+    seen = _spy_generation(monkeypatch)
+    loaded = load_run(runs["sft"], device="cpu")
+    fn = make_dil_expert_callable(loaded, max_new_tokens=8, temperature=0.0, top_k=None, seed=0)
+    hist = [{"role": "user", "content": "Selam"}, {"role": "assistant", "content": "Selam!"}]
+    Brain({"dil": fn}).answer("Bugün hava nasıl olacak sence?", history=hist)
+    ids = seen[-1]
+    msgs = [m for m in hist] + [{"role": "user", "content": "Bugün hava nasıl olacak sence?"}]
+    full = format_chat(msgs, TOK, add_generation_prompt=True)[0]
+    assert ids[-len(full) + 1:] == full[1:] and ids[-1] == ASSISTANT_ID  # geçmiş turlar + yeni kullanıcı
+    assert SYSTEM_ID in ids or ids == full  # sistem mesajı (persona/hafıza yoksa olmayabilir)
+    calls = []
+    orig = nyx_model.generate
+
+    def gen_spy(model, idx, *a, **kw):
+        calls.append(idx[0].tolist())
+        return orig(model, idx, *a, **kw)
+
+    monkeypatch.setattr(nyx_model, "generate", gen_spy)
+    session = ChatSession(loaded.model, TOK, CFG.max_seq_len, max_new_tokens=4, temperature=0.0, seed=0)
+    session.reply("Merhaba")
+    assert calls[-1] == format_chat([{"role": "user", "content": "Merhaba"}], TOK, add_generation_prompt=True)[0]
 
 
 class Fake:
@@ -178,3 +223,17 @@ def test_build_brain_detects_sft_run(runs, tmp_path):
                              "sft_chat": {"reply_filter": "yarim"}}))
     with pytest.raises(BrainConfigError, match="sft_chat"):
         build_brain(p, Brain)
+
+
+def test_generation_budget_never_erases_user_message(runs, monkeypatch):
+    """Hata (Tur 41): max_new ≈ max_seq_len iken oda = T − n → istem [BOS, <user>, <end_turn>, <assistant>] (kullanıcı
+    metni silinmiş). Artık son kullanıcı mesajı korunur, üretim üst sınırı kısalır."""
+    seen = _spy_generation(monkeypatch)
+    loaded = load_run(runs["sft"], device="cpu")
+    fn = make_dil_expert_callable(loaded, max_new_tokens=CFG.max_seq_len, temperature=0.0, top_k=None, seed=0)
+    q = "Uzun bir soru: " + "kelime " * 8  # istem < T/2 (taban: en az T/2 oda kullanıcıya)
+    fn(q)
+    want = format_chat([{"role": "user", "content": q}], TOK, add_generation_prompt=True)[0]
+    assert seen[-1] == want
+    fn(q, messages=[{"role": "user", "content": q}])
+    assert seen[-1] == want
