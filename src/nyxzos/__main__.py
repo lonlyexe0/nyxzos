@@ -30,6 +30,7 @@ COMMAND_MODULES = {
     "val-leak": "nyxzos.train.val_leak",
     "learn": "nyxzos.train.learn",
     "sft-ready": "nyxzos.sft_ready",
+    "status": "nyxzos.status",
 }
 
 
