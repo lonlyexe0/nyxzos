@@ -134,7 +134,7 @@ class PayloadTooLarge(ValueError):
 
 
 def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=None, runs_root=None, runs_dirs=None,
-               sft_pilot_dir=None):
+               sft_pilot_dir=None, sft_batch_dir=None):
     initial_settings = {"router": "rules"} | (getattr(brain_factory, "ui_settings", None) or {})
     store = Store(db_path, initial_settings=initial_settings)
     from nyxzos.memory.persona import PersonaStore
@@ -160,6 +160,9 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
     pilot_dir = Path(sft_pilot_dir or os.environ.get("NYXZOS_SFT_PILOT_DIR") or
                      Path(__file__).resolve().parents[3] / "data" / "sft_pilot")
     sft_pilot = SftPilotStore(pilot_dir)
+    from nyxzos.ui.sft_batches import SftBatchStore
+    sft_batches = SftBatchStore(sft_batch_dir or os.environ.get("NYXZOS_SFT_BATCH_DIR") or
+                                (Path(__file__).resolve().parents[3] / "data" / "sft_gen"))
     shared_memory = getattr(brain_factory, "memory_store", None)
     owns_memory = False
     shared_curiosity = getattr(brain_factory, "curiosity_queue", None)
@@ -909,6 +912,11 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                     return self._json(200, sft_pilot.payload())
                 except (OSError, ValueError) as exc:
                     return self._json(500, {"error": f"SFT pilot okunamadı: {exc}"})
+            if path == "/api/sft-batches":
+                try:
+                    return self._json(200, sft_batches.payload())
+                except (OSError, ValueError) as exc:
+                    return self._json(500, {"error": f"SFT partileri okunamadı: {exc}"})
             if path == "/api/memory":
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
                 q = query.get("q", [""])[0]
@@ -1213,6 +1221,21 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             return self._json(200,{"ok":True}) if store.delete_chat(parts[2]) else self._json(404,{"error":"Sohbet bulunamadı"})
         def do_PATCH(self):
             parts = urlsplit(self.path).path.strip("/").split("/")
+            if len(parts) == 3 and parts[:2] == ["api", "sft-batches"]:
+                try:
+                    data = self._body()
+                except PayloadTooLarge as exc:
+                    return self._json(413, {"error": str(exc)})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                try:
+                    return self._json(200, sft_batches.update(unquote(parts[2]), data))
+                except KeyError:
+                    return self._json(404, {"error": "SFT partisi bulunamadı"})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                except (OSError, RuntimeError) as exc:
+                    return self._json(500, {"error": f"SFT parti kararı kaydedilemedi: {exc}"})
             if len(parts) == 3 and parts[:2] == ["api", "sft-pilot"]:
                 try:
                     data = self._body()

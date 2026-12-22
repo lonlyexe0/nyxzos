@@ -348,6 +348,8 @@ def extract_replay_pool(
     filtered_counts = {"non_text": 0, "split_heldout": 0, "quality_or_pii": 0, "leakage": 0,
                        "benchmark_leakage": 0, "validation_exact": 0, "validation_ngram": 0,
                        "duplicate": 0, "over_budget": 0}
+    source_rows_scanned = 0
+    stop_for_budget = False
     for file_no, group, row_count in row_groups:
         row_order = list(range(row_count))
         rng.shuffle(row_order)
@@ -360,6 +362,7 @@ def extract_replay_pool(
         if has_split: columns.append(split_column)
         table = parquet.read_row_group(group, columns=columns)
         for row_no in row_order:
+            source_rows_scanned += 1
             raw = table[text_column][row_no].as_py()
             if not isinstance(raw, str):
                 filtered_counts["non_text"] += 1
@@ -393,9 +396,15 @@ def extract_replay_pool(
                 filtered_counts["duplicate"] += 1
                 continue
             count = int(token_counter(text))
-            if count < 1 or total_tokens + count > tokens:
+            if count < 1:
                 filtered_counts["over_budget"] += 1
                 continue
+            if total_tokens + count > tokens and selected:
+                # Underfill rather than scan the rest of a multi-GB source looking for
+                # a rare short document. A single first document may exceed the budget.
+                filtered_counts["over_budget"] += 1
+                stop_for_budget = True
+                break
             if len(seen_hashes) >= document_filter.config.dedup_capacity:
                 raise RuntimeError("Replay dedup sınırı doldu; tekrarsızlık korunamadı, dedup_capacity artırın")
             seen_hashes.add(content_hash)
@@ -409,6 +418,8 @@ def extract_replay_pool(
             if total_tokens >= tokens:
                 break
         if total_tokens >= tokens:
+            break
+        if stop_for_budget:
             break
 
     destination = Path(out_dir).expanduser()
@@ -448,6 +459,7 @@ def extract_replay_pool(
         "validation_scan_seconds": validation_stats["scan_seconds"],
         "validation_rss_peak_bytes": validation_stats["rss_peak_bytes"],
         "validation_rss_growth_bytes": validation_stats.get("rss_growth_bytes", 0),
+        "source_rows_scanned": source_rows_scanned,
         "validation_ngram_sample_size": len(validation_sample),
         "validation_ngram_sample_seed": int(seed),
         "filter_version": filter_version, "pool_sha256": pool_hash,

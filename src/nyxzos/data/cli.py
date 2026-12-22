@@ -20,6 +20,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from nyxzos.data.sft_lint import main as lint_main
 
         return lint_main(args[1:])
+    if args and args[0] == "sft-gen":
+        from nyxzos.data.sft_gen import main as gen_main
+
+        return gen_main(args[1:])
     # Preserve the existing prepare CLI for all prior invocations.
     from nyxzos.data.prepare import main as prepare_main
 

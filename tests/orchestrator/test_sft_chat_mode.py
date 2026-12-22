@@ -104,6 +104,32 @@ def test_sft_end_turn_and_text_role_cut(runs):
     assert model.calls == len("Tamam.\nKullanıcı: devam".encode()) + 1  # <end_turn>'de durdu
 
 
+def test_dialog_eval_uses_sft_chat_factory_and_format_chat_role_ids(runs, monkeypatch):
+    from nyxzos.cli import chat as chat_cli
+    from nyxzos.cli import common as common_cli
+    from nyxzos.eval.dialog import _make_brain
+    from nyxzos.common.interfaces import ASSISTANT_ID, BOS_ID
+
+    loaded = load_run(runs["sft"], device="cpu")
+    monkeypatch.setattr(common_cli, "load_run", lambda *_a, **_kw: loaded)
+    original_format = chat_cli.format_chat
+    calls = []
+
+    def format_spy(messages, tokenizer, **kwargs):
+        ids = original_format(messages, tokenizer, **kwargs)[0]
+        calls.append((messages, ids, kwargs))
+        return ids, [0] * len(ids)
+
+    monkeypatch.setattr(chat_cli, "format_chat", format_spy)
+    monkeypatch.setattr(nyx_model, "generate_stream", lambda *_a, **_kw: iter([END_TURN_ID]))
+    brain = _make_brain(runs["sft"], device="cpu")
+    fn = brain.experts["dil"]
+    assert fn.chat_mode["sft"] is True
+    fn("Bu run hangi şablonu kullanıyor?")
+    assert calls and calls[0][0][-1]["role"] == "user" and calls[0][2]["add_generation_prompt"] is True
+    assert calls[0][1][0] == BOS_ID and USER_ID in calls[0][1] and calls[0][1][-1] == ASSISTANT_ID
+
+
 class Fake:
     """Sahte SFT/taban dil uzmanı: chat_mode özniteliği + son çağrının mesajları."""
 
