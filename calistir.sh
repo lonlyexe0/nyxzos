@@ -29,7 +29,7 @@ run_tracked() {
   shift 2
   mkdir -p "$PID_DIR"
   pidfile="$PID_DIR/$name.pid"
-  "$@" &
+  "$@" <&0 &  # açık stdin: iş denetimi kapalıyken arka plan komutu /dev/null alır (--plain sohbet okuyamaz)
   pid=$!
   tmp="$pidfile.tmp.$$"
   printf '%s %s\n' "$pid" "$module" > "$tmp"
