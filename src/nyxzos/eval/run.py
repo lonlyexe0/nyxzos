@@ -96,12 +96,14 @@ def _build_brain_answer_fn(
     brain = brain_cls(**kwargs)
     ans_params = inspect.signature(brain.answer).parameters
 
-    def _answer(question: str) -> str:
+    def _answer(question: str) -> dict[str, Any]:
         if "tool_mode" in ans_params:
             res = brain.answer(question, tool_mode=tool_mode)
         else:
             res = brain.answer(question)
-        return str(res.get("answer", "")) if isinstance(res, dict) else str(res)
+        if isinstance(res, dict):
+            return {"answer": str(res.get("answer", "")), "answer_source": res.get("answer_source")}
+        return {"answer": str(res), "answer_source": None}
 
     return _answer
 
@@ -228,6 +230,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "created_at": datetime.now(timezone.utc).isoformat(),
         "mode": mode,
         "tool_mode_requested": effective_tool_mode,
+        "arac_kullanildi": False,
     }
 
     if args.math:
@@ -272,6 +275,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 math_results[m] = run_math_eval(fn, items, tool_mode=m)
 
         report["math"] = math_results
+        report["arac_kullanildi"] = any(bool(result.get("arac_kullanildi")) for result in math_results.values())
 
     if args.routing:
         from nyxzos.orchestrator import route

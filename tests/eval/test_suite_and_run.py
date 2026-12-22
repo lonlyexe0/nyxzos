@@ -55,6 +55,7 @@ def test_run_math_eval_with_fake_answer_fn():
 
     res = run_math_eval(_answer, items, tool_mode="aracsiz")
     assert res["tool_mode"] == "aracsiz"
+    assert res["arac_kullanildi"] is False
     assert res["total"] == 5
     assert res["correct"] == 2
     assert res["uncertain"] == 1
@@ -69,6 +70,19 @@ def test_run_math_eval_with_fake_answer_fn():
 
     with pytest.raises(ValueError):
         run_math_eval(_answer, items, tool_mode="gecersiz")
+
+
+def test_tool_sourced_answer_is_marked_and_excluded_from_model_accuracy():
+    result = run_math_eval(
+        lambda _q: {"answer": "Cevap: 42", "answer_source": "tool"},
+        [{"question": "6 * 7", "answer": "42"}],
+        tool_mode="arac",
+    )
+    assert result["arac_kullanildi"] is True
+    assert result["tool_answer_count"] == 1
+    assert result["correct"] == 0
+    assert result["uncertain"] == 1
+    assert result["accuracy_pct"] == 0
 
 
 @pytest.mark.parametrize(
@@ -194,10 +208,13 @@ def test_eval_run_cli_brain_math_routing_and_forgetting(tmp_path: Path, capsys: 
     assert rc == 0
     assert out_json.is_file()
     data = json.loads(out_json.read_text(encoding="utf-8"))
+    assert isinstance(data["arac_kullanildi"], bool)
     assert set(data["math"].keys()) == {"aracsiz", "arac"}
     for mode in ("aracsiz", "arac"):
         assert data["math"][mode]["total"] == 2
+        assert "arac_kullanildi" in data["math"][mode]
         assert len(data["math"][mode]["wilson_95"]) == 2
+    assert data["math"]["aracsiz"]["arac_kullanildi"] is False
     assert data["routing"]["total"] >= 60
     assert data["forgetting"]["decision"] in {"accept", "review", "rollback"}
     stdout = capsys.readouterr().out
@@ -269,7 +286,9 @@ def test_eval_run_single_model_uses_training_prompt_and_family_id(
         "Soru: 4 * 5 kaç eder?\nCevap:",
     ]
     data = json.loads(out_json.read_text(encoding="utf-8"))
+    assert data["arac_kullanildi"] is False
     aracsiz = data["math"]["aracsiz"]
+    assert aracsiz["arac_kullanildi"] is False
     assert aracsiz["correct"] == 2 and aracsiz["total"] == 2
     assert set(aracsiz["by_family"].keys()) == {"add:t0:d1_d1", "mul:t0:d1_d1"}
     assert aracsiz["by_family"]["add:t0:d1_d1"]["pct"] == 100.0

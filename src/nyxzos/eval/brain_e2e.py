@@ -126,6 +126,8 @@ def _score_answer(result: dict[str, Any], item: dict[str, Any], tool_mode: str) 
         code_run = result.get("code_run") or {}
         passed = result.get("verified") is True and code_run.get("tests_passed") is True
         return passed, {"tests_passed": code_run.get("tests_passed"), "code_run": code_run}
+    if result.get("answer_source") == "tool":
+        return None, {"applicable": False, "reason": "araç cevabı model başarısına sayılmaz"}
     from nyxzos.eval.math_verify import verify
 
     report = verify(str(result.get("answer", "")), str(expected["value"]), expected.get("unit"))
@@ -194,6 +196,7 @@ def evaluate_items(brain: Any, items: Iterable[dict[str, Any]], tool_mode: str) 
     routing_by_expert: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     answer_by_expert: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     route_correct = answer_correct = answer_total = 0
+    tool_answer_count = 0
     statuses: Counter[str] = Counter()
     unavailable_declined = [0, 0]
     unavailable_by_expert: dict[str, list[int]] = defaultdict(lambda: [0, 0])
@@ -210,6 +213,7 @@ def evaluate_items(brain: Any, items: Iterable[dict[str, Any]], tool_mode: str) 
             except Exception as exc:  # hata kaydı rapora girsin, kalan sorular da çalışsın
                 result = {"answer": "", "speaker": "", "status": None,
                           "evaluation_error": f"{type(exc).__name__}: {exc}"}
+            tool_answer_count += int(result.get("answer_source") == "tool" or result.get("code_run") is not None)
             expected_expert = str(row["expected_expert"])
             requested_expert = row.get("requested_expert")
             target_expert = requested_expert or (expected_expert if expected_expert != "Nyx" else None)
@@ -267,6 +271,8 @@ def evaluate_items(brain: Any, items: Iterable[dict[str, Any]], tool_mode: str) 
 
     return {
         "tool_mode": tool_mode,
+        "arac_kullanildi": tool_answer_count > 0,
+        "tool_answer_count": tool_answer_count,
         "total": len(rows),
         "routing": _rate(route_correct, len(rows)),
         "answer_accuracy": _rate(answer_correct, answer_total),
@@ -359,7 +365,8 @@ def main(argv: list[str] | None = None) -> int:
         report = {"schema_version": 1, "config": str(args.config), "data": str(args.data),
                   "dataset_size": len(items), "languages": dict(sorted(Counter(x["language"] for x in items).items())),
                   "categories": dict(sorted(Counter(x["category"] for x in items).items())),
-                  "configured_experts": sorted((config.get("experts") or {}).keys()), "modes": modes}
+                  "configured_experts": sorted((config.get("experts") or {}).keys()), "modes": modes,
+                  "arac_kullanildi": any(bool(metrics.get("arac_kullanildi")) for metrics in modes.values())}
         json_path, md_path = write_report(report, args.out)
     finally:
         memory = owned_memory or getattr(brain, "memory", None)

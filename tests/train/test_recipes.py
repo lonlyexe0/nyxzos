@@ -19,6 +19,16 @@ def test_v04_val_is_reproduced_and_excluded_from_training():
     assert max(len(p["answer"]) for p in stages[2]) >= 3  # 3 basamak aşaması var
 
 
+def test_recipe_seed_defaults_keep_legacy_data_and_alternate_seeds_change_it():
+    from nyxzos.train.recipes import heldout_sets_by_kind
+
+    val = v04_val()
+    assert curriculum_problems(40, val) == curriculum_problems(40, val, seed=100)
+    assert curriculum_problems(40, val, seed=101) != curriculum_problems(40, val, seed=100)
+    assert heldout_sets_by_kind(("add",), (2,), n=12) == heldout_sets_by_kind(("add",), (2,), n=12, seed=2)
+    assert heldout_sets_by_kind(("add",), (2,), n=12, seed=3) != heldout_sets_by_kind(("add",), (2,), n=12, seed=2)
+
+
 def test_answer_only_mask_and_stage_switch():
     tok = ByteTokenizer()
     p = {"question": "2 + 3 kaç eder?", "answer": "5", "unit": None}
@@ -473,14 +483,16 @@ def test_mat_smoke_kinds_short(tmp_path, capsys):
     out = tmp_path / "k"
     assert main(["mat_smoke", "--out", str(out), "--tok", "byte", "--steps", "3", "--batch", "4", "--n-per-stage",
                  "60", "--val-limit", "2", "--device", "cpu", "--kinds", "add,sub,mul,div,mixed",
-                 "--seq-len", "96"]) == 0
+                 "--seq-len", "96", "--seed", "99"]) == 0
     res = json.loads((out / "results.json").read_text())
+    assert res["seed"] == 99
     assert res["kinds"] == ["add", "sub", "mul", "div", "mixed"]
     ay = res["runs"]["byte"]["ayrik"]
     assert {"d2", "d5", "sub_d2", "mul_d3", "div_d4", "mixed_d5"} <= set(ay)
     assert ay["mul_d4"]["tur"] == "uzunluk_genellemesi" and ay["mul_d3"]["tur"] == "gorulmemis_cift"
     assert ay["sub_d4"]["tur"] == "uzunluk_genellemesi" and ay["sub_d3"]["tur"] == "gorulmemis_cift"
     assert all(len(v["sample_errors"]) <= 5 and v["total"] == 2 for v in ay.values())
+    assert all(len(v["wilson_95_pct"]) == 2 and "islem" in v for v in ay.values())
     assert set(res["train"]["stages"][-1]["kinds"]) == {"add", "sub", "mul", "div", "mixed"}
     rows = [json.loads(x) for x in (out / "preds.jsonl").read_text().splitlines()]
     assert {r["kind"] for r in rows if r["set"] != "v04_val"} == {"add", "sub", "mul", "div", "mixed"}

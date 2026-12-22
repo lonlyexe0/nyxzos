@@ -218,3 +218,21 @@ def test_family_and_math_operation_subsets_report_independently_for_loaded_exper
         assert groups[expert]["aile_disi"]["answer"]["correct"] == 12
     assert groups["Urania"]["toplama"]["answer"]["total"] == 4
     assert groups["Urania"]["diger_islemler"]["answer"]["total"] == 20
+
+
+def test_tool_sourced_math_answers_are_marked_and_not_model_accuracy():
+    row = next(row for row in load_items(FIXTURE)
+               if row["expected_expert"] == "Urania" and row["expected_answer"] is not None
+               and row["expected_answer"]["type"] == "number")
+
+    class ToolBrain(FakeBrain):
+        def answer(self, question):
+            original = super().answer(question)
+            original["answer_source"] = "tool"
+            return original
+
+    report = evaluate_items(ToolBrain([row]), [row], "arac")
+    assert report["arac_kullanildi"] is True
+    assert report["tool_answer_count"] == 1
+    assert report["answer_applicable"] == 0
+    assert report["answer_accuracy"]["total"] == 0

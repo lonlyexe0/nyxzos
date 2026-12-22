@@ -78,6 +78,7 @@ def run_math_eval(
     correct = 0
     wrong = 0
     uncertain = 0
+    tool_answer_count = 0
     sample_errors: list[dict[str, Any]] = []
     family_counts: dict[str, list[int]] = {}  # family -> [correct, total]
 
@@ -92,9 +93,11 @@ def run_math_eval(
         try:
             raw_out = answer_fn(q)
             out_text = str(raw_out.get("answer", "")) if isinstance(raw_out, dict) else str(raw_out)
+            tool_answer = isinstance(raw_out, dict) and raw_out.get("answer_source") == "tool"
             ver = verify(out_text, expected, unit=unit, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 - tek sorudaki hata değerlendirmeyi kesmez
             out_text = ""
+            tool_answer = False
             ver = {
                 "ok": False,
                 "pred": None,
@@ -103,7 +106,11 @@ def run_math_eval(
             }
 
         ok = ver.get("ok")
-        if ok is True:
+        if tool_answer:
+            # Bir araç tarafından üretilen cevap model başarısı değildir.
+            tool_answer_count += 1
+            uncertain += 1
+        elif ok is True:
             correct += 1
         elif ok is None:
             uncertain += 1
@@ -138,6 +145,8 @@ def run_math_eval(
 
     return {
         "tool_mode": tool_mode,
+        "arac_kullanildi": tool_answer_count > 0,
+        "tool_answer_count": tool_answer_count,
         "correct": correct,
         "wrong": wrong,
         "uncertain": uncertain,
