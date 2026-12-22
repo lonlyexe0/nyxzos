@@ -63,12 +63,27 @@ class Attention(nn.Module):
         self.dropout = cfg.dropout
 
     def forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor,
-                attention_mask: torch.Tensor | None = None) -> torch.Tensor:
+                attention_mask: torch.Tensor | None = None, cache: "KVCache | None" = None,
+                layer: int = 0) -> torch.Tensor:
         b, t, d = x.shape
         q = self.wq(x).view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
         k = self.wk(x).view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
         v = self.wv(x).view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
         q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
+        if cache is not None:
+            past = cache.length
+            k, v = cache.extend(layer, k, v)  # [B, H, past + t, D]
+            if past > 0 or attention_mask is not None:
+                keys = past + t
+                causal = (torch.arange(keys, device=x.device)[None, :]
+                          <= (past + torch.arange(t, device=x.device))[:, None])
+                allowed = causal[None, None]
+                if attention_mask is not None:  # tam anahtar uzunluğunda sola dolgu maskesi
+                    allowed = allowed & attention_mask[:, None, None, :].to(torch.bool)
+                out = F.scaled_dot_product_attention(q, k, v, attn_mask=allowed, is_causal=False)
+            else:  # ilk (önek) geçiş: önbelleksiz yolla AYNI çekirdek
+                out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+            return self.wo(out.transpose(1, 2).reshape(b, t, d))
         if attention_mask is None:
             out = F.scaled_dot_product_attention(
                 q, k, v, is_causal=True, dropout_p=self.dropout if self.training else 0.0
@@ -137,9 +152,40 @@ class Block(nn.Module):
         self.drop = nn.Dropout(cfg.dropout)
 
     def forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor,
-                attention_mask: torch.Tensor | None = None) -> torch.Tensor:
-        x = x + self.drop(self.attn(self.attn_norm(x), cos, sin, attention_mask))
+                attention_mask: torch.Tensor | None = None, cache: "KVCache | None" = None,
+                layer: int = 0) -> torch.Tensor:
+        if cache is None:  # eğitim / önbelleksiz yol: imza ve hesap birebir eski
+            x = x + self.drop(self.attn(self.attn_norm(x), cos, sin, attention_mask))
+        else:
+            x = x + self.drop(self.attn(self.attn_norm(x), cos, sin, attention_mask, cache=cache, layer=layer))
         return x + self.drop(self.ffn(self.ffn_norm(x)))
+
+
+class KVCache:
+    """Üretim için katman başına K/V önbelleği (RoPE uygulanmış anahtarlar). Model forward'una TAM pencere verilir;
+    yalnız önbellekte olmayan son token'lar işlenir. `positions`: önbellekteki token'ların konum kimlikleri (açık
+    konum verildiyse) — önek konumları değişirse (ör. önek-tutarsız Position Coupling) ya da pencere kayarsa
+    (max_seq_len aşımı) üretici önbelleği sıfırlar ve yeniden hesaplar (sonuç önbelleksiz yolla aynı kalır)."""
+
+    def __init__(self):
+        self.k: list[torch.Tensor] = []
+        self.v: list[torch.Tensor] = []
+        self.length = 0
+        self.positions: torch.Tensor | None = None
+        self.rebuilds = 0
+
+    def reset(self) -> None:
+        self.k, self.v, self.length, self.positions = [], [], 0, None
+        self.rebuilds += 1
+
+    def extend(self, layer: int, k: torch.Tensor, v: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        if layer == len(self.k):
+            self.k.append(k)
+            self.v.append(v)
+        else:
+            self.k[layer] = torch.cat((self.k[layer], k), dim=2)
+            self.v[layer] = torch.cat((self.v[layer], v), dim=2)
+        return self.k[layer], self.v[layer]
 
 
 def coupled_positions(idx: torch.Tensor, digit_ids, marker_ids, *, operand_lsb: bool = False,
@@ -313,7 +359,10 @@ class Transformer(nn.Module):
 
     def forward(self, idx: torch.Tensor, targets: torch.Tensor | None = None, *, pos_offset=0,
                 positions: torch.Tensor | None = None, abacus_offset=None,
-                attention_mask: torch.Tensor | None = None):
+                attention_mask: torch.Tensor | None = None, kv_cache: KVCache | None = None):
+        if kv_cache is not None:
+            return self._forward_cached(idx, kv_cache, pos_offset=pos_offset, positions=positions,
+                                        attention_mask=attention_mask)
         b, t = idx.shape
         if attention_mask is not None and attention_mask.shape != idx.shape:
             raise ValueError(f"attention_mask şekli {tuple(attention_mask.shape)} ≠ input {tuple(idx.shape)}")
@@ -340,11 +389,64 @@ class Transformer(nn.Module):
 
 
 @torch.no_grad()
+def _forward_cached_impl(model, idx, cache: KVCache, *, pos_offset=0, positions=None, attention_mask=None):
+    b, t = idx.shape
+    if t > model.cfg.max_seq_len:
+        raise ValueError(f"dizi uzunluğu {t} > max_seq_len {model.cfg.max_seq_len}")
+    past = cache.length
+    if past >= t:
+        raise ValueError("önbellek pencereden uzun: yeni token yok")
+    new = idx[:, past:]
+    x = model.tok_emb(new)
+    if model.abacus is not None:  # basamak indeksi tüm pencereden (nedensel), yeni token'lar dilimlenir
+        x = x + model.abacus(idx)[:, past:].to(x.dtype)
+    if positions is None:
+        if isinstance(pos_offset, int) and pos_offset == 0:
+            full_pos = None
+        else:
+            ar = torch.arange(t, device=model.rope_cos.device)
+            off = torch.as_tensor(pos_offset, device=ar.device)
+            full_pos = off.reshape(-1, 1) + ar if off.dim() > 0 else off + ar
+    else:
+        full_pos = positions
+    if model.nope:
+        cos, sin = model.rope_for(b, t - past)
+    elif full_pos is None:
+        cos, sin = model.rope_cos[past:t], model.rope_sin[past:t]
+    else:
+        cos, sin = model.rope_for(b, t - past, positions=full_pos[..., past:])
+    for i, blk in enumerate(model.blocks):
+        x = blk(x, cos, sin, attention_mask, cache=cache, layer=i)
+    cache.length = t
+    cache.positions = None if full_pos is None else full_pos.detach().clone()
+    return model.lm_head(model.norm(x)), None
+
+
+Transformer._forward_cached = lambda self, idx, cache, **kw: _forward_cached_impl(self, idx, cache, **kw)
+
+
+def cache_usable(cache: KVCache, positions: torch.Tensor | None, window_len: int, seq_len: int,
+                 max_len: int) -> bool:
+    """Önbellek bu pencere için geçerli mi: pencere kaymadı (dizi ≤ max_len) ve önek konumları aynı."""
+    if cache.length == 0:
+        return True
+    if seq_len > max_len or cache.length >= window_len:
+        return False
+    if positions is not None:
+        prev = cache.positions
+        if prev is None or not torch.equal(prev[..., :cache.length], positions[..., :cache.length].to(prev.device)):
+            return False
+    return True
+
+
+@torch.no_grad()
 def generate_stream(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None,
                     pos_offset: int = 0, *, repetition_penalty: float = 1.0,
                     no_repeat_ngram_size: int = 0, top_p: float = 1.0,
-                    min_new_tokens: int = 0, position_fn=None):
+                    min_new_tokens: int = 0, position_fn=None, use_cache: bool = True):
     """Token kimliği (int) üreten iterator; örnekleme ve determinizm `generate` ile birebir aynı.
+    use_cache=True (varsayılan): katman başına K/V önbelleği — her adımda yalnız yeni token işlenir (O(n) yerine
+    O(n²) değil); pencere kayınca / önek konumları değişince önbellek yeniden kurulur. False → eski yol birebir.
     idx [1, T]; bağlam max_seq_len'i aşarsa model girdisi soldan kırpılır. temperature=0 → argmax.
     eos_id üretilince o kimlik de verilir ve akış biter. `generator` örneklemeyi deterministik yapar.
     pos_offset: model girdisinin ilk token'ının RoPE konumu (her adımda aynı; varsayılan 0 → eski davranış).
@@ -363,12 +465,21 @@ def generate_stream(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos
     model.eval()
     max_len = model.cfg.max_seq_len
     seq = idx
+    cache = KVCache() if use_cache and hasattr(model, "_forward_cached") else None
     try:
         generated = 0
         for _ in range(max_new_tokens):
             window = seq[:, -max_len:]
-            if position_fn is not None:
-                logits, _ = model(window, positions=position_fn(window).to(window.device))
+            pos = position_fn(window).to(window.device) if position_fn is not None else None
+            if cache is not None:
+                if not cache_usable(cache, pos, window.size(1), seq.size(1), max_len):
+                    cache.reset()
+                if pos is not None:
+                    logits, _ = model(window, positions=pos, kv_cache=cache)
+                else:
+                    logits, _ = model(window, pos_offset=pos_offset, kv_cache=cache)
+            elif pos is not None:
+                logits, _ = model(window, positions=pos)
             else:
                 logits, _ = model(window, pos_offset=pos_offset)
             logits = logits[:, -1, :].to(torch.float32, copy=True)  # yerinde maskeleme model çıktısını bozmasın
@@ -426,12 +537,13 @@ def generate_stream(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos
 @torch.no_grad()
 def generate(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None,
              pos_offset: int = 0, *, repetition_penalty: float = 1.0,
-             no_repeat_ngram_size: int = 0, top_p: float = 1.0, min_new_tokens: int = 0, position_fn=None):
+             no_repeat_ngram_size: int = 0, top_p: float = 1.0, min_new_tokens: int = 0, position_fn=None,
+             use_cache: bool = True):
     """idx [1, T] → [1, T+k]; generate_stream'in topladığı kimlikler (aynı örnekleme)."""
     toks = list(generate_stream(model, idx, max_new_tokens, temperature, top_k, eos_id, generator, pos_offset,
                                 repetition_penalty=repetition_penalty,
                                 no_repeat_ngram_size=no_repeat_ngram_size, top_p=top_p,
-                                min_new_tokens=min_new_tokens, position_fn=position_fn))
+                                min_new_tokens=min_new_tokens, position_fn=position_fn, use_cache=use_cache))
     if not toks:
         return idx
     return torch.cat((idx, torch.tensor([toks], dtype=idx.dtype, device=idx.device)), dim=1)

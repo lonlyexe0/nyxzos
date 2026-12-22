@@ -1336,8 +1336,11 @@ def evaluate_expert_aracsiz(run_dir: Path, val: list[dict], device: str, steps_f
 
 @torch.inference_mode()
 def _batched_greedy_replies(loaded, prompts: list[str], *, max_new_tokens: int,
-                            batch_size: int = 64, position_fn=None) -> list[str]:
-    """Repeated greedy expert generation with left padding and a key-padding attention mask."""
+                            batch_size: int = 64, position_fn=None, use_cache: bool = True) -> list[str]:
+    """Repeated greedy expert generation with left padding and a key-padding attention mask.
+    use_cache: katman başına K/V önbelleği (model.transformer.KVCache) — her adımda yalnız yeni token; pencere
+    kayınca (max_context aşımı) ya da önek konumları değişince önbellek yeniden kurulur (sonuç aynı)."""
+    from nyxzos.model.transformer import KVCache, cache_usable
     if batch_size < 1:
         raise ValueError("batch_size >= 1 olmalı")
     from nyxzos.cli.chat import decode_reply
@@ -1366,11 +1369,19 @@ def _batched_greedy_replies(loaded, prompts: list[str], *, max_new_tokens: int,
                 mask[i, width - len(row):] = True
             generated: list[list[int]] = [[] for _ in rows]
             active = torch.ones(len(rows), dtype=torch.bool, device=loaded.device)
+            cache = KVCache() if use_cache and hasattr(model, "_forward_cached") else None
+            cropped = False
             for _ in range(max(0, int(max_new_tokens))):
                 positions = (mask.long().cumsum(dim=1) - 1).clamp_min(0)
                 if position_fn is not None:
                     positions = position_fn(ids)
-                logits, _ = model(ids, positions=positions, attention_mask=mask)
+                if cache is not None:
+                    if cropped or not cache_usable(cache, positions, ids.size(1), ids.size(1), max_context):
+                        cache.reset()
+                    cropped = False
+                    logits, _ = model(ids, positions=positions, attention_mask=mask, kv_cache=cache)
+                else:
+                    logits, _ = model(ids, positions=positions, attention_mask=mask)
                 next_ids = logits[:, -1, :].float().argmax(dim=-1)
                 next_ids = torch.where(active, next_ids, torch.full_like(next_ids, PAD_ID))
                 for i, token in enumerate(next_ids.tolist()):
@@ -1384,6 +1395,7 @@ def _batched_greedy_replies(loaded, prompts: list[str], *, max_new_tokens: int,
                 mask = torch.cat((mask, active[:, None]), dim=1)
                 if ids.size(1) > max_context:
                     ids, mask = ids[:, -max_context:], mask[:, -max_context:]
+                    cropped = True  # pencere kaydı: konumlar/anahtarlar değişti → önbellek yeniden kurulur
             answers.extend(decode_reply(tokenizer, row) for row in generated)
     finally:
         model.train(was_training)

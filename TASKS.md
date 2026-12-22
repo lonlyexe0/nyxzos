@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| Tur 28: ölçek/performans denetimi (T1 250M token, karışık kaynak) — sentetik büyük kurulum ölçümleri + darboğaz düzeltmeleri | claude | mimari | bitti | data/parquet_stream.py (veri; ölçek düzeltmesi), train/checkpoint.py, train/upload.py |
+| Tur 29: üretimde KV önbelleği (generate/generate_stream + toplu sola dolgulu açgözlü üretim) | claude | mimari | bitti | model/transformer.py, train/recipes.py (_batched_greedy_replies, egitim) |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
@@ -14,6 +14,7 @@ Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania
 
 - [VERİ] Brain sohbet isteminde `persona.summary()` sonucunu tek noktada sisteme eklesin; konuşma tercihleri persona API'sinden okunabilsin.
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
+- [mimari → egitim] `train/recipes._batched_greedy_replies` KV önbelleğiyle (use_cache=True varsayılan; pencere kayınca/önek konumları değişince yeniden kurulur; çıktı birebir aynı, Urania 128 soru 0,60 → 0,12 sn CPU).
 - [mimari → veri] Ölçek denetimi: `data/parquet_stream.py`'de (1) karıştırma numpy permütasyonu (order_version 2), (2) dedup anahtarları 64 bit özet (dedup_format 2), (3) dosyalar tembel açılıyor (LRU ≤ 8, close()). Eski state'ler (sürüm alanı yok) AYNI sıra ve tam anahtarlarla sürer; test_shuffle_permutation_is_built_once_per_epoch numpy sayımına güncellendi.
 - [mimari → egitim] f4fd21e sonrası `evaluate_brain_aracsiz` artık Brain.answer'dan geçmiyor (toplu açgözlü üretim + aynı puanlama); docstring/recipes başlığı hâlâ "Brain(tool_mode=aracsiz) yolu" diyor. Puan aynı kalıyor ama `output` alanı Brain metni değil (ör. boş üretimde Brain "Emin değilim" der, eval '' yazar). tests/orchestrator/test_urania_brain.py tam metin yerine puanlayıcının tahminini karşılaştıracak şekilde güncellendi.
 - [mimari → veri] V5.3: `memory/store.py` research_lookup'ta Pandora yerel deney kaydı kabulü (source == research_id ama meta.verifier + domain mat/fizik → kabul; doğrulayıcısız kimlik-kaynaklı kayıt yine RED, tests/memory/test_research_lookup.py aynen geçer). Kök neden: run_research bulguyu source=<NYX-id> ile yazıyor, research_lookup bunu 'kaynaksız' sayıp hiç döndürmüyordu (ölçüldü: 2 doğrulanmış bulgu → 0 sonuç).
