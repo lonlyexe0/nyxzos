@@ -6,3 +6,4 @@ dtype: bfloat16
 gradient_checkpointing: false
 torch_compile: false
 hourly_credits_env: NYXZOS_A100_80_CREDITS_PER_HOUR
+tokens_per_second_env: NYXZOS_A100_80_TOKENS_PER_SECOND
