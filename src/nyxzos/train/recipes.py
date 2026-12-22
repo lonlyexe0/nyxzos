@@ -1450,25 +1450,30 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     eğitimde yok), yalnız-kod kaybı. Değerlendirme: uzman doğrudan "Görev: …\nKod:\n" → code_eval
     (extract_python_block + pyrun testleri) → pass@1 + Wilson. Çıktı <out>/ozet.json + <out>/preds.jsonl.
     Veri (güncel code_tasks): aile başına parametreli varyantlar (talimat dili/açıklama, çözüm varyantı, değişken
-    adları) ve split alanları (family_split train/dev/test; aile içi görülmemiş varyant variant_holdout: true
-    veya eski split "in_family_val"). Benzersizlik VARSAYILMAZ, ölçülür: ozet.train.benzersiz_oran = benzersiz
+    adları, aile başına dört Türkçe istem kalıbı) ve split alanları: değer-ayrık (aynı aile/kalıp, farklı
+    gizli girdi), şablon-ayrık (aynı aile, görülmemiş Türkçe kalıp), aile-ayrık (dev/test aileleri).
+    Her görev pyrun sandbox'ında gizli testlerle doğrulanır. Benzersizlik VARSAYILMAZ, ölçülür:
+    ozet.train.benzersiz_oran = benzersiz
     eğitim metni / eğitim örneği; < %50 ise "uyari" (eski tek-çözüm verisinde ≈ %13, güncel veride ≈ %100).
-    İki val: aile_ici (variant_holdout; "cozumu_egitimde_gorulen" ve "metni_egitimde_birebir_gorulen"
-    sızıntıyı sayar) ve aile_disi (family_split dev+test). İşaretsiz veride yedek ayrım (split_code_tasks)."""
-    from nyxzos.collect.code_tasks import generate_tasks
+    Üç sonuç ayrı raporlanır; eski `aile_ici`/`aile_disi` özet anahtarları şablon/aile metriklerine alias kalır."""
+    from nyxzos.collect.code_tasks import generate_tasks, split_tasks_v5
     from nyxzos.tokenizer import train_bpe
 
     out = prepare_output_dir(out, "hephaistos_smoke", overwrite)
     t0 = time.perf_counter()
     tasks = generate_tasks(n_tasks, seed=21)
-    train_t, val_in, val_out, kaynak = split_code_tasks(tasks, val_ratio, seed=21)
+    train_t, val_value, val_template, val_family, kaynak = split_tasks_v5(tasks)
     if val_limit:
-        val_out, val_in = val_out[:val_limit], val_in[:val_limit]
-    assert not ({t["family_id"] for t in train_t} & {t["family_id"] for t in val_out})
-    assert not any(_is_variant_holdout(t) for t in train_t)
-    # aile içi val metni (talimat+çözüm) eğitimde birebir görülmüş olmamalı; görülen sayısı raporlanır
+        val_value = val_value[:val_limit]
+        val_template = val_template[:val_limit]
+        val_family = val_family[:val_limit]
+    assert not ({t["family_id"] for t in train_t} & {t["family_id"] for t in val_family})
+    assert not any(t.get("template_holdout") or t.get("value_holdout") for t in train_t)
+    # Üç ayrık sınama: değer (aynı şablon), şablon (aynı aile), aile (hiç görülmemiş).
     train_keys = {(t["instruction"], t["solution"]) for t in train_t}
-    in_seen_text = sum((t["instruction"], t["solution"]) in train_keys for t in val_in)
+    in_seen_text = {name: sum((t["instruction"], t["solution"]) in train_keys for t in held)
+                    for name, held in (("deger_ayrik", val_value), ("sablon_ayrik", val_template),
+                                       ("aile_ayrik", val_family))}
     texts = [code_prompt(t["instruction"]) + f"```python\n{t['solution']}\n```" for t in train_t]
     tok = train_bpe(texts, bpe_vocab, out / "bpe_tok")
     bad = sum(tok.decode(tok.encode(x)) != x for x in set(texts))
@@ -1489,9 +1494,12 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     stream = CodeTaskStream(tok, train_t, batch, seq_len, seed=seed)
     summ = train(mcfg, tcfg, stream, rdir, tokenizer_hash=tok.hash)
     preds: list = []
-    ev_in = evaluate_code_expert(rdir, val_in, dev, max_new_tokens=max_new_tokens, preds=preds, set_name="aile_ici")
-    ev_out = evaluate_code_expert(rdir, val_out, dev, max_new_tokens=max_new_tokens, preds=preds,
-                                  set_name="aile_disi")
+    ev_value = evaluate_code_expert(rdir, val_value, dev, max_new_tokens=max_new_tokens, preds=preds,
+                                    set_name="deger_ayrik")
+    ev_template = evaluate_code_expert(rdir, val_template, dev, max_new_tokens=max_new_tokens, preds=preds,
+                                       set_name="sablon_ayrik")
+    ev_family = evaluate_code_expert(rdir, val_family, dev, max_new_tokens=max_new_tokens, preds=preds,
+                                     set_name="aile_ayrik")
     write_preds(out / "preds.jsonl", preds)
     train_solutions = {t["solution"] for t in train_t}
     oran = len(set(texts)) / max(len(train_t), 1)
@@ -1500,14 +1508,26 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
             "train": {"n": len(train_t), "families": sorted({t["family_id"] for t in train_t}),
                       "benzersiz_egitim_metni": len(set(texts)), "benzersiz_oran": oran,
                       "uzun_atilan": stream.dropped[0]},
-            "val": {"aile_ici": {"n": len(val_in), "families": sorted({t["family_id"] for t in val_in}),
-                                 "varyant": len({code_variant_key(t) for t in val_in}),
-                                 "cozumu_egitimde_gorulen": sum(t["solution"] in train_solutions for t in val_in),
-                                 "metni_egitimde_birebir_gorulen": in_seen_text,
-                                 "kaynak": kaynak["aile_ici"]},
-                    "aile_disi": {"n": len(val_out), "families": sorted({t["family_id"] for t in val_out}),
-                                  "kaynak": kaynak["aile_disi"]}},
-            "train_loss_son": summ["train_loss"], "kod": {"aile_ici": ev_in, "aile_disi": ev_out},
+            "val": {"deger_ayrik": {"n": len(val_value), "families": sorted({t["family_id"] for t in val_value}),
+                                     "sablonlar": sorted({t.get("instruction_template_id") for t in val_value}),
+                                     "cozumu_egitimde_gorulen": sum(t["solution"] in train_solutions for t in val_value),
+                                     "metni_egitimde_birebir_gorulen": in_seen_text["deger_ayrik"],
+                                     "kaynak": kaynak["deger_ayrik"]},
+                    "sablon_ayrik": {"n": len(val_template), "families": sorted({t["family_id"] for t in val_template}),
+                                     "sablonlar": sorted({t.get("instruction_template_id") for t in val_template}),
+                                     "cozumu_egitimde_gorulen": sum(t["solution"] in train_solutions for t in val_template),
+                                     "metni_egitimde_birebir_gorulen": in_seen_text["sablon_ayrik"],
+                                     "kaynak": kaynak["sablon_ayrik"]},
+                    "aile_ayrik": {"n": len(val_family), "families": sorted({t["family_id"] for t in val_family}),
+                                   "cozumu_egitimde_gorulen": sum(t["solution"] in train_solutions for t in val_family),
+                                   "metni_egitimde_birebir_gorulen": in_seen_text["aile_ayrik"],
+                                   "kaynak": kaynak["aile_ayrik"]},
+                    "aile_ici": {"n": len(val_template), "kaynak": kaynak["sablon_ayrik"]},
+                    "aile_disi": {"n": len(val_family), "families": sorted({t["family_id"] for t in val_family}),
+                                  "kaynak": kaynak["aile_ayrik"]}},
+            "train_loss_son": summ["train_loss"], "kod": {"deger_ayrik": ev_value,
+                "sablon_ayrik": ev_template, "aile_ayrik": ev_family,
+                "aile_ici": ev_template, "aile_disi": ev_family},
             "preds": "preds.jsonl",
             **({"uyari": f"benzersiz eğitim metni oranı %{100 * oran:.1f} (< %50): eğitim örnekleri büyük ölçüde "
                          f"tekrar; aile içi sonuç ezberi, aile dışı sonuç gerçek genellemeyi ölçer"}

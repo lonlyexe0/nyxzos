@@ -1,7 +1,7 @@
 import json
 
 from nyxzos.collect.code_tasks import (
-    _STRUCTURAL_VARIANTS, _family_specs, _make_task, diversity_report,
+    _STRUCTURAL_VARIANTS, _family_specs, _make_task, diversity_report, split_tasks_v5,
     generate_tasks, verify_task, write_jsonl,
 )
 
@@ -73,6 +73,37 @@ def test_three_thousand_solutions_exceed_eighty_percent_unique_and_have_both_val
     family_train = [task for task in by_family[heldout["family_id"]] if task["split"] == "train"]
     assert family_train and heldout["split"] == "train"
     assert heldout["variant_id"] not in {task["variant_id"] for task in family_train if not task["variant_holdout"]}
+
+
+def test_hephaistos_has_four_turkish_templates_per_family_and_three_disjoint_heldouts():
+    tasks = [_make_task(index, seed=43) for index in range(3000)]
+    assert len(_family_specs()) >= 30
+    by_family = {}
+    for task in tasks:
+        by_family.setdefault(task["family_id"], []).append(task)
+    assert len(by_family) >= 30
+    assert all(len({task["instruction_template_id"] for task in family_tasks
+                    if task["instruction_language"] == "tr"}) >= 4 for family_tasks in by_family.values())
+    assert all(len({task["value_id"] for task in family_tasks}) >= 4 for family_tasks in by_family.values())
+
+    train, values, templates, families, _ = split_tasks_v5(tasks)
+    assert values and templates and families
+    train_value_ids = {task["value_id"] for task in train}
+    assert not train_value_ids.intersection(task["value_id"] for task in values)
+    train_template_ids = {task["instruction_template_id"] for task in train}
+    assert not train_template_ids.intersection(task["instruction_template_id"] for task in templates)
+    train_families = {task["family_id"] for task in train}
+    assert not train_families.intersection(task["family_id"] for task in families)
+    # Value heldout keeps at least some task families represented in training.
+    assert train_families.intersection(task["family_id"] for task in values)
+
+
+def test_every_code_family_parametric_solution_passes_hidden_tests_in_pyrun():
+    for index, spec in enumerate(_family_specs()):
+        task = _make_task(index, seed=101)
+        ok, reason = verify_task(task, timeout=2.0)
+        assert ok, f"{spec[0]}: {reason}"
+        assert len(task["tests"].splitlines()) >= 4, spec[0]
 
 
 def test_malformed_or_unsafe_solution_is_rejected():
