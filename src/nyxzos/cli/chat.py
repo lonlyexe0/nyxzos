@@ -212,6 +212,35 @@ def encode_dil_expert_prompt(tokenizer: Tokenizer, prompt: str, max_seq_len: int
     return fit_chat_prompt(_messages([], user_text, sys_text), tokenizer, max_seq_len)[0]
 
 
+def chat_mode(state: dict | None) -> dict[str, Any]:
+    """Run state.json'undan dil modu: {"sft": bool, "kaynak": str | None, "parent": ...}.
+    SFT sayılır: meta.data_kind == "sft" (train --sft / Colab SFT adımı bunu yazar) ya da state/meta "sft" alanı
+    doğru. Yalnız "parent" (init_from) SFT DEMEK DEĞİL — ön eğitim devamı / soğuma da ebeveyn yazar (Kalliope 27,5k)."""
+    st = state or {}
+    meta = st.get("meta") or {}
+    parent = st.get("parent")
+    parent = parent.get("run") or parent.get("path") or parent if isinstance(parent, dict) else parent
+    if str(meta.get("data_kind") or st.get("data_kind") or "").lower() == "sft":
+        return {"sft": True, "kaynak": "meta.data_kind", "parent": parent}
+    for where, d in (("state.sft", st), ("meta.sft", meta)):
+        if d.get("sft"):
+            return {"sft": True, "kaynak": where, "parent": parent}
+    return {"sft": False, "kaynak": None, "parent": parent}
+
+
+def _generate_until_stop(model, idx, n: int, stop_ids: tuple[int, ...], **kw) -> list[int]:
+    """SFT yolu: ilk <end_turn>/<eos>/rol kimliğinde (rol taklidi) üretim HEMEN durur (bütçe boşa harcanmaz);
+    örnekleme/determinizm generate ile aynı (generate_stream)."""
+    import nyxzos.model as nyx_model
+
+    stops, out = set(stop_ids), []
+    for t in nyx_model.generate_stream(model, idx, n, eos_id=END_TURN_ID, **kw):
+        out.append(int(t))
+        if int(t) in stops:
+            break
+    return out
+
+
 def make_dil_expert_callable(
     loaded: LoadedRun,
     *,
@@ -224,9 +253,16 @@ def make_dil_expert_callable(
     min_new_tokens: int = 0,
     seed: int | None = None,
     return_scores: bool = False,
+    sft: bool | None = None,
 ) -> Callable[[str], str]:
     """`Brain` dil uzmanı için rol kimliklerini (`SYSTEM`/`USER`/`END_TURN`/`ASSISTANT`) kullanan sarmalayıcı.
-    return_scores=True → dönüş ScoredText (str alt sınıfı, `.scores` = token_scores; belirsizlik tespiti için)."""
+    return_scores=True → dönüş ScoredText (str alt sınıfı, `.scores` = token_scores; belirsizlik tespiti için).
+    sft None → run meta'sından (chat_mode). SFT: data.sft.format_chat şablonu (sistem + Brain'in verdiği son K tur),
+    ilk <end_turn>/<eos>/rol kimliğinde üretim durur, metin düzeyinde rol taklidi kesilir. Taban (ön eğitim) modelde
+    mevcut yol BİREBİR (aynı istem kodlaması, <end_turn>'e kadar üretim, sonra kesim). `_call.chat_mode` = mod."""
+    mode = chat_mode(getattr(loaded, "state", None))
+    if sft is not None:
+        mode = {**mode, "sft": bool(sft), "kaynak": "arguman"}
     eff_top_k = top_k if (top_k is not None and top_k > 0) else None
     default_max_new, default_temperature = max_new_tokens, temperature
     default_repetition_penalty = float(repetition_penalty)
@@ -261,23 +297,28 @@ def make_dil_expert_callable(
             prompt_ids = encode_dil_expert_prompt(loaded.tokenizer, prompt, loaded.model_config.max_seq_len)
         idx = torch.tensor([prompt_ids], dtype=torch.long, device=loaded.device)
         gen_options = _generation_options(rep, no_repeat, nucleus, minimum)
-        out = nyx_model.generate(
-            loaded.model,
-            idx,
-            max_new_tokens=n,
-            temperature=temp,
-            top_k=k,
-            eos_id=END_TURN_ID,
-            generator=gen,
-            **gen_options,
-        )
-        new_ids = out[0, idx.size(1) :].tolist()
+        if mode["sft"]:
+            new_ids = _generate_until_stop(loaded.model, idx, n, STOP_IDS, temperature=temp, top_k=k,
+                                           generator=gen, **gen_options)
+        else:
+            out = nyx_model.generate(
+                loaded.model,
+                idx,
+                max_new_tokens=n,
+                temperature=temp,
+                top_k=k,
+                eos_id=END_TURN_ID,
+                generator=gen,
+                **gen_options,
+            )
+            new_ids = out[0, idx.size(1) :].tolist()
         text = decode_reply(loaded.tokenizer, new_ids)
         if not return_scores:
             return text
         return _scored(text, token_scores(loaded.model, prompt_ids, new_ids, loaded.device,
                                           loaded.model_config.max_seq_len))
 
+    _call.chat_mode = mode
     if return_scores:  # belirsizlik kapısı: özel ad tanıdıklığı (uydurma varlık sezgisi)
         _call.familiarity = lambda name: name_familiarity(loaded.model, loaded.tokenizer, name, loaded.device)
     return _call

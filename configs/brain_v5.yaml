@@ -4,6 +4,9 @@
 #   python -m nyxzos.ui --config configs/brain_v5.yaml --db runs/ui.db --open
 # Kalliope V5 27,5k (soğuma sonrası; val 3,53, perplexity 69,6 — sahip ölçümü). Taban: ../runs/kalliope_v4
 dil_run: ../runs/kalliope_v5_27500
+# dil_run: SFT gelince ../runs/kalliope_v5_sft   (meta data_kind=sft → otomatik sohbet şablonu + <end_turn>'de durma
+#   + rol taklidi kesimi; social/reply_filter yerine sft_chat — varsayılan: sosyal kalıp kapalı, süzgeç "acik")
+# sft_chat: {social: false, reply_filter: acik, history_turns: 6}
 #   yerel bağlama (soğuma deposu arşivi → çıkarım run'ı; depo yolu/adı yerel argüman, repoya yazılmaz):
 #   A=$(python -m nyxzos.train.upload latest --store <yerel_depo_kopyası> --run <soğuma_run_adı> [--step 27500])
 #   python -m nyxzos import-run --archive "$A" --tokenizer runs/kalliope_v4/tokenizer --out runs/kalliope_v5_27500 --no-optimizer
