@@ -98,6 +98,13 @@ def test_hephaistos_has_four_turkish_templates_per_family_and_three_disjoint_hel
     assert train_families.intersection(task["family_id"] for task in values)
 
 
+def test_short_hephaistos_smoke_still_gets_marked_family_and_template_validation():
+    tasks = [_make_task(index, seed=21) for index in range(60)]
+    train, values, templates, families, _ = split_tasks_v5(tasks)
+    assert train and templates and families
+    assert not any(task["template_holdout"] or task["value_holdout"] for task in train)
+
+
 def test_every_code_family_parametric_solution_passes_hidden_tests_in_pyrun():
     for index, spec in enumerate(_family_specs()):
         task = _make_task(index, seed=101)
