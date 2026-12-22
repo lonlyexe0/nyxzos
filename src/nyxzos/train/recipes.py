@@ -1994,6 +1994,27 @@ def expert_iteration_round(loaded, tasks: list[dict], *, k: int, temperature: fl
     return accepted, stats
 
 
+def hephaistos_dry_plan(*, steps: int, expert_iter: int = 0, ei_steps: int | None = None,
+                        step_ms: float | None = None, max_minutes: float = 28.0) -> dict:
+    """Plan optimization work; elapsed estimate is derived only from a supplied step-time probe."""
+    if steps <= 0 or expert_iter < 0 or max_minutes <= 0:
+        raise ValueError("steps/max_minutes pozitif, expert_iter negatif olmayan değer olmalı")
+    if step_ms is not None and step_ms <= 0:
+        raise ValueError("step_ms pozitif olmalı")
+    iteration_steps = (ei_steps if ei_steps is not None else max(20, steps // 5)) if expert_iter else 0
+    if expert_iter and iteration_steps <= 0:
+        raise ValueError("expert iteration adımları pozitif olmalı")
+    work = steps + expert_iter * iteration_steps
+    estimate = round(work * step_ms / 1000, 3) if step_ms is not None else None
+    return {"status": "dry_plan", "base_steps": steps, "expert_iter_rounds": expert_iter,
+            "expert_iter_steps_each": iteration_steps, "training_step_equivalents": work,
+            "budget_minutes": max_minutes, "step_ms_assumption": step_ms,
+            "estimated_train_seconds": estimate,
+            "budget_fits": None if estimate is None else estimate <= max_minutes * 60,
+            "estimate_note": ("yalnız eğitim adımları; değerlendirme ve aday üretimi hariç; step_ms ölçülmüş olmalı"
+                              if estimate is not None else "süre için --step-ms ile kısa probe ölçümü verin")}
+
+
 def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int = 192, n_tasks: int = 3000,
                      device: str = "auto", lr: float = 2e-3, seed: int = 1234, bpe_vocab: int = 512,
                      d_model: int = 256, n_layers: int = 6, n_heads: int = 8, d_ff: int = 672,
@@ -2138,6 +2159,17 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
                if oran < 0.5 else {}),
             "toplam_saniye": time.perf_counter() - t0}
     (out / "ozet.json").write_text(json.dumps(ozet, ensure_ascii=False, indent=1), encoding="utf-8")
+    family_exam = sorted((t["family_id"], t["instruction"], t["tests"]) for t in val_family)
+    evaluation_id = hashlib.sha256(json.dumps(family_exam, ensure_ascii=False, separators=(",", ":"))
+                                   .encode("utf-8")).hexdigest()
+    final_family = (ei_report.get("kod", {}).get("aile_ayrik") if ei_report and ei_report.get("kod") else None)
+    final_family = final_family or ev_family
+    seed_results = {"schema_version": 1, "recipe": "hephaistos_smoke", "seed": seed,
+                    "evaluation_id": evaluation_id, "tokenizer": tok_kind, "seq_len": seq_len, "lr": lr,
+                    "steps": summ.get("step", steps),
+                    "runs": {"aile_ayrik": {"correct": final_family["passed"], "total": final_family["total"]}}}
+    (out / "results.json").write_text(json.dumps(seed_results, ensure_ascii=False, indent=1) + "\n",
+                                      encoding="utf-8")
     return ozet
 
 
@@ -2399,6 +2431,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--docstring-shuffle", action="store_true", help="hephaistos_smoke: TR/EN talimat paraphrase artırımı")
     ap.add_argument("--multi-solution", action="store_true", help="hephaistos_smoke: testten geçen eşdeğer çözüm artırımı")
     ap.add_argument("--max-minutes", type=float, default=28.0, help="hephaistos_smoke: güvenli eğitim oturum tavanı")
+    ap.add_argument("--dry-plan", action="store_true", help="hephaistos_smoke: eğitim yapmadan adım/süre planı yaz")
+    ap.add_argument("--step-ms", type=float, default=None,
+                    help="hephaistos_smoke dry-plan: kısa probe'da ölçülen ortalama eğitim adımı (ms)")
     ap.add_argument("--heldout-topics", default=None,
                     help="atlas_smoke: konu dışı val türleri, virgüllü (varsayılan 2 belirlenimci tür; none = yok)")
     ap.add_argument("--topics", default=None,
@@ -2413,6 +2448,16 @@ def main(argv: list[str] | None = None) -> int:
     out_given = a.out is not None
     if a.out is None:
         a.out = Path(default_out[a.recipe])
+    if a.dry_plan:
+        if a.recipe != "hephaistos_smoke":
+            ap.error("--dry-plan yalnız hephaistos_smoke içindir")
+        if not 64 <= (a.seq_len or 192) <= 512:
+            ap.error("hephaistos --seq-len 64..512 olmalı")
+        plan = hephaistos_dry_plan(steps=a.steps or 1500, expert_iter=a.expert_iter, ei_steps=a.ei_steps,
+                                   step_ms=a.step_ms, max_minutes=a.max_minutes)
+        plan.update({"tokenizer": "code-bpe" if a.tok == "code-bpe" else "bpe", "seq_len": a.seq_len or 192})
+        print(json.dumps(plan, ensure_ascii=False))
+        return 0
     if a.recipe == "atlas_smoke":
         topics = None if a.heldout_topics is None else (
             () if a.heldout_topics.strip().lower() == "none"

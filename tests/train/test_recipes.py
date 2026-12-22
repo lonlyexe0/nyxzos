@@ -351,7 +351,9 @@ def test_hephaistos_smoke_short(tmp_path, capsys):
                "--val-limit", "4", "--device", "cpu"])
     assert rc == 0
     oz = json.loads((tmp_path / "h" / "ozet.json").read_text())
+    seed_result = json.loads((tmp_path / "h" / "results.json").read_text())
     assert oz["recipe"] == "hephaistos_smoke" and oz["params"] <= 20_000_000
+    assert seed_result["evaluation_id"] and seed_result["runs"]["aile_ayrik"]["total"] == oz["val"]["aile_ayrik"]["n"]
     assert not set(oz["train"]["families"]) & set(oz["val"]["aile_disi"]["families"])
     assert set(oz["val"]["aile_ici"]["families"]) <= set(oz["train"]["families"])
     assert ("uyari" in oz) == (oz["train"]["benzersiz_oran"] < 0.5)
@@ -396,12 +398,13 @@ def test_hephaistos_cli_forwards_local_data_and_anti_memorization_options(monkey
     eval_file = tmp_path / "eval.jsonl"
     assert recipes.main(["hephaistos_smoke", "--out", str(tmp_path / "out"), "--extra-code-data", str(extra),
                          "--eval-hash-file", str(hashes), "--eval-file", str(eval_file), "--ident-rename",
-                         "--docstring-shuffle", "--multi-solution", "--max-minutes", "28"]) == 0
+                         "--docstring-shuffle", "--multi-solution", "--max-minutes", "28", "--tok", "code-bpe",
+                         "--seq-len", "384", "--expert-iter", "2", "--ei-steps", "20"]) == 0
     assert captured == {"steps": 1500, "batch": 32, "n_tasks": 3000, "device": "auto", "val_limit": None,
                         "overwrite": False, "extra_code_data": extra, "eval_hash_files": (hashes,),
                         "eval_files": (eval_file,), "ident_rename": True, "docstring_shuffle": True,
-                        "multi_solution": True, "max_minutes": 28, "seq_len": 192, "tok_kind": "bpe",
-                        "expert_iter": 0, "ei_k": 4, "ei_tasks": 256, "ei_steps": None, "ei_temperature": 0.8,
+                        "multi_solution": True, "max_minutes": 28, "seq_len": 384, "tok_kind": "code-bpe",
+                        "expert_iter": 2, "ei_k": 4, "ei_tasks": 256, "ei_steps": 20, "ei_temperature": 0.8,
                         "max_new_tokens": 160}
 
 

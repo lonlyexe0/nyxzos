@@ -117,3 +117,19 @@ def test_hephaistos_seq_len_and_guards(tmp_path):
         R.hephaistos_smoke(tmp_path / "b", expert_iter=-1)
     with pytest.raises(ValueError, match="code-bpe"):
         R.code_tokenizer("kelime", ["x"], 300, tmp_path / "c")
+
+
+def test_hephaistos_dry_plan_estimates_base_and_expert_iteration_time(capsys):
+    plan = R.hephaistos_dry_plan(steps=100, expert_iter=2, ei_steps=20, step_ms=10, max_minutes=28)
+    assert plan["training_step_equivalents"] == 140
+    assert plan["estimated_train_seconds"] == 1.4
+    assert plan["budget_minutes"] == 28
+    assert plan["budget_fits"] is True
+
+
+def test_hephaistos_cli_dry_plan_is_torch_free_work_only(capsys):
+    assert R.main(["hephaistos_smoke", "--dry-plan", "--steps", "100", "--tok", "code-bpe",
+                   "--seq-len", "384", "--expert-iter", "2", "--ei-steps", "20", "--step-ms", "10"]) == 0
+    report = __import__("json").loads(capsys.readouterr().out)
+    assert report["tokenizer"] == "code-bpe" and report["seq_len"] == 384
+    assert report["expert_iter_rounds"] == 2 and report["estimated_train_seconds"] == 1.4
