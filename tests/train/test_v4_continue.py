@@ -173,3 +173,74 @@ def test_dry_plan_then_continue_two_sessions(tmp_path, capsys):
     for k in ("file_index", "row_group", "row", "row_order_pos", "document_token_pos", "consumed_batches",
               "consumed_tokens", "unused_tokens"):
         assert got[k] == exp[k], k
+
+
+# ------------------------------------------------------------------ depo (yeni Colab VM'i: /content boş)
+def _fresh_v4_copy(fx, tmp_path, name):
+    """Yeni VM: yalnız V4 arşivinden içe aktarılmış run (gen-40 + tokenizer)."""
+    import shutil
+
+    dst = tmp_path / name
+    shutil.copytree(fx["run"] / "gen-00000040", dst / "gen-00000040")
+    shutil.copytree(fx["run"] / "tokenizer", dst / "tokenizer")
+    return dst
+
+
+def test_new_vm_resumes_from_store_even_with_v4_run(tmp_path, capsys):
+    fx = _fixture(tmp_path)
+    store = tmp_path / "depo"
+    v4_only = _fresh_v4_copy(fx, tmp_path, "vm1_kopya")  # 1. oturumdan önceki saf V4 kopyası
+    assert main(_args(fx, "--stop-after", "2", "--upload-dir", str(store), "--upload-run", "kalliope_v5")) == 0
+    capsys.readouterr()
+    # 2. oturum, yeni VM: defter V4 tar'ını yeniden içe aktardı → yerelde yalnız V4 gen-40
+    args = ["--run", str(v4_only), "--data-dir", str(fx["data"]), "--val-shards", str(fx["val"]), "--device", "cpu",
+            "--upload-dir", str(store), "--upload-run", "kalliope_v5", "--tok", str(fx["run"] / "tokenizer")]
+    bench = ["--benchmark-file", str(fx["bench"])]
+    assert main(args + bench + ["--dry-plan"]) == 0
+    out = capsys.readouterr().out
+    assert "kaynak: depo (adım 42) | V4 arşivi (40)" in out
+    assert "başlangıç: 003_00000.parquet (row group 0, satır" in out
+    assert "V4'ün gördüğü 2.560 token tekrar edilmez" in out
+    assert latest_checkpoint(v4_only).name == "gen-00000040"  # --dry-plan run dizinine dokunmaz
+    with pytest.raises(SystemExit, match="--benchmark-file"):  # sorular olmadan sızıntı filtresi eşleşmez
+        main(args + ["--stop-after", "1"])
+    assert latest_checkpoint(v4_only).name == "gen-00000042"  # depodan kuruldu, eğitilmedi
+    assert main(args + bench + ["--stop-after", "2"]) == 0
+    st = json.loads((latest_checkpoint(v4_only) / "state.json").read_text())
+    assert st["step"] == 44 and (v4_only / "LATEST").exists()  # 40'tan değil, depodaki 42'den
+    assert st["meta"]["data_resume"]["from"] == "v4-legacy" and st["data_state"]["train"]["consumed_batches"] == 8
+
+
+def test_empty_store_uses_v4_plan(tmp_path, capsys):
+    fx = _fixture(tmp_path)
+    store = tmp_path / "bos_depo"
+    store.mkdir()
+    assert main(_args(fx, "--dry-plan", "--upload-dir", str(store), "--upload-run", "kalliope_v5")) == 0
+    out = capsys.readouterr().out
+    assert "kaynak: V4 arşivi (40) | depo boş" in out
+    assert "başlangıç: 003_00000.parquet (row group 0, satır 0); atlanan son V4 dosyası 002_00000.parquet" in out
+    assert "V4'ün gördüğü 2.560 token tekrar edilmez" in out
+
+
+def test_store_ahead_but_unrestorable_never_v4_reset(tmp_path):
+    fx = _fixture(tmp_path)
+    store = tmp_path / "depo"
+    v4_only = _fresh_v4_copy(fx, tmp_path, "vm1_kopya")
+    main(_args(fx, "--stop-after", "2", "--upload-dir", str(store), "--upload-run", "r"))
+    for f in store.rglob("*.tar"):  # depodaki tüm arşivler bozuldu
+        f.write_bytes(f.read_bytes()[:100])
+    with pytest.raises(SystemExit, match="V4 eski durumundan yeniden başlatılmadı"):
+        main(["--run", str(v4_only), "--data-dir", str(fx["data"]), "--device", "cpu", "--upload-dir", str(store),
+              "--upload-run", "r", "--tok", str(fx["run"] / "tokenizer"), "--stop-after", "1"])
+    assert latest_checkpoint(v4_only).name == "gen-00000040"
+
+
+def test_store_behind_local_warns_and_uses_local(tmp_path, capsys):
+    fx = _fixture(tmp_path)
+    store = tmp_path / "depo"
+    main(_args(fx, "--stop-after", "2", "--upload-dir", str(store), "--upload-run", "r"))   # depo: 42
+    main(_args(fx, "--stop-after", "2"))                                                   # yerel: 44, depo 42
+    capsys.readouterr()
+    with pytest.warns(UserWarning, match="yerelden"):
+        assert main(_args(fx, "--dry-plan", "--upload-dir", str(store), "--upload-run", "r")) == 0
+    assert "kaynak: yerel V5 (adım 44) | depo (adım 42)" in capsys.readouterr().out
