@@ -8,16 +8,22 @@ from pathlib import Path
 import pytest
 
 from nyxzos.eval.sft_diversity import (
+    DEFAULT_TOPIC_POOL,
+    STYLE_LABELS,
     DiversityConfig,
     analyze_sft_diversity,
+    classify_reply_style,
+    compile_topic_pool,
     compute_divergences,
     extract_opening,
     extract_sentence_skeletons,
     format_summary,
+    format_tasks_finding,
     load_diversity_config,
     load_sft_records,
     main,
     mask_template_skeleton,
+    tag_conversation_topics,
     tokenize_words,
     tr_lower,
 )
@@ -317,7 +323,10 @@ def test_warnings_flag_repetitive_but_not_diverse_and_respect_config(tmp_path: P
         "  max_top_skeleton_share: 1.0\n"
         "  max_top_opening_share: 1.0\n"
         "  max_cliche_opening_rate: 1.0\n"
-        "  max_pilot_js_divergence: 1.0\n",
+        "  max_pilot_js_divergence: 1.0\n"
+        "  max_top_style_share: 1.0\n"
+        "  max_superficial_style_rate: 1.0\n"
+        "  min_topic_coverage_ratio: 0.0\n",
         encoding="utf-8",
     )
     relaxed = load_diversity_config(cfg_yaml)
@@ -398,3 +407,165 @@ def test_loader_errors_and_producer_version_extraction(tmp_path: Path) -> None:
     assert loaded[0]["producer"] == "nyxzos-sft-gen:sft-gen-v3"
     assert loaded[0]["category"] == "birim-donusumu"
     assert loaded[0]["is_pilot"] is False
+
+
+def test_rule_based_style_classifier_and_superficial_prefix_detection() -> None:
+    resmi = classify_reply_style(
+        "Talebiniz kapsamında ilgili belgeyi inceleyebilirsiniz; ek bilgi için birimimize başvurmanız önerilmektedir."
+    )
+    assert resmi["primary"] == "resmi"
+    assert resmi["superficial_prefix_only"] is False
+
+    samimi = classify_reply_style(
+        "Günaydın! Biraz mola verip kahveni içebilirsin, istersen sonra birlikte bakarız?"
+    )
+    assert samimi["primary"] == "samimi"
+    assert samimi["superficial_prefix_only"] is False
+
+    kisa = classify_reply_style("Bir yılda 12 ay vardır.")
+    assert kisa["primary"] == "kisa"
+    assert kisa["superficial_prefix_only"] is False
+
+    aciklamali = classify_reply_style(
+        "Su normal basınçta 100 derecede kaynar; ancak yükseklere çıktıkça hava basıncı düştüğü için "
+        "kaynama noktası azalır. Örneğin yüksek bir dağda su daha düşük sıcaklıkta kaynar."
+    )
+    assert aciklamali["primary"] == "aciklamali"
+    assert aciklamali["superficial_prefix_only"] is False
+
+    # Yüzeysel önek sarmalaması ('Tabii,' / 'Gerekçesiyle açıklayayım:' / 'Yanıt:') yakalanmalı.
+    fake_samimi = classify_reply_style("Tabii, hesap: 12 × 3 = 36. Sonuç: 36 kalem.")
+    assert fake_samimi["superficial_prefix_only"] is True
+    assert fake_samimi["primary"] == "kisa"
+
+    fake_aciklamali = classify_reply_style("Gerekçesiyle açıklayayım: Hesap: 6 + 4 = 10.")
+    assert fake_aciklamali["superficial_prefix_only"] is True
+
+    fake_resmi = classify_reply_style("Yanıt: 100 cm = 1 m.")
+    assert fake_resmi["superficial_prefix_only"] is True
+
+
+def test_style_declared_vs_detected_and_topic_coverage_config(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rows = [
+        {
+            **_make_record(
+                "s1",
+                "Evde hızlıca çorba tarifi önerir misin?",
+                "Kısa bir mola verip sebze çorbası pişirebilirsin, istersen yanına ekmek kızart!",
+                category="gundelik",
+                producer="gen_v4",
+            ),
+            "assistant_style": "samimi",
+        },
+        {
+            **_make_record(
+                "s2",
+                "Python kodunda JSON dosyası nasıl okunur?",
+                "İlgili dosya yapısını inceleyebilirsiniz; güvenli veri okuma adımları aşağıda sunulmaktadır.",
+                category="talimat",
+                producer="gen_v4",
+            ),
+            "assistant_style": "resmi",
+        },
+        {
+            **_make_record(
+                "s3",
+                "Su neden dağda daha düşük sıcaklıkta kaynar?",
+                "Yükseklere çıkıldıkça atmosfer basıncı düştüğü için kaynama noktası düşer. Örneğin deniz seviyesinde 100 °C olan kaynama noktası yüksekte azalır.",
+                category="soru-cevap",
+                producer="gen_v4",
+            ),
+            "assistant_style": "aciklamali",
+        },
+        {
+            **_make_record(
+                "s4",
+                "12 ile 8 toplamı kaçtır?",
+                "12 + 8 = 20.",
+                category="matematik-aciklama",
+                producer="gen_v4",
+            ),
+            "assistant_style": "kisa",
+        },
+        {
+            **_make_record(
+                "s5",
+                "Xyz qwr?",
+                "Tabii, sonuç: 5.",
+                category="matematik-aciklama",
+                producer="gen_v4",
+            ),
+            "assistant_style": "samimi",
+        },
+    ]
+
+    report = analyze_sft_diversity(rows, pilot_records=_diverse_records(is_pilot=True))
+    ov = report["overall"]
+    sd = ov["style_distribution"]
+    assert set(sd["counts"].keys()) == set(STYLE_LABELS)
+    assert sd["counts"]["samimi"] == 1
+    assert sd["counts"]["resmi"] == 1
+    assert sd["counts"]["aciklamali"] == 1
+    assert sd["counts"]["kisa"] == 2
+    assert sd["superficial_prefix_count"] == 1
+    assert sd["declared_vs_detected"] is not None
+    # İlk 4 kayıt beyanla eşleşti, 5. ('Tabii, sonuç: 5.') samimi yerine kisa algılandı -> 4/5 = 0.8
+    assert sd["declared_vs_detected"]["agreement_count"] == 4
+    assert sd["declared_vs_detected"]["comparable_count"] == 5
+    assert sd["declared_vs_detected"]["agreement_rate"] == pytest.approx(0.8)
+
+    tc = ov["topic_coverage"]
+    assert tc["pool_size"] == len(DEFAULT_TOPIC_POOL)
+    assert "yemek_mutfak" in tc["covered_topics"]
+    assert "teknoloji_yazilim" in tc["covered_topics"]
+    assert "bilim_doga" in tc["covered_topics"]
+    assert "matematik_hesap" in tc["covered_topics"]
+    assert tc["untagged_count"] >= 1  # 'Xyz qwr?' / 'Tabii, sonuç: 5.' hiçbir konuya girmez
+
+    # Pilot karşılaştırmasında 'styles' ve 'topics' eksenleri yer almalı.
+    axes = report["pilot_comparison"]["overall"]["axes"]
+    assert "styles" in axes and axes["styles"]["js_divergence"] is not None
+    assert "topics" in axes and axes["topics"]["js_divergence"] is not None
+
+    # Özel konu havuzu YAML yapılandırmasıyla yüklenebilmeli.
+    custom_cfg_path = tmp_path / "topics.yaml"
+    custom_cfg_path.write_text(
+        "sft_diversity:\n"
+        "  min_records_for_warning: 3\n"
+        "  min_topic_coverage_ratio: 0.75\n"
+        "  topic_pool:\n"
+        r"    mutfak: ['\bçorba\b']" + "\n"
+        r"    kod: ['\bpython\b']" + "\n"
+        r"    spor: ['\bmaraton\b']" + "\n"
+        r"    muzik: ['\bpiyano\b']" + "\n",
+        encoding="utf-8",
+    )
+    custom_cfg = load_diversity_config(custom_cfg_path)
+    custom_report = analyze_sft_diversity(rows, config=custom_cfg, auto_detect_pilot=False)
+    assert custom_report["overall"]["topic_coverage"]["pool_size"] == 4
+    assert custom_report["overall"]["topic_coverage"]["covered_topics"] == ["kod", "mutfak"]
+    assert custom_report["overall"]["topic_coverage"]["missing_topics"] == ["muzik", "spor"]
+    # Üretici kapsamı %50 < %75 eşiği -> uyarı vermeli.
+    prod_warn = [w for w in custom_report["warnings"] if w["scope"] == "producer" and w["name"] == "gen_v4"]
+    assert prod_warn and any(r["metric"] == "topic_coverage_ratio" for r in prod_warn[0]["reasons"])
+
+    # Konu etiketi yardımcı fonksiyonu ve TASKS.md bulgu biçimi.
+    tags = tag_conversation_topics(
+        [{"role": "user", "content": "Python ile çorba tarifi listesi yap."}],
+        compile_topic_pool({"mutfak": [r"\bçorba\b"], "kod": [r"\bpython\b"]}),
+    )
+    assert tags == ["kod", "mutfak"]
+
+    finding = format_tasks_finding(report, label="batch_004", target_producer="gen_v4")
+    assert finding.startswith("- [bilis → veri]")
+    assert "batch_004" in finding
+    assert "üslup" in finding
+    assert "konu kapsamı" in finding
+
+    data_file = _write_jsonl(tmp_path / "gen_v4.jsonl", rows)
+    rc = main(["--data", str(data_file), "--finding-label", "batch_004"])
+    assert rc == 0
+    cli_finding = capsys.readouterr().out.strip()
+    assert cli_finding.startswith("- [bilis → veri]")
+    assert "batch_004" in cli_finding
+
