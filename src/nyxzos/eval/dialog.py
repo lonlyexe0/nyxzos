@@ -193,6 +193,43 @@ def abstain_metrics(results: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
+ANSWER_KINDS = ("model", "kural", "filtrelenen", "kapi", "diger_sistem")
+
+
+def answer_kind(row: dict[str, Any]) -> str:
+    """Cevabın kaynağı: model (dil uzmanının süzgeçten geçen serbest cevabı), kural (sohbet kalıbı / hafıza geri
+    çağırma — model başarısı DEĞİL), filtrelenen (alaka süzgeci düşürdü), kapi (belirsizlik kapısı reddetti),
+    diger_sistem (araç/zincir/matematik vb. sistem yolu)."""
+    if row.get("filtered"):
+        return "filtrelenen"
+    if row.get("abstained"):
+        return "kapi"
+    if row.get("answer_source") == "kural":
+        return "kural"
+    if row.get("answer_source") in ("tool", "expert") or row.get("intent") not in (None, "chat"):
+        return "diger_sistem"
+    return "model"
+
+
+def answer_kind_report(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Kategori başına cevap türü sayıları + YALNIZ model cevaplarında ölçütler (kural cevapları ayrı sütun; model
+    başarısı sayılmaz). 'filtrelenen_oran' = alaka süzgecinin düşürdüğü cevap oranı."""
+    def block(rows):
+        n = len(rows)
+        cnt = {k: sum(r.get("cevap_turu") == k for r in rows) for k in ANSWER_KINDS}
+        model_rows = [r for r in rows if r.get("cevap_turu") == "model"]
+        m = _metrics(model_rows) if model_rows else None
+        return {"n": n, **{f"{k}_n": v for k, v in cnt.items()},
+                "kural_oran": cnt["kural"] / n if n else None, "filtrelenen_oran": cnt["filtrelenen"] / n if n else None,
+                "model_oran": cnt["model"] / n if n else None,
+                "yalniz_model": None if m is None else {k: m[k] for k in ("n", "em", "f1", "loop_heuristic_ratio",
+                                                                        "nonsense_heuristic_ratio",
+                                                                        "role_confusion_ratio")}}
+    return {"genel": block(results),
+            "kategori": {c: block([r for r in results if r["category"] == c]) for c in CATEGORIES},
+            "filtre_nedenleri": dict(Counter(x for r in results for x in (r.get("filtered") or [])))}
+
+
 def calibrate(results: list[dict[str, Any]], thresholds=None) -> dict[str, Any]:
     """Belirsizlik puanı (uncertainty.score) olan sonuçlarda eşik taraması: eşik kalibrasyon yarısında
     Youden J (doğru reddetme − gereksiz reddetme) en büyük olacak şekilde seçilir; test yarısında ve tümde
@@ -285,13 +322,21 @@ def evaluate(brain: Any, rows: Iterable[dict[str, Any]], *, calibrate_threshold:
                        intent=response.get("intent"))
         elif isinstance(response, dict):
             row["intent"] = response.get("intent")
+        if isinstance(response, dict):
+            row["answer_source"] = response.get("answer_source")
+            row["kural"] = response.get("kural")
+            row["filtered"] = (response.get("filtered") or {}).get("nedenler")
+            if response.get("answer_raw") is not None:
+                row.setdefault("answer_raw", response.get("answer_raw"))
+        row["cevap_turu"] = answer_kind(row)
         results.append(row)
     by_category = {category: _metrics([r for r in results if r["category"] == category]) for category in CATEGORIES}
     languages = sorted({str(row.get("language", "tr")) for row in results})
     by_language = {language: _metrics([row for row in results if str(row.get("language", "tr")) == language])
                    for language in languages}
     rep = {"count": len(results), "overall": _metrics(results), "by_category": by_category,
-           "by_language": by_language, "abstain": abstain_metrics(results), "results": results}
+           "by_language": by_language, "abstain": abstain_metrics(results),
+           "cevap_turleri": answer_kind_report(results), "results": results}
     if calibrate_threshold:
         rep["abstain_kalibrasyon"] = calibrate(results)
     return rep
@@ -318,6 +363,16 @@ def _write(out_dir: Path, report: dict[str, Any], hashes: dict[str, str]) -> Non
             def lpct(value): return "—" if value is None else f"{value:.3f}"
             lines.append(f"| {language} | {metrics['n']} | {lpct(metrics['em'])} | {lpct(metrics['f1'])} | "
                          f"{lpct(metrics['loop_heuristic_ratio'])} |")
+    kt = report.get("cevap_turleri")
+    if kt:
+        def pc2(v): return "—" if v is None else f"{v:.2f}"
+        lines += ["", "Cevap türleri (kural cevapları model başarısı sayılmaz):", "",
+                  "| Kategori | Model | Kural | Filtrelenen | Kapı | Sistem | Yalnız model F1 |",
+                  "|---|---:|---:|---:|---:|---:|---:|"]
+        for category, b in [("GENEL", kt["genel"]), *kt["kategori"].items()]:
+            ym = b.get("yalniz_model") or {}
+            lines.append(f"| {category} | {b['model_n']} | {b['kural_n']} | {b['filtrelenen_n']} | {b['kapi_n']} | "
+                         f"{b['diger_sistem_n']} | {pc2(ym.get('f1'))} |")
     ab = report.get("abstain")
     if ab:
         def pc(v): return "—" if v is None else f"{v:.3f}"
@@ -351,6 +406,8 @@ def main(argv: list[str] | None = None) -> int:
                              "doğru/gereksiz reddetme raporlanır")
     parser.add_argument("--max-new", type=int, default=None, help="üretim üst sınırı (kısa ölçüm için)")
     parser.add_argument("--device", default="auto", help="run dizini için cihaz (auto|cpu|mps|cuda)")
+    parser.add_argument("--social", action="store_true", help="sohbet kalıbı katmanı (kural cevapları ayrı sayılır)")
+    parser.add_argument("--reply-filter", action="store_true", help="dil cevabı alaka süzgeci")
     args = parser.parse_args(argv)
     if args.max_per_cat is not None and args.max_per_cat < 1:
         parser.error("--max-per-cat en az 1 olmalı")
@@ -362,6 +419,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.abstain_threshold is not None:
             abstain["threshold"] = args.abstain_threshold
     brain = _make_brain(args.run, abstain, args.device)
+    if args.social:
+        brain.social = True
+    if args.reply_filter:
+        brain.reply_filter = True
     if args.max_new is not None:
         _answer = brain.answer
         brain.answer = lambda text, **kw: _answer(text, **({"max_new": args.max_new} | kw))
@@ -373,7 +434,10 @@ def main(argv: list[str] | None = None) -> int:
         hashes["hashes.txt"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
     _write(args.out, report, hashes)
     ab = report["abstain"]
+    g = report["cevap_turleri"]["genel"]
     summary = {"count": report["count"], "out": str(args.out), "dogru_reddetme": ab["dogru_reddetme"],
+               "cevap_turleri": {k: g[f"{k}_n"] for k in ANSWER_KINDS}, "filtrelenen_oran": g["filtrelenen_oran"],
+               "yalniz_model_f1": (g["yalniz_model"] or {}).get("f1"),
                "gereksiz_reddetme": ab["gereksiz_reddetme"], "abstain_kaynak": ab["kaynak"]}
     cal = report.get("abstain_kalibrasyon") or {}
     if "secilen_esik" in cal:
