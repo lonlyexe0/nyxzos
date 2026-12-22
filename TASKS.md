@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| Tur 20: V5.1 Brain bütünleşmesi (araştırma etiketi/çelişki, persona, senaryo testleri, configs/brain_v5.yaml) | claude | mimari | bitti | orchestrator/knowledge.py, orchestrator/brain.py, orchestrator/config.py, configs/brain_v5.yaml |
+| Tur 21: research_lookup birleşim kırmızısı + Kalliope 27,5k yerel bağlama (upload latest → import-run → UI/calistir duman, abstain yeniden kalibrasyon) | claude | mimari | bitti | train/upload.py, orchestrator/brain.py, eval/dialog.py, configs/brain_v5.yaml |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |

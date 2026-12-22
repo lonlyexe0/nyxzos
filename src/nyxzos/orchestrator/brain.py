@@ -333,7 +333,12 @@ class Brain:
         c = self.token_counter
         if isinstance(c, dict):
             c = c.get(expert)
-        return int(c(text)) if c is not None else len(text.encode("utf-8"))
+        # Yarım UTF-8 dizisi (bayt düzeyi model) çözümde U+FFFD olur; yeniden kodlanınca 3 bayt = 3 token sayılır
+        # ve üretilen token sayısını aşar (UI'da max_new = bütçe → cevap TOKEN_BUDGET ile düşerdi). U+FFFD = 1 token.
+        bad = text.count("\ufffd")
+        if bad:
+            text = text.replace("\ufffd", "")
+        return (int(c(text)) if c is not None else len(text.encode("utf-8"))) + bad
 
     def _with_memory(self, text: str, res: dict) -> tuple[str, list[str]]:
         """Bilgi/sohbet niyeti: bellekten k ≤ 3 kayıt → '<system>Bilgi: ...' öneki. Bellek yoksa

@@ -231,7 +231,7 @@ def _auc(rows: list[dict[str, Any]], key: str) -> float | None:
     return wins / (len(pos) * len(neg))
 
 
-def _make_brain(run: str | Path, abstain: dict | None = None):
+def _make_brain(run: str | Path, abstain: dict | None = None, device: str = "auto"):
     path = Path(run)
     gate = None
     if abstain is not None:
@@ -249,7 +249,7 @@ def _make_brain(run: str | Path, abstain: dict | None = None):
     from nyxzos.cli.common import load_run
     from nyxzos.orchestrator import Brain
 
-    loaded = load_run(path)
+    loaded = load_run(path, device=device)
     # sabit tohum her çağrıda: aynı ağırlık + aynı istem → aynı cevap (karşılaştırma tekrarlanabilir);
     # bütçe gerçek tokenizer ile sayılır (yoksa Brain UTF-8 bayt sayar → Türkçe çıktı yanlışlıkla bütçeyi aşar)
     fn = make_expert_callable(loaded, max_new_tokens=256, temperature=0.7, repetition_penalty=1.15,
@@ -350,6 +350,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="kapı yalnız ölçer (cevap değişmez); eşik kalibrasyon yarısında seçilir, test yarısında "
                              "doğru/gereksiz reddetme raporlanır")
     parser.add_argument("--max-new", type=int, default=None, help="üretim üst sınırı (kısa ölçüm için)")
+    parser.add_argument("--device", default="auto", help="run dizini için cihaz (auto|cpu|mps|cuda)")
     args = parser.parse_args(argv)
     if args.max_per_cat is not None and args.max_per_cat < 1:
         parser.error("--max-per-cat en az 1 olmalı")
@@ -360,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
         abstain = {"mode": "score" if args.calibrate else "abstain"}
         if args.abstain_threshold is not None:
             abstain["threshold"] = args.abstain_threshold
-    brain = _make_brain(args.run, abstain)
+    brain = _make_brain(args.run, abstain, args.device)
     if args.max_new is not None:
         _answer = brain.answer
         brain.answer = lambda text, **kw: _answer(text, **({"max_new": args.max_new} | kw))

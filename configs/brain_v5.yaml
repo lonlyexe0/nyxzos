@@ -5,6 +5,12 @@
 dil_run: ../runs/kalliope_v4
 # Soğuma sonrası Kalliope (V5 27,5k, val 3,53) yerel kopyası hazır olduğunda (lider karar verir):
 # dil_run: ../runs/kalliope_v5_27500
+#   yerel bağlama (soğuma deposu arşivi → çıkarım run'ı; depo yolu/adı yerel argüman, repoya yazılmaz):
+#   A=$(python -m nyxzos.train.upload latest --store <yerel_depo_kopyası> --run <soğuma_run_adı> [--step 27500])
+#   python -m nyxzos import-run --archive "$A" --tokenizer runs/kalliope_v4/tokenizer --out runs/kalliope_v5_27500 --no-optimizer
+#   ./calistir.sh --model runs/kalliope_v5_27500 --mat runs/exp_pc_s2/bpe          # UI duman
+#   python -m nyxzos.eval.dialog --run runs/kalliope_v5_27500 --out runs/dialog_abstain_27500 --calibrate \
+#       --max-per-cat 10 --max-new 48 --device cpu                               # abstain eşiği yeniden kalibre
 # Urania E27: Position Coupling K=32 + Abacus64, ters işlenen + ters cevap (konum şeması ve gösterim
 # checkpoint/gosterim.json'dan otomatik uygulanır; araçsız toplama 6 bsm %100).
 mat_run: ../runs/exp_pc_s2/bpe

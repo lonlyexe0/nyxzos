@@ -506,6 +506,8 @@ class MemoryStore:
             raise ValueError("min_confidence 0..1 aralığında olmalı")
         with self._lock:
             hits = self.search(question, k=min(100, max(16, k * 4)), namespace="research")
+            if not hits:
+                hits = self._research_keyword_hits(question, k=min(100, max(16, k * 4)))
             ids = {str(hit["id"]) for hit in hits}
             for hit in hits:
                 ids.update(str(rid) for rid in hit.get("conflicts", []))
@@ -564,6 +566,27 @@ class MemoryStore:
             return {"question": question, "records": selected, "conflict": any(
                 r.get("verification_status") == "celiskili" or bool(r.get("conflicts")) for r in selected),
                 "min_confidence": float(min_confidence)}
+
+    def _research_keyword_hits(self, question: str, k: int) -> list[dict[str, Any]]:
+        """research_lookup yedeği: tam soru FTS'te tüm terimleri VE ile bağlar; soru sözcükleri ("neresi", "kaç")
+        kayıtta geçmeyince sonuç boş kalır. Terim başına arama; en az min(2, terim sayısı) terimle eşleşen kayıtlar,
+        eşleşen terim sayısı ve ilk sıraya göre (kaynak/doğrulama/güven süzgeçleri research_lookup'ta aynen)."""
+        terms = _extract_query_terms(question)
+        if len(terms) < 2:
+            return []
+        found: dict[str, dict[str, Any]] = {}
+        count: dict[str, int] = {}
+        order: list[str] = []
+        for term in terms:
+            for hit in self.search(term, k=k, namespace="research"):
+                rid = str(hit["id"])
+                if rid not in found:
+                    found[rid] = hit
+                    order.append(rid)
+                count[rid] = count.get(rid, 0) + 1
+        need = min(2, len(terms))
+        ranked = sorted((rid for rid in order if count[rid] >= need), key=lambda r: (-count[r], order.index(r)))
+        return [found[rid] for rid in ranked[:k]]
 
     def _search_bm25(self, query: str, k: int = 5, kind: str | None = None,
                      namespace: str | None = None) -> list[dict[str, Any]]:
