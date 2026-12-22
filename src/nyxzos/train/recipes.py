@@ -497,6 +497,23 @@ def uses_scratchpad(p: dict, mode: str) -> bool:
     return mode != "none" and p.get("kind") == "mul" and mul_operands(p) is not None
 
 
+def configured_scratchpad_lines(p: dict, modes: dict[str, str], *, reverse_operands: bool = False,
+                                reverse_answer: bool = False) -> list[str]:
+    kind = p.get("kind")
+    mode = modes.get(kind, "none")
+    if mode == "none":
+        return []
+    if kind == "mul":
+        return mul_steps(p, mode, reverse_operands=reverse_operands, reverse_answer=reverse_answer)
+    from nyxzos.data.synth_math import kind_scratchpad_lines
+    return kind_scratchpad_lines(p, mode)
+
+
+def uses_configured_scratchpad(p: dict, modes: dict[str, str]) -> bool:
+    return bool(modes.get(str(p.get("kind")), "none") != "none" and
+                (p.get("kind") != "mul" or mul_operands(p) is not None))
+
+
 def scratchpad_prompt(question: str) -> str:
     """Ara adımlı çarpmanın istemi = eğitim öneki (encode_problem steps_lines yolu): model adımları, sonra
     'Cevap:' satırını üretir."""
@@ -746,7 +763,7 @@ def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str, reverse:
                            max_new_tokens: int = 8, loaded=None, set_name: str = "val", preds: list | None = None,
                            extra: dict | None = None, position_coupling: dict | None = None,
                            batch_size: int = 64, mul_scratchpad: str = "none", reverse_operands: bool = False,
-                           aracli: bool = False) -> dict:
+                           aracli: bool = False, scratchpads: dict[str, str] | None = None) -> dict:
     """reverse=True: uzman çıktısının ilk rakam dizisi Brain'e verilmeden geri çevrilir.
 
     Varsayılan 64'lük padded batch satır bazlı eşdeğerlik testleriyle doğrulanır; KV önbelleği her adımda
@@ -763,7 +780,8 @@ def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str, reverse:
     pfn = position_coupling_fns(loaded.tokenizer, position_coupling)[1] if position_coupling else loaded_position_fn(loaded)
 
     T = loaded.model_config.max_seq_len
-    pad_flags = [uses_scratchpad(p, mul_scratchpad) for p in val]
+    modes = {"mul": mul_scratchpad, **(scratchpads or {})}
+    pad_flags = [uses_configured_scratchpad(p, modes) for p in val]
     prompts = [scratchpad_prompt(p["question"]) if sp else mat_prompt(p["question"]) for p, sp in zip(val, pad_flags)]
     over = sum(1 + len(loaded.tokenizer.encode(pr)) + max_new_tokens > T for pr in prompts)
     generation_started = time.perf_counter()
@@ -799,13 +817,13 @@ def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str, reverse:
         for i, (p, raw, sp) in enumerate(zip(val, generated, pad_flags)):
             if not sp:
                 continue
-            st = step_accuracy(raw, mul_steps(p, mul_scratchpad, reverse_operands=reverse_operands,
-                                              reverse_answer=reverse))
+            st = step_accuracy(raw, configured_scratchpad_lines(
+                p, modes, reverse_operands=reverse_operands, reverse_answer=reverse))
             rows.append(st)
             if preds is not None and n_before + i < len(preds):
                 preds[n_before + i]["ara_adim"] = st
         n_lines = sum(x["satir"] for x in rows)
-        r["ara_adim"] = {"mod": mul_scratchpad, "n": len(rows),
+        r["ara_adim"] = {"modlar": {k: v for k, v in modes.items() if v != "none"}, "n": len(rows),
                          "satir_dogrulugu_pct": 100 * sum(x["dogru_satir"] for x in rows) / n_lines if n_lines else None,
                          "tum_adimlar_dogru_pct": 100 * sum(x["tum_adimlar"] for x in rows) / len(rows),
                          "not": "yalnız son 'Cevap:' satırı puanlanır; ara adım ayrı rapor"}
@@ -905,7 +923,7 @@ def evaluate_mat_sets(run_dir: Path, val: list[dict], heldout: dict, device: str
                       max_digits: int, reverse: bool = False, preds: list | None = None,
                       extra: dict | None = None, position_coupling: dict | None = None,
                       batch_size: int = 64, mul_scratchpad: str = "none", reverse_operands: bool = False,
-                      aracli: bool = False) -> dict:
+                      aracli: bool = False, scratchpads: dict[str, str] | None = None) -> dict:
     """v0.4 val (geriye dönük) + ayrık setler ({ad: sorular}; eski {d: sorular} da kabul). max_new: en uzun
     beklenen cevap + pay. preds set adları: "v04_val", "d2".. (toplama), "sub_d2".. (diğer türler)."""
     from nyxzos.cli.common import load_run
@@ -915,16 +933,18 @@ def evaluate_mat_sets(run_dir: Path, val: list[dict], heldout: dict, device: str
     longest = max([len(str(p["answer"])) for items in [val, *heldout.values()] for p in items] + [max_digits + 1])
     kw = {"max_new_tokens": max(8, longest + 4), "loaded": loaded, "preds": preds, "extra": extra,
           "position_coupling": position_coupling, "batch_size": batch_size}
-    if mul_scratchpad != "none" or aracli:
-        kw |= {"mul_scratchpad": mul_scratchpad, "reverse_operands": reverse_operands, "aracli": aracli}
+    modes = {"mul": mul_scratchpad, **(scratchpads or {})}
+    if any(mode != "none" for mode in modes.values()) or aracli:
+        kw |= {"mul_scratchpad": mul_scratchpad, "reverse_operands": reverse_operands,
+               "scratchpads": scratchpads or {}, "aracli": aracli}
 
     def set_kw(items):
-        if mul_scratchpad == "none" or not any(uses_scratchpad(p, mul_scratchpad) for p in items):
+        if not any(uses_configured_scratchpad(p, modes) for p in items):
             return kw
-        need = max(len(loaded.tokenizer.encode("\n".join(mul_steps(p, mul_scratchpad, reverse_operands=reverse_operands,
-                                                                       reverse_answer=reverse))
+        need = max(len(loaded.tokenizer.encode("\n".join(configured_scratchpad_lines(
+                                                    p, modes, reverse_operands=reverse_operands, reverse_answer=reverse))
                                                 + f"\nCevap: {p['answer']}")) for p in items
-                   if uses_scratchpad(p, mul_scratchpad))
+                   if uses_configured_scratchpad(p, modes))
         return kw | {"max_new_tokens": max(kw["max_new_tokens"], need + 4)}
 
     out = {"v04_val": evaluate_brain_aracsiz(run_dir, val, device, reverse, set_name="v04_val", **set_kw(val))}
@@ -955,7 +975,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
               pad_random: int = 0, position_coupling: int | None = None,
               max_minutes: float | None = None, ckpt_avg: int | None = None, ema: float | None = None,
               length_balanced: bool = False, mul_scratchpad: str = "none", aracli: bool = True,
-              steps_format: str = "none", row_embed: int | None = None, mul_heldout_b: tuple[int, ...] = ()) -> dict:
+              steps_format: str = "none", row_embed: int | None = None, mul_heldout_b: tuple[int, ...] = (),
+              scratchpads: dict[str, str] | None = None) -> dict:
     """... (V5.2 varyans azaltma) ckpt_avg K: eğitimin son ~%20'sinde eşit aralıklı K nesil saklanır, ağırlık
     ortalaması <out>/<tok>_ckptavg run'ına yazılıp AYNI setlerle ayrıca değerlendirilir. ema d: eğitim boyunca EMA
     gölgesi (<out>/<tok>_ema) ayrıca değerlendirilir. length_balanced: son müfredat aşaması her işlenen uzunluğundan
@@ -972,6 +993,11 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
 
     kinds = parse_kinds(kinds)
     parse_mul_scratchpad(mul_scratchpad)  # geçersizse açık hata (MUL_SCRATCHPAD_MODES [:hiza])
+    scratchpads = {k: v for k, v in (scratchpads or {}).items() if v != "none"}
+    if any(v not in MUL_SCRATCHPAD_MODES for v in scratchpads.values()):
+        raise ValueError(f"scratchpad değerleri {MUL_SCRATCHPAD_MODES} içinde olmalı")
+    if set(scratchpads) - set(kinds):
+        raise ValueError(f"scratchpad türleri --kinds içinde olmalı: {sorted(set(scratchpads) - set(kinds))}")
     if mul_scratchpad != "none" and "mul" not in kinds:
         raise ValueError("--mul-scratchpad yalnız çarpma (mul) türü seçiliyken anlamlı")
     if mul_scratchpad != "none" and position_coupling is not None and not reverse_operands:
@@ -1102,9 +1128,19 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
             else:
                 seq_len = need
         scratch["seq_len"] = seq_len
+    if scratchpads:
+        train_stages = [[p | {"steps_lines": configured_scratchpad_lines(p, scratchpads)}
+                         if uses_configured_scratchpad(p, scratchpads) else p for p in st] for st in train_stages]
+        required = max((len((f"Soru: {p['question']}\n" + "\n".join(p["steps_lines"]) +
+                            f"\nCevap: {p['answer']}").encode("utf-8")) + 2
+                        for st in train_stages for p in st if p.get("steps_lines")), default=seq_len)
+        needed = min(512, max(seq_len, -(-required // 32) * 32))
+        if not seq_len_explicit:
+            seq_len = needed
     res: dict[str, Any] = {
         "recipe": "mat_smoke", "kinds": list(kinds), "steps_format": steps_format,
-        "mul_scratchpad": scratch, "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı", "device": dev,
+        "mul_scratchpad": scratch, "scratchpads": scratchpads,
+        "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı", "device": dev,
         "arac_kullanildi": False, "steps": steps, "batch": batch, "seq_len": seq_len, "lr": lr,
         "n_per_stage": n_per_stage,
         "val": {"n": len(val), "families": sorted({p["family_id"] for p in val}), "kaynak": "v0.4 ile birebir",
@@ -1180,6 +1216,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
              "pad_width": pad_width, "kinds": list(kinds), "answer_pad": answer_pad, "pad_random": pad_random,
              "template_heldout_ids": {k: [template_heldout_id(k)] for k in kinds if k in TEMPLATE_HELDOUT_KINDS},
              "mul_scratchpad": mul_scratchpad, "row_embed": row_embed,
+             "scratchpads": scratchpads,
              "abacus": abacus, "nope": nope, "seed": seed, "position_coupling": pc_info}) + "\n", encoding="utf-8")
         t1 = time.perf_counter()
         ab_kw = ({"abacus_digit_ids": digit_token_ids(tok), "abacus_positions": abacus_positions,
@@ -1205,7 +1242,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
                      ema_decay=ema, ema_dir=(out / f"{kind}_ema") if ema else None, **ab_kw, **pc_kw, **rw_kw)
         train_s = time.perf_counter() - t1
         preds: list = []
-        sp_kw = {"mul_scratchpad": mul_scratchpad, "reverse_operands": reverse_operands, "aracli": aracli}
+        sp_kw = {"mul_scratchpad": mul_scratchpad, "scratchpads": scratchpads,
+                 "reverse_operands": reverse_operands, "aracli": aracli}
         evs = evaluate_mat_sets(rdir, val, heldout, dev, max_digits, reverse_answer, preds=preds,
                                 extra={"run": kind}, position_coupling=pc_info, **sp_kw)
         write_preds(out / "preds.jsonl", preds, append=kind != tok_kinds[0])
@@ -1353,14 +1391,17 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
         pc = gmeta.get("position_coupling")  # eğitimdeki konum şeması değerlendirmede de (ofset 0)
         preds: list = []
         scratch = gmeta.get("mul_scratchpad") or "none"  # eğitimdeki çarpma biçimi (ara adımlı istem)
+        scratchpads = gmeta.get("scratchpads") or {}
         evs = evaluate_mat_sets(rdir, val, heldout, dev, md, rev, preds=preds, extra={"run": kind},
-                                position_coupling=pc, mul_scratchpad=scratch, reverse_operands=rev_ops)
+                                position_coupling=pc, mul_scratchpad=scratch, reverse_operands=rev_ops,
+                                scratchpads=scratchpads)
         write_preds(out / "preds.jsonl", preds, append=not first)
         first = False
         res["runs"][kind] = {"run_dir": str(rdir), "gosterim": "ters (E-EGT-71)" if rev else "normal",
                              "gosterim_kaynak": "argüman" if reverse is not None else (
                                  "gosterim.json" if g.is_file() else "varsayılan"),
                              "mul_scratchpad": scratch,
+                             "scratchpads": scratchpads,
                              "aracsiz": evs["v04_val"], "ayrik": {k: v for k, v in evs.items() if k != "v04_val"}}
     res["toplam_saniye"] = time.perf_counter() - t0
     (out / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -2425,6 +2466,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="mat_smoke: satır kimliği gömmesi (ara adım satırları; eğitimde satır ofseti 0..R)")
     ap.add_argument("--mul-heldout-b", default="", metavar="B[,B]",
                     help="mat_smoke: ek çarpma sınaması — B basamaklı çarpan (ör. 3 → mul_b3_d3..; eğitimde ≤2)")
+    for kind, option in (("div_rem", "div-rem"), ("frac_add", "frac-add"), ("percent", "percent"),
+                         ("paren", "paren"), ("algebra", "algebra")):
+        ap.add_argument(f"--{option}-scratchpad", choices=("none", "partial", "full"), default="none",
+                        help=f"mat_smoke {kind}: ara adımlı hedef; yalnız son Cevap satırı puanlanır")
     ap.add_argument("--no-aracli", action="store_true",
                     help="mat_smoke: araçlı SİSTEM (Brain + arith) değerlendirmesini atla (varsayılan: ayrı raporlanır)")
     ap.add_argument("--answer-pad", action="store_true",
@@ -2538,7 +2583,11 @@ def main(argv: list[str] | None = None) -> int:
                                     if a.mul_scratchpad != "none" else a.mul_scratchpad),
                     aracli=not a.no_aracli, row_embed=a.row_embed,
                     mul_heldout_b=tuple(int(x) for x in a.mul_heldout_b.split(",") if x.strip()),
-                    steps_format=a.steps_format)
+                    steps_format=a.steps_format,
+                    scratchpads={kind: getattr(a, f"{option.replace('-', '_')}_scratchpad")
+                                 for kind, option in (("div_rem", "div_rem"), ("frac_add", "frac_add"),
+                                                      ("percent", "percent"), ("paren", "paren"),
+                                                      ("algebra", "algebra"))})
     print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"],
                           **{d: r["accuracy_pct"] for d, r in v["ayrik"].items()}} for k, v in res["runs"].items()}
                      | {"baseline_majority": res["baseline_majority"]["accuracy_pct"], "v04": 8.8,
