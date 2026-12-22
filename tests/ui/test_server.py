@@ -660,3 +660,41 @@ def test_stream_status_legacy_vocabulary_maps_to_ui_contract(tmp_path):
         assert final["status"]=="dogrulandi"
     finally:
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_memory_namespace_filters_and_patch_edit(tmp_path):
+    from nyxzos.memory import MemoryStore
+
+    class MemoryBrain:
+        memory_db_path = tmp_path / "memory.db"
+        def answer(self, text):
+            return {"answer": text, "speaker": "Kalliope", "speaker_key": "dil", "route": ["dil"]}
+
+    app, thread, base = start(tmp_path, MemoryBrain)
+    try:
+        with MemoryStore(MemoryBrain.memory_db_path) as memory:
+            user_id = memory.add("Kahveyi sütsüz tercih ederim", kind="kullanici_tercihi", namespace="user",
+                                 confidence=0.9, verification_status="dogrulandi")
+            research_id = memory.add("Kahve bitkisi tropik bölgelerde yetişir", kind="arastirma_sonucu",
+                                     namespace="research", source="web", verification_status="dogrulandi")
+        status, _, body = request(base + "/api/memory?ns=user&tur=kullanici_tercihi")
+        assert status == 200
+        assert [item["id"] for item in json.loads(body)["records"]] == [user_id]
+        status, _, body = request(base + "/api/memory?ns=research&q=kahve")
+        assert status == 200 and json.loads(body)["records"][0]["id"] == research_id
+        status, _, body = request(base + f"/api/memory/{user_id}", "PATCH", {"text": "Çayı sütsüz tercih ederim"})
+        assert status == 200 and json.loads(body)["text"].startswith("Çayı")
+        assert request(base + "/api/memory/missing", "PATCH", {"text": "yok"})[0] == 404
+        assert request(base + f"/api/memory/{user_id}", "PATCH", {"confidence": 2})[0] == 400
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_chat_rename_patch_remains_available_alongside_memory_patch(tmp_path):
+    app, thread, base = start(tmp_path)
+    try:
+        chat_id = json.loads(request(base + "/api/chats", "POST", {})[2])["id"]
+        status, _, body = request(base + f"/api/chats/{chat_id}", "PATCH", {"title": "Yeni ad"})
+        assert status == 200 and json.loads(body)["title"] == "Yeni ad"
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()

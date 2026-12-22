@@ -309,3 +309,37 @@ def test_sft_mix_pilot_schema_categories_approval_and_audit_report(tmp_path: Pat
     assert report["category_counts"]["hata-duzeltme"]["tokens"] > 0
     assert report["source_license_counts"]["collect_donations|CC BY 4.0"] == 1
     assert report["rejected"]["llm_origin"] == 1
+
+
+def test_sft_mix_rejects_memory_records_even_with_consent(tmp_path: Path):
+    source = tmp_path / "memory.jsonl"
+    rows = [
+        {"messages": [{"role": "user", "content": "Hatırla"}, {"role": "assistant", "content": "Kişisel tercih"}],
+         "source": "memory_export", "human_onayi": True, "meta": {"namespace": "user", "consent": True,
+                                                                      "review": {"status": "approved"}}},
+        {"messages": [{"role": "user", "content": "Genel soru"}, {"role": "assistant", "content": "Genel cevap"}],
+         "origin": "human", "human_onayi": True, "meta": {"review": {"status": "approved"}}},
+    ]
+    source.write_text("\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n", encoding="utf-8")
+    output = tmp_path / "mix.jsonl"
+    report = build_sft_mix(output, total=1, synth_ratio=0, fixture_ratio=0, donations_ratio=1,
+                           donations_paths=[source], val_ratio=0)
+    assert report["rejected"]["memory_source"] == 1
+    assert report["source_counts"]["collect_donations"] == 1
+
+
+def test_sft_mix_memory_export_requires_explicit_switch_and_human_consent(tmp_path: Path):
+    source = tmp_path / "memory_export.jsonl"
+    source.write_text(json.dumps({
+        "messages": [{"role": "user", "content": "Genel tercih nedir?"},
+                     {"role": "assistant", "content": "Kısa yanıt."}],
+        "source": "memory_export", "human_onayi": True,
+        "meta": {"namespace": "user", "human_onayi": True, "pii_masked": True},
+    }, ensure_ascii=False) + "\n", encoding="utf-8")
+    output = tmp_path / "memory_allowed.jsonl"
+    report = build_sft_mix(output, total=1, synth_ratio=0, fixture_ratio=0, donations_ratio=1,
+                           donations_paths=[source], val_ratio=0, allow_memory_sources=True)
+    row = json.loads(output.read_text(encoding="utf-8").splitlines()[0])
+    assert report["total_records"] == 1
+    assert row["insan_onayi"] is True
+    assert row["meta"]["source"] == "memory_export"

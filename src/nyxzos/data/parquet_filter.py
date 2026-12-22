@@ -13,6 +13,13 @@ from nyxzos.data.quality import check_quality
 
 
 FILTER_SCHEMA = "parquet-filter-v1"
+_MEMORY_SOURCE_MARKERS = {"memory", "memory_store", "memory_export", "mnemosyne_memory", "hatirla", "user_memory", "research_memory"}
+
+
+def _memory_source(source: Any) -> bool:
+    if not isinstance(source, str):
+        return False
+    return source.strip().lower().replace("-", "_") in _MEMORY_SOURCE_MARKERS
 
 
 @dataclass(frozen=True)
@@ -77,14 +84,28 @@ class ParquetDocumentFilter:
         self.leakage = LeakageFilter(benchmark_texts, ngram_size=self.config.ngram_size,
                                      exact_hashes=exact_hashes)
         bench_digests = sorted(hashlib.sha256(text.encode("utf-8")).hexdigest() for text in benchmark_texts)
-        identity = {"schema": FILTER_SCHEMA, "config": asdict(self.config), "benchmark_sha256": bench_digests,
+        identity = {"schema": FILTER_SCHEMA, "config": asdict(self.config), "memory_sources_blocked": True,
+                    "benchmark_sha256": bench_digests,
                     "exact_hashes": sorted(self.leakage.exact_hashes)}
         digest = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False,
                                            separators=(",", ":")).encode("utf-8")).hexdigest()
         self.version = f"{FILTER_SCHEMA}:{digest}"
 
-    def prepare(self, raw: str) -> tuple[str, str] | None:
+    def prepare(self, raw: str, *, source: Any = None) -> tuple[str, str] | None:
         """Kaliteyi geçen temiz metni ve pilotun whitespace/case normalize hash'ini döndür."""
+        if _memory_source(source):
+            return None
+        # Bazı JSONL/Parquet aktarımları provenance alanını text sütununda tutar.
+        if raw.lstrip().startswith("{"):
+            try:
+                embedded = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                embedded = None
+            if isinstance(embedded, dict) and (
+                _memory_source(embedded.get("source")) or _memory_source(embedded.get("kaynak"))
+                or "namespace" in embedded or "verification_status" in embedded
+            ):
+                return None
         cfg = self.config
         raw_chars = len(raw)
         if raw_chars < cfg.min_chars or (cfg.max_chars is not None and raw_chars > cfg.max_chars):

@@ -61,3 +61,22 @@ def test_filter_settings_and_benchmark_content_are_part_of_resume_version(tmp_pa
     with pytest.raises(ValueError, match="filtre sürümü"):
         ParquetStream(source, ByteTokenizer(), 1, 4, filter_config={"min_words": 65},
                       benchmark_paths=[benchmark], state=state)
+
+
+def test_parquet_filter_rejects_memory_provenance(tmp_path):
+    from nyxzos.data.parquet_filter import ParquetDocumentFilter
+
+    filt = ParquetDocumentFilter({"min_words": 0})
+    assert filt.prepare(_good_text("ordinary"), source="public_web") is not None
+    assert filt.prepare(_good_text("private"), source="memory_store") is None
+    assert filt.prepare('{"text":"not for training","namespace":"user","verification_status":"dogrulandi"}') is None
+
+
+def test_parquet_stream_reads_source_column_and_excludes_memory_rows(tmp_path):
+    source = tmp_path / "sources.parquet"
+    public = _good_text("public")
+    private = _good_text("private")
+    pq.write_table(pa.table({"text": [private, public], "source": ["memory_store", "open_web"]}), source)
+    stream = ParquetStream(source, ByteTokenizer(), 1, 8)
+    assert stream._next_document()
+    assert stream.document_tokens[:-1] == ByteTokenizer().encode(public)

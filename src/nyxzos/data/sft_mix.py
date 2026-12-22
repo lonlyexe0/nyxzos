@@ -95,6 +95,14 @@ def _infer_category(row: dict[str, Any]) -> str:
     return requested
 
 
+def _is_memory_source(*values: Any) -> bool:
+    markers = {"memory", "memory_store", "memory_export", "mnemosyne_memory", "hatirla", "user_memory", "research_memory"}
+    for value in values:
+        if isinstance(value, str) and value.strip().lower().replace("-", "_") in markers:
+            return True
+    return False
+
+
 def is_forbidden_llm_origin(origin: Any) -> bool:
     """`origin` değeri model/teacher/LLM kökeni belirtiyorsa True döner."""
     if origin is None:
@@ -168,6 +176,7 @@ def _load_jsonl_source(
     default_origin: str,
     require_approved: bool,
     mask_pii: bool,
+    allow_memory_sources: bool,
     rejected: Counter[str],
 ) -> list[dict[str, Any]]:
     loaded: list[dict[str, Any]] = []
@@ -200,6 +209,16 @@ def _load_jsonl_source(
                     continue
 
                 meta_raw = obj.get("meta") if isinstance(obj.get("meta"), dict) else {}
+                is_memory = (_is_memory_source(obj.get("source"), obj.get("kaynak"), meta_raw.get("source"),
+                                               meta_raw.get("kaynak"), meta_raw.get("namespace"))
+                             or "namespace" in obj or "verification_status" in obj)
+                if is_memory:
+                    if not allow_memory_sources:
+                        rejected["memory_source"] += 1
+                        continue
+                    if not _approved_model_origin(obj):
+                        rejected["memory_unapproved"] += 1
+                        continue
                 if require_approved:
                     review = meta_raw.get("review") if isinstance(meta_raw.get("review"), dict) else {}
                     if not (obj.get("human_onayi") is True or meta_raw.get("human_onayi") is True
@@ -387,6 +406,7 @@ def build_sft_mix(
     max_turns: int = 6,
     seed: int = 42,
     mask_pii: bool = True,
+    allow_memory_sources: bool = False,
     eval_hashes_path: str | Path | None = None,
     near_duplicate_threshold: float = 0.88,
     category_quotas: dict[str, float] | None = None,
@@ -421,6 +441,7 @@ def build_sft_mix(
             default_origin="human",
             require_approved=require_approved_donations,
             mask_pii=mask_pii,
+            allow_memory_sources=allow_memory_sources,
             rejected=rejected,
         )
         if don_paths
@@ -437,6 +458,7 @@ def build_sft_mix(
             default_origin="human",
             require_approved=False,
             mask_pii=mask_pii,
+            allow_memory_sources=allow_memory_sources,
             rejected=rejected,
         )
 
@@ -743,6 +765,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--near-duplicate-threshold", type=float, default=0.88)
     parser.add_argument("--category-quotas", default=None,
                         help="Kategori ağırlıkları JSON nesnesi; ör. '{\"gundelik\":2,\"mantik\":1}'")
+    parser.add_argument("--allow-memory-sources", action="store_true",
+                        help="Yalnız insan onaylı, PII maskeli memory_export kayıtlarına açıkça izin ver")
     args = parser.parse_args(argv)
 
     fixture_arg = None if args.no_fixture else args.fixture
@@ -768,6 +792,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         eval_hashes_path=args.eval_hashes,
         near_duplicate_threshold=args.near_duplicate_threshold,
         category_quotas=category_quotas,
+        allow_memory_sources=args.allow_memory_sources,
         train_out=args.train_out,
         val_out=args.val_out,
         test_out=args.test_out,

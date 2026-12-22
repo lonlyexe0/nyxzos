@@ -38,6 +38,11 @@ _BM25_B = 0.75
 _BM25_IDF_EPS = 0.01
 _MAX_QUERY_TERMS = 64
 _BUSY_TIMEOUT_MS = 10_000
+_MEMORY_KINDS = frozenset({"kisa_sureli", "uzun_sureli_bilgi", "kullanici_tercihi", "olay",
+                          "arastirma_sonucu", "basarisiz_deney", "ogrenilmis_beceri", "celiskili_bilgi",
+                          "note", "semantic", "procedural", "episodic"})
+_VERIFICATION_STATUSES = frozenset({"dogrulandi", "dogrulanmadi", "celiskili", "yanlis"})
+_NAMESPACES = frozenset({"user", "research"})
 
 
 def uuid7() -> str:
@@ -176,6 +181,16 @@ class MemoryStore:
                     source        TEXT,
                     meta_json     TEXT NOT NULL DEFAULT '{}',
                     created_at    INTEGER NOT NULL,
+                    namespace     TEXT NOT NULL DEFAULT 'user',
+                    verified_at   INTEGER,
+                    confidence    REAL NOT NULL DEFAULT 0.5,
+                    expert        TEXT,
+                    importance    REAL NOT NULL DEFAULT 0.5,
+                    verification_status TEXT NOT NULL DEFAULT 'dogrulanmadi',
+                    conflicts_json TEXT NOT NULL DEFAULT '[]',
+                    retention_until INTEGER,
+                    retention_policy TEXT NOT NULL DEFAULT 'keep',
+                    subject_key   TEXT NOT NULL DEFAULT '',
                     tombstoned_at INTEGER
                 )
                 """
@@ -187,6 +202,25 @@ class MemoryStore:
                 WHERE tombstoned_at IS NULL
                 """
             )
+            # Eski SQLite dosyalarını yerinde genişlet; mevcut kayıtlar varsayılan
+            # user namespace ve doğrulanmamış düşük güven ile okunmaya devam eder.
+            existing_columns = {str(row[1]) for row in self._conn.execute("PRAGMA table_info(records)")}
+            migrations = {
+                "namespace": "TEXT NOT NULL DEFAULT 'user'",
+                "verified_at": "INTEGER",
+                "confidence": "REAL NOT NULL DEFAULT 0.5",
+                "expert": "TEXT",
+                "importance": "REAL NOT NULL DEFAULT 0.5",
+                "verification_status": "TEXT NOT NULL DEFAULT 'dogrulanmadi'",
+                "conflicts_json": "TEXT NOT NULL DEFAULT '[]'",
+                "retention_until": "INTEGER",
+                "retention_policy": "TEXT NOT NULL DEFAULT 'keep'",
+                "subject_key": "TEXT NOT NULL DEFAULT ''",
+            }
+            for column, sql_type in migrations.items():
+                if column not in existing_columns:
+                    self._conn.execute(f"ALTER TABLE records ADD COLUMN {column} {sql_type}")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_records_namespace_kind ON records(namespace, kind, created_at DESC)")
             self._conn.execute(
                 """
                 CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
@@ -197,6 +231,14 @@ class MemoryStore:
                 )
                 """
             )
+            # Eski veritabanında FTS tablosu yeni olabilir; mevcut kayıtları bir defa indeksle.
+            fts_missing = self._conn.execute(
+                "SELECT r.id, r.kind, r.text FROM records r WHERE NOT EXISTS "
+                "(SELECT 1 FROM records_fts f WHERE f.record_id=r.id)"
+            ).fetchall()
+            for row in fts_missing:
+                self._conn.execute("INSERT INTO records_fts(record_id,kind,content) VALUES(?,?,?)",
+                                   (row["id"], row["kind"], _normalize_for_fts(row["text"])))
             self._conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS deletion_outbox (
@@ -354,28 +396,72 @@ class MemoryStore:
         kind: str = "note",
         source: str | None = None,
         meta: dict[str, Any] | None = None,
+        *,
+        namespace: str = "user",
+        confidence: float | None = None,
+        expert: str | None = None,
+        importance: float = 0.5,
+        verification_status: str = "dogrulanmadi",
+        verified_at: int | None = None,
+        retention_until: int | None = None,
+        retention_policy: str = "keep",
+        subject_key: str | None = None,
     ) -> str:
-        """Yeni bellek kaydı ekler ve UUIDv7 kimliğini döner."""
+        """Şemalı user/research bellek kaydı ekler; doğrulanmayan kayıt varsayılan düşük güvenlidir."""
+        if kind not in _MEMORY_KINDS or namespace not in _NAMESPACES:
+            raise ValueError("Bellek türü veya namespace geçersiz")
+        if verification_status not in _VERIFICATION_STATUSES:
+            raise ValueError("verification_status geçersiz")
+        if not 0.0 <= importance <= 1.0 or (confidence is not None and not 0.0 <= confidence <= 1.0):
+            raise ValueError("confidence/importance 0..1 aralığında olmalı")
         with self._lock:
             rid = uuid7()
             now_ms = int(time.time() * 1000)
+            confidence_value = (0.25 if verification_status == "dogrulanmadi" else 0.8) if confidence is None else confidence
             meta_json = json.dumps(meta if meta is not None else {}, ensure_ascii=False)
             fts_content = _normalize_for_fts(text)
             vec: np.ndarray | None = self._encode_vector(text) if self._hybrid else None
             vec_id: int | None = None
+            subj = subject_key or (meta or {}).get("subject_key") or " ".join(_extract_query_terms(text)[:3])
+
+            # Aynı özne + güçlü FTS benzerliği altında karşıt doğrulama durumları
+            # varsa iki tarafı da çatışmalı işaretle; namespace sınırı korunur.
+            conflicts: list[str] = []
+            if subj:
+                candidates = self.search(text, k=8, namespace=namespace)
+                for candidate in candidates:
+                    if (candidate.get("subject_key") != subj or candidate.get("id") == rid
+                            or float(candidate.get("score", 0.0)) < 0.15):
+                        continue
+                    if candidate.get("verification_status") != verification_status and \
+                            candidate.get("verification_status") in {"dogrulandi", "yanlis", "dogrulanmadi"} and \
+                            verification_status in {"dogrulandi", "yanlis", "dogrulanmadi"}:
+                        conflicts.append(str(candidate["id"]))
+                if conflicts:
+                    verification_status = "celiskili"
+                    confidence_value = min(confidence_value, 0.35)
 
             with self._tx():
                 self._conn.execute(
                     """
-                    INSERT INTO records(id, text, kind, source, meta_json, created_at, tombstoned_at)
-                    VALUES (?, ?, ?, ?, ?, ?, NULL)
+                    INSERT INTO records(id, text, kind, source, meta_json, created_at, namespace, verified_at,
+                                        confidence, expert, importance, verification_status, conflicts_json,
+                                        retention_until, retention_policy, subject_key, tombstoned_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
                     """,
-                    (rid, text, kind, source, meta_json, now_ms),
+                    (rid, text, kind, source, meta_json, now_ms, namespace, verified_at, confidence_value,
+                     expert, importance, verification_status, json.dumps(conflicts), retention_until,
+                     retention_policy, str(subj)),
                 )
                 self._conn.execute(
                     "INSERT INTO records_fts(record_id, kind, content) VALUES (?, ?, ?)",
                     (rid, kind, fts_content),
                 )
+                for conflict_id in conflicts:
+                    old = self._conn.execute("SELECT conflicts_json FROM records WHERE id=?", (conflict_id,)).fetchone()
+                    old_conflicts = json.loads(old[0] or "[]") if old else []
+                    self._conn.execute("UPDATE records SET verification_status='celiskili', confidence=MIN(confidence,0.35), conflicts_json=? WHERE id=?",
+                                       (json.dumps(sorted(set(old_conflicts + [rid]))), conflict_id))
                 if vec is not None and self._vector_index is not None:
                     cur = self._conn.execute(
                         """
@@ -390,19 +476,23 @@ class MemoryStore:
                 self._vector_index.add([vec_id], vec)
             return rid
 
-    def search(self, query: str, k: int = 5, kind: str | None = None) -> list[dict[str, Any]]:
+    def search(self, query: str, k: int = 5, kind: str | None = None,
+               namespace: str | None = None) -> list[dict[str, Any]]:
         """Aktif kayıtları arar (v0: BM25; `hybrid=True`: BM25 + vektör kosinüs RRF).
 
         Tombstone ve silme kuyruğundaki kayıtlar her iki kipte de ASLA dönmez.
         """
         if k <= 0:
             return []
+        if namespace is not None and namespace not in _NAMESPACES:
+            raise ValueError("namespace user veya research olmalı")
         with self._lock:
             if self._hybrid:
-                return self._search_hybrid(query, k=k, kind=kind)
-            return self._search_bm25(query, k=k, kind=kind)
+                return self._search_hybrid(query, k=k, kind=kind, namespace=namespace)
+            return self._search_bm25(query, k=k, kind=kind, namespace=namespace)
 
-    def _search_bm25(self, query: str, k: int = 5, kind: str | None = None) -> list[dict[str, Any]]:
+    def _search_bm25(self, query: str, k: int = 5, kind: str | None = None,
+                     namespace: str | None = None) -> list[dict[str, Any]]:
         """FTS5 + yumuşatılmış pozitif BM25 ile aktif kayıtları arar; tombstone kayıtları ASLA dönmez."""
         if k <= 0:
             return []
@@ -413,16 +503,22 @@ class MemoryStore:
 
         params: list[Any] = [fts_query]
         kind_clause = ""
+        ns_clause = ""
         if kind is not None:
             kind_clause = "AND r.kind = ?"
             params.append(kind)
+        if namespace is not None:
+            ns_clause = "AND r.namespace = ?"
+            params.append(namespace)
 
         # Eşleşen tüm aktif kayıtları çekip nihai BM25 skoruyla sıraladıktan sonra k uygula
         # (erken SQL LIMIT, SQLite'ın kırpılmış IDF'si yüzünden en iyi kaydı eleyebilir).
         rows = self._conn.execute(
             f"""
             SELECT r.id, r.text, f.content AS fts_content, bm25(records_fts) AS bm25_rank,
-                   r.kind, r.source, r.created_at
+                   r.kind, r.source, r.created_at, r.namespace, r.verified_at, r.confidence, r.expert,
+                   r.importance, r.verification_status, r.conflicts_json, r.retention_until,
+                   r.retention_policy, r.subject_key
             FROM records_fts f
             JOIN records r ON r.id = f.record_id
             LEFT JOIN deletion_outbox o
@@ -431,6 +527,7 @@ class MemoryStore:
               AND r.tombstoned_at IS NULL
               AND o.outbox_id IS NULL
               {kind_clause}
+              {ns_clause}
             ORDER BY bm25_rank ASC, r.created_at DESC
             """,
             params,
@@ -492,33 +589,40 @@ class MemoryStore:
 
             bm25_rank = float(row["bm25_rank"])
             created_at = int(row["created_at"])
+            result_record = {
+                "id": row["id"], "text": row["text"], "kind": row["kind"], "source": row["source"],
+                "created_at": created_at,
+            }
+            if namespace is not None:
+                result_record.update({
+                    "namespace": row["namespace"], "verified_at": row["verified_at"],
+                    "confidence": float(row["confidence"]), "expert": row["expert"],
+                    "importance": float(row["importance"]), "verification_status": row["verification_status"],
+                    "conflicts": json.loads(row["conflicts_json"] or "[]"),
+                    "retention_until": row["retention_until"], "retention_policy": row["retention_policy"],
+                    "subject_key": row["subject_key"],
+                })
             scored.append(
                 (
                     score,
                     bm25_rank,
                     created_at,
-                    {
-                        "id": row["id"],
-                        "text": row["text"],
-                        "score": round(score, 6),
-                        "kind": row["kind"],
-                        "source": row["source"],
-                        "created_at": created_at,
-                    },
+                    {**result_record, "score": round(score, 6)},
                 )
             )
 
         scored.sort(key=lambda item: (-item[0], item[1], -item[2]))
         return [item[3] for item in scored[:k]]
 
-    def _search_hybrid(self, query: str, k: int = 5, kind: str | None = None) -> list[dict[str, Any]]:
+    def _search_hybrid(self, query: str, k: int = 5, kind: str | None = None,
+                       namespace: str | None = None) -> list[dict[str, Any]]:
         """BM25 ve vektör kosinüs sıralamalarını Reciprocal Rank Fusion (RRF) ile birleştirir."""
         assert self._vector_index is not None
         if not query or not query.strip():
             return []
 
         cand_k = max(k * 5, 50)
-        bm25_hits = self._search_bm25(query, k=cand_k, kind=kind)
+        bm25_hits = self._search_bm25(query, k=cand_k, kind=kind, namespace=namespace)
 
         vec_hits: list[tuple[dict[str, Any], float]] = []
         if len(self._vector_index) > 0:
@@ -530,12 +634,18 @@ class MemoryStore:
                 placeholders = ",".join("?" for _ in vid_list)
                 params: list[Any] = list(vid_list)
                 kind_clause = ""
+                ns_clause = ""
                 if kind is not None:
                     kind_clause = "AND r.kind = ?"
                     params.append(kind)
+                if namespace is not None:
+                    ns_clause = "AND r.namespace = ?"
+                    params.append(namespace)
                 rows = self._conn.execute(
                     f"""
-                    SELECT m.vec_id, r.id, r.text, r.kind, r.source, r.created_at
+                    SELECT m.vec_id, r.id, r.text, r.kind, r.source, r.created_at, r.namespace, r.verified_at,
+                           r.confidence, r.expert, r.importance, r.verification_status, r.conflicts_json,
+                           r.retention_until, r.retention_policy, r.subject_key
                     FROM vector_id_map m
                     JOIN records r ON r.id = m.record_id
                     LEFT JOIN deletion_outbox o
@@ -545,6 +655,7 @@ class MemoryStore:
                       AND r.tombstoned_at IS NULL
                       AND o.outbox_id IS NULL
                       {kind_clause}
+                      {ns_clause}
                     """,
                     params,
                 ).fetchall()
@@ -561,6 +672,14 @@ class MemoryStore:
                         "source": row["source"],
                         "created_at": int(row["created_at"]),
                     }
+                    if namespace is not None:
+                        rec.update({"namespace": row["namespace"], "verified_at": row["verified_at"],
+                                    "confidence": float(row["confidence"]), "expert": row["expert"],
+                                    "importance": float(row["importance"]),
+                                    "verification_status": row["verification_status"],
+                                    "conflicts": json.loads(row["conflicts_json"] or "[]"),
+                                    "retention_until": row["retention_until"],
+                                    "retention_policy": row["retention_policy"], "subject_key": row["subject_key"]})
                     vec_hits.append((rec, float(sim_by_vid[vid])))
                     if len(vec_hits) >= cand_k:
                         break
@@ -602,6 +721,125 @@ class MemoryStore:
             item["score"] = round(rrf_scores[rid], 6)
             out.append(item)
         return out
+
+    def list_records(self, *, namespace: str | None = None, kind: str | None = None,
+                     limit: int = 20) -> list[dict[str, Any]]:
+        if not 1 <= limit <= 100_000:
+            raise ValueError("limit 1–100000 aralığında olmalı")
+        clauses = ["r.tombstoned_at IS NULL", "o.outbox_id IS NULL"]
+        params: list[Any] = []
+        if namespace is not None:
+            if namespace not in _NAMESPACES:
+                raise ValueError("namespace user veya research olmalı")
+            clauses.append("r.namespace=?"); params.append(namespace)
+        if kind is not None:
+            clauses.append("r.kind=?"); params.append(kind)
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT r.id, r.text, r.kind, r.source, r.created_at, r.namespace, r.verified_at,
+                          r.confidence, r.expert, r.importance, r.verification_status, r.conflicts_json,
+                          r.retention_until, r.retention_policy, r.subject_key, r.meta_json
+                   FROM records r LEFT JOIN deletion_outbox o ON o.record_id=r.id AND o.status!='done'
+                   WHERE """ + " AND ".join(clauses) + " ORDER BY r.created_at DESC LIMIT ?", params
+            ).fetchall()
+            return [self._public_record(row) for row in rows]
+
+    @staticmethod
+    def _public_record(row: sqlite3.Row) -> dict[str, Any]:
+        return {"id": row["id"], "text": row["text"], "kind": row["kind"], "source": row["source"],
+                "created_at": int(row["created_at"]), "namespace": row["namespace"],
+                "verified_at": row["verified_at"], "confidence": float(row["confidence"]),
+                "expert": row["expert"], "importance": float(row["importance"]),
+                "verification_status": row["verification_status"],
+                "conflicts": json.loads(row["conflicts_json"] or "[]"),
+                "retention_until": row["retention_until"], "retention_policy": row["retention_policy"],
+                "subject_key": row["subject_key"], "meta": json.loads(row["meta_json"] or "{}")}
+
+    def update_record(self, rid: str, **changes: Any) -> dict[str, Any] | None:
+        allowed = {"text", "kind", "namespace", "confidence", "expert", "importance", "verified_at",
+                   "verification_status", "retention_until", "retention_policy", "subject_key"}
+        if not changes or set(changes) - allowed:
+            raise ValueError("Düzenlenebilir olmayan veya boş alan")
+        if "kind" in changes and changes["kind"] not in _MEMORY_KINDS:
+            raise ValueError("Bellek türü geçersiz")
+        if "namespace" in changes and changes["namespace"] not in _NAMESPACES:
+            raise ValueError("namespace user veya research olmalı")
+        if "verification_status" in changes and changes["verification_status"] not in _VERIFICATION_STATUSES:
+            raise ValueError("verification_status geçersiz")
+        for field in ("confidence", "importance"):
+            if field in changes and (not isinstance(changes[field], (int, float)) or not 0 <= changes[field] <= 1):
+                raise ValueError(f"{field} 0..1 aralığında olmalı")
+        if "text" in changes and (not isinstance(changes["text"], str) or not changes["text"].strip()):
+            raise ValueError("text boş olmayan metin olmalı")
+        replacement_vec = self._encode_vector(changes["text"]) if "text" in changes and self._hybrid else None
+        vector_id: int | None = None
+        updated_record: dict[str, Any] | None = None
+        with self._lock, self._tx():
+            row = self._conn.execute("SELECT * FROM records WHERE id=? AND tombstoned_at IS NULL", (rid,)).fetchone()
+            if row is None:
+                return None
+            vrow = self._conn.execute("SELECT vec_id FROM vector_id_map WHERE record_id=?", (rid,)).fetchone()
+            vector_id = int(vrow[0]) if vrow is not None else None
+            assignments = ",".join(f"{field}=?" for field in changes)
+            self._conn.execute(f"UPDATE records SET {assignments} WHERE id=?", (*changes.values(), rid))
+            if "text" in changes:
+                self._conn.execute("DELETE FROM records_fts WHERE record_id=?", (rid,))
+                self._conn.execute("INSERT INTO records_fts(record_id,kind,content) SELECT id,kind,? FROM records WHERE id=?",
+                                   (_normalize_for_fts(changes["text"]), rid))
+                if replacement_vec is not None and vector_id is not None and self._vector_index is not None:
+                    self._conn.execute("UPDATE vector_id_map SET vec_blob=? WHERE vec_id=?",
+                                       (replacement_vec.astype(np.float32).tobytes(), vector_id))
+            updated = self._conn.execute("SELECT * FROM records WHERE id=?", (rid,)).fetchone()
+            updated_record = self._public_record(updated)
+        if replacement_vec is not None and vector_id is not None and self._vector_index is not None:
+            self._vector_index.add([vector_id], replacement_vec)
+        return updated_record
+
+    def export_for_training(self, path: str | Path, *, allow_memory_training: bool = False) -> int:
+        """Açık global izin ve kayıt başına insan onayı olmadan hafızayı dışa aktarmayı reddet."""
+        from nyxzos.data.clean import clean_text
+        if allow_memory_training is not True:
+            raise PermissionError("Hafıza eğitimi için allow_memory_training=True açıkça verilmelidir")
+        records = self.list_records(limit=100_000)
+        output: list[dict[str, Any]] = []
+        for record in records:
+            meta = record.get("meta", {})
+            if not (meta.get("human_onayi") is True or meta.get("training_consent") is True):
+                continue
+            safe, _ = clean_text(record["text"], mask_pii_enabled=True)
+            if not safe.strip():
+                continue
+            rid = record["id"]
+            output.append({
+                "id": f"memory-{rid}",
+                "messages": [{"role": "user", "content": "Hatırladığın bilgi nedir?"},
+                             {"role": "assistant", "content": safe}],
+                "kaynak": "memory_export", "lisans": "açık insan onayı gerekli",
+                "yazar_turu": "insan", "kisisel_veri_temizlendi": True,
+                "kategori": "soru-cevap", "insan_onayi": True,
+                "origin": "human", "source": "memory_export",
+                "meta": {"namespace": record["namespace"], "memory_record_id": rid,
+                         "human_onayi": True, "pii_masked": True},
+            })
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_name(f".{target.name}.tmp.{os.getpid()}")
+        with temp.open("w", encoding="utf-8", newline="\n") as stream:
+            for row in output:
+                stream.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+        os.replace(temp, target)
+        return len(output)
+
+    def expire_retained(self, *, now_ms: int | None = None) -> int:
+        """Süresi dolmuş ve silme politikası seçilmiş kayıtları tombstone kuyruğuna al."""
+        cutoff = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM records WHERE tombstoned_at IS NULL AND retention_until IS NOT NULL "
+                "AND retention_until <= ? AND retention_policy IN ('delete_after_expiry','delete')", (cutoff,)
+            ).fetchall()
+        return sum(1 for row in rows if self.delete(str(row["id"])))
 
     def delete(self, rid: str) -> bool:
         """Tek transaction'da tombstone işaretler ve kalıcı silme kuyruğuna ekler."""

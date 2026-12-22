@@ -61,6 +61,7 @@ class ParquetStream:
         *,
         text_column: str = "text",
         id_column: str = "document_id",
+        source_column: str = "source",
         seed: int = 0,
         shuffle: bool = False,
         dedup_capacity: int | None = None,
@@ -89,8 +90,9 @@ class ParquetStream:
             self.paths.append(path)
             self.identities.append(_file_identity(path))
             self.parquets.append(parquet)
-        self.text_column, self.id_column = text_column, id_column
+        self.text_column, self.id_column, self.source_column = text_column, id_column, source_column
         self.has_ids = [id_column in parquet.schema_arrow.names for parquet in self.parquets]
+        self.has_source = [source_column in parquet.schema_arrow.names for parquet in self.parquets]
         self.tokenizer = tokenizer
         self.tokenizer_hash = str(getattr(tokenizer, "hash", ""))
         self.B, self.T = int(batch_size), int(seq_len)
@@ -174,17 +176,21 @@ class ParquetStream:
             loaded_key = (self.file_index, self.row_group)
             if self._loaded_row_group != loaded_key:
                 parquet = self.parquets[self.file_index]
-                self._loaded_table = parquet.read_row_group(
-                    self.row_group, columns=[self.text_column] + ([self.id_column] if self.has_ids[self.file_index] else [])
-                )
+                columns = [self.text_column]
+                if self.has_ids[self.file_index]:
+                    columns.append(self.id_column)
+                if self.has_source[self.file_index]:
+                    columns.append(self.source_column)
+                self._loaded_table = parquet.read_row_group(self.row_group, columns=columns)
                 self._loaded_row_group = loaded_key
             table = self._loaded_table
             text = table[self.text_column][self.row].as_py()
             raw_id = table[self.id_column][self.row].as_py() if self.has_ids[self.file_index] else None
+            raw_source = table[self.source_column][self.row].as_py() if self.has_source[self.file_index] else None
             doc_id = str(raw_id) if raw_id is not None else None
             if not isinstance(text, str):
                 continue
-            prepared = self.document_filter.prepare(text)
+            prepared = self.document_filter.prepare(text, source=raw_source)
             if prepared is None:
                 continue
             cleaned, content_hash = prepared
@@ -243,7 +249,8 @@ class ParquetStream:
     def state_dict(self) -> dict[str, Any]:
         return {
             "kind": "parquet", "sources": [dict(x) for x in self.identities], "text_column": self.text_column,
-            "id_column": self.id_column, "has_ids": list(self.has_ids),
+            "id_column": self.id_column, "source_column": self.source_column, "has_ids": list(self.has_ids),
+            "has_source": list(self.has_source),
             "row_group_counts": [list(x) for x in self.row_counts], "row_group": self.row_group, "row": self.row,
             "file_index": self.file_index, "row_order_pos": self.row_order_pos, "epoch": self.epoch,
             "document_id": self.document_id, "document_tokens": list(self.document_tokens),
@@ -270,7 +277,8 @@ class ParquetStream:
             raise ValueError("Parquet kaynak dosyası değişmiş (yol/boyut/SHA-256 uyuşmuyor)")
         if state.get("tokenizer_hash", "") != self.tokenizer_hash:
             raise ValueError("Resume tokenizer hash uyuşmazlığı")
-        if state.get("text_column") != self.text_column or state.get("id_column") != self.id_column:
+        if (state.get("text_column") != self.text_column or state.get("id_column") != self.id_column
+                or state.get("source_column", "source") != self.source_column):
             raise ValueError("Resume Parquet sütunları uyuşmuyor")
         if state.get("filter_version") != self.filter_version:
             raise ValueError("Resume filtre sürümü uyuşmuyor")

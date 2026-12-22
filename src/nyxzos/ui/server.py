@@ -273,28 +273,34 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             if path == "/api/memory":
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
                 q = query.get("q", [""])[0]
+                kind = query.get("tur", [""])[0] or None
+                namespace = query.get("ns", ["user"])[0] or "user"
                 try:
                     limit = int(query.get("limit", ["20"])[0] or "20")
                 except ValueError:
                     return self._json(400, {"error": "limit tam sayı olmalı"})
                 if not 1 <= limit <= 100:
                     return self._json(400, {"error": "limit 1–100 aralığında olmalı"})
+                if namespace not in {"user", "research"}:
+                    return self._json(400, {"error": "ns user veya research olmalı"})
                 try:
                     memory = memory_resource()
                     if memory is None:
-                        return self._json(200, {"query": q, "limit": limit, "records": []})
+                        return self._json(200, {"query": q, "limit": limit, "tur": kind, "ns": namespace, "records": []})
                     if q.strip():
-                        records = memory.search(q, k=limit)
+                        try:
+                            records = memory.search(q, k=limit, kind=kind, namespace=namespace)
+                        except TypeError:
+                            # Eski üçüncü taraf/sahte store arayüzü q,k ile uyumlu kalır.
+                            records = memory.search(q, k=limit)
+                            records = [record for record in records
+                                       if (namespace is None or "namespace" not in record or record.get("namespace") == namespace)
+                                       and (kind is None or record.get("kind") == kind)]
                     else:
-                        with memory._lock:
-                            rows = memory._conn.execute(
-                                """SELECT r.id, r.text, r.kind, r.source, r.created_at
-                                   FROM records r LEFT JOIN deletion_outbox o ON o.record_id=r.id AND o.status!='done'
-                                   WHERE r.tombstoned_at IS NULL AND o.outbox_id IS NULL
-                                   ORDER BY r.created_at DESC LIMIT ?""", (limit,)
-                            ).fetchall()
-                        records = [dict(row) for row in rows]
-                    return self._json(200, {"query": q, "limit": limit, "records": records})
+                        records = memory.list_records(namespace=namespace, kind=kind, limit=limit)
+                    return self._json(200, {"query": q, "limit": limit, "tur": kind, "ns": namespace, "records": records})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
                 except Exception as exc:
                     return self._json(500, {"error": f"Bellek okunamadı: {exc}"})
             if path == "/api/curiosity":
@@ -386,16 +392,6 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             if len(parts)==4 and parts[0]=="api" and parts[1]=="chats" and parts[3]=="donate":
                 return self._donate_chat(parts[2], data)
             return self._json(404,{"error":"Bulunamadı"})
-        def do_PATCH(self):
-            path=urlsplit(self.path).path; parts=path.strip("/").split("/")
-            try: data=self._body()
-            except PayloadTooLarge as e: return self._json(413,{"error":str(e)})
-            except ValueError as e: return self._json(400,{"error":str(e)})
-            if len(parts)!=3 or parts[0]!="api" or parts[1]!="chats": return self._json(404,{"error":"Bulunamadı"})
-            if not isinstance(data.get("title"),str) or not data["title"].strip(): return self._json(400,{"error":"title metin olmalı"})
-            if len(data["title"]) > 200: return self._json(400,{"error":"title en fazla 200 karakter olabilir"})
-            chat=store.rename_chat(parts[2],data["title"])
-            return self._json(200,chat) if chat else self._json(404,{"error":"Sohbet bulunamadı"})
         def do_DELETE(self):
             parts=urlsplit(self.path).path.strip("/").split("/")
             if len(parts)==3 and parts[:2]==["api","memory"]:
@@ -408,6 +404,41 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                     return self._json(500,{"error":f"Bellek kaydı silinemedi: {exc}"})
             if len(parts)!=3 or parts[:2]!=["api","chats"]: return self._json(404,{"error":"Bulunamadı"})
             return self._json(200,{"ok":True}) if store.delete_chat(parts[2]) else self._json(404,{"error":"Sohbet bulunamadı"})
+        def do_PATCH(self):
+            parts = urlsplit(self.path).path.strip("/").split("/")
+            if len(parts) == 3 and parts[:2] == ["api", "chats"]:
+                try:
+                    data = self._body()
+                except PayloadTooLarge as exc:
+                    return self._json(413, {"error": str(exc)})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                if not isinstance(data.get("title"), str) or not data["title"].strip():
+                    return self._json(400, {"error": "title metin olmalı"})
+                if len(data["title"]) > 200:
+                    return self._json(400, {"error": "title en fazla 200 karakter olabilir"})
+                chat = store.rename_chat(parts[2], data["title"])
+                return self._json(200, chat) if chat else self._json(404, {"error": "Sohbet bulunamadı"})
+            if len(parts) != 3 or parts[:2] != ["api", "memory"]:
+                return self._json(404, {"error": "Bulunamadı"})
+            try:
+                data = self._body()
+            except PayloadTooLarge as exc:
+                return self._json(413, {"error": str(exc)})
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            if not isinstance(data, dict):
+                return self._json(400, {"error": "JSON nesnesi gerekli"})
+            memory = memory_resource()
+            if memory is None:
+                return self._json(404, {"error": "Bellek kaydı bulunamadı"})
+            try:
+                record = memory.update_record(unquote(parts[2]), **data)
+                return self._json(200, record) if record else self._json(404, {"error": "Bellek kaydı bulunamadı"})
+            except (TypeError, ValueError) as exc:
+                return self._json(400, {"error": str(exc)})
+            except Exception as exc:
+                return self._json(500, {"error": f"Bellek kaydı güncellenemedi: {exc}"})
         def do_PUT(self):
             if urlsplit(self.path).path!="/api/settings": return self._json(404,{"error":"Bulunamadı"})
             try: data=self._body()
