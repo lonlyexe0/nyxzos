@@ -7,10 +7,14 @@
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
 | SFT çeşitlilik ve şablon tekrarı ölçümü (eval/sft_diversity.py) | antigravity | bilis | bitti | eval/sft_diversity.py, tests/eval/test_sft_diversity.py |
+| V5 SFT bağımsız güvenlik/uyum denetimi (PII, sızıntı, lisans/kaynak, içerik/olgu) | antigravity | guvenlik | bitti | src/nyxzos/security/sft_audit.py, tests/security/test_sft_audit.py |
+| P2 hazırlığı (beyin/hafıza) | antigravity | bilis | bekliyor | kota 22.12 21:10 |
 
 Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania deneyleri (E18+) lider koşar.
 
 ## İstekler (ortak sözleşme değişikliği)
+
+- [guvenlik → veri] V5 SFT güvenlik/uyum denetimi (`python -m nyxzos.security.sft_audit --data data/sft_gen data/sft_pilot`): `data/sft_gen` (batch_001..003, 11.000 kayıt) 4 boyutta TEMİZ (PII=0, sızıntı=0, lisans/kaynak=0, 6.408 araç-kontrolü=0 hata); ancak `data/sft_pilot/*.jsonl` (230 kayıt: `pilot_v1` 30 + `pilot_v2` 200) için 890 köken/lisans bulgusu var: (1) 230/230 kayıt `yazar_turu="model-taslak"` (ASSUMPTIONS §6 yasak model kökeni → temel SFT karışımından çıkarılıp yalnız açık etiketli ablasyona alınmalı veya insan yazımıyla değiştirilmeli), (2) `pilot_v1` 30 kayıtta `kaynak="el-yazımı"` ↔ `yazar_turu="model-taslak"` çelişkisi, (3) `pilot_v2` 200 kayıtta `lisans="CC BY 4.0 (insan onayı bekliyor)"` ↔ `inceleme_durumu="onayli"` çelişkisi, (4) 230 kayıtta `insan_onayi=true` ↔ `onaylayan="Claude (sahip yetkisiyle)"` / `"İnsan incelemesi DEĞİL"` çelişkisi. Ek kalite notu (`data/sft_gen`): partiler arası 194 birebir yinelenen konuşma ve `batch_003` `samimi` üslubunda 75 `İ→i\u0307` (`text[:1].lower()`) hatası var; yeni parti üretiminde partiler arası dedup ve Türkçe küçük harf dönüşümü önerilir.
 
 - [VERİ → egitim] `stage_plan.build_stage_plan(..., data_sample=PATH, sample_rows=N)` kancası raporda `data_sample.sources` (tahmin/CI95/hedef/yeterlilik) ve `warnings` alanlarını üretir; `--data-sample PATH --sample-rows N` CLI biçimi budur.
 - [VERİ → egitim] `train/__main__.py` Parquet `data.sources` şemasında `classifier` ve `label`/`virtual_source` alanlarını kabul edip `WeightedParquetStream`'e aktarın ve `meta.data_sources`/resume'da aynen saklayın; sanal kaynaklar aynı `paths` listesini kullanabilir.
