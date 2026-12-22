@@ -18,6 +18,8 @@ def test_chain_set_is_seeded_programmatic_and_at_least_200():
     assert all(item["formula"] and item["unit"] and item["expected"] for item in one)
     with pytest.raises(ValueError, match="en az 200"):
         generate_chain_set(199)
+    with pytest.raises(ValueError, match="benzersiz soru sınırı"):
+        generate_chain_set(5801, seed=17)
 
 
 class FakeBrain:
@@ -30,7 +32,7 @@ class FakeBrain:
         self.calls.append(self.tool_mode)
         row = next(item for item in generate_chain_set(200, seed=3) if item["question"] == question)
         return {
-            "answer": f"Cevap: {row['expected']} {row['unit']}",
+            "answer": f"Cevap: {row['expected']}", "value": row["expected"], "unit": row["unit"],
             "route": ["fizik"],
             "trace": [
                 {"kind": "request", "expert": {"name": "dil"}},
@@ -53,6 +55,7 @@ def test_chain_scores_final_answer_and_reports_calls_and_tool_split():
     assert report["aracsiz"]["expert_call_counts"] == {"Atlas": 1, "Kalliope": 1, "Urania": 1}
     assert report["aracsiz"]["records"][0]["experts_called"] == ["Kalliope", "Atlas", "Urania"]
     assert report["arac"]["arac_kullanildi"] is True
+    assert report["arac"]["tool_use_count"] == 1
     assert report["arac"]["model"]["total"] == 0
     assert report["arac"]["system"]["accuracy_pct"] == 100
 

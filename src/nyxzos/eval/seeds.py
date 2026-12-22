@@ -7,12 +7,23 @@ import statistics
 from pathlib import Path
 from typing import Any
 
-from nyxzos.eval.suite import wilson_ci
-
-
 _CONFIG_KEYS = ("recipe", "kinds", "max_digits", "gosterim", "pad_width", "reverse_operands",
                 "nope", "answer_pad", "pad_random", "abacus", "konum", "steps", "batch",
                 "seq_len", "lr", "n_per_stage")
+_T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365,
+        8: 2.306, 9: 2.262, 10: 2.228, 11: 2.201, 12: 2.179, 13: 2.160, 14: 2.145,
+        15: 2.131, 16: 2.120, 17: 2.110, 18: 2.101, 19: 2.093, 20: 2.086,
+        21: 2.080, 22: 2.074, 23: 2.069, 24: 2.064, 25: 2.060, 26: 2.056,
+        27: 2.052, 28: 2.048, 29: 2.045}
+
+
+def _seed_interval(rates: list[float]) -> list[float]:
+    """95% t interval over independent run/seed scores, not repeated item trials."""
+    if len(rates) < 2:
+        return [rates[0], rates[0]] if rates else [0.0, 100.0]
+    mean = statistics.mean(rates)
+    margin = _T95.get(len(rates) - 1, 1.96) * statistics.stdev(rates) / (len(rates) ** 0.5)
+    return [max(0.0, mean - margin), min(100.0, mean + margin)]
 
 
 def _read_run(path: str | Path) -> tuple[str, dict[str, Any]]:
@@ -49,6 +60,9 @@ def summarize_runs(paths: list[str | Path]) -> dict[str, Any]:
             raise ValueError(f"{name}: run ayarları aynı değil")
 
     by_run = [(name, data, _collect_metrics(data["runs"])) for name, data in loaded]
+    exam_ids = [data.get("evaluation_id") for _, data, _ in by_run]
+    if not all(isinstance(value, str) and value for value in exam_ids) or len(set(exam_ids)) != 1:
+        raise ValueError("run'lar aynı, doğrulanmış sınav kimliğine (evaluation_id) sahip olmalı")
     seeds = [data.get("seed") for _, data, _ in by_run]
     known_seeds = [seed for seed in seeds if seed is not None]
     if len(known_seeds) != len(set(known_seeds)):
@@ -60,30 +74,28 @@ def summarize_runs(paths: list[str | Path]) -> dict[str, Any]:
         "schema_version": 1,
         "arac_kullanildi": any(bool(data.get("arac_kullanildi")) for _, data, _ in by_run),
         "runs": [{"id": name, "seed": data.get("seed")} for name, data, _ in by_run],
+        "evaluation_id": exam_ids[0],
         "ayarlar": signature,
         "metrics": {},
     }
     for key in sorted(keys):
         records = [metrics[key] for _, _, metrics in by_run]
         rates = [100.0 * r["correct"] / r["total"] if r["total"] else 0.0 for r in records]
-        successes = sum(r["correct"] for r in records)
-        total = sum(r["total"] for r in records)
-        lo, hi = wilson_ci(successes, total)
         output["metrics"][key] = {
             "n_runs": len(records), "correct_by_run": [r["correct"] for r in records],
             "total_by_run": [r["total"] for r in records],
+            "pooled_correct": sum(r["correct"] for r in records), "pooled_total": sum(r["total"] for r in records),
             "mean_pct": statistics.mean(rates), "std_pct": statistics.pstdev(rates),
             "min_pct": min(rates), "max_pct": max(rates),
-            "pooled_correct": successes, "pooled_total": total,
-            "combined_wilson_95_pct": [100.0 * lo, 100.0 * hi],
+            "seed_based_95_pct": _seed_interval(rates),
         }
     return output
 
 
 def render_table(report: dict[str, Any]) -> str:
-    lines = ["metrik | koşu | ortalama ± std | min–max | birleşik Wilson %95", "--- | ---: | ---: | ---: | ---:"]
+    lines = ["metrik | koşu | ortalama ± std | min–max | tohum bazlı %95", "--- | ---: | ---: | ---: | ---:"]
     for name, row in report["metrics"].items():
-        lo, hi = row["combined_wilson_95_pct"]
+        lo, hi = row["seed_based_95_pct"]
         lines.append(f"{name} | {row['n_runs']} | {row['mean_pct']:.2f} ± {row['std_pct']:.2f}% | "
                      f"{row['min_pct']:.2f}–{row['max_pct']:.2f}% | [{lo:.2f}, {hi:.2f}]%")
     return "\n".join(lines)

@@ -102,7 +102,9 @@ def _build_brain_answer_fn(
         else:
             res = brain.answer(question)
         if isinstance(res, dict):
-            return {"answer": str(res.get("answer", "")), "answer_source": res.get("answer_source")}
+            return {"answer": str(res.get("answer", "")), "answer_source": res.get("answer_source"),
+                    "tool_used": bool(res.get("tool") is not None or res.get("answer_source") == "tool"),
+                    "tool": res.get("tool")}
         return {"answer": str(res), "answer_source": None}
 
     return _answer

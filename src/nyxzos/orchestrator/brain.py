@@ -30,6 +30,8 @@ from nyxzos.orchestrator.budget import Budget, BudgetExceeded
 from nyxzos.orchestrator.protocol import Message, new_task_id
 from nyxzos.orchestrator.router import route
 
+_CHAIN_DONE = object()
+
 _DEFAULT = object()
 TOOL_MODES = ("arac", "aracsiz")
 MAT_INSTRUCTION = "Son satıra yalnızca 'Cevap: <değer> [birim]' yaz."  # eski (v0.4) istem; artık kullanılmıyor
@@ -81,6 +83,8 @@ def memory_keywords(text: str) -> list[str]:
 UNSURE = "Emin değilim: matematik sonucu doğrulanamadı."
 UNVERIFIED_NOTE = "[doğrulanamadı]"
 OUT_OF_SCOPE = "Bu konuda (ör. kod) henüz bir uzmanım yok; emin değilim."
+PANDORA_NOTE = "Bilmiyorum; araştırma kuyruğuna aldım."
+_STATUS_RANK = {"dogrulandi": 3, "aracla_hesaplandi": 2, None: 1, "dogrulanamadi": 0, "henuz_egitilmedi": 0}
 
 
 def _default_verifier():
@@ -170,7 +174,7 @@ class Brain:
     def __init__(self, experts: dict[str, Callable[[str], str]], verifier=_DEFAULT,
                  budget_factory: Callable[[], Budget] = Budget, tool_mode: str = "arac", memory=None,
                  curiosity=None, token_counter=None, router: str = "rules", learned_router=None,
-                 code_timeout: float = 5.0):
+                 code_timeout: float = 5.0, chain: bool = True, chain_workers: int = 4):
         if tool_mode not in TOOL_MODES:
             raise ValueError(f"tool_mode {TOOL_MODES} olmalı")
         if router not in ("rules", "learned"):
@@ -194,6 +198,10 @@ class Brain:
         # Üretilen token sayacı: callable(text) veya {uzman: callable}; yoksa UTF-8 bayt (bayt tokenizer
         # için tam, BPE için üst sınır). from_config gerçek tokenizer'ları verir.
         self.token_counter = token_counter
+        # Çok uzmanlı zincir (V5 P2.1, chain.py): fizikte Atlas formül verirse araç+doğrulayıcı+anlatım+bellek;
+        # birden çok bağımsız sayısal alt soru paralel. Atlas formül vermezse eski fizik yolu birebir.
+        self.chain = bool(chain)
+        self.chain_workers = int(chain_workers)
 
     def available_experts(self) -> list[str]:
         """Çalışan uzman anahtarları: yüklü uzmanlar (from_config'te geçerli checkpoint'i olanlar) +
@@ -231,7 +239,7 @@ class Brain:
 
     # -------------------------------------------------------------- uzman çağrısı
     def _call(self, task_id, expert, prompt, trace, budget, *, kind="main", index=1, reason=None,
-              expected_type="text", memory_ids=None):
+              expected_type="text", memory_ids=None, raw: dict | None = None):
         budget.charge_call(expert)
         allowed = budget.tokens_left
         req = Message.request(task_id, expert, prompt, call_kind=kind, call_index=index, reason=reason,
@@ -263,6 +271,8 @@ class Brain:
                                           elapsed_ms=int((time.perf_counter() - t0) * 1000), tokens_out=n_tok))
             return None
         budget.charge_tokens(n_tok)
+        if raw is not None:  # zincir: normalizasyon öncesi metin (formül satırı) — iz biçimi değişmez
+            raw["text"] = out
         if expert in NUMERIC_EXPERTS:  # sayısal uzmanlar 'Soru: …\nCevap:' biçiminde eğitilir
             out = normalize_mat_output(out)
         value, unit = parse_answer(out) if expected_type == "number" else (None, None)
@@ -336,10 +346,16 @@ class Brain:
     def answer(self, text: str, *, temperature: float | None = None, max_new: int | None = None,
                top_k: int | None = None, repetition_penalty: float | None = None,
                no_repeat_ngram_size: int | None = None, top_p: float | None = None,
-               min_new_tokens: int | None = None) -> dict:
+               min_new_tokens: int | None = None, _single: bool = False) -> dict:
         """temperature / max_new / top_k: istek kapsamlı üretim parametreleri. None → uzmanın kendi
         varsayılanı (eski davranış). Yalnız kabul eden uzmanlara iletilir; max_new ayrıca kalan token
         bütçesiyle sınırlanır."""
+        gen_kw = dict(temperature=temperature, max_new=max_new, top_k=top_k, repetition_penalty=repetition_penalty,
+                      no_repeat_ngram_size=no_repeat_ngram_size, top_p=top_p, min_new_tokens=min_new_tokens)
+        if self.chain and not _single:
+            multi = self._answer_multi(text, gen_kw)
+            if multi is not None:
+                return multi
         task_id = new_task_id()
         trace: list[Message] = []
         budget = self.budget_factory()
@@ -385,6 +401,9 @@ class Brain:
             res["fallback"] = f"budget: {e}"
         res["budget"] = budget.summary()
         self._maybe_curious(text, res)
+        if res.get("curiosity") and res.get("answer") in (UNSURE, OUT_OF_SCOPE):
+            # bilinmeyen/kapsam dışı → Pandora (merak kuyruğu); kullanıcıya açıkça söylenir
+            res["answer"] = f"{res['answer']} {PANDORA_NOTE}"
         key = self._speaker_key(res)
         res.pop("_speaker", None)
         res["speaker_key"], res["speaker"] = key, display(key)
@@ -445,7 +464,8 @@ class Brain:
         problem) cevaplarına açık '[doğrulanamadı]' notu eklenir."""
         if not numeric_intent(res.get("intent", "")):
             return
-        if res.get("verified") is True or res.get("answer_source") == "tool" or res.get("answer") == UNSURE:
+        if res.get("verified") is True or res.get("answer_source") == "tool" \
+                or str(res.get("answer", "")).startswith(UNSURE):
             return
         if res.get("value") is None:
             return
@@ -456,7 +476,8 @@ class Brain:
     @staticmethod
     def _speaker_key(res: dict) -> str:
         """Cevabı son veren uzman; yedek / emin değilim / şablon dışı sistem cevaplarında Nyx (brain)."""
-        if res.get("answer") in (UNSURE, OUT_OF_SCOPE) or str(res.get("fallback", "")).startswith("budget"):
+        if res.get("answer") in (UNSURE, OUT_OF_SCOPE) or str(res.get("fallback", "")).startswith("budget") \
+                or str(res.get("answer", "")).endswith(PANDORA_NOTE):
             return "brain"
         if "_speaker" in res:
             return res["_speaker"]
@@ -527,11 +548,15 @@ class Brain:
         if res["trace"]:
             res["trace"][-1]["curiosity_id"] = item_id
 
-    def _math(self, text, dec, task_id, trace, budget, res) -> None:
-        """Sayısal yol: matematik (Urania) veya fizik (Atlas) uzmanı. Fizikte bağımsız beklenen değer
-        yoktur → verified=None ve '[doğrulanamadı]' notu; araç/doğrulayıcı yalnız saf ifadede."""
+    def _math(self, text, dec, task_id, trace, budget, res, first_out=_DEFAULT) -> None:
+        """Sayısal yol: matematik (Urania) veya fizik (Atlas) uzmanı. Fizikte Atlas formül verirse zincir
+        (_physics_chain); vermezse bağımsız beklenen değer yoktur → verified=None ve '[doğrulanamadı]' notu."""
         ex = dec.experts[0] if dec.intent == "physics" and dec.experts else "mat"
         res["expert_key"] = ex
+        if dec.intent == "physics" and self.chain and first_out is _DEFAULT:
+            first_out = self._physics_chain(text, ex, task_id, trace, budget, res)
+            if first_out is _CHAIN_DONE:
+                return
         expected = None
         if self.tool_mode == "arac" and dec.intent == "math_expr" and dec.expression:
             try:
@@ -539,7 +564,10 @@ class Brain:
             except ArithError:
                 expected = None
         prompt = mat_prompt(text)
-        out = self._call(task_id, ex, prompt, trace, budget, expected_type="number")
+        if first_out is _DEFAULT:
+            out = self._call(task_id, ex, prompt, trace, budget, expected_type="number")
+        else:
+            out = first_out  # zincir Atlas'ı zaten çağırdı (formül yok → eski yol aynı çıktıyla)
         value, unit = parse_answer(out) if out else (None, None)
         ok, why = self._verify(out, expected) if out else (False, "uzman yanıt vermedi")
         if value is None or ok is False:
@@ -593,3 +621,136 @@ class Brain:
         else:
             res["answer"] = final
             res["anlat_mismatch"] = True
+
+
+    # -------------------------------------------------------------- çok uzmanlı zincir (V5 P2.1)
+    def _answer_multi(self, text: str, gen_kw: dict) -> dict | None:
+        """Birden çok bağımsız SAYISAL alt soru ('?' / 'ayrıca' / 'bir de' ile ayrılmış) → paralel çözülür.
+        Değilse None (tek soru yolu). Durum: alt sonuçların en zayıfı (anlaşma/çoğunluk doğrulama sayılmaz)."""
+        import concurrent.futures as cf
+
+        from nyxzos.orchestrator.chain import split_questions
+
+        parts = split_questions(text)
+        if len(parts) < 2:
+            return None
+        decs = [self._route(p) for p in parts]
+        if sum(numeric_intent(d.intent) for d in decs) < 2 or any(d.addressed for d in decs):
+            return None
+        t0 = time.perf_counter()
+        with cf.ThreadPoolExecutor(max_workers=min(len(parts), self.chain_workers),
+                                   thread_name_prefix="nyx-alt-soru") as pool:
+            subs = list(pool.map(lambda p: self.answer(p, _single=True, **gen_kw), parts))
+        trace: list = []
+        for sub in subs:
+            trace.extend(sub.get("trace") or [])
+        status = min((sub.get("status") for sub in subs), key=lambda st: _STATUS_RANK.get(st, 1))
+        route_keys = list(dict.fromkeys(k for sub in subs for k in sub.get("route", [])))
+        budget = {"calls": sum(sub.get("budget", {}).get("calls", 0) for sub in subs),
+                  "tokens": sum(sub.get("budget", {}).get("tokens", 0) for sub in subs)}
+        return {"answer": "\n".join(f"{i}) {sub['answer']}" for i, sub in enumerate(subs, 1)),
+                "route": route_keys, "intent": "multi", "reason": f"{len(parts)} bağımsız alt soru paralel çözüldü",
+                "verified": all(sub.get("verified") is True for sub in subs), "trace": trace,
+                "task_id": new_task_id(), "tool_mode": self.tool_mode, "addressed": None, "status": status,
+                "segments": [{k: v for k, v in sub.items() if k != "trace"} for sub in subs],
+                "speaker_key": "brain", "speaker": display("brain"), "budget": budget,
+                "chain": {"parallel": True, "parts": parts, "elapsed_ms": int((time.perf_counter() - t0) * 1000)}}
+
+    def _physics_chain(self, text, ex, task_id, trace, budget, res):
+        """Atlas → (araç ‖ Urania) → doğrulayıcı → Kalliope → bellek. Atlas formül vermezse Atlas'ın çıktısını
+        döndürür (eski yol devam eder); zincir cevabı yazdıysa _CHAIN_DONE."""
+        from nyxzos.orchestrator.chain import (
+            DEFAULT_G, ChainRunner, StepLog, expert_number, extract_formula, matches, numeric_expression,
+            parse_segment, tool_evaluate, _fmt,
+        )
+
+        seg = parse_segment(text)
+        runner = ChainRunner(budget, self.chain_workers)
+        info: dict[str, Any] = {"quantities": [{"symbol": q.symbol, "value": q.value, "dim": q.dim, "text": q.text}
+                                               for q in seg.quantities], "target": seg.target}
+        res["chain"] = info
+        try:
+            raw: dict = {}
+            r = runner.run_group([("formul", "uzman", ex, lambda: self._call(
+                task_id, ex, mat_prompt(text), trace, budget, expected_type="number", raw=raw))])
+            out = r["formul"]  # normalize edilmiş (eski yol bununla devam eder)
+            full = raw.get("text") or out
+            if out is None and runner.steps[-1].status == "zaman_asimi":
+                res.update(answer=UNSURE, verified=None, fallback="zaman bütçesi aşıldı (Atlas)")
+                return _CHAIN_DONE
+            known = {q.symbol for q in seg.quantities}
+            formula = extract_formula(full, known) if full else None
+            if formula is None or seg.target is None:
+                info["formul"] = None
+                return out  # eski fizik yolu (Atlas'ın sayısı, '[doğrulanamadı]')
+            lhs, rhs = formula
+            g = seg.g if seg.g is not None else DEFAULT_G
+            info.update(formul=f"{lhs} = {rhs}", formul_kaynagi=ex, g=g, g_varsayildi=seg.g is None and "g" in rhs)
+            mat_ok = "mat" in self.experts and budget.can_call("mat")
+            num_expr = numeric_expression(rhs, seg.quantities, g)
+            r2 = runner.run_group([
+                ("arac", "arac", None, lambda: tool_evaluate(rhs, seg.quantities, seg.target, g)),
+                ("capraz", "uzman", "mat", (lambda: self._call(task_id, "mat", mat_prompt(num_expr), trace, budget,
+                                                               expected_type="number")) if mat_ok else (lambda: None)),
+            ])
+            tool = r2["arac"] or {"ok": False, "error": "araç sonucu yok (zaman aşımı/hata)"}
+            vals = {ex: expert_number(out), "mat": expert_number(r2["capraz"])}  # Atlas'ın kendi sayısı da
+            vals = {k: v for k, v in vals.items() if v is not None}
+            ver: dict[str, Any] = {"birim": tool.get("dim_ok"), "arac": tool, "uzman_degerleri": vals,
+                                   "formul_dogrulugu": "yalnız boyut analizi"}
+            if len(vals) == 2:
+                a, b = list(vals.values())
+                ver["celiski"] = not (matches(a, float(b)) or matches(b, float(a)))
+            info["dogrulama"] = ver
+            runner.group += 1
+            runner.steps.append(StepLog("dogrula", "dogrulayici", None, runner.group,
+                                        "tamam" if tool.get("ok") else "basarisiz", runner._ms(), runner._ms()))
+            if not tool.get("ok"):
+                res["verified"], res["value"], res["unit"] = None, None, None
+                if tool.get("missing"):
+                    res["answer"] = (f"Bu soruyu hesaplamak için şu değer(ler) gerekli: {', '.join(tool['missing'])}. "
+                                     "Verir misin?")
+                    res["clarify"] = True
+                else:
+                    res["answer"] = UNSURE
+                res["fallback"] = tool.get("error", "araç hesaplayamadı")
+                return _CHAIN_DONE  # uzmanlar anlaşsa bile doğrulanmış sayılmaz
+            value = _fmt(tool["value"])          # kanonik (parse_answer biçimi: nokta ondalık)
+            shown = value.replace(".", ",")      # metinde Türkçe ondalık virgül ("1.428" binlik okunur)
+            unit = tool["unit"]
+            matched = [k for k, v in vals.items() if matches(v, tool["value"])]
+            ver["eslesen_uzmanlar"] = matched
+            ver["yanlis_uzmanlar"] = [k for k in vals if k not in matched]
+            res.update(value=value, unit=unit, verified=True, answer_source="expert" if matched else "tool",
+                       tool={"name": "sympy", "expression": rhs, "value": value, "unit": unit})
+            note = f"Formül: {lhs} = {rhs} ({display(ex)}); hesap: araç (SymPy), birim denetimi geçti" \
+                   + (f"; g = {_fmt(g).replace('.', ',')} m/s² alındı" if info["g_varsayildi"] else "") + "."
+            final = f"Cevap: {shown} {unit}\n{note}"
+            res["answer"] = final
+            if "dil" in self.experts and budget.can_call("dil"):
+                dil_prompt = (f"{text}\n[Doğrulanmış sonuç: {lhs} = {shown} {unit}; formül {lhs} = {rhs}] "
+                              f"Bu sonucu kısaca Türkçe açıkla; son satıra 'Cevap: <değer> <birim>' yaz.")
+                r3 = runner.run_group([("anlat", "uzman", "dil", lambda: self._call(task_id, "dil", dil_prompt, trace,
+                                                                                   budget))])
+                story = r3["anlat"]
+                if story:
+                    v2, u2 = parse_answer(story)
+                    if v2 is not None and matches(v2, tool["value"]) and _unit_eq(u2, unit):
+                        res["answer"], res["story_used"], res["_speaker"] = story, True, "dil"
+                    else:
+                        res["anlat_mismatch"] = True
+            if self.memory is not None:
+                status = "dogrulandi" if matched else "aracla_hesaplandi"
+                try:
+                    mid = self.memory.add(f"{text} → {shown} {unit} ({lhs} = {rhs})", kind="fact",
+                                          source="brain:zincir",
+                                          meta={"status": status, "guven": 0.95 if matched else 0.85,
+                                                "formul": f"{lhs} = {rhs}", "task_id": task_id})
+                    res["memory_saved"] = {"id": mid, "status": status}
+                except Exception as e:  # noqa: BLE001 - bellek hatası cevabı etkilemez
+                    res["memory_error"] = f"{type(e).__name__}: {e}"
+            return _CHAIN_DONE
+        finally:
+            info["steps"] = runner.log()
+            info["elapsed_ms"] = runner._ms()
+            runner.close()

@@ -22,6 +22,7 @@ COMMAND_MODULES = {
     "data-report": "nyxzos.data.report",
     "import-run": "nyxzos.importer",
     "colab": "nyxzos.colab.__main__",
+    "v4-continue": "nyxzos.train.v4_continue",
 }
 
 

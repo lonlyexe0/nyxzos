@@ -79,7 +79,10 @@ def run_math_eval(
     wrong = 0
     uncertain = 0
     tool_answer_count = 0
+    tool_use_count = 0
     system_correct = 0
+    system_wrong = 0
+    system_uncertain = 0
     sample_errors: list[dict[str, Any]] = []
     family_counts: dict[str, list[int]] = {}  # family -> [correct, total]
 
@@ -95,10 +98,14 @@ def run_math_eval(
             raw_out = answer_fn(q)
             out_text = str(raw_out.get("answer", "")) if isinstance(raw_out, dict) else str(raw_out)
             tool_answer = isinstance(raw_out, dict) and raw_out.get("answer_source") == "tool"
+            tool_used = isinstance(raw_out, dict) and bool(
+                raw_out.get("tool_used") or raw_out.get("tool") is not None or tool_answer
+            )
             ver = verify(out_text, expected, unit=unit, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 - tek sorudaki hata değerlendirmeyi kesmez
             out_text = ""
             tool_answer = False
+            tool_used = False
             ver = {
                 "ok": False,
                 "pred": None,
@@ -107,8 +114,13 @@ def run_math_eval(
             }
 
         ok = ver.get("ok")
+        tool_use_count += int(tool_used)
         if ok is True:
             system_correct += 1
+        elif ok is None:
+            system_uncertain += 1
+        else:
+            system_wrong += 1
 
         if tool_answer:
             # Araç cevabı sistem skoruna girer, model skorunun pay ve paydasından çıkar.
@@ -144,37 +156,47 @@ def run_math_eval(
 
     model_total = total - tool_answer_count
     model_stats = rate_with_wilson(correct, model_total)
-    unc_stats = rate_with_wilson(uncertain, model_total)
+    model_unc_stats = rate_with_wilson(uncertain, model_total)
     system_stats = rate_with_wilson(system_correct, total)
+    system_unc_stats = rate_with_wilson(system_uncertain, total)
     by_family = {fam: rate_with_wilson(c, t) for fam, (c, t) in sorted(family_counts.items())}
 
     return {
         "tool_mode": tool_mode,
-        "arac_kullanildi": tool_answer_count > 0,
+        "arac_kullanildi": tool_use_count > 0,
+        "tool_use_count": tool_use_count,
         "tool_answer_count": tool_answer_count,
         "system_correct": system_correct,
+        "system_wrong": system_wrong,
+        "system_uncertain": system_uncertain,
         "system_total": total,
         "system_accuracy_pct": system_stats["pct"],
         "system_wilson_95_pct": system_stats["wilson_95_pct"],
         # Legacy mode-level counters describe the answer path requested: arac is system-assisted.
         "correct": system_correct,
-        "wrong": wrong,
-        "uncertain": uncertain,
+        "wrong": system_wrong,
+        "uncertain": system_uncertain,
         "total": total,
         "accuracy": system_stats["rate"],
         "accuracy_pct": system_stats["pct"],
         "wilson_95": system_stats["wilson_95"],
         "wilson_95_pct": system_stats["wilson_95_pct"],
         "model_correct": correct,
+        "model_wrong": wrong,
+        "model_uncertain": uncertain,
         "model_total": model_total,
         "model_accuracy": model_stats["rate"],
         "model_accuracy_pct": model_stats["pct"],
         "model_wilson_95": model_stats["wilson_95"],
         "model_wilson_95_pct": model_stats["wilson_95_pct"],
-        "uncertain_rate": unc_stats["rate"],
-        "uncertain_pct": unc_stats["pct"],
-        "uncertain_wilson_95": unc_stats["wilson_95"],
-        "uncertain_wilson_95_pct": unc_stats["wilson_95_pct"],
+        "uncertain_rate": system_unc_stats["rate"],
+        "uncertain_pct": system_unc_stats["pct"],
+        "uncertain_wilson_95": system_unc_stats["wilson_95"],
+        "uncertain_wilson_95_pct": system_unc_stats["wilson_95_pct"],
+        "model_uncertain_rate": model_unc_stats["rate"],
+        "model_uncertain_pct": model_unc_stats["pct"],
+        "model_uncertain_wilson_95": model_unc_stats["wilson_95"],
+        "model_uncertain_wilson_95_pct": model_unc_stats["wilson_95_pct"],
         "by_family": by_family,
         "sample_errors": sample_errors,
     }

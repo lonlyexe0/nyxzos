@@ -242,7 +242,7 @@ def test_mat_eval_only_reads_run_metadata(tmp_path, capsys):
     src = tmp_path / "e6"
     assert main(["mat_smoke", "--out", str(src), "--tok", "byte", "--steps", "3", "--batch", "4",
                  "--n-per-stage", "60", "--val-limit", "4", "--device", "cpu", "--max-digits", "5",
-                 "--reverse-answer", "--seq-len", "96"]) == 0
+                 "--reverse-answer", "--seq-len", "96", "--seed", "4412"]) == 0
     trained = json.loads((src / "results.json").read_text())
     assert set(trained["runs"]["byte"]["ayrik"]) == {"d2", "d3", "d4", "d5", "d6", "d7"}
     assert trained["heldout"]["d6"]["tur"] == "uzunluk_genellemesi"
@@ -251,6 +251,7 @@ def test_mat_eval_only_reads_run_metadata(tmp_path, capsys):
     assert main(["mat_smoke", "--eval-only", str(src), "--val-limit", "4", "--device", "cpu"]) == 0
     ev_dir = tmp_path / "e6_eval"
     res = json.loads((ev_dir / "results.json").read_text())
+    assert res["evaluation_id"] == trained["evaluation_id"]
     assert res["recipe"] == "mat_eval_only" and res["max_digits"] == 5 and res["max_digits_kaynak"] == "gosterim.json"
     r = res["runs"]["byte"]
     assert r["gosterim"].startswith("ters") and r["gosterim_kaynak"] == "gosterim.json"
