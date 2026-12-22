@@ -87,3 +87,23 @@ def test_t5_template_requires_measurement_and_command_is_registered():
     from nyxzos.__main__ import COMMAND_MODULES
 
     assert COMMAND_MODULES["stage-plan"] == "nyxzos.stage_plan"
+
+
+def test_stage_plan_data_sample_reports_source_capacity_and_shortage(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    rows = []
+    for i in range(20):
+        rows.extend([f"Öğrenciler okulda bilim ve araştırma hakkında açıklama yapıyor kayıt {i}.",
+                     f"Mahallede insanlar parkta yürüyüş yapıp sohbet ediyor kayıt {i}."])
+    parquet = tmp_path / "sample.parquet"
+    pq.write_table(pa.table({"text": rows}), parquet, row_group_size=4)
+    profile = tmp_path / "hw.yaml"
+    profile.write_text("name: fixture\nmicro_batch: 1\ngrad_accum: 1\n", encoding="utf-8")
+    result = stage_plan.build_stage_plan(ROOT / "configs/kalliope_v5_t1.yaml", profile,
+                                         data_sample=parquet, sample_rows=100)
+    assert result["data_sample"]["sample_rows_read"] == 40
+    assert result["data_sample"]["classifier"] == "quality-topic-v1"
+    assert result["data_sample"]["sources"]["tr_genel"]["required_tokens"] == math.ceil(250_000_000 * 0.70)
+    assert result["warnings"]
