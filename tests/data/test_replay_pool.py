@@ -80,3 +80,18 @@ def test_replay_pool_cli_and_nonempty_output_protection(tmp_path):
         pass
     else:
         raise AssertionError("Var olan replay havuzu ezilmemeli")
+
+
+def test_replay_pool_writes_parquet_consumable_by_training(tmp_path):
+    """Sözleşme: eğitim (--sft-replay-data) Parquet okur → havuz 'text' sütunlu Parquet de yazar."""
+    import pyarrow.parquet as _pq
+
+    from nyxzos.data.replay_pool import extract_replay_pool
+
+    source = tmp_path / "kaynak.parquet"
+    import pyarrow as _pa
+
+    _pq.write_table(_pa.table({"text": [("Türkçe örnek metin " * 30) + str(i) for i in range(12)]}), source)
+    report = extract_replay_pool([source], 200, tmp_path / "havuz", seed=3, filter_config={"min_chars": 0, "min_words": 0})
+    table = _pq.read_table(tmp_path / "havuz" / "replay_pool.parquet")
+    assert table.column_names == ["text"] and table.num_rows == report["documents"] > 0

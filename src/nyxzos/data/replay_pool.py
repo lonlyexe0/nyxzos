@@ -238,6 +238,16 @@ def extract_replay_pool(
         for row in selected:
             stream.write(json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n")
     os.replace(tmp_path, pool_path)
+    # Eğitim tarafı (train/__main__ --sft-replay-data, configured_parquet_sources) Parquet okur: aynı içerik
+    # 'text' sütunlu Parquet olarak da yazılır (sözleşme uyumu; JSONL kimlik/denetim için kalır).
+    import pyarrow as _pa
+    import pyarrow.parquet as _pq
+
+    texts = [str(row.get("text", "")) for row in selected]
+    parquet_path = destination / "replay_pool.parquet"
+    tmp_parquet = parquet_path.with_name(f".{parquet_path.name}.tmp.{os.getpid()}")
+    _pq.write_table(_pa.table({"text": texts}), tmp_parquet)
+    os.replace(tmp_parquet, parquet_path)
     pool_hash = hashlib.sha256(pool_path.read_bytes()).hexdigest()
     filter_version = document_filter.version
     report = {
