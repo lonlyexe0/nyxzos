@@ -146,6 +146,102 @@ def _latest_evaluations(runs: Path) -> dict[str, dict[str, Any] | None]:
     return {key: item[1] if item else None for key, item in latest.items()}
 
 
+def _command_text(command: Any) -> str:
+    if isinstance(command, list):
+        parts = [str(item) for item in command]
+    elif isinstance(command, str):
+        parts = command.split()
+    else:
+        return "komut yok"
+    text = " ".join(parts)
+    return text if len(text) <= 90 else text[:87] + "..."
+
+
+def _metric_from(value: Any) -> str | None:
+    priority = ("accuracy_pct", "event_accuracy", "f1", "em", "val_loss", "rmse", "mae",
+                "tokens_per_second", "tok_s")
+    values: dict[str, Any] = {}
+
+    def visit(node):
+        if isinstance(node, dict):
+            for key, child in node.items():
+                if key in priority and isinstance(child, (int, float)) and not isinstance(child, bool):
+                    values.setdefault(key, child)
+                visit(child)
+        elif isinstance(node, list):
+            for child in node:
+                visit(child)
+
+    visit(value)
+    for key in priority:
+        if key in values:
+            return f"{key}={values[key]}"
+    return None
+
+
+def _experiment_output_dirs(done: dict[str, Any], runs: Path) -> list[Path]:
+    out = []
+    command = done.get("command")
+    if isinstance(command, list):
+        for i, item in enumerate(command):
+            if item == "--out" and i + 1 < len(command):
+                candidate = Path(command[i + 1]).expanduser()
+                if not candidate.is_absolute(): candidate = ROOT / candidate
+                out.append(candidate)
+            elif item.startswith("--out="):
+                candidate = Path(item.split("=", 1)[1]).expanduser()
+                out.append(candidate if candidate.is_absolute() else ROOT / candidate)
+    for seed in done.get("seeds", []) if isinstance(done.get("seeds"), list) else []:
+        if isinstance(seed, dict) and seed.get("out"):
+            candidate = Path(seed["out"]).expanduser()
+            out.append(candidate if candidate.is_absolute() else ROOT / candidate)
+    summary_json = done.get("summary_json")
+    if summary_json:
+        candidate = Path(summary_json).expanduser()
+        if not candidate.is_absolute(): candidate = ROOT / candidate
+        out.append(candidate)
+    # Seed runs can store the aggregate next to the done file.
+    out.append(runs / f"{done.get('id', '')}.seeds.json")
+    return list(dict.fromkeys(out))
+
+
+def _experiment_record(path: Path, runs: Path) -> dict[str, Any]:
+    raw = path.read_text(encoding="utf-8").strip()
+    try:
+        done = json.loads(raw)
+    except ValueError:
+        done = {"id": path.stem, "status": "tamamlandı" if raw else "durum bilinmiyor"}
+    if not isinstance(done, dict):
+        done = {"id": path.stem, "status": "durum bilinmiyor"}
+    done.setdefault("id", path.stem)
+    status = done.get("status") or ("başarılı" if done.get("returncode") == 0 else "durum bilinmiyor")
+    duration = done.get("elapsed_seconds")
+    if duration is None and isinstance(done.get("seeds"), list):
+        vals = [row.get("elapsed_seconds") for row in done["seeds"]
+                if isinstance(row, dict) and isinstance(row.get("elapsed_seconds"), (int, float))]
+        duration = sum(vals) if vals else None
+    metric = _metric_from(done)
+    if metric is None:
+        for candidate in _experiment_output_dirs(done, runs):
+            files = [candidate] if candidate.is_file() else [candidate / name for name in
+                     ("results.json", "ozet.json", "brain_e2e.json")]
+            for result_file in files:
+                payload = _read_json(result_file)
+                if payload is not None:
+                    metric = _metric_from(payload)
+                    if metric:
+                        break
+            if metric:
+                break
+    summary_path = path.with_suffix(".summary.txt")
+    if metric is None and summary_path.is_file():
+        metric = _metric_from(summary_path.read_text(encoding="utf-8", errors="replace"))
+    command = _command_text(done.get("command"))
+    return {"id": str(done["id"]), "date": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds"),
+            "status": str(status), "duration_seconds": float(duration) if isinstance(duration, (int, float)) else None,
+            "command": command, "metric": metric or "metrik yok"}
+
+
 def _memory_counts(path: Path | None) -> dict[str, Any]:
     if path is None or not path.is_file():
         return {"available": False, "path": str(path) if path else None, "total": 0, "by_namespace": {}, "by_kind": {}}
@@ -215,11 +311,7 @@ def build_status(*, config_path: Path, runs_dir: Path, pilot: Path,
     if runs_dir.is_dir():
         for path in runs_dir.glob("E*.done"):
             try:
-                text = path.read_text(encoding="utf-8").strip()
-                stamp = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
-                summary_file = path.with_suffix(".summary.txt")
-                summary = summary_file.read_text(encoding="utf-8").strip() if summary_file.is_file() else text
-                done.append((path.stat().st_mtime, {"id": path.stem, "date": stamp, "summary": summary[:500]}))
+                done.append((path.stat().st_mtime, _experiment_record(path, runs_dir)))
             except OSError:
                 continue
     done = [item for _, item in sorted(done, reverse=True)[:5]]
@@ -240,6 +332,10 @@ def build_status(*, config_path: Path, runs_dir: Path, pilot: Path,
 
     return {"config": str(config_path), "tool_mode": config.get("tool_mode", "veri yok"),
             "experts": _experts(config, base), "evaluations": evaluations,
+            "evaluation_commands": {
+                "math_suite": "python -m nyxzos.eval.math_suite --runs <runA> <runB> --n 200 --out runs/math_suite.json",
+                "chain": "python -m nyxzos.eval.chain --config <brain.yaml> --n 200 --out runs/chain_eval.json",
+            },
             "pandora": _pandora_counts(research_path) if pandora else {"available": False, "total": 0, "by_status": {}},
             "memory": _memory_counts(memory_path), "sft": sft_summary, "recent_experiments": done}
 
@@ -255,7 +351,12 @@ def render(report: dict[str, Any]) -> str:
         lines.append("  veri yok")
     lines.extend(["", "Son değerlendirmeler:"])
     for key, item in report["evaluations"].items():
-        lines.append(f"  {key}: " + (f"{item['date']} · {item['summary']} · {item['file']}" if item else "veri yok"))
+        if item:
+            lines.append(f"  {key}: {item['date']} · {item['summary']} · {item['file']}")
+        elif key in {"math_suite", "chain"}:
+            lines.append(f"  {key}: veri yok · üret: {report['evaluation_commands'][key]}")
+        else:
+            lines.append(f"  {key}: veri yok")
     pan = report["pandora"]
     lines.append("\nPandora: " + (f"{pan['pending']} bekleyen / {pan['total']} kayıt · {pan['by_status']}" if pan["available"] else "veri yok"))
     mem = report["memory"]
@@ -266,7 +367,11 @@ def render(report: dict[str, Any]) -> str:
     if sft.get("missing"):
         lines.extend(f"  - {item}" for item in sft["missing"])
     lines.append("\nSon deneyler:")
-    lines.extend(f"  {item['id']} · {item['date']} · {item['summary'] or 'özet yok'}" for item in report["recent_experiments"])
+    for item in report["recent_experiments"]:
+        seconds = item.get("duration_seconds")
+        duration = "süre yok" if seconds is None else f"{seconds:.1f} sn" if seconds < 60 else f"{seconds / 60:.1f} dk"
+        lines.append(f"  {item['id']} · {item['date']} · {item['status']} · {duration} · "
+                     f"{item['command']} · {item['metric']}")
     if not report["recent_experiments"]:
         lines.append("  veri yok")
     return "\n".join(lines)
@@ -280,6 +385,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pilot", type=Path, default=Path("data/sft_pilot"))
     parser.add_argument("--parent", type=Path, default=None)
     parser.add_argument("--hw", type=Path, default=None)
+    parser.add_argument("--json", action="store_true", help="özeti JSON olarak yazdır")
     args = parser.parse_args(argv)
     try:
         report = build_status(config_path=args.config.expanduser().resolve(), runs_dir=args.runs_dir.expanduser().resolve(),
@@ -289,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, yaml.YAMLError) as exc:
         print(f"status okunamadı: {exc}", file=sys.stderr)
         return 1
-    print(render(report))
+    print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else render(report))
     return 0
 
 

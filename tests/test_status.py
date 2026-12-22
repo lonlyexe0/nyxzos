@@ -37,7 +37,13 @@ def test_status_reports_real_fixture_config_runs_evals_memory_pandora_sft_and_ex
     (eval_dir / "chain_eval.json").write_text(json.dumps({"modes": {
         "aracsiz": {"model": {"accuracy_pct": 30}, "system": {"accuracy_pct": 70}}}}))
     done = runs / "E99.done"
-    done.write_text("done", encoding="utf-8")
+    exp_output = runs / "E99-output"
+    exp_output.mkdir()
+    (exp_output / "results.json").write_text(json.dumps({"runs": {"byte": {
+        "aracsiz": {"accuracy_pct": 62.5}}}}))
+    done.write_text(json.dumps({"id": "E99", "status": "ok", "elapsed_seconds": 75.2,
+                                "command": ["python", "-m", "nyxzos.train.recipes", "mat_smoke",
+                                            "--out", str(exp_output)]}), encoding="utf-8")
     (runs / "E99.summary.txt").write_text("fixture deney özeti", encoding="utf-8")
 
     memory_path = tmp_path / "memory.db"
@@ -80,8 +86,12 @@ def test_status_reports_real_fixture_config_runs_evals_memory_pandora_sft_and_ex
     assert report["pandora"]["pending"] == 1 and report["pandora"]["total"] == 3
     assert report["sft"]["approved"] == 1
     assert report["recent_experiments"][0]["id"] == "E99"
+    assert report["recent_experiments"][0]["status"] == "ok"
+    assert report["recent_experiments"][0]["duration_seconds"] == 75.2
+    assert report["recent_experiments"][0]["metric"] == "accuracy_pct=62.5"
     text = status.render(report)
-    assert "fixture deney özeti" in text and "Son değerlendirmeler" in text
+    assert "E99 ·" in text and "mat_smoke" in text and "accuracy_pct=62.5" in text
+    assert "Son değerlendirmeler" in text and "nyxzos.eval.math_suite" not in text
 
 
 def test_status_handles_missing_data_without_inventing_rows(tmp_path):
@@ -93,10 +103,22 @@ def test_status_handles_missing_data_without_inventing_rows(tmp_path):
     assert all(value is None for value in report["evaluations"].values())
     assert report["memory"]["available"] is False and report["pandora"]["available"] is False
     assert report["recent_experiments"] == []
-    assert "veri yok" in status.render(report)
+    text = status.render(report)
+    assert "veri yok" in text and "python -m nyxzos.eval.math_suite" in text
+    assert "python -m nyxzos.eval.chain" in text
 
 
 def test_status_cli_router_is_available_without_torch():
     from nyxzos.__main__ import COMMAND_MODULES
 
     assert COMMAND_MODULES["status"] == "nyxzos.status"
+
+
+def test_status_json_flag_emits_full_machine_readable_report(monkeypatch, tmp_path, capsys):
+    from nyxzos import status as status_module
+
+    report = {"config": "fixture.yaml", "experts": [], "evaluations": {}, "recent_experiments": []}
+    monkeypatch.setattr(status_module, "build_status", lambda **_kwargs: report)
+    assert status_module.main(["--json", "--config", str(tmp_path / "brain.yaml"),
+                               "--runs-dir", str(tmp_path / "runs"), "--pilot", str(tmp_path / "pilot")]) == 0
+    assert json.loads(capsys.readouterr().out) == report
