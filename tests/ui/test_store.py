@@ -51,6 +51,7 @@ def test_old_schema_migrates_and_stats_include_status_and_rates(tmp_path):
         store.add_message("c","assistant","new",speaker="Urania",status="dogrulandi",tok_s=12.0)
         msgs=store.messages("c")
         assert msgs[0]["status"] is None
+        assert msgs[0]["tools"] == [] and msgs[0]["feedback"] is None
         assert msgs[1]["status"]=="dogrulandi"
         assert store.stats()["by_expert"]["Urania"]["answers"]==2
         assert store.stats()["by_expert"]["Urania"]["status"]["dogrulandi"]==1

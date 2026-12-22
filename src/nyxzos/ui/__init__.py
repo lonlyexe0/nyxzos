@@ -11,7 +11,8 @@ HTTP API (JSON, UTF-8):
   POST   /api/chats        {"title"?}   → chat nesnesi (varsayılan başlık "Yeni sohbet")
   PATCH  /api/chats/<id>   {"title"}    → chat nesnesi
   DELETE /api/chats/<id>                → {"ok": true}
-  GET    /api/chats/<id>/messages       → [{"id","role":"user"|"assistant","content","speaker","speaker_key","verified","route","created_at"}]
+  GET    /api/chats/<id>/messages       → [{"id","role":"user"|"assistant","content","speaker","speaker_key","verified","status","route","tools","feedback","created_at"}]
+  POST   /api/chats/<id>/messages/<mid>/feedback {"rating":"up"|"down","note"?} → assistant mesajı için geri bildirim; eğitim aktarımına otomatik girmez
   POST   /api/chats/<id>/messages {"content"} → text/event-stream (SSE):
          event: meta   data: {"speaker","speaker_key","route","verified","tool_mode","status"}
                        status: "dogrulandi" (uzman cevabı doğrulandı) | "aracla_hesaplandi" (uzman yanlış/doğrulanamadı, araç sonucu verildi)
@@ -26,7 +27,7 @@ HTTP API (JSON, UTF-8):
          event: error  data: {"message"}
          Kullanıcı mesajı ve tamamlanan asistan cevabı SQLite'a yazılır; ilk mesajda başlık otomatik (ilk 40 karakter).
   GET    /api/stats                     → {"chats","messages","mnemosyne_records" (Brain memory_db kayıt sayısı),"model" (kısa: "Kalliope 2,7M · Urania 2,7M"),"tok_s_last",
-                                           "experts":[{"key","name","status":"hazir"|"henuz_egitilmedi"}]}
+                                           "experts":[{"key","name","status":"hazir"|"henuz_egitilmedi"}],"by_expert":{"Urania":{"feedback":{"up","down","total","positive_rate"}}}}
   GET    /api/memory?q=&limit=          → Mnemosyne kayıtları (arama) · DELETE /api/memory/<id> → unut
   GET    /api/curiosity                 → Pandora kuyruğu (konu, puan, durum, park edilenler, son günlük kayıtları)
   GET    /api/chats/<id>/export?format=md|json → indirilebilir dosya (Content-Disposition); md'de [Uzman] başlıkları + durum etiketleri
