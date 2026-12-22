@@ -549,6 +549,25 @@ class CheckpointUploader:
                                for t in (r.get("tags") or [])}
         self._set(kilit="tutuluyor", son_kalp_atisi=self._clock())
 
+    def put_file(self, path, rel_name: str) -> bool:
+        """Checkpoint DIŞI küçük dosya (ör. eval_suite/step-N.json) → depoda <run>/files/<rel_name>. Yayın STATE'ine
+        girmez, A/B/kilometre taşı kurallarını etkilemez. Sahiplik yoksa atlanır; hata eğitimi durdurmaz → False."""
+        rel = str(rel_name).replace("\\", "/").lstrip("/")
+        if not rel or ".." in rel.split("/"):
+            self._error(f"geçersiz dosya adı: {rel_name!r}")
+            return False
+        if self._lost or not self._owned:
+            self._error(f"sahiplik yok: {rel} yüklenmedi")
+            return False
+        name = f"{self.run}/files/{rel}"
+        try:
+            self._retry(lambda: self.backend.put(Path(path), name, {"run": self.run, "kind": "file"}), name,
+                        fenced=True)
+        except Exception as e:  # noqa: BLE001
+            self._error(f"dosya yüklenemedi {rel}: {type(e).__name__}: {e}")
+            return False
+        return True
+
     def heartbeat(self) -> None:
         self._mutate(lambda s: s)
         self._set(son_kalp_atisi=self._clock())
