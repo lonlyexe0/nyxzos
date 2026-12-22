@@ -258,7 +258,8 @@ def _near_duplicate_ratio(records: list[dict[str, Any]]) -> float:
 
 
 def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path, ...] = (),
-                   review_rate: float = 0.03) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+                   review_rate: float = 0.03, source_records: list[dict[str, Any]] | None = None,
+                   source_reports: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     if n < 1 or not 0.02 <= review_rate <= 0.05:
         raise ValueError("n pozitif, review_rate %2–5 arasında olmalı")
     filter_obj = None
@@ -300,18 +301,42 @@ def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path,
             attempts += 1
     if len(records) != n:
         raise RuntimeError(f"Sızıntı/tekrar filtresinden sonra {n} yerine {len(records)} kayıt üretildi")
-    duplicate_ratio = _near_duplicate_ratio(records)
-    if duplicate_ratio >= 0.05:
-        raise RuntimeError(f"Yakın tekrar oranı %{duplicate_ratio * 100:.2f} (üst sınır %5)")
-    counts = {category: sum(row["producer_category"] == category for row in records) for category in CATEGORIES}
+    humans = list(source_records or [])
+    for row in humans:
+        origin = str(row.get("origin", "")).casefold()
+        authoring = str(row.get("meta", {}).get("authoring", "")).casefold()
+        if (row.get("yazar_turu") != "insan" or row.get("human_onayi") is not False or not row.get("lisans")
+                or not row.get("source") or any(marker in origin or marker in authoring
+                                                  for marker in ("model", "llm", "teacher", "synthetic"))):
+            raise ValueError("Dış SFT kaynağı insan yazımı, lisanslı ve inceleme-onayı bekliyor olmalı")
+    candidates = [*records, *humans]
+    from nyxzos.data.dedup import StreamingDedupIndex
+
+    indexer = StreamingDedupIndex(jaccard_threshold=0.9, seed=seed)
+    for row in candidates:
+        indexer.add("\n".join(str(message.get("content", "")) for message in row["messages"]))
+    dedup = indexer.finalize()
+    duplicate_ratio = (len(candidates) - len(dedup.kept_indices)) / max(1, len(candidates))
+    records = [candidates[index] for index in dedup.kept_indices]
+    if sum(row.get("yazar_turu") == "programatik" for row in records) < n:
+        raise RuntimeError("Near-dup elemesi programatik hedefi 3.000+ altına düşürdü")
+    category_names = sorted(set(CATEGORIES) | {str(row.get("producer_category", row.get("kategori", "bilinmiyor")))
+                                                for row in records})
+    counts = {category: sum(row.get("producer_category", row.get("kategori")) == category for row in records)
+              for category in category_names}
     sample_count = max(1, round(n * review_rate))
     sample_rng = random.Random(seed ^ 0x5F7A)
     sample_ids = sorted(row["id"] for row in sample_rng.sample(records, min(sample_count, n)))
+    lint_counts = {status: sum(row.get("lint", {}).get("status") == status for row in records)
+                   for status in ("geçti", "uyarı", "hata")}
     manifest = {"schema_version": "nyxzos-sft-gen-batch/1", "producer_version": PRODUCER_VERSION,
                 "seed": seed, "requested": n, "generated": len(records), "source": "programatik",
                 "license": LICENSE, "category_counts": counts, "template_counts": PRODUCER_TEMPLATE_COUNTS,
                 "near_duplicate_ratio": duplicate_ratio,
-                "lint_counts": {"geçti": len(records), "uyarı": 0, "hata": 0},
+                "source_counts": {source: sum(row.get("source") == source for row in records)
+                                  for source in sorted({str(row.get("source", "")) for row in records})},
+                "source_reports": source_reports or [],
+                "lint_counts": lint_counts,
                 "review_rate": review_rate, "review_sample_ids": sample_ids,
                 "review_status": "pending", "human_approval_required": True}
     manifest["batch_id"] = "batch_" + hashlib.sha256(json.dumps(
@@ -320,11 +345,13 @@ def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path,
 
 
 def write_batch(out_dir: str | Path, n: int = 5000, *, seed: int = 42, review_rate: float = 0.03,
-                eval_hash_files: tuple[str | Path, ...] = ()) -> dict[str, Any]:
+                eval_hash_files: tuple[str | Path, ...] = (), source_records: list[dict[str, Any]] | None = None,
+                source_reports: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     out = Path(out_dir).expanduser()
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise FileExistsError(f"SFT üretim dizini dolu: {out}")
-    records, manifest = generate_batch(n, seed=seed, review_rate=review_rate, eval_hash_files=eval_hash_files)
+    records, manifest = generate_batch(n, seed=seed, review_rate=review_rate, eval_hash_files=eval_hash_files,
+                                       source_records=source_records, source_reports=source_reports)
     out.mkdir(parents=True, exist_ok=True)
     jsonl = out / "conversations.jsonl"
     jsonl.write_text("".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in records),
@@ -342,6 +369,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--review-rate", type=float, default=0.03)
     parser.add_argument("--eval-hash", action="append", default=[], help="eval/sınav hash veya fixture yolu")
+    parser.add_argument("--source", action="append", default=[], metavar="ID=LOCAL_PATH",
+                        help="Envanterdeki kaynak için sahip/Colab'ın önceden indirdiği yerel dosya; tekrarlanabilir")
     parser.add_argument("--dry-plan", action="store_true")
     args = parser.parse_args(argv)
     if args.dry_plan:
@@ -353,8 +382,19 @@ def main(argv: list[str] | None = None) -> int:
                           "review_rate": args.review_rate, "review_sample": sample, "out": str(args.out)},
                          ensure_ascii=False))
         return 0
+    source_records, source_reports = [], []
+    if args.source:
+        from nyxzos.data.sft_sources import load_sft_source_records
+        for source_arg in args.source:
+            source_id, sep, local_path = source_arg.partition("=")
+            if not sep or not source_id or not local_path:
+                parser.error("--source ID=LOCAL_PATH biçiminde olmalı")
+            rows, report = load_sft_source_records(source_id, local_path)
+            source_records.extend(rows)
+            source_reports.append(report)
     manifest = write_batch(args.out, args.n, seed=args.seed, review_rate=args.review_rate,
-                           eval_hash_files=tuple(args.eval_hash))
+                           eval_hash_files=tuple(args.eval_hash), source_records=source_records,
+                           source_reports=source_reports)
     print(json.dumps({key: manifest[key] for key in ("batch_id", "generated", "category_counts", "review_rate",
                                                       "review_status", "near_duplicate_ratio")}, ensure_ascii=False))
     return 0
