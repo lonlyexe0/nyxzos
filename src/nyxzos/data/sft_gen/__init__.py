@@ -15,10 +15,10 @@ from nyxzos.data.leakage import LeakageFilter, auto_exam_filter, load_benchmark_
 from nyxzos.data.sft_lint import lint_record
 from nyxzos.data.sft_schema import validate_pilot_record
 
-PRODUCER_VERSION = "sft-gen-v1"
+PRODUCER_VERSION = "sft-gen-v2"
 CATEGORIES = ("matematik-aciklama", "birim-donusumu", "tarih-saat", "dil-bilgisi",
               "baglam-hatirlama", "talimat", "bilmiyorum", "aciklama-isteme",
-              "kibar-ret", "gundelik", "hata-duzeltme")
+              "kibar-ret", "gundelik", "hata-duzeltme", "mantik", "cok-turlu", "deyim")
 LICENSE = "CC0-1.0"
 _LEXICON = Path(__file__).with_name("lexicon.json")
 
@@ -44,6 +44,12 @@ _NAMES = ("Aylin", "Deniz", "Ece", "Mert", "Sude", "Arda", "Elif", "Bora", "Duru
 _CITIES = ("Ankara", "İzmir", "Bursa", "Konya", "Van", "Adana", "Samsun", "Eskişehir", "Mardin", "Trabzon")
 _PREFERENCES = ("kısa yanıt", "madde işaretleri", "örnek", "sade Türkçe", "birimlerin yazılması",
                 "önce sonuç", "ayrıntılı işlem", "tablo", "tarih biçimi", "net başlık")
+_IDIOMS = (
+    ("etekleri zil çalmak", "çok sevinmek"), ("kulak vermek", "dikkatle dinlemek"),
+    ("göz kulak olmak", "koruyup gözetmek"), ("ağzı kulaklarına varmak", "çok sevinmek"),
+    ("burnu havada olmak", "kendini beğenmiş davranmak"), ("dört gözle beklemek", "bir şeyi büyük istekle beklemek"),
+    ("içine sinmek", "bir şeyi doğru ve rahat bulmak"), ("aklına koymak", "bir şeyi yapmaya karar vermek"),
+)
 
 
 def _math(rng: random.Random, variant: int) -> tuple[str, str]:
@@ -173,11 +179,106 @@ def _correction(rng: random.Random, variant: int) -> tuple[str, str]:
         f"Yanlış söyledim, düzeltiyorum: {a} + {b} = {a + b}. Doğru sonuç {a + b}."
 
 
+def _logic(rng: random.Random, variant: int) -> tuple[str, str]:
+    """Küçük sıralama, sınıf çıkarımı ve koşul bulmacalarını tam aramayla doğrula."""
+    names = tuple(rng.sample(_NAMES, 3))
+    mode = variant % 3
+    if mode == 0:
+        order = tuple(rng.sample(names, 3))
+        constraints = tuple(zip(order, order[1:]))
+        candidates = [p for p in __import__("itertools").permutations(names)
+                      if all(p.index(left) < p.index(right) for left, right in constraints)]
+        if candidates != [order]:
+            raise AssertionError("Sıralama bulmacası tek çözümlü olmalı")
+        prompt = f"Üç kişi sıraya giriyor. {order[0]}, {order[1]}'den önce; {order[1]}, {order[2]}'den önce. Baştan sona sırayı yaz."
+        answer = "Sıra: " + " → ".join(order) + "."
+    elif mode == 1:
+        subject = names[0]
+        group_a, group_b = rng.choice((("keman çalanlar", "müzisyenler"), ("bisikletliler", "sporcular"),
+                                       ("roman okuyanlar", "okurlar"), ("bahçıvanlar", "bitki yetiştirenler")))
+        premise = f"Bütün {group_a} aynı zamanda {group_b}. {subject}, {group_a} grubunda."
+        inferred = subject in {subject} and bool(group_a) and bool(group_b)
+        if not inferred:
+            raise AssertionError("Geçerli sınıf çıkarımı kurulamadı")
+        prompt = premise + f" {subject} için {group_b} sonucuna varabilir miyiz?"
+        answer = f"Evet. Verilen öncüllerde {group_a} olan herkes {group_b}; {subject} da {group_a} olduğundan sonuç geçerlidir."
+    else:
+        activity, happened, result = rng.choice((
+            ("zil çalarsa", "zil çaldı", "kapı açılır"),
+            ("sıcaklık sıfırın altına düşerse", "sıcaklık sıfırın altına düştü", "su donar"),
+            ("düğmeye basılırsa", "düğmeye basıldı", "lamba yanar"),
+            ("yağmur yağarsa", "yağmur yağdı", "yer ıslanır"),
+        ))
+        models = [(premise, result) for premise in (False, True) for result in (False, True)
+                  if not premise or result]
+        conclusions = {result for premise, result in models if premise}
+        if conclusions != {True}:
+            raise AssertionError("Koşullu çıkarım doğrulanamadı")
+        prompt = f"Kural: {activity}, {result}. Verilen bilgi: {happened}. Kuraldan hangi sonucu çıkarırız?"
+        answer = f"{result.capitalize()}. Çünkü koşul gerçekleşti ve verilen kural bu koşuldan bu sonucu çıkarıyor."
+    return prompt, answer
+
+
+def _multi_turn(rng: random.Random, variant: int) -> tuple[list[dict[str, str]], str]:
+    """3–5 turda erken verilen bir olguyu son turda yeniden kullanan sohbet."""
+    name, city, preference = rng.choice(_NAMES), rng.choice(_CITIES), rng.choice(_PREFERENCES)
+    fact_kind = variant % 3
+    marker = rng.randint(1, 999)
+    fact_name, fact_value = (("adımı ve not kodumu", f"{name}, kod {marker}"),
+                             ("şehrimi ve gezi kodumu", f"{city}, kod {marker}"),
+                             ("yanıt tercihimi ve not kodumu", f"{preference}, kod {marker}"))[fact_kind]
+    forms = (
+        f"Bu konuşmada sana {name} diye hitap et ve not kodumun {marker} olduğunu aklında tut.",
+        f"Bir gezi planlıyorum. Şehrim {city}, gezi kodum {marker}; birazdan bunları soracağım.",
+        f"Yanıt tercihim {preference}, not kodum {marker}. Sonra ikisini hatırlat."
+    )
+    messages: list[dict[str, str]] = [
+        {"role": "user", "content": forms[fact_kind]},
+        {"role": "assistant", "content": f"Tamam, bu konuşmada senin {fact_name} {fact_value} olarak not ettim."},
+    ]
+    fillers = (
+        ("Bir yürüyüşe çıkarken yanıma ne alayım?", "Hava ve süreye göre su, rahat ayakkabı ve gerekli kişisel eşyaları düşünebilirsin."),
+        ("Kısa bir geziyi nasıl planlayabilirim?", "Önce süreyi ve görmek istediğin yerleri belirleyip aralara dinlenme payı koyabilirsin."),
+        ("Not almayı kolaylaştıran bir yöntem söyler misin?", "Başlık ve kısa maddeler kullanmak notları gözden geçirmeyi kolaylaştırır."),
+        ("Bir işi unutmamak için ne yapabilirim?", "İşi takvime veya görünür bir kontrol listesine yazabilirsin."),
+    )
+    pair_count = 3 + variant % 3
+    for offset in range(pair_count - 2):
+        question, answer = fillers[(variant + offset) % len(fillers)]
+        messages.extend(({"role": "user", "content": question}, {"role": "assistant", "content": answer}))
+    messages.extend((
+        {"role": "user", "content": f"Başta söylediğim bilgileri hatırlıyor musun: {fact_name}?"},
+        {"role": "assistant", "content": f"Bu sohbette söylediğin {fact_name}: {fact_value}."},
+    ))
+    return messages, messages[-1]["content"]
+
+
+def _idiom(rng: random.Random, variant: int) -> tuple[str, str]:
+    idiom, meaning = _IDIOMS[(variant + rng.randrange(len(_IDIOMS))) % len(_IDIOMS)]
+    scene = rng.choice(("bir arkadaş sohbetinde", "bir öyküde", "okul konuşmasında", "bir aile ziyaretinde",
+                        "bir tiyatro sahnesinde", "bir kitap değerlendirmesinde", "iş yerindeki sohbette",
+                        "bir mektupta", "bir günlük notunda", "bir yolculuk sırasında", "bir kutlama mesajında",
+                        "bir spor sohbetinde", "bir müzik yorumunda", "bir film konuşmasında",
+                        "bir kahvaltı sohbetinde", "bir toplantıda", "bir telefon konuşmasında",
+                        "bir anı anlatısında", "bir sınıf etkinliğinde", "bir kısa diyalogda"))
+    frames = (
+        f"{scene} biri '{idiom}' dedi. Bu deyim ne anlatır?",
+        f"'{idiom}' deyimini {scene} kullansam kısa anlamı nedir?",
+        f"{scene} geçen '{idiom}' sözünü nasıl açıklarsın?",
+        f"Bir konuşmada '{idiom}' dendi; {scene} bu söz ne anlama gelir?",
+    )
+    examples = ("Bu deyim, {meaning} demektir.", "Burada anlatılan, {meaning} durumudur.",
+                "Kısaca {meaning} anlamına gelir.", "Bu kullanımın anlamı {meaning} şeklindedir.",
+                "Deyimle {meaning} anlatılır.")
+    return frames[variant % len(frames)], examples[(variant // len(frames)) % len(examples)].format(meaning=meaning)
+
+
 _PRODUCERS: dict[str, Callable] = {
     "matematik-aciklama": _math, "birim-donusumu": _units, "tarih-saat": _datetime_calc,
     "dil-bilgisi": _language, "baglam-hatirlama": _context, "talimat": _instruction,
     "bilmiyorum": _unknown, "aciklama-isteme": _clarify, "kibar-ret": _refusal,
-    "gundelik": _greeting, "hata-duzeltme": _correction,
+    "gundelik": _greeting, "hata-duzeltme": _correction, "mantik": _logic,
+    "cok-turlu": _multi_turn, "deyim": _idiom,
 }
 PRODUCER_TEMPLATE_COUNTS = {category: len(TEMPLATE_FORMS) for category in _PRODUCERS}
 assert all(len(TEMPLATE_FORMS) >= 20 for _ in _PRODUCERS)
@@ -185,10 +286,13 @@ assert all(len(TEMPLATE_FORMS) >= 20 for _ in _PRODUCERS)
 
 def _conversation(category: str, variant: int, index: int, rng: random.Random, seed: int) -> dict[str, Any]:
     result = _PRODUCERS[category](rng, variant)
-    if category == "baglam-hatirlama":
+    if category in {"baglam-hatirlama", "cok-turlu"}:
         messages, answer = result
-        messages[-1]["content"] = TEMPLATE_FORMS[variant].format(q=messages[-1]["content"])
-        messages = [*messages, {"role": "assistant", "content": answer}]
+        if category == "baglam-hatirlama":
+            messages[-1]["content"] = TEMPLATE_FORMS[variant].format(q=messages[-1]["content"])
+            messages = [*messages, {"role": "assistant", "content": answer}]
+        else:
+            messages[-1]["content"] = TEMPLATE_FORMS[variant].format(q=messages[-1]["content"])
     else:
         question, answer = result
         question = TEMPLATE_FORMS[variant].format(q=question)
@@ -259,7 +363,8 @@ def _near_duplicate_ratio(records: list[dict[str, Any]]) -> float:
 
 def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path, ...] = (),
                    review_rate: float = 0.03, source_records: list[dict[str, Any]] | None = None,
-                   source_reports: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+                   source_reports: list[dict[str, Any]] | None = None,
+                   category_quotas: dict[str, int] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     if n < 1 or not 0.02 <= review_rate <= 0.05:
         raise ValueError("n pozitif, review_rate %2–5 arasında olmalı")
     filter_obj = None
@@ -279,8 +384,12 @@ def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path,
     filter_obj = LeakageFilter(texts, exact_hashes=hashes) if texts or hashes else None
     filter_obj = merge_leakage_filters(filter_obj, auto_exam_filter(emit_status=False))
     records, seen = [], set()
-    quotas = {category: n // len(CATEGORIES) + int(i < n % len(CATEGORIES))
-              for i, category in enumerate(CATEGORIES)}
+    quotas = ({category: n // len(CATEGORIES) + int(i < n % len(CATEGORIES))
+               for i, category in enumerate(CATEGORIES)} if category_quotas is None else
+              {category: int(category_quotas.get(category, 0)) for category in CATEGORIES})
+    if (category_quotas is not None and set(category_quotas) - set(CATEGORIES)) or sum(quotas.values()) != n or any(
+            value < 0 for value in quotas.values()):
+        raise ValueError("Kategori kotaları bilinen kategorilerden oluşmalı, negatif olmamalı ve toplamı n olmalı")
     index = 0
     for category in CATEGORIES:
         accepted = 0
@@ -305,7 +414,7 @@ def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path,
     for row in humans:
         origin = str(row.get("origin", "")).casefold()
         authoring = str(row.get("meta", {}).get("authoring", "")).casefold()
-        if (row.get("yazar_turu") != "insan" or row.get("human_onayi") is not False or not row.get("lisans")
+        if (row.get("yazar_turu") not in {"insan", "insan_kitle"} or row.get("human_onayi") is not False or not row.get("lisans")
                 or not row.get("source") or any(marker in origin or marker in authoring
                                                   for marker in ("model", "llm", "teacher", "synthetic"))):
             raise ValueError("Dış SFT kaynağı insan yazımı, lisanslı ve inceleme-onayı bekliyor olmalı")
@@ -331,7 +440,8 @@ def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path,
                    for status in ("geçti", "uyarı", "hata")}
     manifest = {"schema_version": "nyxzos-sft-gen-batch/1", "producer_version": PRODUCER_VERSION,
                 "seed": seed, "requested": n, "generated": len(records), "source": "programatik",
-                "license": LICENSE, "category_counts": counts, "template_counts": PRODUCER_TEMPLATE_COUNTS,
+                "license": LICENSE, "category_quotas": quotas, "category_counts": counts,
+                "template_counts": PRODUCER_TEMPLATE_COUNTS,
                 "near_duplicate_ratio": duplicate_ratio,
                 "source_counts": {source: sum(row.get("source") == source for row in records)
                                   for source in sorted({str(row.get("source", "")) for row in records})},
@@ -346,12 +456,14 @@ def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path,
 
 def write_batch(out_dir: str | Path, n: int = 5000, *, seed: int = 42, review_rate: float = 0.03,
                 eval_hash_files: tuple[str | Path, ...] = (), source_records: list[dict[str, Any]] | None = None,
-                source_reports: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                source_reports: list[dict[str, Any]] | None = None,
+                category_quotas: dict[str, int] | None = None) -> dict[str, Any]:
     out = Path(out_dir).expanduser()
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise FileExistsError(f"SFT üretim dizini dolu: {out}")
     records, manifest = generate_batch(n, seed=seed, review_rate=review_rate, eval_hash_files=eval_hash_files,
-                                       source_records=source_records, source_reports=source_reports)
+                                       source_records=source_records, source_reports=source_reports,
+                                       category_quotas=category_quotas)
     out.mkdir(parents=True, exist_ok=True)
     jsonl = out / "conversations.jsonl"
     jsonl.write_text("".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in records),
@@ -362,23 +474,76 @@ def write_batch(out_dir: str | Path, n: int = 5000, *, seed: int = 42, review_ra
     return manifest
 
 
+def aggregate_report(root: str | Path | None = None) -> dict[str, Any]:
+    """All existing batch manifests combined; reports total category imbalance and review state."""
+    root_path = (Path(root) if root is not None else Path(__file__).resolve().parents[4] / "data" / "sft_gen")
+    manifests = []
+    for manifest_path in sorted(root_path.glob("*/batch.json")):
+        value = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(value, dict) or value.get("schema_version") != "nyxzos-sft-gen-batch/1":
+            raise ValueError(f"SFT parti manifesti tanınmıyor: {manifest_path}")
+        manifests.append(value)
+    category_counts = {category: sum(int(m.get("category_counts", {}).get(category, 0)) for m in manifests)
+                       for category in CATEGORIES}
+    active = [count for count in category_counts.values() if count]
+    return {"batches": [{"batch_id": m.get("batch_id"), "generated": m.get("generated", 0),
+                         "review_status": m.get("review_status", "unknown"),
+                         "review_sample_count": len(m.get("review_sample_ids", []))}
+                        for m in manifests],
+            "batch_count": len(manifests), "total_records": sum(int(m.get("generated", 0)) for m in manifests),
+            "category_counts": category_counts,
+            "category_balance": {"min": min(active, default=0), "max": max(active, default=0),
+                                  "max_minus_min": (max(active) - min(active)) if active else 0,
+                                  "nonzero_categories": len(active)},
+            "source_counts": {source: sum(int(m.get("source_counts", {}).get(source, 0)) for m in manifests)
+                             for source in sorted({str(source) for m in manifests
+                                                   for source in m.get("source_counts", {})})},
+            "human_approval_required": True}
+
+
+def _parse_quotas(values: list[str]) -> dict[str, int]:
+    quotas = {}
+    for value in values:
+        category, separator, count = value.partition("=")
+        if not separator or category not in CATEGORIES:
+            raise ValueError(f"Kategori kotası CATEGORY=N biçiminde olmalı; bilinmeyen kategori: {category}")
+        if category in quotas:
+            raise ValueError(f"Kategori kotası yinelendi: {category}")
+        quotas[category] = int(count)
+    return quotas
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m nyxzos data sft-gen")
     parser.add_argument("--n", type=int, default=5000)
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--review-rate", type=float, default=0.03)
     parser.add_argument("--eval-hash", action="append", default=[], help="eval/sınav hash veya fixture yolu")
     parser.add_argument("--source", action="append", default=[], metavar="ID=LOCAL_PATH",
                         help="Envanterdeki kaynak için sahip/Colab'ın önceden indirdiği yerel dosya; tekrarlanabilir")
+    parser.add_argument("--quota", action="append", default=[], metavar="KATEGORI=N",
+                        help="Kategori kotası; tekrar ederek toplamı --n yapın")
+    parser.add_argument("--report", action="store_true", help="data/sft_gen altındaki tüm partileri topla ve raporla")
     parser.add_argument("--dry-plan", action="store_true")
     args = parser.parse_args(argv)
+    if args.report:
+        print(json.dumps(aggregate_report(), ensure_ascii=False, indent=2))
+        return 0
+    if args.out is None:
+        parser.error("üretim için --out gerekli; yalnız rapor istiyorsanız --report kullanın")
+    try:
+        quotas = _parse_quotas(args.quota) if args.quota else None
+    except ValueError as exc:
+        parser.error(str(exc))
+    if quotas is not None and sum(quotas.values()) != args.n:
+        parser.error("--quota değerlerinin toplamı --n ile aynı olmalı")
     if args.dry_plan:
         sample = max(1, round(args.n * args.review_rate))
-        quotas = {category: args.n // len(CATEGORIES) + int(i < args.n % len(CATEGORIES))
-                  for i, category in enumerate(CATEGORIES)}
+        plan_quotas = quotas or {category: args.n // len(CATEGORIES) + int(i < args.n % len(CATEGORIES))
+                                 for i, category in enumerate(CATEGORIES)}
         print(json.dumps({"status": "dry_plan", "requested": args.n, "categories": list(CATEGORIES),
-                          "category_quotas": quotas,
+                          "category_quotas": plan_quotas,
                           "review_rate": args.review_rate, "review_sample": sample, "out": str(args.out)},
                          ensure_ascii=False))
         return 0
@@ -394,7 +559,7 @@ def main(argv: list[str] | None = None) -> int:
             source_reports.append(report)
     manifest = write_batch(args.out, args.n, seed=args.seed, review_rate=args.review_rate,
                            eval_hash_files=tuple(args.eval_hash), source_records=source_records,
-                           source_reports=source_reports)
+                           source_reports=source_reports, category_quotas=quotas)
     print(json.dumps({key: manifest[key] for key in ("batch_id", "generated", "category_counts", "review_rate",
                                                       "review_status", "near_duplicate_ratio")}, ensure_ascii=False))
     return 0

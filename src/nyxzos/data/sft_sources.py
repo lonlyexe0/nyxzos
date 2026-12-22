@@ -65,7 +65,7 @@ def _oasst_rows(path: Path) -> Iterable[dict[str, Any]]:
     for batch in parquet.iter_batches(batch_size=2048):
         rows = batch.to_pylist()
         for row in rows:
-            if (row.get("lang") != "tr" or row.get("deleted") is True or row.get("synthetic") is True
+            if (row.get("lang") != "tr" or row.get("deleted") is not False or row.get("synthetic") is not False
                     or row.get("model_name") not in (None, "")):
                 continue
             if row.get("review_result") is False:
@@ -92,7 +92,7 @@ def _oasst_rows(path: Path) -> Iterable[dict[str, Any]]:
                              "content": str(item.get("text") or "")} for item in path_rows]
                 if len(messages) >= 2 and len(messages) % 2 == 0:
                     authoring = next((item.get("yazar_turu") for item in path_rows
-                                      if item.get("yazar_turu") is not None), "insan")
+                                      if item.get("yazar_turu") is not None), "insan_kitle")
                     yield {"id": tree_id + ":" + str(path_rows[-1]["message_id"]), "messages": messages,
                            "family_id": tree_id, "tree_id": tree_id, "yazar_turu": authoring}
                 continue
@@ -139,7 +139,8 @@ def load_sft_source_records(source_id: str, local_path: str | Path, *, limit: in
         declared_license = str(raw.get("lisans", raw.get("license", license_name))).strip()
         if (_model_authored(author) or raw.get("synthetic") is True or _model_authored(raw.get("origin"))
                 or _model_authored(raw.get("authoring"))
-                or (raw.get("yazar_turu") is not None and author not in {"insan", "human", "human_crowdsourced"})
+                or (raw.get("yazar_turu") is not None and author not in {
+                    "insan", "insan_kitle", "human", "human_crowdsourced"})
                 or declared_license.casefold() != license_name.casefold()):
             stats["model_author_rejected"] += 1
             continue
@@ -184,7 +185,7 @@ def load_sft_source_records(source_id: str, local_path: str | Path, *, limit: in
             source_category = "cok-turlu" if len(messages) > 2 else "soru-cevap"
         tree = str(raw.get("family_id") or raw.get("tree_id") or raw.get("id") or digest[:20])
         record = {"id": "sft-human-" + digest[:24], "messages": messages, "source": source_id,
-                  "kaynak": source_id, "license": license_name, "lisans": license_name, "yazar_turu": "insan",
+                  "kaynak": source_id, "license": license_name, "lisans": license_name, "yazar_turu": "insan_kitle",
                   "origin": "human_crowdsourced", "human_onayi": False, "insan_onayi": False,
                   "kisisel_veri_temizlendi": True, "kategori": source_category,
                   "producer_category": source_category, "mix_kategori": source_category,
@@ -205,6 +206,17 @@ def load_sft_source_records(source_id: str, local_path: str | Path, *, limit: in
         rows.append(record)
         if limit is not None and len(rows) >= limit:
             break
+    if rows:
+        from nyxzos.data.dedup import StreamingDedupIndex
+
+        dedup = StreamingDedupIndex(jaccard_threshold=0.9, seed=42)
+        for row in rows:
+            dedup.add("\n".join(message["content"] for message in row["messages"]))
+        result = dedup.finalize()
+        stats["near_duplicates"] = result.near_dropped
+        rows = [rows[index] for index in result.kept_indices]
+    else:
+        stats["near_duplicates"] = 0
     stats["accepted"] = len(rows)
     stats["license"] = license_name
     stats["source_id"] = source_id
