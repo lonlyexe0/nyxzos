@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| Tur 24: SFT öncesi sohbet kalitesi (sohbet kalıbı kural katmanı, dil cevabı alaka süzgeci, dialog cevap türleri) | claude | mimari | bitti | orchestrator/social.py, orchestrator/brain.py, orchestrator/user_memory.py, eval/dialog.py, configs/brain_v5.yaml |
+| Tur 25: V5.3 kontrollü sürekli öğrenme hattı (python -m nyxzos learn; colab learn) | claude | mimari | bitti | train/learn.py, configs/learn_policy.yaml, colab (learn adımı) |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |

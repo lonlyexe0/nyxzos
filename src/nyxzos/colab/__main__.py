@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Callable
 
 DEFAULT_OUT = Path(os.environ.get("NYXZOS_RUNS_DIR", "runs/colab"))
-STEP_ORDER = ("olcum", "veri", "t0t1", "buyume", "kalliope_sft", "gaia", "atlas_heph")
+STEP_ORDER = ("olcum", "veri", "t0t1", "buyume", "kalliope_sft", "gaia", "atlas_heph", "learn")
 NOTEBOOKS = {
     "olcum": "03_a100_olcum.ipynb",
     "veri": "04_faz1_veri.ipynb",
@@ -21,6 +21,7 @@ NOTEBOOKS = {
     "kalliope_sft": "07_kalliope_sft.ipynb",
     "gaia": "08_gaia.ipynb",
     "atlas_heph": "09_atlas_hephaistos.ipynb",
+    "learn": None,  # defter yok: python -m nyxzos colab learn (nyxzos.train.learn)
 }
 FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures"
 
@@ -485,6 +486,31 @@ def _run_atlas_heph(ctx: StepContext) -> dict:
     return {"atlas_returncode": atlas, "hephaistos_returncode": heph}
 
 
+def _run_learn(ctx: StepContext) -> dict:
+    """V5.3 kontrollü sürekli öğrenme (python -m nyxzos learn). Gerçek: NYXZOS_LEARN_POOL (onaylı havuz) zorunlu,
+    NYXZOS_LEARN_PARENT (yoksa SFT ebeveyni), NYXZOS_SFT_REPLAY_DATA (%20 replay), configs/learn_policy.yaml; her
+    koşu yeni dal (learn_<zaman>). Kuru: minik fixture (ebeveyn + ReviewPool + replay) ile CPU'da uçtan uca."""
+    from nyxzos.train.learn import TINY_POLICY, learn, make_tiny_fixture
+
+    ctx.step_out.mkdir(parents=True, exist_ok=True)
+    if ctx.dry_run:
+        fx = make_tiny_fixture(ctx.step_out / "fixture")
+        rep = learn(fx["parent"], fx["pool"], ctx.step_out / f"learn_{int(time.time())}", replay_data=fx["replay"],
+                    policy=TINY_POLICY, device="cpu", base_brain_config=None)
+    else:
+        pool = os.environ.get("NYXZOS_LEARN_POOL")
+        if not pool:
+            raise ValueError("NYXZOS_LEARN_POOL gerekli: onaylı inceleme havuzu (review_pool.sqlite veya onaylı JSONL)")
+        parent = Path(os.environ["NYXZOS_LEARN_PARENT"]).expanduser() if os.environ.get("NYXZOS_LEARN_PARENT") \
+            else _resolve_sft_parent(dry_run=False, env_value=os.environ.get("NYXZOS_SFT_PARENT"))
+        policy = Path("configs/learn_policy.yaml")
+        rep = learn(parent, pool, ctx.step_out / f"learn_{int(time.time())}",
+                    replay_data=os.environ.get("NYXZOS_SFT_REPLAY_DATA"),
+                    policy=policy if policy.is_file() else None, device=ctx.device)
+    return {"durum": rep["durum"], "out": rep["out"], "onayli": rep["havuz"]["onayli"],
+            "kabul": (rep.get("karar") or {}).get("accepted"), "nedenler": (rep.get("karar") or {}).get("nedenler")}
+
+
 DEFAULT_HANDLERS: dict[str, Callable[[StepContext], object]] = {
     "olcum": _run_olcum,
     "veri": _run_veri,
@@ -493,6 +519,7 @@ DEFAULT_HANDLERS: dict[str, Callable[[StepContext], object]] = {
     "kalliope_sft": _run_kalliope_sft,
     "gaia": _run_gaia,
     "atlas_heph": _run_atlas_heph,
+    "learn": _run_learn,
 }
 
 
