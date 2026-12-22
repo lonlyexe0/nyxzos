@@ -588,8 +588,12 @@ def write_preds(path: Path, rows: list[dict], append: bool = False) -> None:
 def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str, reverse: bool = False,
                            max_new_tokens: int = 8, loaded=None, set_name: str = "val", preds: list | None = None,
                            extra: dict | None = None, position_coupling: dict | None = None,
-                           batch_size: int = 64) -> dict:
-    """reverse=True: uzman çıktısının ilk rakam dizisi Brain'e verilmeden geri çevrilir (aynı ölçüm yolu)."""
+                           batch_size: int = 1) -> dict:
+    """reverse=True: uzman çıktısının ilk rakam dizisi Brain'e verilmeden geri çevrilir.
+
+    batch_size=1 varsayılanı kasıtlı olarak eski tekil callable yolunu kullanır. Padded batch yolu opt-in kalır
+    çünkü temsil uyumlu satır-bazlı eşdeğerlik, özellikle PC/Abacus checkpoint'lerinde ayrıca doğrulanmalıdır.
+    """
     from nyxzos.cli.common import load_run
     from nyxzos.orchestrator.brain import mat_prompt, normalize_mat_output
     from nyxzos.orchestrator.representation import loaded_position_fn
@@ -601,8 +605,16 @@ def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str, reverse:
     over = sum(1 + len(loaded.tokenizer.encode(mat_prompt(p["question"]))) + max_new_tokens > T for p in val)
     prompts = [mat_prompt(p["question"]) for p in val]
     generation_started = time.perf_counter()
-    generated = _batched_greedy_replies(loaded, prompts, max_new_tokens=max_new_tokens,
-                                        batch_size=batch_size, position_fn=pfn)
+    if batch_size <= 1:
+        from nyxzos.cli.chat import make_expert_callable
+        expert = make_expert_callable(loaded, max_new_tokens=max_new_tokens, temperature=0.0, top_k=None, seed=0,
+                                      **({"position_fn": pfn, "auto_positions": False} if pfn is not None else {}))
+        generated = [expert(prompt) for prompt in prompts]
+        effective_batch_size = 1
+    else:
+        generated = _batched_greedy_replies(loaded, prompts, max_new_tokens=max_new_tokens,
+                                            batch_size=batch_size, position_fn=pfn)
+        effective_batch_size = batch_size
     generation_seconds = time.perf_counter() - generation_started
     answers, raw_log = iter(generated), []
 
@@ -614,7 +626,7 @@ def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str, reverse:
     r = scored_eval(ask, val, set_name, preds, raw_log, extra)
     # istem + üretim > max_seq_len: üretim sırasında bağlam soldan kırpılır → bu sorular adil değil
     return r | {"istem_tasan": over, "max_seq_len": T, "generation_seconds": generation_seconds,
-                "eval_batch_size": batch_size}
+                "eval_batch_size": effective_batch_size}
 
 
 def heldout_tur(name: str, max_digits: int) -> str:
@@ -632,7 +644,7 @@ def _set_sort_key(name: str):
 def evaluate_mat_sets(run_dir: Path, val: list[dict], heldout: dict, device: str,
                       max_digits: int, reverse: bool = False, preds: list | None = None,
                       extra: dict | None = None, position_coupling: dict | None = None,
-                      batch_size: int = 64) -> dict:
+                      batch_size: int = 1) -> dict:
     """v0.4 val (geriye dönük) + ayrık setler ({ad: sorular}; eski {d: sorular} da kabul). max_new: en uzun
     beklenen cevap + pay. preds set adları: "v04_val", "d2".. (toplama), "sub_d2".. (diğer türler)."""
     from nyxzos.cli.common import load_run
@@ -1244,7 +1256,7 @@ def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 12
     preds: list = []
     mx = 16 if steps_format == "none" else seq_len * 3 // 4
     evs = {name: evaluate_expert_aracsiz(rdir, items, dev, steps_format=steps_format, preds=preds,
-                                         max_new_tokens=mx, set_name=name, batch_size=64)
+                                         max_new_tokens=mx, set_name=name)
            for name, items in val_sets.items() if items}
     write_preds(out / "preds.jsonl", preds)
     by_topic: dict = {}
@@ -1289,7 +1301,7 @@ def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 12
 
 def evaluate_expert_aracsiz(run_dir: Path, val: list[dict], device: str, steps_format: str = "none",
                             preds: list | None = None, max_new_tokens: int = 16, set_name: str = "val",
-                            batch_size: int = 64) -> dict:
+                            batch_size: int = 1) -> dict:
     """Uzmanı doğrudan (Brain yönlendirmesi olmadan) eğitim biçimiyle sorar; birimli math_verify.
     steps_format ≠ none: istem "Soru: q\n" (model ara adımları kendisi yazar), cevap = ilk "Cevap:" satırı."""
     from nyxzos.cli.common import load_run
@@ -1299,8 +1311,17 @@ def evaluate_expert_aracsiz(run_dir: Path, val: list[dict], device: str, steps_f
     loaded = load_run(run_dir, device=device)
     prompts = [mat_prompt(p["question"]) if steps_format == "none" else f"Soru: {p['question']}\n" for p in val]
     generation_started = time.perf_counter()
-    generated = _batched_greedy_replies(loaded, prompts, max_new_tokens=max_new_tokens,
-                                        batch_size=batch_size, position_fn=loaded_position_fn(loaded))
+    pfn = loaded_position_fn(loaded)
+    if batch_size <= 1:
+        from nyxzos.cli.chat import make_expert_callable
+        expert = make_expert_callable(loaded, max_new_tokens=max_new_tokens, temperature=0.0, top_k=None, seed=0,
+                                      **({"position_fn": pfn, "auto_positions": False} if pfn is not None else {}))
+        generated = [expert(prompt) for prompt in prompts]
+        effective_batch_size = 1
+    else:
+        generated = _batched_greedy_replies(loaded, prompts, max_new_tokens=max_new_tokens,
+                                            batch_size=batch_size, position_fn=pfn)
+        effective_batch_size = batch_size
     generation_seconds = time.perf_counter() - generation_started
     answers, raw_log = iter(generated), []
 
@@ -1310,7 +1331,7 @@ def evaluate_expert_aracsiz(run_dir: Path, val: list[dict], device: str, steps_f
         return normalize_mat_output(raw)
 
     return scored_eval(ask, val, set_name, preds, raw_log) | {
-        "generation_seconds": generation_seconds, "eval_batch_size": batch_size}
+        "generation_seconds": generation_seconds, "eval_batch_size": effective_batch_size}
 
 
 @torch.inference_mode()

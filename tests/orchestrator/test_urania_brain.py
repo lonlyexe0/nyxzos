@@ -41,9 +41,26 @@ def test_brain_aracsiz_matches_eval_only_predictions(pc_run):
     mat = brain.experts["mat"]
     assert getattr(mat, "inner", mat).position_fn is not None  # checkpoint'ten OTOMATİK konum şeması
     assert len(preds) >= 20
+    assert ev["runs"]["byte"]["ayrik"]["d2"]["eval_batch_size"] == 1  # batched path opt-in until exact parity
     for p in preds:
         q = reverse_number_runs(p["question"])  # eval-only soruyu ters çevirip kaydeder; Brain'e kullanıcı biçimi
         assert brain.answer(q)["answer"] == p["output"], p
+
+
+def test_batched_pc_abacus_generation_matches_single_callable(pc_run):
+    from nyxzos.cli.chat import make_expert_callable
+    from nyxzos.orchestrator.brain import mat_prompt
+    from nyxzos.train.recipes import _batched_greedy_replies, reverse_number_runs
+
+    root, ev, preds = pc_run
+    loaded = load_run(root / "egitim" / "byte", device="cpu")
+    prompts = [mat_prompt(reverse_number_runs(row["question"])) for row in preds[:12]]
+    max_new = max(len(row["expected"]) for row in preds) + 4
+    single = make_expert_callable(loaded, max_new_tokens=max_new, temperature=0.0, top_k=None, seed=0)
+    expected = [single(prompt) for prompt in prompts]
+    actual = _batched_greedy_replies(loaded, prompts, max_new_tokens=max_new, batch_size=4,
+                                     position_fn=loaded_position_fn(loaded))
+    assert actual == expected
 
 
 def test_config_override_disables_coupling_and_plain_run_untouched(pc_run, tmp_path):
