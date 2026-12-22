@@ -143,7 +143,7 @@ def run_math_eval(
             )
 
     model_total = total - tool_answer_count
-    acc_stats = rate_with_wilson(correct, model_total)
+    model_stats = rate_with_wilson(correct, model_total)
     unc_stats = rate_with_wilson(uncertain, model_total)
     system_stats = rate_with_wilson(system_correct, total)
     by_family = {fam: rate_with_wilson(c, t) for fam, (c, t) in sorted(family_counts.items())}
@@ -156,14 +156,21 @@ def run_math_eval(
         "system_total": total,
         "system_accuracy_pct": system_stats["pct"],
         "system_wilson_95_pct": system_stats["wilson_95_pct"],
-        "correct": correct,
+        # Legacy mode-level counters describe the answer path requested: arac is system-assisted.
+        "correct": system_correct,
         "wrong": wrong,
         "uncertain": uncertain,
-        "total": model_total,
-        "accuracy": acc_stats["rate"],
-        "accuracy_pct": acc_stats["pct"],
-        "wilson_95": acc_stats["wilson_95"],
-        "wilson_95_pct": acc_stats["wilson_95_pct"],
+        "total": total,
+        "accuracy": system_stats["rate"],
+        "accuracy_pct": system_stats["pct"],
+        "wilson_95": system_stats["wilson_95"],
+        "wilson_95_pct": system_stats["wilson_95_pct"],
+        "model_correct": correct,
+        "model_total": model_total,
+        "model_accuracy": model_stats["rate"],
+        "model_accuracy_pct": model_stats["pct"],
+        "model_wilson_95": model_stats["wilson_95"],
+        "model_wilson_95_pct": model_stats["wilson_95_pct"],
         "uncertain_rate": unc_stats["rate"],
         "uncertain_pct": unc_stats["pct"],
         "uncertain_wilson_95": unc_stats["wilson_95"],
