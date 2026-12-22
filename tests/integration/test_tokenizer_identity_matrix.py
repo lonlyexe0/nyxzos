@@ -36,7 +36,8 @@ _ENTRYPOINTS = {
 
 
 @pytest.mark.parametrize("checkpoint_format,saved_hash", _FORMATS.items(), ids=list(_FORMATS))
-@pytest.mark.parametrize("entrypoint,(relative,guard)", _ENTRYPOINTS.items(), ids=list(_ENTRYPOINTS))
+@pytest.mark.parametrize("entrypoint,relative,guard", [(k, r, g) for k, (r, g) in _ENTRYPOINTS.items()],
+                         ids=list(_ENTRYPOINTS))
 def test_checkpoint_format_entrypoint_matrix(checkpoint_format, saved_hash, entrypoint, relative, guard):
     tokenizer = _IdentityTokenizer()
     if checkpoint_format == "demo_byte":
