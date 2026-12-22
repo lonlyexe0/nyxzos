@@ -790,7 +790,9 @@ def _write_run_fixture(root, name="kalliope"):
         "model_config": {"vocab_size": 100, "d_model": 16, "n_layers": 1, "n_heads": 2,
                        "d_ff": 32, "max_seq_len": 64},
         "train_config": {"total_steps": 5},
-        "meta": {"git_commit": "abc123", "dataset_id": "fixture", "hardware_profile": "a100_40"},
+        "meta": {"git_commit": "abc123", "dataset_id": "fixture", "dataset_version": "v2",
+                 "data_resume": {"shard": 2}, "hardware_profile": "a100_40"},
+        "growth_history": [{"step": 2, "kind": "width_growth", "accepted": True}],
     }), encoding="utf-8")
     (run / "log.jsonl").write_text("\n".join([
         json.dumps({"step": 1, "loss": 2.0, "val_loss": 2.2, "lr": 0.001, "grad_norm": 1.2}),
@@ -802,6 +804,9 @@ def _write_run_fixture(root, name="kalliope"):
     ]) + "\n", encoding="utf-8")
     (run / "upload_status.json").write_text(json.dumps({"son_yukleme_zamani": "today", "son_dogrulama_zamani": "verified"}))
     (run / "eval_report.json").write_text(json.dumps({"expert": "dil", "metrics": {"accuracy_pct": 72.0}}))
+    (run / "math_suite.json").write_text(json.dumps({"expert": "dil", "created_at": "2026-12-21T12:00:00Z",
+        "command": "python -m nyxzos.eval.math_suite --runs kalliope", "metrics": {"accuracy_pct": 75.0}}))
+    (run / "growth_trials.jsonl").write_text(json.dumps({"status": "rejected", "reason": "validation drop"}) + "\n")
     return run
 
 
@@ -840,7 +845,16 @@ def test_runs_series_and_experts_endpoints_read_real_fixture_data(tmp_path, monk
         dil = next(item for item in experts if item["key"] == "dil")
         assert dil["architecture"]["d_model"] == 16 and dil["params"] == 4208
         assert dil["known_gaps"] == "aile disi TR eval eksik"
-        assert dil["eval_results"][0]["result"]["accuracy_pct"] == 72.0
+        generic_eval = next(item for item in dil["eval_results"] if item["kind"] == "other")
+        assert generic_eval["result"]["accuracy_pct"] == 72.0
+        assert dil["training_history"]["step"] == 3 and dil["training_history"]["tokens"] == 960
+        assert dil["training_history"]["growth_events"][0]["kind"] == "width_growth"
+        assert dil["training_history"]["failed_growth_trials"][0]["status"] == "rejected"
+        assert dil["training_history"]["data_sources"] == {
+            "dataset_id": "fixture", "dataset_version": "v2", "data_resume": {"shard": 2}}
+        math_eval = next(item for item in dil["eval_results"] if item["kind"] == "math_suite")
+        assert math_eval["date"] == "2026-12-21T12:00:00Z"
+        assert math_eval["command"].startswith("python -m nyxzos.eval.math_suite")
     finally:
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
 

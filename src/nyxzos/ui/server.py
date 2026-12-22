@@ -399,7 +399,9 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 "params": params, "step": step, "total_tokens": tokens,
                 "last_checkpoint": checkpoint_time, "schema_version": state.get("schema_version", meta.get("schema_version")),
                 "meta": meta, "source": source, "latest": latest, "upload": upload,
-                "model_config": model_cfg, "training_config": state.get("train_config") or meta.get("training_config") or {}}
+                "model_config": model_cfg, "training_config": state.get("train_config") or meta.get("training_config") or {},
+                "parent": state.get("parent") or meta.get("parent"),
+                "growth_history": state.get("growth_history") or meta.get("growth_history") or []}
 
     def _list_runs():
         found = {}
@@ -570,11 +572,18 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             return expert_status_cache, expert_details_cache
 
     def _expert_evaluations(expert_key, run_dir):
-        if run_dir is None or not run_dir.is_relative_to(runs_root): return []
+        if run_dir is None or not any(run_dir.is_relative_to(root) for root in runs_roots): return []
         found = []
-        for path in run_dir.rglob("*.json"):
-            if path.name not in {"eval_report.json", "brain_e2e.json", "results.json"} and "eval" not in path.name:
-                continue
+        kinds = {"math_suite": ("math_suite", "math-suite"),
+                 "dialog": ("dialog",), "chain": ("chain",),
+                 "world_predict": ("world_predict", "world-predict", "world_predict_eval")}
+        for root in runs_roots:
+          for path in root.rglob("*.json"):
+            stem = path.stem.casefold()
+            kind = next((name for name, markers in kinds.items() if any(marker in stem for marker in markers)), None)
+            if kind is None and path.name in {"eval_report.json", "brain_e2e.json", "results.json"}:
+                kind = "other"
+            if kind is None: continue
             try:
                 if path.stat().st_size > 2_000_000: continue
                 payload = json.loads(path.read_text(encoding="utf-8"))
@@ -582,16 +591,67 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 continue
             if not isinstance(payload, dict): continue
             selected = None
+            run_keys = {expert_key}
+            try:
+                run_keys.update({run_dir.name, run_dir.relative_to(_root_for_run(run_dir)).as_posix()})
+            except (ValueError, TypeError):
+                pass
             for group_name in ("experts", "by_expert", "runs"):
                 group = payload.get(group_name)
-                if isinstance(group, dict) and expert_key in group:
-                    selected = group[expert_key]
+                match_key = next((candidate for candidate in run_keys if isinstance(group, dict) and candidate in group), None)
+                if match_key is not None:
+                    selected = group[match_key]
                     break
             if selected is None and (payload.get("expert") == expert_key or expert_key in str(path.parts)):
                 selected = payload.get("metrics", payload)
             if selected is not None:
-                found.append({"file": path.relative_to(runs_root).as_posix(), "result": selected})
-        return found
+                root = _root_for_run(path.parent)
+                if root is None: continue
+                stamp = payload.get("timestamp") or payload.get("created_at") or payload.get("date")
+                if not stamp:
+                    try: stamp = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
+                    except OSError: stamp = None
+                command = payload.get("command") or payload.get("cmd")
+                found.append({"kind": kind, "file": f"@{runs_roots.index(root)}/{path.relative_to(root).as_posix()}" if root != runs_root else path.relative_to(root).as_posix(),
+                              "date": stamp, "command": command or "veri yok", "result": selected,
+                              "_mtime": path.stat().st_mtime})
+        latest = {}
+        for row in found:
+            key = row["kind"]
+            if key not in latest or row["_mtime"] > latest[key]["_mtime"]: latest[key] = row
+        return [{k: v for k, v in row.items() if k != "_mtime"} for row in latest.values()]
+
+    def _expert_history(run_dir, info):
+        if run_dir is None or not any(run_dir.is_relative_to(root) for root in runs_roots): return {}
+        parent_chain, seen, current = [], {run_dir.resolve()}, info.get("parent")
+        while isinstance(current, (str, dict)) and len(parent_chain) < 20:
+            parent = current.get("run") or current.get("path") if isinstance(current, dict) else current
+            if not parent: break
+            candidate = Path(parent).expanduser()
+            if not candidate.is_absolute(): candidate = run_dir.parent / candidate
+            candidate = candidate.resolve()
+            root = _root_for_run(candidate)
+            if root is None or candidate in seen: break
+            seen.add(candidate)
+            parent_info = _run_info(candidate) if candidate.is_dir() else {}
+            parent_chain.append({"run": candidate.relative_to(root).as_posix(), "step": parent_info.get("step"),
+                                 "tokens": parent_info.get("total_tokens")})
+            current = parent_info.get("parent")
+        trials = []
+        for path in (run_dir / "growth_trials.jsonl", run_dir.parent / "growth_trials.jsonl"):
+            try:
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    if line.strip():
+                        item = json.loads(line)
+                        if isinstance(item, dict) and (item.get("accepted") is False or
+                                item.get("status") in {"failed", "rejected", "basarisiz", "reddedildi"} or
+                                item.get("event") in {"growth_rejected", "growth_preservation_failed", "trial_cancelled"}):
+                            trials.append(item)
+            except (OSError, ValueError): pass
+        return {"parent_chain": parent_chain, "step": info.get("step"), "tokens": info.get("total_tokens"),
+                "growth_events": info.get("growth_history", []), "failed_growth_trials": trials,
+                "data_sources": {key: info.get("meta", {}).get(key) for key in ("dataset_id", "dataset_version", "data_resume")
+                                 if info.get("meta", {}).get(key) is not None}}
 
     def _experts_data():
         ready, details = _expert_snapshot()
@@ -605,6 +665,7 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                             "architecture": info.get("model_config") or {},
                             "params": info.get("params", detail.get("params")),
                             "last_training": {"step": info.get("step"), "checkpoint": info.get("last_checkpoint")},
+                            "training_history": _expert_history(safe_path, info),
                             "source": info.get("source", "veri yok"),
                             "eval_results": _expert_evaluations(key, safe_path) if safe_path is not None else [],
                             "known_gaps": detail.get("notes") or "veri yok"})
