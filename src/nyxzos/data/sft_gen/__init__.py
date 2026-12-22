@@ -15,7 +15,7 @@ from nyxzos.data.leakage import LeakageFilter, auto_exam_filter, load_benchmark_
 from nyxzos.data.sft_lint import lint_record
 from nyxzos.data.sft_schema import validate_pilot_record
 
-PRODUCER_VERSION = "sft-gen-v2"
+PRODUCER_VERSION = "sft-gen-v3"
 CATEGORIES = ("matematik-aciklama", "birim-donusumu", "tarih-saat", "dil-bilgisi",
               "baglam-hatirlama", "talimat", "bilmiyorum", "aciklama-isteme",
               "kibar-ret", "gundelik", "hata-duzeltme", "mantik", "cok-turlu", "deyim")
@@ -50,6 +50,13 @@ _IDIOMS = (
     ("burnu havada olmak", "kendini beğenmiş davranmak"), ("dört gözle beklemek", "bir şeyi büyük istekle beklemek"),
     ("içine sinmek", "bir şeyi doğru ve rahat bulmak"), ("aklına koymak", "bir şeyi yapmaya karar vermek"),
 )
+_LOGIC_SCENES = ("bir kulüp etkinliğinde", "bir masa oyununda", "sınıf içi çalışmada", "bir atölyede",
+                "bir gezi hazırlığında", "bir takım seçmesinde", "bir kitap kulübünde", "bir müzik grubunda",
+                "bir mutfak planında", "bir bahçe çalışmasında", "bir yarışma sıralamasında", "bir prova öncesinde",
+                "bir toplantı düzeninde", "bir kütüphane görevinde", "bir spor çalışmasında", "bir sergi kurulumunda",
+                "bir vardiya planında", "bir yolculuk oyununda", "bir deney etkinliğinde", "bir arkadaş buluşmasında")
+ASSISTANT_STYLES = ("kisa", "aciklamali", "maddeli", "samimi", "resmi")
+QUESTION_FORMS = ("duz", "devrik", "unlem", "yazim_hatasi")
 
 
 def _math(rng: random.Random, variant: int) -> tuple[str, str]:
@@ -182,6 +189,7 @@ def _correction(rng: random.Random, variant: int) -> tuple[str, str]:
 def _logic(rng: random.Random, variant: int) -> tuple[str, str]:
     """Küçük sıralama, sınıf çıkarımı ve koşul bulmacalarını tam aramayla doğrula."""
     names = tuple(rng.sample(_NAMES, 3))
+    scene = rng.choice(_LOGIC_SCENES)
     mode = variant % 3
     if mode == 0:
         order = tuple(rng.sample(names, 3))
@@ -190,13 +198,13 @@ def _logic(rng: random.Random, variant: int) -> tuple[str, str]:
                       if all(p.index(left) < p.index(right) for left, right in constraints)]
         if candidates != [order]:
             raise AssertionError("Sıralama bulmacası tek çözümlü olmalı")
-        prompt = f"Üç kişi sıraya giriyor. {order[0]}, {order[1]}'den önce; {order[1]}, {order[2]}'den önce. Baştan sona sırayı yaz."
+        prompt = f"{scene.capitalize()} üç kişi sıraya giriyor. {order[0]}, {order[1]}'den önce; {order[1]}, {order[2]}'den önce. Baştan sona sırayı yaz."
         answer = "Sıra: " + " → ".join(order) + "."
     elif mode == 1:
         subject = names[0]
         group_a, group_b = rng.choice((("keman çalanlar", "müzisyenler"), ("bisikletliler", "sporcular"),
                                        ("roman okuyanlar", "okurlar"), ("bahçıvanlar", "bitki yetiştirenler")))
-        premise = f"Bütün {group_a} aynı zamanda {group_b}. {subject}, {group_a} grubunda."
+        premise = f"{scene.capitalize()} bütün {group_a} aynı zamanda {group_b}. {subject}, {group_a} grubunda."
         inferred = subject in {subject} and bool(group_a) and bool(group_b)
         if not inferred:
             raise AssertionError("Geçerli sınıf çıkarımı kurulamadı")
@@ -214,7 +222,7 @@ def _logic(rng: random.Random, variant: int) -> tuple[str, str]:
         conclusions = {result for premise, result in models if premise}
         if conclusions != {True}:
             raise AssertionError("Koşullu çıkarım doğrulanamadı")
-        prompt = f"Kural: {activity}, {result}. Verilen bilgi: {happened}. Kuraldan hangi sonucu çıkarırız?"
+        prompt = f"{scene.capitalize()} kuralı: {activity}, {result}. Verilen bilgi: {happened}. Kuraldan hangi sonucu çıkarırız?"
         answer = f"{result.capitalize()}. Çünkü koşul gerçekleşti ve verilen kural bu koşuldan bu sonucu çıkarıyor."
     return prompt, answer
 
@@ -273,6 +281,56 @@ def _idiom(rng: random.Random, variant: int) -> tuple[str, str]:
     return frames[variant % len(frames)], examples[(variant // len(frames)) % len(examples)].format(meaning=meaning)
 
 
+def _style_answer(text: str, style: str) -> str:
+    try:
+        json_value = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        json_value = None
+    if isinstance(json_value, dict):
+        # Keep requested machine-readable JSON valid while varying concise/readable formatting.
+        compact = json.dumps(json_value, ensure_ascii=False, separators=(",", ":"))
+        if style == "kisa":
+            return compact
+        if style == "aciklamali":
+            return compact.replace("\":", "\": ")
+        if style == "maddeli":
+            return compact.replace("\":", "\" :")
+        if style == "samimi":
+            return compact.replace("\":", "\" : ")
+        if style == "resmi":
+            return json.dumps(json_value, ensure_ascii=True, sort_keys=True, separators=(",", ":"))[:-1] + " }"
+    if style == "kisa":
+        return text
+    if style == "aciklamali":
+        return "Gerekçesiyle açıklayayım: " + text
+    if style == "maddeli":
+        return "- " + text
+    if style == "samimi":
+        return "Tabii, " + text[:1].lower() + text[1:]
+    if style == "resmi":
+        return "Yanıt: " + text
+    raise ValueError(f"Bilinmeyen asistan üslubu: {style}")
+
+
+def _question_variant(text: str, form: str) -> str:
+    text = text.strip()
+    if form == "duz":
+        return text
+    if form == "devrik":
+        return re.sub(r"[?!…]+$", "", text).rstrip() + ", sence?"
+    if form == "unlem":
+        return re.sub(r"[?!…]+$", "!", text)
+    if form == "yazim_hatasi":
+        # One ordinary omitted letter, applied to the query only (never the stored fact/answer).
+        match = re.search(r"(?<![\w])([A-Za-zÇĞİÖŞÜçğıöşü]{6,})(?![\w])", text)
+        if match:
+            word = match.group(1)
+            typo = word[:3] + word[4:]
+            text = text[:match.start(1)] + typo + text[match.end(1):]
+        return text
+    raise ValueError(f"Bilinmeyen soru biçimi: {form}")
+
+
 _PRODUCERS: dict[str, Callable] = {
     "matematik-aciklama": _math, "birim-donusumu": _units, "tarih-saat": _datetime_calc,
     "dil-bilgisi": _language, "baglam-hatirlama": _context, "talimat": _instruction,
@@ -284,7 +342,8 @@ PRODUCER_TEMPLATE_COUNTS = {category: len(TEMPLATE_FORMS) for category in _PRODU
 assert all(len(TEMPLATE_FORMS) >= 20 for _ in _PRODUCERS)
 
 
-def _conversation(category: str, variant: int, index: int, rng: random.Random, seed: int) -> dict[str, Any]:
+def _conversation(category: str, variant: int, index: int, rng: random.Random, seed: int, *,
+                  style: str = "kisa", question_form: str = "duz") -> dict[str, Any]:
     result = _PRODUCERS[category](rng, variant)
     if category in {"baglam-hatirlama", "cok-turlu"}:
         messages, answer = result
@@ -297,6 +356,14 @@ def _conversation(category: str, variant: int, index: int, rng: random.Random, s
         question, answer = result
         question = TEMPLATE_FORMS[variant].format(q=question)
         messages = [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
+    if category in {"baglam-hatirlama", "cok-turlu"}:
+        first = messages[0]["content"]
+        messages[0]["content"] = TEMPLATE_FORMS[variant].format(q=first)
+    last_user_index = max(i for i, message in enumerate(messages) if message["role"] == "user")
+    messages[last_user_index]["content"] = _question_variant(messages[last_user_index]["content"], question_form)
+    for message in messages:
+        if message["role"] == "assistant":
+            message["content"] = _style_answer(message["content"], style)
     clean_messages = []
     for message in messages:
         cleaned, pii = clean_text(message["content"], mask_pii_enabled=True)
@@ -313,11 +380,13 @@ def _conversation(category: str, variant: int, index: int, rng: random.Random, s
                     "bilmiyorum": "belirsizlik"}.get(category, category)
     bucket = int(hashlib.sha256(family.encode()).hexdigest()[:2], 16) % 10
     split = "train" if bucket < 8 else "val" if bucket == 8 else "test"
+    opening = TEMPLATE_FORMS[variant].split("{q}", 1)[0].strip()
     record = {"id": f"sftgen-{record_id}", "messages": clean_messages, "source": "nyxzos-sft-gen",
               "kaynak": "NYXZOS programatik Türkçe SFT üreticisi", "license": LICENSE, "lisans": LICENSE,
               "yazar_turu": "programatik", "origin": "programatik", "human_onayi": False,
               "insan_onayi": False, "kisisel_veri_temizlendi": True, "kategori": schema_category,
-              "producer_category": category, "mix_kategori": mix_category,
+              "producer_category": category, "mix_kategori": mix_category, "assistant_style": style,
+              "opening": opening, "question_form": question_form,
               "family_id": family, "split": split,
               "meta": {"producer_version": PRODUCER_VERSION, "seed": seed, "template_id": template_id,
                        "source": "NYXZOS programatik Türkçe SFT üreticisi", "license": LICENSE,
@@ -391,14 +460,20 @@ def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path,
             value < 0 for value in quotas.values()):
         raise ValueError("Kategori kotaları bilinen kategorilerden oluşmalı, negatif olmamalı ve toplamı n olmalı")
     index = 0
-    for category in CATEGORIES:
+    for category_index, category in enumerate(CATEGORIES):
         accepted = 0
         attempts = 0
         max_attempts = max(100, quotas[category] * 100)
         while accepted < quotas[category] and attempts < max_attempts:
             rng = random.Random(seed * 1_000_003 + index * 97)
-            variant = attempts % len(TEMPLATE_FORMS)
-            row = _conversation(category, variant, index, rng, seed)
+            variant = (accepted + category_index * 7) % len(TEMPLATE_FORMS)
+            form_phase = accepted % 20
+            question_form = ("yazim_hatasi" if form_phase == 0 else
+                             "devrik" if 1 <= form_phase <= 4 else
+                             "unlem" if 5 <= form_phase <= 6 else "duz")
+            row = _conversation(category, variant, index, rng, seed,
+                                style=ASSISTANT_STYLES[form_phase % len(ASSISTANT_STYLES)],
+                                question_form=question_form)
             full_text = "\n".join(message["content"] for message in row["messages"])
             blocked = filter_obj is not None and filter_obj.check(json.dumps(row, ensure_ascii=False)).blocked
             exact = " ".join(full_text.casefold().split())
@@ -433,6 +508,17 @@ def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path,
                                                 for row in records})
     counts = {category: sum(row.get("producer_category", row.get("kategori")) == category for row in records)
               for category in category_names}
+    style_counts = {style: sum(row.get("assistant_style", "belirsiz") == style for row in records)
+                    for style in (*ASSISTANT_STYLES, "belirsiz")}
+    opening_counts: dict[str, int] = {}
+    for row in records:
+        opening = str(row.get("opening", "belirsiz_eski_parti"))
+        opening_counts[opening] = opening_counts.get(opening, 0) + 1
+    max_opening_share = max(opening_counts.values(), default=0) / max(1, len(records))
+    if len(records) >= 100 and max_opening_share > 0.10:
+        raise RuntimeError(f"Açılış tekrar sınırı aşıldı: {max_opening_share:.1%} > %10")
+    question_form_counts = {form: sum(row.get("question_form", "belirsiz") == form for row in records)
+                            for form in (*QUESTION_FORMS, "belirsiz")}
     sample_count = max(1, round(n * review_rate))
     sample_rng = random.Random(seed ^ 0x5F7A)
     sample_ids = sorted(row["id"] for row in sample_rng.sample(records, min(sample_count, n)))
@@ -442,6 +528,8 @@ def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path,
                 "seed": seed, "requested": n, "generated": len(records), "source": "programatik",
                 "license": LICENSE, "category_quotas": quotas, "category_counts": counts,
                 "template_counts": PRODUCER_TEMPLATE_COUNTS,
+                "assistant_style_counts": style_counts, "opening_counts": opening_counts,
+                "question_form_counts": question_form_counts, "max_opening_share": max_opening_share,
                 "near_duplicate_ratio": duplicate_ratio,
                 "source_counts": {source: sum(row.get("source") == source for row in records)
                                   for source in sorted({str(row.get("source", "")) for row in records})},
@@ -477,24 +565,69 @@ def write_batch(out_dir: str | Path, n: int = 5000, *, seed: int = 42, review_ra
 def aggregate_report(root: str | Path | None = None) -> dict[str, Any]:
     """All existing batch manifests combined; reports total category imbalance and review state."""
     root_path = (Path(root) if root is not None else Path(__file__).resolve().parents[4] / "data" / "sft_gen")
-    manifests = []
+    manifests, category_counts = [], {category: 0 for category in CATEGORIES}
+    style_counts: dict[str, int] = {}
+    opening_counts: dict[str, int] = {}
+    question_form_counts: dict[str, int] = {}
+    by_category: dict[str, dict[str, Any]] = {}
     for manifest_path in sorted(root_path.glob("*/batch.json")):
         value = json.loads(manifest_path.read_text(encoding="utf-8"))
         if not isinstance(value, dict) or value.get("schema_version") != "nyxzos-sft-gen-batch/1":
             raise ValueError(f"SFT parti manifesti tanınmıyor: {manifest_path}")
+        records_path = manifest_path.parent / str(value.get("records_file", "conversations.jsonl"))
+        if records_path.is_symlink() or not records_path.resolve().is_relative_to(manifest_path.parent.resolve()):
+            raise ValueError(f"SFT parti kayıt yolu geçersiz: {records_path}")
+        batch_category: dict[str, int] = {}
+        batch_styles: dict[str, int] = {}
+        batch_openings: dict[str, int] = {}
+        if records_path.is_file():
+            for line_number, line in enumerate(records_path.read_text(encoding="utf-8").splitlines(), 1):
+                if not line.strip():
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError as exc:
+                    raise ValueError(f"SFT parti JSONL bozuk: {records_path}:{line_number}") from exc
+                category = str(record.get("producer_category", record.get("kategori", "bilinmiyor")))
+                style = str(record.get("assistant_style", "belirsiz_eski_parti"))
+                opening = str(record.get("opening", "belirsiz_eski_parti"))
+                question_form = str(record.get("question_form", "belirsiz_eski_parti"))
+                category_counts[category] = category_counts.get(category, 0) + 1
+                batch_category[category] = batch_category.get(category, 0) + 1
+                style_counts[style] = style_counts.get(style, 0) + 1
+                opening_counts[opening] = opening_counts.get(opening, 0) + 1
+                question_form_counts[question_form] = question_form_counts.get(question_form, 0) + 1
+                batch_styles[style] = batch_styles.get(style, 0) + 1
+                batch_openings[opening] = batch_openings.get(opening, 0) + 1
+                cat = by_category.setdefault(category, {"records": 0, "styles": {}})
+                cat["records"] += 1
+                cat["styles"][style] = cat["styles"].get(style, 0) + 1
+        value["_batch_category_counts"] = batch_category
+        value["_batch_style_counts"] = batch_styles
+        value["_batch_opening_counts"] = batch_openings
         manifests.append(value)
-    category_counts = {category: sum(int(m.get("category_counts", {}).get(category, 0)) for m in manifests)
-                       for category in CATEGORIES}
     active = [count for count in category_counts.values() if count]
+    identified_opening_records = sum(count for opening, count in opening_counts.items()
+                                     if opening != "belirsiz_eski_parti")
+    max_known_opening_share = (max((count for opening, count in opening_counts.items()
+                                   if opening != "belirsiz_eski_parti"), default=0)
+                               / max(1, identified_opening_records))
     return {"batches": [{"batch_id": m.get("batch_id"), "generated": m.get("generated", 0),
                          "review_status": m.get("review_status", "unknown"),
-                         "review_sample_count": len(m.get("review_sample_ids", []))}
+                         "review_sample_count": len(m.get("review_sample_ids", [])),
+                         "producer_version": m.get("producer_version"),
+                         "category_counts": m.get("_batch_category_counts", {}),
+                         "assistant_style_counts": m.get("_batch_style_counts", {}),
+                         "opening_counts": m.get("_batch_opening_counts", {})}
                         for m in manifests],
             "batch_count": len(manifests), "total_records": sum(int(m.get("generated", 0)) for m in manifests),
             "category_counts": category_counts,
             "category_balance": {"min": min(active, default=0), "max": max(active, default=0),
                                   "max_minus_min": (max(active) - min(active)) if active else 0,
                                   "nonzero_categories": len(active)},
+            "assistant_style_counts": style_counts, "opening_counts": opening_counts,
+            "question_form_counts": question_form_counts, "by_category": by_category,
+            "opening_max_share_known_parties": max_known_opening_share,
             "source_counts": {source: sum(int(m.get("source_counts", {}).get(source, 0)) for m in manifests)
                              for source in sorted({str(source) for m in manifests
                                                    for source in m.get("source_counts", {})})},
