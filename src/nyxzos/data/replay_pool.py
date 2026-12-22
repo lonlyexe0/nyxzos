@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import argparse
+from array import array
+from bisect import bisect_left
 import hashlib
 import json
 import os
 import random
 import re
+import resource
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -15,12 +19,10 @@ import pyarrow.parquet as pq
 
 from nyxzos.data.leakage import (
     LeakageFilter,
-    auto_exam_filter,
     load_benchmark_texts,
-    normalize_for_leakage_tr,
-    normalize_for_leakage_unicode,
     merge_leakage_filters,
 )
+from nyxzos.data.clean import clean_text
 from nyxzos.data.parquet_filter import ParquetDocumentFilter, ParquetFilterConfig
 
 _TOKEN_RE = re.compile(r"\w+|[^\w\s]", re.UNICODE)
@@ -115,6 +117,132 @@ def _load_validation_paths(paths: Iterable[str | Path], text_column: str = "text
     return texts
 
 
+def _expand_validation_files(paths: Iterable[str | Path]) -> list[Path]:
+    files: set[Path] = set()
+    for value in paths:
+        path = Path(value).expanduser().resolve()
+        if path.is_dir():
+            files.update(item.resolve() for item in path.rglob("*") if item.is_file())
+        elif path.is_file():
+            files.add(path)
+        else:
+            raise FileNotFoundError(f"Validation kaynağı yok: {path}")
+    return sorted(files, key=str)
+
+
+def _validation_row_estimate(paths: Iterable[Path], text_column: str) -> int | None:
+    total = 0
+    saw_parquet = False
+    for path in paths:
+        if path.suffix.lower() != ".parquet":
+            continue
+        parquet = pq.ParquetFile(path)
+        if text_column not in parquet.schema_arrow.names:
+            raise ValueError(f"Validation Parquet metin sütunu yok: {path}:{text_column}")
+        total += int(parquet.metadata.num_rows)
+        saw_parquet = True
+    return total if saw_parquet else None
+
+
+def _iter_validation_rows(paths: Iterable[Path], text_column: str) -> Iterable[str | None]:
+    for path in paths:
+        if path.suffix.lower() == ".parquet":
+            parquet = pq.ParquetFile(path)
+            if text_column not in parquet.schema_arrow.names:
+                raise ValueError(f"Validation Parquet metin sütunu yok: {path}:{text_column}")
+            for batch in parquet.iter_batches(columns=[text_column], batch_size=1024):
+                yield from batch.column(0).to_pylist()
+        elif path.name == "hashes.txt":
+            continue
+        else:
+            yield from load_benchmark_texts([path])
+
+
+def _rss_peak_bytes() -> int:
+    value = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    return value if sys.platform == "darwin" else value * 1024
+
+
+def _load_validation_hashes(paths: Iterable[str | Path], *, text_column: str, mask_pii: bool,
+                            max_mb: float, ngram_sample: int, seed: int) -> tuple[array, list[str], dict[str, int]]:
+    files = _expand_validation_files(paths)
+    estimated_rows = _validation_row_estimate(files, text_column)
+    limit_bytes = int(max_mb * 1024 * 1024)
+    if limit_bytes < 8:
+        raise ValueError("--validation-hash-max-mb en az 0.000008 MB olmalı")
+    if estimated_rows is not None and estimated_rows * 8 > limit_bytes:
+        raise MemoryError(f"Validation tam hash sınırı aşılacak: {estimated_rows:,} satır × 8 bayt > "
+                          f"{limit_bytes:,} bayt (--validation-hash-max-mb={max_mb})")
+    hashes = array("Q", [0]) * (estimated_rows or 0)
+    if hashes.itemsize != 8:
+        raise RuntimeError(f"64-bit validation hash depolaması desteklenmiyor (itemsize={hashes.itemsize})")
+    sample: list[str] = []
+    rng = random.Random(seed)
+    rows_read = 0
+    valid_texts = 0
+    hash_written = 0
+    started = time.monotonic()
+    last_progress = started
+    for raw in _iter_validation_rows(files, text_column):
+        rows_read += 1
+        if isinstance(raw, str) and raw.strip():
+            text, _ = clean_text(raw, mask_pii_enabled=mask_pii)
+            normalized = " ".join(text.lower().split())
+            if normalized:
+                digest = hashlib.sha256(normalized.encode("utf-8")).digest()
+                digest64 = int.from_bytes(digest[:8], "big")
+                if hash_written < len(hashes):
+                    hashes[hash_written] = digest64
+                else:
+                    hashes.append(digest64)
+                hash_written += 1
+                valid_texts += 1
+                if hashes.buffer_info()[1] * 8 > limit_bytes:
+                    raise MemoryError(f"Validation hash belleği üst sınırı aştı ({max_mb} MB); "
+                                      "--validation-hash-max-mb artırın")
+                if ngram_sample > 0:
+                    if len(sample) < ngram_sample:
+                        sample.append(text)
+                    else:
+                        pick = rng.randrange(valid_texts)
+                        if pick < ngram_sample:
+                            sample[pick] = text
+        now = time.monotonic()
+        if now - last_progress >= 5:
+            elapsed = max(now - started, 1e-9)
+            rate = rows_read / elapsed
+            remaining = max(0, (estimated_rows or rows_read) - rows_read)
+            eta = remaining / rate if rate else 0.0
+            print(f"validation: {rate:.0f} belge/sn; satır {rows_read:,}/"
+                  f"{estimated_rows if estimated_rows is not None else '?'}; kalan ~{eta:.0f}s; "
+                  f"RSS tepe {_rss_peak_bytes() / (1024 * 1024):.0f} MiB; hash {hashes.buffer_info()[1] * 8:,} B",
+                  file=sys.stderr, flush=True)
+            last_progress = now
+    if hash_written < len(hashes):
+        del hashes[hash_written:]
+    if hashes:
+        import numpy as np
+        values = np.frombuffer(hashes, dtype=np.uint64)
+        values.sort()
+        write = 1
+        for read in range(1, len(values)):
+            if values[read] != values[write - 1]:
+                values[write] = values[read]
+                write += 1
+        del values
+        del hashes[write:]
+    elapsed = max(time.monotonic() - started, 1e-9)
+    rate = rows_read / elapsed
+    print(f"validation tamam: {rate:.0f} belge/sn; satır {rows_read:,}/"
+          f"{(estimated_rows if estimated_rows is not None else rows_read):,}; kalan 0s; "
+          f"RSS tepe {_rss_peak_bytes() / (1024 * 1024):.0f} MiB; hash {hashes.buffer_info()[1] * 8:,} B",
+          file=sys.stderr, flush=True)
+    return hashes, sample, {"rows_read": rows_read, "valid_texts": valid_texts,
+                            "hash_bytes": hashes.buffer_info()[1] * 8,
+                            "scan_seconds": time.monotonic() - started,
+                            "rss_peak_bytes": _rss_peak_bytes()}
+
+
 def _default_eval_paths() -> list[Path]:
     root = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "eval_v5"
     if not root.is_dir():
@@ -135,6 +263,8 @@ def extract_replay_pool(
     benchmark_paths: Iterable[str | Path] | None = None,
     validation_paths: Iterable[str | Path] = (),
     validation_text_column: str = "text",
+    validation_hash_max_mb: float = 256.0,
+    validation_ngram_sample: int = 2000,
     filter_config: ParquetFilterConfig | dict[str, Any] | None = None,
     tokenizer: Any | None = None,
 ) -> dict[str, Any]:
@@ -145,10 +275,21 @@ def extract_replay_pool(
     """
     if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < 1:
         raise ValueError("tokens pozitif tamsayı olmalı")
+    if validation_hash_max_mb <= 0 or validation_ngram_sample < 0:
+        raise ValueError("validation_hash_max_mb pozitif, validation_ngram_sample negatif olmayan olmalı")
     paths = _expand_parquet(parquet_paths)
     benchmark = list(_default_eval_paths() if benchmark_paths is None else benchmark_paths)
     validation = list(validation_paths)
-    validation_texts = _load_validation_paths(validation, validation_text_column) if validation else []
+    mask_pii = (filter_config.mask_pii_enabled if isinstance(filter_config, ParquetFilterConfig) else
+                filter_config.get("mask_pii_enabled", True) if isinstance(filter_config, dict) else True)
+    if validation:
+        validation_hashes, validation_sample, validation_stats = _load_validation_hashes(
+            validation, text_column=validation_text_column, mask_pii=bool(mask_pii),
+            max_mb=validation_hash_max_mb, ngram_sample=validation_ngram_sample, seed=seed)
+    else:
+        validation_hashes, validation_sample = array("Q"), []
+        validation_stats = {"rows_read": 0, "valid_texts": 0, "hash_bytes": 0,
+                            "scan_seconds": 0.0, "rss_peak_bytes": _rss_peak_bytes()}
     # Eval hashes and held-out text are combined without depending on private filter internals.
     hash_paths = [Path(p) for p in benchmark if Path(p).name == "hashes.txt"]
     text_paths = [Path(p) for p in benchmark if Path(p).name != "hashes.txt"]
@@ -163,15 +304,14 @@ def extract_replay_pool(
                     raise ValueError(f"Benchmark SHA-256 satırı geçersiz: {hash_path}")
                 exact_hashes.append(item)
     benchmark_texts = load_benchmark_texts(text_paths) if text_paths else []
-    for text in validation_texts:
-        for normalized in {normalize_for_leakage_tr(text), normalize_for_leakage_unicode(text)}:
-            exact_hashes.append(hashlib.sha256(normalized.encode("utf-8")).hexdigest())
     base = ParquetDocumentFilter(filter_config, ())
     document_filter = base
-    document_filter.leakage = merge_leakage_filters(LeakageFilter(
-        [*benchmark_texts, *validation_texts], ngram_size=base.config.ngram_size,
-        exact_hashes=exact_hashes,
-    ), auto_exam_filter(), ngram_size=base.config.ngram_size)
+    benchmark_filter = merge_leakage_filters(
+        base.leakage,
+        LeakageFilter(benchmark_texts, ngram_size=base.config.ngram_size, exact_hashes=exact_hashes),
+        ngram_size=base.config.ngram_size)
+    validation_ngram_filter = LeakageFilter(validation_sample, ngram_size=base.config.ngram_size)
+    document_filter.leakage = benchmark_filter
 
     token_counter: Callable[[str], int]
     token_method: str
@@ -204,6 +344,7 @@ def extract_replay_pool(
     seen_hashes: set[str] = set()
     total_tokens = 0
     filtered_counts = {"non_text": 0, "split_heldout": 0, "quality_or_pii": 0, "leakage": 0,
+                       "benchmark_leakage": 0, "validation_exact": 0, "validation_ngram": 0,
                        "duplicate": 0, "over_budget": 0}
     for file_no, group, row_count in row_groups:
         row_order = list(range(row_count))
@@ -232,7 +373,18 @@ def extract_replay_pool(
                 filtered_counts["quality_or_pii"] += 1
                 continue
             text, content_hash = prepared
-            if document_filter.leakage.check(text).blocked:
+            digest64 = int(content_hash[:16], 16)
+            exact_pos = bisect_left(validation_hashes, digest64)
+            if exact_pos < len(validation_hashes) and validation_hashes[exact_pos] == digest64:
+                filtered_counts["validation_exact"] += 1
+                filtered_counts["leakage"] += 1
+                continue
+            if benchmark_filter.check(text).blocked:
+                filtered_counts["benchmark_leakage"] += 1
+                filtered_counts["leakage"] += 1
+                continue
+            if validation_ngram_filter.check(text).blocked:
+                filtered_counts["validation_ngram"] += 1
                 filtered_counts["leakage"] += 1
                 continue
             if content_hash in seen_hashes:
@@ -279,13 +431,22 @@ def extract_replay_pool(
     os.replace(tmp_parquet, parquet_path)
     pool_hash = hashlib.sha256(pool_path.read_bytes()).hexdigest()
     parquet_hash = hashlib.sha256(parquet_path.read_bytes()).hexdigest()
-    filter_version = document_filter.version
+    filter_version = f"{document_filter.version}:replay:{benchmark_filter.signature_sha256}"
     report = {
         "schema_version": "nyxzos-replay-pool/1", "seed": int(seed), "requested_tokens": int(tokens),
         "actual_tokens": total_tokens, "documents": len(selected), "token_count_method": token_method,
         "tokenizer_hash": tokenizer_hash, "source_files": identities,
         "benchmark_files": benchmark_identities,
         "validation_files": validation_identities,
+        "validation_rows_scanned": validation_stats["rows_read"],
+        "validation_valid_texts": validation_stats["valid_texts"],
+        "validation_hash_full_count": len(validation_hashes),
+        "validation_hash_bytes": validation_stats["hash_bytes"],
+        "validation_hash_max_bytes": int(validation_hash_max_mb * 1024 * 1024),
+        "validation_scan_seconds": validation_stats["scan_seconds"],
+        "validation_rss_peak_bytes": validation_stats["rss_peak_bytes"],
+        "validation_ngram_sample_size": len(validation_sample),
+        "validation_ngram_sample_seed": int(seed),
         "filter_version": filter_version, "pool_sha256": pool_hash,
         "parquet_sha256": parquet_hash, "parquet_rows": len(selected),
         "content_hashes": sorted(seen_hashes), "filtered": filtered_counts,
@@ -319,6 +480,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="eval_v5 veya başka sınav JSONL/JSON/TXT/hashes.txt yolları; varsayılan repo eval_v5")
     parser.add_argument("--validation", nargs="*", default=[], help="Val belge/parquet yolları (havuzdan çıkarılır)")
     parser.add_argument("--validation-text-column", default="text")
+    parser.add_argument("--validation-hash-max-mb", "--val-hash-max-mb", dest="validation_hash_max_mb",
+                        type=float, default=256.0,
+                        help="Tam validation hash kümesi için 8 bayt/belge bellek sınırı (varsayılan 256 MiB)")
+    parser.add_argument("--validation-ngram-sample", type=int, default=2000,
+                        help="Yakın sızıntı için deterministik val örneklemi; 0 yalnız tam hash")
     parser.add_argument("--tokenizer", default=None, help="İsteğe bağlı byte veya BPE tokenizer dizini; yoksa token tahmini kullanılır")
     parser.add_argument("--min-chars", type=int, default=20)
     parser.add_argument("--min-words", type=int, default=3)
@@ -332,6 +498,8 @@ def main(argv: list[str] | None = None) -> int:
         id_column=args.id_column, source_column=args.source_column, split_column=args.split_column,
         benchmark_paths=args.benchmark, validation_paths=args.validation,
         validation_text_column=args.validation_text_column,
+        validation_hash_max_mb=args.validation_hash_max_mb,
+        validation_ngram_sample=args.validation_ngram_sample,
         filter_config=ParquetFilterConfig(min_chars=args.min_chars, min_words=args.min_words,
                                           dedup_capacity=args.dedup_capacity),
         tokenizer=tokenizer,

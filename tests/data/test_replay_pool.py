@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -69,11 +70,14 @@ def test_replay_pool_cli_and_nonempty_output_protection(tmp_path):
 
     out = tmp_path / "pool"
     assert main(["--parquet", str(source), "--tokens", "30", "--out", str(out),
-                 "--min-chars", "1", "--min-words", "1"]) == 0
+                 "--min-chars", "1", "--min-words", "1", "--val-hash-max-mb", "2",
+                 "--validation-ngram-sample", "17"]) == 0
     manifest = json.loads((out / "replay_pool.json").read_text(encoding="utf-8"))
     assert manifest["schema_version"] == "nyxzos-replay-pool/1"
     assert len(manifest["pool_id"]) == 64
     assert manifest["actual_tokens"] <= 30
+    assert manifest["validation_ngram_sample_size"] == 0
+    assert manifest["validation_hash_max_bytes"] == 2 * 1024 * 1024
     parquet_path = out / "replay_pool.parquet"
     assert manifest["parquet_sha256"] == hashlib.sha256(parquet_path.read_bytes()).hexdigest()
     assert manifest["parquet_rows"] == pq.read_table(parquet_path).num_rows == manifest["documents"]
@@ -115,3 +119,47 @@ def test_replay_pool_writes_parquet_consumable_by_training(tmp_path):
     report = extract_replay_pool([source], 200, tmp_path / "havuz", seed=3, filter_config={"min_chars": 0, "min_words": 0})
     table = _pq.read_table(tmp_path / "havuz" / "replay_pool.parquet")
     assert table.column_names == ["text"] and table.num_rows == report["documents"] > 0
+
+
+def test_large_validation_uses_bounded_full_hashes_and_sampled_ngrams_under_one_minute(tmp_path):
+    count = 200_000
+    validation = tmp_path / "large-validation.parquet"
+    validation_texts = [f"Validation belge {i:06d} için ayırt edici içerik ve başka bilgiler." for i in range(count)]
+    pq.write_table(pa.table({"text": validation_texts}), validation, row_group_size=8192)
+    exact_validation_text = validation_texts[-1]
+    source = tmp_path / "candidate.parquet"
+    pq.write_table(pa.table({"text": [exact_validation_text, "Validation havuzuna uygun bağımsız temiz belge."]}),
+                   source, row_group_size=1)
+
+    began = time.perf_counter()
+    report = extract_replay_pool(
+        [source], 10_000, tmp_path / "large-replay", seed=431,
+        benchmark_paths=[], validation_paths=[validation], validation_hash_max_mb=2,
+        validation_ngram_sample=37, filter_config=ParquetFilterConfig(min_chars=1, min_words=1),
+    )
+    elapsed = time.perf_counter() - began
+    rows = [json.loads(line) for line in (tmp_path / "large-replay/replay_pool.jsonl").read_text().splitlines()]
+    assert elapsed < 60
+    assert report["validation_rows_scanned"] == count
+    assert report["validation_hash_full_count"] == count
+    assert report["validation_hash_bytes"] <= 2 * 1024 * 1024
+    assert report["validation_rss_peak_bytes"] <= 512 * 1024 * 1024
+    assert report["validation_scan_seconds"] < 60
+    assert report["validation_ngram_sample_size"] == 37
+    assert report["filtered"]["validation_exact"] == 1
+    assert exact_validation_text not in {row["text"] for row in rows}
+    assert report["filtered"]["validation_ngram"] >= 0
+
+
+def test_validation_hash_memory_limit_fails_before_scanning(tmp_path):
+    validation = tmp_path / "too-large-for-cap.parquet"
+    pq.write_table(pa.table({"text": [f"Validation row {i} has distinct content." for i in range(20_000)]}),
+                   validation, row_group_size=1024)
+    source = tmp_path / "source.parquet"
+    _source(source)
+    import pytest
+
+    with pytest.raises(MemoryError, match="Validation tam hash sınırı aşılacak"):
+        extract_replay_pool([source], 100, tmp_path / "cap-replay", benchmark_paths=[],
+                            validation_paths=[validation], validation_hash_max_mb=0.01,
+                            filter_config={"min_chars": 1, "min_words": 1})
