@@ -80,6 +80,29 @@ _CORE_STATE_KEYS = frozenset({"step", "model_config", "train_config", "data_stat
                               "tokens_seen", "optimizer", "meta", "growth_history", "schema_version"})
 
 
+def run_traces(out) -> list[str]:
+    """Dizinde önceki eğitim koşusunun izleri (geçerli nesil olmasa bile): nesil/geçici nesil dizinleri, LATEST/ROLLBACK,
+    adım kaydı içeren log.jsonl. Yalnız tokenizer/ veya boş dizin iz sayılmaz."""
+    out = Path(out)
+    if not out.is_dir():
+        return []
+    found = []
+    if any(out.glob("gen-*")) or any(out.glob(".tmp-gen-*")):
+        found.append("gen-* nesil dizini")
+    for name in ("LATEST", "ROLLBACK"):
+        if (out / name).exists():
+            found.append(name)
+    log = out / "log.jsonl"
+    if log.is_file():
+        try:
+            with open(log, encoding="utf-8", errors="replace") as fh:
+                if any('"loss"' in line for line in fh):
+                    found.append("log.jsonl (adım kayıtları)")
+        except OSError:
+            pass
+    return found
+
+
 def is_v4_legacy_data_state(train_state) -> bool:
     """V4 pilot Prefetch durumu: {source, batches, digest} ve "kind" yok."""
     return (isinstance(train_state, dict) and "kind" not in train_state
@@ -301,7 +324,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
           run_meta: dict[str, Any] | None = None, on_checkpoint=None,
           growth_trial_hook=None, setup_metrics: dict[str, float] | None = None,
           legacy_data_state: str | None = None, extra_state=None, position_fn=None,
-          position_info: dict | None = None) -> dict:
+          position_info: dict | None = None, fresh: bool = False, divergence: str = "raise",
+          max_nonfinite_skips: int = 20, val_spike_factor: float | None = 1.5, max_rollbacks: int = 3) -> dict:
     """init_from: ince ayar için ebeveyn run dizini veya gen-* nesli. Yalnız `out_dir`'de devam
     edilecek checkpoint YOKSA kullanılır: ağırlıklar (ve mimari) ebeveynden, optimizer/adım/veri
     imleci sıfırdan; state.json'a "parent" kaydı ve ebeveynin growth_history'si yazılır.
@@ -343,7 +367,15 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     autocast = torch.autocast("cuda", dtype=torch.bfloat16) if use_bf16 else nullcontext()
 
     _seed_all(train_cfg.seed)
+    if divergence not in ("raise", "rollback"):
+        raise ValueError("divergence 'raise' veya 'rollback' olmalı")
     ckpt = latest_checkpoint(out) if resume else None
+    if resume and ckpt is None and init_from is None and not fresh:
+        traces = run_traces(out)
+        if traces:  # devam bekleniyor ama geçerli nesil yok: SESSİZCE sıfırdan başlama
+            raise ValueError(f"{out}: önceki koşu izi var ({', '.join(traces)}) ama doğrulanmış checkpoint yok — "
+                             "sessizce sıfırdan başlanmaz. Bilerek sıfırdan başlamak için fresh=True (--fresh); "
+                             "checkpoint depoda ise önce geri yükleyin.")
     growth_history: list[dict[str, Any]] = []
     parent: dict[str, Any] | None = None
     parent_ckpt = None
@@ -436,13 +468,14 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     last_val: float | None = None
     val_state0 = val_stream.state_dict() if val_stream is not None else None
     legacy_resume: dict[str, Any] | None = None
+    stab: dict[str, Any] = {"nonfinite_skipped": 0, "rollbacks": [], "val_spikes": [], "best_val": None}
     if ckpt is not None:
         resume_started = time.perf_counter()
         st = load_checkpoint(ckpt, model, optimizer, map_location=device)
         known_state_fields = {
             "step", "model_config", "train_config", "data_state", "rng", "tokenizer_hash",
             "tokens_seen", "timed_tokens_seen", "schema_version", "meta", "growth_history", "parent", "val_loss_first",
-            "val_loss_last", "train_loss", "train_options", "params", "optimizer", "wall_seconds_seen",
+            "val_loss_last", "train_loss", "train_options", "params", "optimizer", "wall_seconds_seen", "stability",
             "distributed_state",
         }
         preserved_state_fields = {k: v for k, v in st.items() if k not in known_state_fields}
@@ -493,6 +526,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         if val_stream is not None and data_state.get("val0") is not None:
             val_state0 = data_state["val0"]
         parent = st.get("parent")
+        stab.update({k: v for k, v in (st.get("stability") or {}).items() if k in stab})
         val_loss_first = st.get("val_loss_first")
         last_val, last_loss = st.get("val_loss_last"), st.get("train_loss")
         restore_rng((rank_state.get("rng") if distributed else st.get("rng")) or {})
@@ -566,6 +600,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                               "gradient_checkpointing": train_cfg.gradient_checkpointing,
                               "torch_compile": train_cfg.torch_compile,
                               "position_coupling": position_info},
+            "stability": stab,
             "params": model_param_counts(model),
         }
         if distributed:
@@ -605,6 +640,21 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         deadline_at = float(deadlines[0])
     deadline_reached = False
     skipped, skipped_run = 0, 0
+    nonfinite_run = 0
+
+    def do_rollback(reason: str) -> int:
+        """Son SAĞLAM nesle dön: ağırlık + optimizer momentleri yüklenir, adım o nesle iner; veri imleci İLERİDE kalır
+        (bozuk batch'ler tekrar görülmez). Sınır/nesil yoksa FloatingPointError. Olay günlüğe ve state'e yazılır."""
+        gen = latest_checkpoint(out)
+        if gen is None or len(stab["rollbacks"]) >= max_rollbacks:
+            raise FloatingPointError(f"{reason} — geri dönülecek nesil yok veya geri dönüş sınırı ({max_rollbacks}) doldu")
+        back = load_checkpoint(gen, model, optimizer, map_location=device)
+        to = int(back["step"])
+        rec = {"from_step": step, "to_step": to, "gen": gen.name, "reason": reason,
+               "veri": "imleç ileride kaldı (bozuk batch'ler atlandı)"}
+        stab["rollbacks"].append(rec)
+        log({"step": to, "event": "rollback", **rec})
+        return to
     last_profile_step = None
     try:
         if rank == 0 and on_checkpoint is None and os.environ.get("NYXZOS_UPLOAD_DIR"):
@@ -685,16 +735,35 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 continue
             skipped_run = 0
             with profiler.measure("optimizer", gpu=True):
+                params = [q for q in model.parameters() if q.grad is not None]
                 if train_cfg.grad_clip and train_cfg.grad_clip > 0:
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), train_cfg.grad_clip)
-                optimizer.step()
+                    gnorm = torch.nn.utils.clip_grad_norm_(params, train_cfg.grad_clip)
+                else:
+                    gnorm = torch.linalg.vector_norm(torch.stack([q.grad.detach().float().norm() for q in params])) \
+                        if params else torch.tensor(0.0)
+                finite = math.isfinite(loss_val) and bool(torch.isfinite(gnorm))
+                if finite:
+                    optimizer.step()
                 optimizer.zero_grad(set_to_none=True)
+            if not finite:
+                # Sonlu olmayan kayıp/gradyan: optimizer ADIM ATMAZ (ağırlık ve momentler bozulmaz), adım sayacı ilerlemez.
+                stab["nonfinite_skipped"] += 1
+                nonfinite_run += 1
+                log({"step": step, "event": "nonfinite_skip", "loss": loss_val if math.isfinite(loss_val) else str(loss_val),
+                     "grad_norm": float(gnorm) if torch.isfinite(gnorm) else str(float(gnorm)),
+                     "art_arda": nonfinite_run})
+                if nonfinite_run >= max_nonfinite_skips:
+                    why = f"art arda {nonfinite_run} sonlu olmayan adım (adım {step})"
+                    if divergence != "rollback":
+                        raise FloatingPointError(why + " — divergence='rollback' ile son sağlam nesle dönülebilir")
+                    step = do_rollback(why)
+                    nonfinite_run = 0
+                continue
+            nonfinite_run = 0
             timer.stop(step_tokens)
             step += 1
             done_here += 1
             last_loss = loss_val
-            if not math.isfinite(last_loss):
-                raise FloatingPointError(f"adım {step}: kayıp sonlu değil ({last_loss})")
 
             if train_cfg.log_every and step % train_cfg.log_every == 0:
                 now = time.perf_counter()
@@ -715,6 +784,20 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                     last_val = _evaluate(model, val_stream, val_state0, train_cfg.eval_batches, device, autocast)
                 restore_rng(rng_state)
                 log({"step": step, "val_loss": last_val})
+                spike = last_val is not None and (not math.isfinite(last_val) or (
+                    val_spike_factor is not None and stab["best_val"] is not None
+                    and last_val > stab["best_val"] * val_spike_factor))
+                if spike:
+                    ev = {"step": step, "event": "val_spike", "val_loss": str(last_val) if not math.isfinite(last_val)
+                          else last_val, "best_val": stab["best_val"], "factor": val_spike_factor}
+                    log(ev)
+                    stab["val_spikes"].append({k: v for k, v in ev.items() if k != "event"})
+                    if divergence == "rollback":
+                        step = do_rollback(f"val sıçraması {last_val} > {val_spike_factor} × en iyi {stab['best_val']}")
+                        last_val = stab["best_val"]
+                        continue
+                elif last_val is not None and math.isfinite(last_val):
+                    stab["best_val"] = last_val if stab["best_val"] is None else min(stab["best_val"], last_val)
             if rank == 0 and growth_trial_hook is not None and validation_due:
                 response = growth_trial_hook({"step": step, "model": model, "optimizer": optimizer,
                                               "model_config": model_cfg, "train_config": train_cfg,
@@ -778,4 +861,5 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     return {"step": step, "n_params": model.num_params(), "growth_events": len(growth_history),
             "train_loss": last_loss, "val_loss_first": val_loss_first, "val_loss_last": last_val,
             "tokens_seen": tokens_seen, "status": "deadline_reached" if deadline_reached else "completed",
-            "skipped_steps": skipped}
+            "skipped_steps": skipped, "nonfinite_skipped": stab["nonfinite_skipped"],
+            "rollbacks": len(stab["rollbacks"]), "val_spikes": len(stab["val_spikes"])}

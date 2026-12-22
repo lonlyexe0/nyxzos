@@ -286,6 +286,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="Parquet LeakageFilter sınav/benchmark dosyası; tekrar verilebilir")
     ap.add_argument("--init-from", type=Path, default=None, help="ince ayar ebeveyni: run veya gen-* dizini")
     ap.add_argument("--no-resume", action="store_true")
+    ap.add_argument("--fresh", action="store_true",
+                    help="çıktı dizininde önceki koşu izi var ama geçerli checkpoint yokken BİLEREK sıfırdan başla")
+    ap.add_argument("--divergence", choices=("raise", "rollback"), default="raise",
+                    help="art arda sonlu olmayan adım / val sıçramasında: dur (raise) veya son sağlam nesle dön")
     ap.add_argument("--rand-pos-offset", type=int, default=None, metavar="K",
                     help="eğitimde rastgele RoPE konumları 0..K (val/eval konumu 0'dan)")
     ap.add_argument("--rand-pos-mode", default=None, choices=("offset", "sorted"),
@@ -565,7 +569,7 @@ def main(argv: list[str] | None = None) -> int:
                         rand_pos_offset=args.rand_pos_offset, rand_pos_mode=args.rand_pos_mode,
                         resume=not args.no_resume or args.resume_run is not None, init_from=parent_gen,
                         run_meta=run_meta, on_checkpoint=uploader.on_checkpoint if uploader else None,
-                        setup_metrics=setup_metrics)
+                        setup_metrics=setup_metrics, fresh=args.fresh, divergence=args.divergence)
     finally:
         upload_ok = True
         if uploader is not None:
