@@ -214,9 +214,19 @@ def _close_and_verify(uploader, a) -> bool:
     st = uploader.close(final=final, timeout=a.upload_close_timeout)
     final_step = json.loads((final / "state.json").read_text(encoding="utf-8"))["step"] if final else None
     try:
+        import tempfile
+
+        from nyxzos.train.upload import pack_generation
+
+        expected_sha = None
+        if final is not None:  # aynı adımda FARKLI içerik (ör. yeniden eğitim) başarı sayılmasın: yerel neslin arşiv sha'sı
+            with tempfile.TemporaryDirectory(prefix="v4c-verify-") as td:
+                expected_sha = pack_generation(final, Path(td) / "a.tar")["sha256"]
         be = uploader.backend
-        ok = any(int(r["step"]) == final_step and be.verify(r["name"], r["sha256"], int(r["size"]))
-                 for r in list_records(be, uploader.run))
+        ok = expected_sha is not None and any(
+            int(r["step"]) == final_step and r.get("sha256") == expected_sha
+            and be.verify(r["name"], r["sha256"], int(r["size"]))
+            for r in list_records(be, uploader.run))
     except Exception:  # noqa: BLE001
         ok = False
     ok = ok and bool(st.get("kapandi"))
