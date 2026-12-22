@@ -1573,12 +1573,27 @@
           (expert.params == null ? "param veri yok" : formatParams(expert.params)) + " | adim " +
           (latest.step ?? "veri yok") + " | " + (expert.source || "veri yok");
         for (const part of wrapText(line, inner)) rows.push(renderPanelRow(esc(part), visLen(part), W));
+        const history = expert.training_history || {};
+        const parentText = Array.isArray(history.parent_chain) && history.parent_chain.length
+          ? history.parent_chain.map((item) => item.run + " (" + (item.step ?? "?") + " adim)").join(" <- ") : "veri yok";
+        for (const part of wrapText("  ebeveyn zinciri: " + parentText + " | token: " + (history.tokens ?? "veri yok"), inner))
+          rows.push(renderPanelRow('<span class="m">' + esc(part) + "</span>", visLen(part), W));
+        const growth = Array.isArray(history.growth_events) ? history.growth_events : [];
+        const failed = Array.isArray(history.failed_growth_trials) ? history.failed_growth_trials : [];
+        for (const part of wrapText("  buyume: " + (growth.length ? JSON.stringify(growth) : "veri yok") +
+          " | basarisiz deneme: " + (failed.length ? JSON.stringify(failed) : "veri yok"), inner))
+          rows.push(renderPanelRow('<span class="m">' + esc(part) + "</span>", visLen(part), W));
+        const sources = history.data_sources || {};
+        const sourceLine = "  veri: " + (sources.dataset_id || "veri yok") + " / " +
+          (sources.dataset_version || "veri yok") + " | resume " + (sources.data_resume ? JSON.stringify(sources.data_resume) : "veri yok");
+        for (const part of wrapText(sourceLine, inner)) rows.push(renderPanelRow('<span class="m">' + esc(part) + "</span>", visLen(part), W));
         const gaps = typeof expert.known_gaps === "string" ? expert.known_gaps :
           (expert.known_gaps ? JSON.stringify(expert.known_gaps) : "veri yok");
         for (const part of wrapText("  eksikler: " + gaps, inner)) rows.push(renderPanelRow('<span class="m">' + esc(part) + "</span>", visLen(part), W));
         const evalRows = Array.isArray(expert.eval_results) ? expert.eval_results : [];
         const evalText = evalRows.length ? "  eval: " + evalRows.map((item) =>
-          item.file + " " + JSON.stringify(item.result)).join("; ") : "  eval: veri yok";
+          item.kind + " " + (item.date || "veri yok") + " " + item.file + " · " +
+          (item.command || "veri yok") + " · " + JSON.stringify(item.result)).join("; ") : "  eval: veri yok";
         for (const part of wrapText(evalText, inner)) rows.push(renderPanelRow('<span class="m">' + esc(part) + "</span>", visLen(part), W));
       }
       if (appState.panelError) {
