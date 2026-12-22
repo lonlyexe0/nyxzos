@@ -346,7 +346,8 @@ def test_mat_smoke_rand_pos_and_pad_width_passthrough(tmp_path, capsys):
 def test_hephaistos_smoke_short(tmp_path, capsys):
     from nyxzos.train.recipes import split_code_by_family
 
-    rc = main(["hephaistos_smoke", "--out", str(tmp_path / "h"), "--steps", "3", "--batch", "4", "--n-tasks", "60",
+    # 300: güncel code_tasks bölmesinde değer-ayrık set ancak bu ölçekte boş değil (60/120/200 → 0 görev)
+    rc = main(["hephaistos_smoke", "--out", str(tmp_path / "h"), "--steps", "3", "--batch", "4", "--n-tasks", "300",
                "--val-limit", "4", "--device", "cpu"])
     assert rc == 0
     oz = json.loads((tmp_path / "h" / "ozet.json").read_text())
@@ -399,7 +400,9 @@ def test_hephaistos_cli_forwards_local_data_and_anti_memorization_options(monkey
     assert captured == {"steps": 1500, "batch": 32, "n_tasks": 3000, "device": "auto", "val_limit": None,
                         "overwrite": False, "extra_code_data": extra, "eval_hash_files": (hashes,),
                         "eval_files": (eval_file,), "ident_rename": True, "docstring_shuffle": True,
-                        "multi_solution": True, "max_minutes": 28}
+                        "multi_solution": True, "max_minutes": 28, "seq_len": 192, "tok_kind": "bpe",
+                        "expert_iter": 0, "ei_k": 4, "ei_tasks": 256, "ei_steps": None, "ei_temperature": 0.8,
+                        "max_new_tokens": 160}
 
 
 def test_split_code_variants_holds_out_unseen_variants_and_keeps_every_family():

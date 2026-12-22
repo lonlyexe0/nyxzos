@@ -379,18 +379,65 @@ def _learn_bpe_merges(
     return merges
 
 
+def _apply_ranked_merges(syms: list[str], ranks: dict[tuple[str, str], int]) -> list[str]:
+    """BPE çıkarımı: her adımda en düşük sıralı komşu çift (tüm örtüşmesiz geçişleri, soldan) birleşir."""
+    syms = list(syms)
+    while len(syms) > 1:
+        best = min(((ranks[p], p) for p in zip(syms, syms[1:]) if p in ranks), default=None)
+        if best is None:
+            break
+        a, b = best[1]
+        out, i = [], 0
+        while i < len(syms):
+            if i + 1 < len(syms) and syms[i] == a and syms[i + 1] == b:
+                out.append(a + b)
+                i += 2
+            else:
+                out.append(syms[i])
+                i += 1
+        syms = out
+    return syms
+
+
+def required_token_merges(required: Iterable[str]) -> list[tuple[str, str]]:
+    """Her zorunlu parçayı TEK token yapan birleşimler (sırayla, öncekiler önce uygulanır varsayımıyla): parça
+    mevcut birleşimlerle kodlanır, birden çok sembol kalırsa ilk iki sembol birleştirilip tekrarlanır. Parça tek
+    bir ön-bölümleme parçası olmalı ve rakam içermemeli (rakamlar her zaman tek tek kalır)."""
+    merges: list[tuple[str, str]] = []
+    ranks: dict[tuple[str, str], int] = {}
+    for piece in required:
+        if not piece or any(ch.isdigit() for ch in piece):
+            raise ValueError(f"zorunlu token boş olamaz / rakam içeremez: {piece!r}")
+        if _pre_tokenize_for_training(piece) != [unicodedata.normalize("NFC", piece)]:
+            raise ValueError(f"zorunlu token tek ön-bölümleme parçası değil: {piece!r} → "
+                             f"{_pre_tokenize_for_training(piece)}")
+        syms = [_B2U[b] for b in unicodedata.normalize("NFC", piece).encode("utf-8")]
+        while True:
+            syms = _apply_ranked_merges(syms, ranks)
+            if len(syms) <= 1:
+                break
+            pair = (syms[0], syms[1])
+            ranks[pair] = len(merges)
+            merges.append(pair)
+    return merges
+
+
 def train_bpe(
     texts: Iterable[str],
     vocab_size: int,
     out_dir: str | Path,
     *,
     min_frequency: int = 2,
+    required_tokens: Iterable[str] = (),
 ) -> BPETokenizer:
     """Verilen metinlerden byte-level BPE tokenizer eğitir ve `out_dir`'e kaydeder.
 
     - Özel kimlikler `SPECIAL_TOKENS` sırasıyla 0–8'e sabitlenir.
     - 256 bayt alfabesi kimlik 9–264'ü kaplar (`vocab_size >= 265` zorunlu).
     - Ön bölümleme NFC + `Digits(individual_digits=True)` uygular; rakamlar asla birleşmez.
+    - required_tokens (isteğe bağlı; boş → eski davranış birebir): bu parçalar (ör. kod girintisi "    ",
+      anahtar sözcükler "return", " in") önce, en düşük sıralı birleşimlerle TEK token yapılır; sıklık
+      birleşimleri bunların üzerine öğrenilir. Sözlük bunlara yetmezse açık hata.
     """
     base_size = len(SPECIAL_TOKENS) + 256
     if vocab_size < base_size:
@@ -420,7 +467,18 @@ def train_bpe(
         vocab[_B2U[b]] = len(SPECIAL_TOKENS) + b
 
     target_merges = vocab_size - len(vocab)
-    merges = _learn_bpe_merges(word_freqs, target_merges=target_merges, min_frequency=min_frequency)
+    forced = required_token_merges(tuple(required_tokens))
+    if forced:
+        if len(forced) > target_merges:
+            raise ValueError(f"vocab_size {vocab_size} zorunlu tokenlara yetmiyor: {len(forced)} birleşim gerekli, "
+                             f"{target_merges} yer var")
+        ranks = {pair: i for i, pair in enumerate(forced)}
+        segmented: Counter[tuple[str, ...]] = Counter()
+        for syms, freq in word_freqs.items():  # sıklık birleşimleri zorunlu birleşimlerden SONRA öğrenilir
+            segmented[tuple(_apply_ranked_merges(list(syms), ranks))] += freq
+        word_freqs = segmented
+    merges = forced + _learn_bpe_merges(word_freqs, target_merges=target_merges - len(forced),
+                                        min_frequency=min_frequency)
     for a, b in merges:
         merged = a + b
         if merged not in vocab:

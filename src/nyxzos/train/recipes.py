@@ -1673,8 +1673,11 @@ def evaluate_expert_aracsiz(run_dir: Path, val: list[dict], device: str, steps_f
 
 @torch.inference_mode()
 def _batched_greedy_replies(loaded, prompts: list[str], *, max_new_tokens: int,
-                            batch_size: int = 64, position_fn=None, use_cache: bool = True) -> list[str]:
+                            batch_size: int = 64, position_fn=None, use_cache: bool = True,
+                            temperature: float = 0.0, top_k: int | None = None, generator=None) -> list[str]:
     """Repeated greedy expert generation with left padding and a key-padding attention mask.
+    temperature > 0 (expert iteration adayları): satır başına örnekleme (top_k isteğe bağlı, generator belirlenimci);
+    0 → açgözlü yol birebir.
     use_cache: katman başına K/V önbelleği (model.transformer.KVCache) — her adımda yalnız yeni token; pencere
     kayınca (max_context aşımı) ya da önek konumları değişince önbellek yeniden kurulur (sonuç aynı)."""
     from nyxzos.model.transformer import KVCache, cache_usable
@@ -1719,7 +1722,16 @@ def _batched_greedy_replies(loaded, prompts: list[str], *, max_new_tokens: int,
                     logits, _ = model(ids, positions=positions, attention_mask=mask, kv_cache=cache)
                 else:
                     logits, _ = model(ids, positions=positions, attention_mask=mask)
-                next_ids = logits[:, -1, :].float().argmax(dim=-1)
+                last = logits[:, -1, :].float()
+                if temperature and temperature > 0:
+                    last = last / float(temperature)
+                    if top_k:
+                        kth = torch.topk(last, min(int(top_k), last.size(-1)), dim=-1).values[:, -1:]
+                        last = last.masked_fill(last < kth, float("-inf"))
+                    probs = torch.softmax(last, dim=-1)
+                    next_ids = torch.multinomial(probs.cpu(), 1, generator=generator).squeeze(1).to(last.device)
+                else:
+                    next_ids = last.argmax(dim=-1)
                 next_ids = torch.where(active, next_ids, torch.full_like(next_ids, PAD_ID))
                 for i, token in enumerate(next_ids.tolist()):
                     if bool(active[i]):
@@ -1885,6 +1897,78 @@ def evaluate_code_expert(run_dir: Path, tasks: list[dict], device: str, max_new_
             "sample_errors": examples}
 
 
+# Kod BPE (--tok code-bpe): girinti seviyeleri ve yaygın Python anahtar sözcükleri/yerleşikleri (çıplak ve önünde
+# tek boşlukla — ön-bölümleme kelimeye bir boşluk yapıştırır) TEK token; rakamlar her zaman tek tek (BPE ön-bölümü).
+CODE_KEYWORDS = ("def", "return", "if", "elif", "else", "for", "while", "in", "not", "and", "or", "is", "True",
+                 "False", "None", "range", "len", "print", "import", "from", "lambda", "class", "self", "list",
+                 "dict", "set", "str", "int", "float", "sum", "max", "min", "sorted", "reversed", "append",
+                 "enumerate", "zip", "isinstance", "break", "continue", "pass", "with", "as", "try", "except",
+                 "raise", "yield", "abs", "join", "split", "items", "keys", "values", "tuple", "bool", "any", "all",
+                 "map", "filter", "solve")
+CODE_REQUIRED_TOKENS = tuple(dict.fromkeys([" " * (4 * k) for k in range(1, 5)] + ["\t"] + list(CODE_KEYWORDS)
+                                           + [" " + k for k in CODE_KEYWORDS]))
+CODE_BPE_VOCAB = 2048  # zorunlu tokenlar ~241 birleşim; 512'lik genel BPE'de sıklık birleşimlerine yer kalmazdı
+
+
+def code_tokenizer(kind: str, texts: list[str], vocab: int, out_dir: Path):
+    """'bpe' (eski: yalnız sıklık) | 'code-bpe' (CODE_REQUIRED_TOKENS zorunlu + sıklık). Girinti/boşluk
+    gidiş-dönüş birebir olmalı (aksi açık hata)."""
+    from nyxzos.tokenizer import train_bpe
+
+    if kind not in ("bpe", "code-bpe"):
+        raise ValueError("hephaistos --tok bpe | code-bpe")
+    tok = (train_bpe(texts, vocab, out_dir) if kind == "bpe" else
+           train_bpe(texts, vocab, out_dir, required_tokens=CODE_REQUIRED_TOKENS))
+    if kind == "code-bpe":
+        bad = [t for t in CODE_REQUIRED_TOKENS if len(tok.encode(t)) != 1]
+        if bad:
+            raise RuntimeError(f"code-bpe: tek token olmayan zorunlu parçalar {bad[:5]}")
+    return tok
+
+
+def expert_iteration_round(loaded, tasks: list[dict], *, k: int, temperature: float, top_k: int | None,
+                           seed: int, max_new_tokens: int, banned_solutions: set[str], timeout: float = 2.0,
+                           batch_size: int = 64, round_no: int = 1) -> tuple[list[dict], dict]:
+    """Deneme-yanılma (expert iteration / rejection sampling) turu: her görev için K örneklenmiş aday →
+    nyxzos.tools.code_eval.evaluate_tasks (pyrun sandbox, gizli testler) → GEÇEN ve eğitimde birebir OLMAYAN
+    (banned_solutions; aynı görevde tekrar da atılır) çözümler yeni eğitim görevi olur (solution = aday)."""
+    from nyxzos.tools.code_eval import evaluate_tasks, extract_python_block
+
+    prompts = [code_prompt(t["instruction"]) for t in tasks for _ in range(k)]
+    g = torch.Generator().manual_seed(int(seed))
+    outs = _batched_greedy_replies(loaded, prompts, max_new_tokens=max_new_tokens, batch_size=batch_size,
+                                   temperature=temperature, top_k=top_k, generator=g)
+    accepted, seen = [], set()
+    st = collections.Counter()
+    solved = set()
+    for i, out in enumerate(outs):
+        t = tasks[i // k]
+        code = extract_python_block(out)
+        st["aday"] += 1
+        if code is None:
+            st["kod_blogu_yok"] += 1
+            continue
+        r = evaluate_tasks([t | {"task_id": 0}], [{"task_id": 0, "answer": out}], timeout=timeout)
+        if r["passed"] != 1:
+            st["test_gecmedi"] += 1
+            continue
+        st["gecti"] += 1
+        solved.add(i // k)
+        norm = code.strip()
+        if norm in banned_solutions or norm == t["solution"].strip():
+            st["egitimde_birebir"] += 1
+            continue
+        if (t["instruction"], norm) in seen:
+            st["tekrar"] += 1
+            continue
+        seen.add((t["instruction"], norm))
+        accepted.append(t | {"solution": norm, "origin": "expert_iteration", "ei_round": round_no})
+    stats = {"tur": round_no, "gorev": len(tasks), "k": k, "sicaklik": temperature, **dict(st),
+             "kabul": len(accepted), "en_az_bir_gecen_gorev": len(solved),
+             "gecme_orani_pct": 100 * st["gecti"] / st["aday"] if st["aday"] else 0.0}
+    return accepted, stats
+
+
 def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int = 192, n_tasks: int = 3000,
                      device: str = "auto", lr: float = 2e-3, seed: int = 1234, bpe_vocab: int = 512,
                      d_model: int = 256, n_layers: int = 6, n_heads: int = 8, d_ff: int = 672,
@@ -1892,7 +1976,9 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
                      overwrite: bool = False, extra_code_data: Path | None = None,
                      eval_hash_files: tuple[Path, ...] = (), eval_files: tuple[Path, ...] = (),
                      ident_rename: bool = False, docstring_shuffle: bool = False,
-                     multi_solution: bool = False, max_minutes: float = 28.0) -> dict:
+                     multi_solution: bool = False, max_minutes: float = 28.0, tok_kind: str = "bpe",
+                     expert_iter: int = 0, ei_k: int = 4, ei_tasks: int = 256, ei_steps: int | None = None,
+                     ei_lr: float | None = None, ei_temperature: float = 0.8, ei_top_k: int | None = 20) -> dict:
     """Hephaistos (kod) duman tarifi: nyxzos.collect.code_tasks (instruction → `solve` kodu, testler pyrun ile
     doğrulanmış), BPE (girinti/boşluk birebir korunur — test), ~5M model (≤20M), aile bazlı val (val aileleri
     eğitimde yok), yalnız-kod kaybı. Değerlendirme: uzman doğrudan "Görev: …\nKod:\n" → code_eval
@@ -1903,7 +1989,19 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     Her görev pyrun sandbox'ında gizli testlerle doğrulanır. Benzersizlik VARSAYILMAZ, ölçülür:
     ozet.train.benzersiz_oran = benzersiz
     eğitim metni / eğitim örneği; < %50 ise "uyari" (eski tek-çözüm verisinde ≈ %13, güncel veride ≈ %100).
-    Üç sonuç ayrı raporlanır; eski `aile_ici`/`aile_disi` özet anahtarları şablon/aile metriklerine alias kalır."""
+    Üç sonuç ayrı raporlanır; eski `aile_ici`/`aile_disi` özet anahtarları şablon/aile metriklerine alias kalır.
+    tok_kind "code-bpe": girinti + anahtar sözcükler tek token (CODE_REQUIRED_TOKENS), rakamlar tek tek; sözlük
+    bpe_vocab < CODE_BPE_VOCAB ise CODE_BPE_VOCAB. seq_len 64..512 (uzun kod için 256–512).
+    expert_iter N (deneme-yanılma): taban eğitim + değerlendirmeden sonra N tur — yalnız EĞİTİM ailelerinin
+    eğitim görevlerinden ei_tasks görev × ei_k aday (sıcaklık ei_temperature) → pyrun testleri → geçen ve eğitimde
+    birebir olmayan çözümler eklenir → kısa ince ayar (ei_steps, ei_lr; ebeveyn = önceki tur, eğitim verisi +
+    kabul edilenler). Değer/şablon/aile-ayrık sınama görevleri döngüye ASLA girmez (aile + talimat + çözüm
+    denetimi, assert). Taban sonuç "kod", son tur sonucu "expert_iter.kod" altında; bütçe: toplam max_minutes
+    (taban eğitim %60, kalan turlara)."""
+    if not 64 <= int(seq_len) <= 512:
+        raise ValueError("hephaistos --seq-len 64..512 olmalı (uzun kod için 256–512)")
+    if expert_iter < 0 or ei_k < 1 or ei_tasks < 1:
+        raise ValueError("--expert-iter ≥ 0, ei_k ≥ 1, ei_tasks ≥ 1")
     from nyxzos.collect.code_tasks import (augment_training_tasks, generate_tasks, load_extra_code_tasks,
                                            split_tasks_v5)
     from nyxzos.tokenizer import train_bpe
@@ -1932,7 +2030,8 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
                     for name, held in (("deger_ayrik", val_value), ("sablon_ayrik", val_template),
                                        ("aile_ayrik", val_family))}
     texts = [code_prompt(t["instruction"]) + f"```python\n{t['solution']}\n```" for t in train_t]
-    tok = train_bpe(texts, bpe_vocab, out / "bpe_tok")
+    vocab = max(bpe_vocab, CODE_BPE_VOCAB) if tok_kind == "code-bpe" else bpe_vocab
+    tok = code_tokenizer(tok_kind, texts, vocab, out / "bpe_tok")
     bad = sum(tok.decode(tok.encode(x)) != x for x in set(texts))
     if bad:
         raise RuntimeError(f"BPE {bad} metinde girinti/boşluğu koruyamadı")
@@ -1944,7 +2043,8 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     dev = pick_device(device)
     tcfg = TrainConfig(seq_len=seq_len, micro_batch=batch, total_steps=steps, peak_lr=lr, warmup_frac=0.05,
                        decay_frac=0.2, eval_every=0, ckpt_every=steps, keep_last=1, device=dev,
-                       log_every=max(1, steps // 20), seed=seed, max_minutes=max_minutes)
+                       log_every=max(1, steps // 20), seed=seed,
+                       max_minutes=max_minutes * (0.6 if expert_iter else 1.0))
     rdir = out / "hephaistos"
     rdir.mkdir(parents=True)
     tok.save(rdir / "tokenizer")
@@ -1965,11 +2065,19 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     for alias, canonical in (("aile_ici", "sablon_ayrik"), ("aile_disi", "aile_ayrik")):
         preds.extend(row | {"set": alias} for row in list(preds) if row.get("set") == canonical)
     write_preds(out / "preds.jsonl", preds)
+    ei_report = None
+    if expert_iter:
+        ei_report = _hephaistos_expert_iteration(
+            out, rdir, tok, mcfg, train_t, (val_value, val_template, val_family), dev=dev, rounds=expert_iter,
+            k=ei_k, n_tasks=ei_tasks, steps=ei_steps or max(20, steps // 5), lr=ei_lr or lr * 0.3, batch=batch,
+            seq_len=seq_len, seed=seed, temperature=ei_temperature, top_k=ei_top_k, max_new_tokens=max_new_tokens,
+            deadline=t0 + max_minutes * 60)
     train_solutions = {t["solution"] for t in train_t}
     train_family_ids = sorted({t["family_id"] for t in train_t})
     oran = len(set(texts)) / max(len(train_t), 1)
     ozet = {"recipe": "hephaistos_smoke", "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı (yalnız lider koşar)",
-            "device": dev, "params": n_params, "vocab": tok.vocab_size, "steps": steps,
+            "device": dev, "params": n_params, "vocab": tok.vocab_size, "steps": steps, "tokenizer": tok_kind,
+            "expert_iter": ei_report,
             "steps_completed": summ.get("step", steps), "seq_len": seq_len,
             "train": {"n": len(train_t), "families": train_family_ids, "family_ids": train_family_ids,
                       "family_count": len(train_family_ids),
@@ -2006,6 +2114,71 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
             "toplam_saniye": time.perf_counter() - t0}
     (out / "ozet.json").write_text(json.dumps(ozet, ensure_ascii=False, indent=1), encoding="utf-8")
     return ozet
+
+
+def _hephaistos_expert_iteration(out: Path, base_dir: Path, tok, mcfg, train_t: list[dict], heldout_sets,
+                                 *, dev: str, rounds: int, k: int, n_tasks: int, steps: int, lr: float, batch: int,
+                                 seq_len: int, seed: int, temperature: float, top_k: int | None,
+                                 max_new_tokens: int, deadline: float) -> dict:
+    from nyxzos.cli.common import load_run
+
+    held = [t for s in heldout_sets for t in s]
+    held_fams = {t["family_id"] for t in heldout_sets[2]}  # aile-ayrık aileler
+    held_instr = {t["instruction"] for t in held}
+    held_sol = {t["solution"].strip() for t in held}
+    pool = [t for t in train_t if t["family_id"] not in held_fams and t["instruction"] not in held_instr]
+    assert len(pool) == len(train_t), "eğitim görevlerinde sınama ailesi/talimatı var (sızıntı)"
+    banned = {t["solution"].strip() for t in train_t}
+    accepted_all: list[dict] = []
+    rows, cur = [], base_dir
+    for r in range(1, rounds + 1):
+        remaining = deadline - time.perf_counter()
+        if remaining < 60:
+            rows.append({"tur": r, "atlandi": "bütçe bitti (< 1 dk kaldı)"})
+            break
+        rng = random.Random(seed * 7919 + r)
+        tasks = rng.sample(pool, min(n_tasks, len(pool)))
+        t_s = time.perf_counter()
+        acc, st = expert_iteration_round(load_run(cur, device=dev), tasks, k=k, temperature=temperature,
+                                         top_k=top_k, seed=seed * 1_000_003 + r, max_new_tokens=max_new_tokens,
+                                         banned_solutions=banned, round_no=r)
+        # sınama görevleri döngüye ASLA girmez (aile ve talimat metni)
+        assert not any(t["family_id"] in held_fams or t["instruction"] in held_instr for t in acc), \
+            "expert iteration sınama görevine dokundu"
+        st["sinama_cozumuyle_ayni"] = sum(t["solution"] in held_sol for t in acc)  # bilgi: aynı kod başka görevde
+        st["ornekleme_saniye"] = time.perf_counter() - t_s
+        accepted_all += acc
+        banned |= {t["solution"] for t in acc}
+        data = train_t + accepted_all
+        rdir = out / f"hephaistos_ei{r}"
+        rdir.mkdir(parents=True)
+        tok.save(rdir / "tokenizer")
+        left = max(0.5, (deadline - time.perf_counter()) / 60 * 0.5 / (rounds - r + 1))
+        tcfg = TrainConfig(seq_len=seq_len, micro_batch=batch, total_steps=steps, peak_lr=lr, warmup_frac=0.05,
+                           decay_frac=0.2, eval_every=0, ckpt_every=steps, keep_last=1, device=dev,
+                           log_every=max(1, steps // 10), seed=seed + r, max_minutes=left)
+        stream = CodeTaskStream(tok, data, batch, seq_len, seed=seed + r)
+        t_f = time.perf_counter()
+        summ = train(mcfg, tcfg, stream, rdir, tokenizer_hash=tok.hash, init_from=cur)
+        st |= {"ince_ayar_adim": summ.get("step", steps), "ince_ayar_kayip": summ.get("train_loss"),
+               "ince_ayar_saniye": time.perf_counter() - t_f, "egitim_verisi": len(data),
+               "birikimli_kabul": len(accepted_all), "run_dir": str(rdir)}
+        rows.append(st)
+        cur = rdir
+    preds: list = []
+    sols = {t["solution"].strip() for t in train_t + accepted_all}
+    kod = {}
+    if cur != base_dir:
+        for name, items in zip(("deger_ayrik", "sablon_ayrik", "aile_ayrik"), heldout_sets):
+            kod[name] = evaluate_code_expert(cur, items, dev, max_new_tokens=max_new_tokens, preds=preds,
+                                             set_name=name, training_solutions=sols)
+        write_preds(out / "preds_expert_iter.jsonl", preds)
+    (out / "expert_iter_kabul.jsonl").write_text("".join(json.dumps({k: t.get(k) for k in (
+        "family_id", "instruction", "solution", "ei_round")}, ensure_ascii=False) + "\n" for t in accepted_all),
+        encoding="utf-8")
+    return {"turlar": rows, "son_run": str(cur), "kabul_toplam": len(accepted_all), "kod": kod or None,
+            "sizinti_denetimi": "yalnız eğitim aileleri/görevleri; değer/şablon/aile-ayrık görevler dışlandı (assert)",
+            "not": "taban sonuç ozet.kod; bu bölüm son turun modeli (aynı sınama setleri)"}
 
 
 # ------------------------------------------------------------------ gaia_smoke (dünya modeli)
@@ -2117,7 +2290,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("recipe", choices=["mat_smoke", "dil_sft_smoke", "atlas_smoke", "gaia_smoke", "hephaistos_smoke",
                                        "growth_smoke_v5"])
     ap.add_argument("--out", type=Path, default=None, help="varsayılan runs/<tarif>")
-    ap.add_argument("--tok", choices=["byte", "bpe", "both"], default="both")
+    ap.add_argument("--tok", choices=["byte", "bpe", "both", "code-bpe"], default="both",
+                    help="hephaistos_smoke: bpe (varsayılan) | code-bpe (girinti + anahtar sözcükler tek token)")
+    ap.add_argument("--expert-iter", type=int, default=0, metavar="N",
+                    help="hephaistos_smoke: deneme-yanılma turu (K aday → pyrun testleri → geçenlerle ince ayar)")
+    ap.add_argument("--ei-k", type=int, default=4, help="hephaistos_smoke: görev başına aday sayısı")
+    ap.add_argument("--ei-tasks", type=int, default=256, help="hephaistos_smoke: tur başına eğitim görevi")
+    ap.add_argument("--ei-steps", type=int, default=None, help="hephaistos_smoke: tur başına ince ayar adımı")
+    ap.add_argument("--ei-temperature", type=float, default=0.8, help="hephaistos_smoke: aday örnekleme sıcaklığı")
+    ap.add_argument("--code-max-new", type=int, default=None,
+                    help="hephaistos_smoke: üretim üst sınırı (varsayılan 160; seq_len 256–512 için daha büyük)")
     ap.add_argument("--steps", type=int, default=None, help="eğitim adımı (gaia_smoke: epoch); varsayılan tarife göre")
     ap.add_argument("--episodes", type=int, default=60, help="gaia_smoke: bölüm sayısı")
     ap.add_argument("--ep-steps", type=int, default=40, help="gaia_smoke: bölüm başına adım")
@@ -2226,7 +2408,10 @@ def main(argv: list[str] | None = None) -> int:
                              extra_code_data=a.extra_code_data, eval_hash_files=tuple(a.eval_hash_file),
                              eval_files=tuple(a.eval_file), ident_rename=a.ident_rename,
                              docstring_shuffle=a.docstring_shuffle, multi_solution=a.multi_solution,
-                             max_minutes=a.max_minutes)
+                             max_minutes=a.max_minutes, seq_len=a.seq_len or 192,
+                             tok_kind="code-bpe" if a.tok == "code-bpe" else "bpe", expert_iter=a.expert_iter,
+                             ei_k=a.ei_k, ei_tasks=a.ei_tasks, ei_steps=a.ei_steps, ei_temperature=a.ei_temperature,
+                             max_new_tokens=a.code_max_new or 160)
         print(json.dumps({k: {"pass_at_1_pct": v["pass_at_1_pct"], "wilson_95_pct": v["wilson_95_pct"],
                               "syntax_error_rate": v["syntax_error_rate"], "timeout_rate": v["timeout_rate"],
                               "wrong_result_rate": v["wrong_result_rate"],
