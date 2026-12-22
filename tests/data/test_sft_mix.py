@@ -11,7 +11,7 @@ import pytest
 
 from nyxzos.data.leakage import GSM8K_CANARY_GUID
 from nyxzos.data.prepare_sft import prepare_sft_dataset
-from nyxzos.data.sft import SftStream, validate_conversation
+from nyxzos.data.sft import SftStream, load_sft_pilot, validate_conversation
 from nyxzos.data.sft_mix import build_sft_mix, is_forbidden_llm_origin
 
 ROOT = Path(__file__).resolve().parents[2]
