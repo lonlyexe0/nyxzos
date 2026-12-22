@@ -83,6 +83,11 @@ class TopicCooldown:
         attempts, last_at = state
         return attempts < self.max_attempts and self.clock() - last_at >= self.cooldown_seconds
 
+    def attempts(self, topic: str) -> int:
+        """Aynı konu için kalıcı deneme sayısı (worker'ın park durumunu açıklaması için)."""
+        state = self._read(_topic_key(topic))
+        return int(state[0]) if state is not None else 0
+
     def record(self, topic: str) -> None:
         key = _topic_key(topic)
         old = self._read(key)

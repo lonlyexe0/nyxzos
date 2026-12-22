@@ -311,6 +311,8 @@ def heldout_sets_by_kind(kinds=("add",), digits=(2, 3, 4, 5), n: int = 500, seed
                     template_id = _math_template_id(p)
                     target, target_seen = ((template_got, template_seen) if has_template_holdout and template_id == 4
                                            else (got, seen))
+                    if len(target) >= n:
+                        continue
                     if (has_template_holdout and template_id is None) or key in all_seen:
                         continue
                     target_seen.add(key)

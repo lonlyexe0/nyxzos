@@ -413,6 +413,8 @@ def _store_memory_finding(
     *,
     research_id: str,
     meta: dict[str, Any],
+    kind: str = "research",
+    confidence: float | None = None,
 ) -> str | None:
     """Bulguyu Mnemosyne belleğine `kind='research'`, `source=<NYX-xxxxxx>` ile kaydeder."""
     if memory is None:
@@ -423,11 +425,15 @@ def _store_memory_finding(
     sig = inspect.signature(add_fn)
     params = sig.parameters
     has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-    kwargs: dict[str, Any] = {"kind": "research", "source": research_id}
+    kwargs: dict[str, Any] = {"kind": kind, "source": research_id}
     if has_var_kw or "namespace" in params:
         kwargs["namespace"] = "research"
     if has_var_kw or "meta" in params:
         kwargs["meta"] = meta
+    if has_var_kw or "confidence" in params:
+        kwargs["confidence"] = confidence
+    if has_var_kw or "verification_status" in params:
+        kwargs["verification_status"] = "dogrulandi"
     return str(add_fn(text, **kwargs))
 
 
@@ -567,6 +573,7 @@ def run_research(
     seed: int = 42,
     journal_path: str | Path | None = None,
     journal_store: Any = None,
+    memory_kind: str = "research",
 ) -> dict[str, Any]:
     """Pandora çevrimdışı araştırma döngüsünü yürütür (0 GPU, internet YOK).
 
@@ -653,12 +660,14 @@ def run_research(
                 str(outcome["finding"]),
                 research_id=rid,
                 meta=meta,
+                kind=memory_kind,
+                confidence=info_gain,
             )
             memory_written.append(
                 {
                     "record_id": mem_record_id,
                     "research_id": rid,
-                    "kind": "research",
+                    "kind": memory_kind,
                     "source": rid,
                     "domain": outcome["domain"],
                     "text": str(outcome["finding"]),
@@ -685,8 +694,8 @@ def run_research(
             source_record.update({"title": source_url, "reliability": 0.5})
             persistent = {
                 "why_curiosity": str(item.get("why_curiosity") or "Merak kuyruğundan önerildi"),
-                "previous_memory_ids": [mem_record_id] if mem_record_id else [],
-                "sources": [source_record],
+                "previous_memory_ids": list(item.get("previous_memory_ids") or []),
+                "sources": list(item.get("sources") or [source_record]),
                 "hypothesis": str(outcome.get("hypothesis") or ""),
                 "method": json.dumps(outcome.get("experiment") or {}, ensure_ascii=False, sort_keys=True),
                 "result": json.dumps({"observed_result": outcome.get("observed_result"),
