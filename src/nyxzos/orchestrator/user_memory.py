@@ -145,3 +145,59 @@ def strip_question_echo(answer: str, question: str) -> str:
         return answer
     rest = answer[words[n - 1].end():].lstrip(" ?!.,:;-—\n")
     return rest if rest else answer
+
+
+# ---------------------------------------------------------------- geri çağırma (V5.1/27,5k bulgusu)
+# Ön-SFT dil modeli bağlamdaki beyanı kullanamıyor ("Benim adım neydi?" → alakasız metin). Kullanıcının kendi
+# beyanını soran sorular kural tabanlı hafıza cevabına gider; değer YALNIZ kullanıcının kendi metninden gelir.
+_RECALL: list[tuple[str, re.Pattern]] = [
+    ("ad", re.compile(r"\b(?:benim\s+)?(?:adım|ismim)\s+(?:ne(?:ydi|dir)?|neymiş|ne\s+idi)\b|\bben\s+kimim\b|"
+                      r"\badımı\s+(?:hatırlıyor\s+mu|biliyor\s+mu)\w*", re.IGNORECASE)),
+    ("yas", re.compile(r"\bkaç\s+yaşında(?:yım|ydım)\b|\byaşım\s+(?:ne|kaç)\w*", re.IGNORECASE)),
+    ("konum", re.compile(r"\bnerede\s+(?:yaşıyorum|oturuyorum|yaşıyordum)\b|\bhangi\s+şehirde\s+(?:yaşıyorum|"
+                         r"oturuyorum)\b", re.IGNORECASE)),
+    ("meslek", re.compile(r"\b(?:mesleğim|işim)\s+(?:ne(?:ydi|dir)?)\b|\bne\s+iş\s+yapıyorum\b", re.IGNORECASE)),
+]
+_PREF_RECALL = re.compile(r"\b(?:ne(?:yi)?|hangi\s+\w+)\s+(?:severim|seviyorum|tercih\s+ederim|içerim|yerim)\b|"
+                          r"\btercih(?:im|lerim)\s+(?:ne(?:ydi|dir)?)\b", re.IGNORECASE)
+_ANSWER = {"ad": "Adın {v}", "yas": "{v} yaşındasın", "konum": "{v}'da yaşıyorsun", "meslek": "Mesleğin {v}"}
+
+
+def recall_subject(text: str) -> str | None:
+    """Kullanıcının KENDİ beyanını soran soru → özne ('ad', 'yas', 'konum', 'meslek', 'tercih') | None."""
+    for subj, rx in _RECALL:
+        if rx.search(text):
+            return subj
+    return "tercih" if _PREF_RECALL.search(text) else None
+
+
+def recall_answer(store, history: list[dict] | None, subject: str) -> dict | None:
+    """Önce bu sohbetin kullanıcı turları (yeni → eski), sonra hafızadaki etkin kullanıcı kayıtları. Bulunamazsa None.
+    {"answer", "value", "kaynak": "sohbet"|"hafiza", "record_id"}"""
+    for turn in reversed(list(history or [])):
+        if turn.get("role") != "user":
+            continue
+        facts = [f for f in extract_user_facts(str(turn.get("content", "")))
+                 if (f.subject == subject) or (subject == "tercih" and f.kind == "kullanici_tercihi")]
+        if facts:
+            f = facts[-1]
+            body = _ANSWER[subject].format(v=f.value) if subject in _ANSWER else f"Tercihin: {f.value}"
+            return {"answer": f"{body} — bu sohbette söylemiştin.", "value": f.value, "kaynak": "sohbet",
+                    "record_id": None}
+    if store is None or not hasattr(store, "list_records"):
+        return None
+    try:
+        recs = active_user_records(store)
+    except Exception:  # noqa: BLE001
+        return None
+    if subject == "tercih":
+        recs = [r for r in recs if r.get("kind") == "kullanici_tercihi"]
+    else:
+        recs = [r for r in recs if r.get("subject_key") == f"user:{subject}"]
+    if not recs:
+        return None
+    r = max(recs, key=lambda x: int(x.get("created_at") or 0))
+    v = (r.get("meta") or {}).get("value", r.get("text"))
+    body = _ANSWER[subject].format(v=v) if subject in _ANSWER else f"Tercihin: {v}"
+    return {"answer": f"{body} — daha önce söylemiştin (hafızamda kayıtlı, doğrulanmadı).", "value": v,
+            "kaynak": "hafiza", "record_id": r["id"]}

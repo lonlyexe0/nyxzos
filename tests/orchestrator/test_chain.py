@@ -113,17 +113,48 @@ def test_missing_data_asks_clarification():
 
 def test_unknown_falls_to_pandora():
     q = CuriosityQueue(budget_steps=10)
-    b, _ = _brain("bilmiyorum", curiosity=q)
+    b, _ = _brain("bilmiyorum", curiosity=q, tool_mode="aracsiz")  # araçsız: kütüphane yedeği yok
     res = b.answer(Q)
     assert res["answer"].endswith(PANDORA_NOTE) and res["curiosity"]["reason"] == "emin_degilim"
     assert res["status"] == "dogrulanamadi" and q.next() is not None
 
 
+def test_tool_library_when_atlas_gives_no_formula():
+    """27,5k bulgusu: Atlas formül üretemeyince araçlı modda standart formül kütüphanesi (aracla_hesaplandi)."""
+    b, ex = _brain("Cevap: 50 W", dil="Yaklaşık 1,43 saniyede düşer.\nCevap: 1,428 s")
+    res = b.answer(Q)
+    ch = res["chain"]
+    assert ch["formul"] == "t = sqrt(2*h/g)" and ch["formul_kaynagi"] == "arac_kutuphanesi"
+    assert res["status"] == "aracla_hesaplandi" and res["answer_source"] == "tool" and res["value"] == "1.428"
+    assert ch["dogrulama"]["yanlis_uzmanlar"] == ["fizik"]  # Atlas'ın 50 W'ı yanlış
+    assert ch["dogrulama"]["eslesen_uzmanlar"] == [] and ch["dogrulama"]["urania_aritmetik_eslesti"]  # Urania ≠ fizik
+    from nyxzos.orchestrator.chain import parse_segment, standard_formula
+
+    cases = {
+        "10 metre yükseklikten bırakılan taş yere hangi hızla çarpar, hızı kaç m/s olur?": ("v", "sqrt(2*g*h)"),
+        "120 metre yolu 8 saniyede alan aracın hızı kaç m/s?": ("v", "d/t"),
+        "15 m/s hızla 4 saniye giden araç kaç metre yol alır?": ("d", "v*t"),
+        "37 kg kütleli bloğa 19 m/s² ivme için gereken kuvvet kaç N?": ("F", "m*a"),
+        "2 kg kütleli ve 3 m/s hızla giden topun momentumu nedir?": ("p", "m*v"),
+        "4 kg kütleli ve 5 m/s hızla giden cismin kinetik enerjisi kaç J?": ("E", "m*v**2/2"),
+        "3 kg kütleli cisim 12 metre yüksekte; potansiyel enerjisi kaç J?": ("E", "m*g*h"),
+    }
+    for q, want in cases.items():
+        got = standard_formula(parse_segment(q))
+        assert got and got[:2] == want, (q, got)
+    assert standard_formula(parse_segment("5 kg kütleli cismin rengi ne?")) is None
+
+
 def test_old_physics_path_unchanged_without_formula():
-    b, ex = _brain("Cevap: 703 N")
-    res = b.answer("Atlas, 37 kg kütleli bir bloğa 19 m/s² ivme kazandırmak için gereken kuvvet kaç N olur?")
+    qf = "Atlas, 37 kg kütleli bir bloğa 19 m/s² ivme kazandırmak için gereken kuvvet kaç N olur?"
+    b, ex = _brain("Cevap: 703 N", tool_mode="aracsiz")
+    res = b.answer(qf)
     assert res["answer"] == "Cevap: 703 N [doğrulanamadı]" and res["status"] == "dogrulanamadi"
     assert ex["mat"].calls == [] and res["chain"]["formul"] is None
+    arac, _ = _brain("Cevap: 703 N")  # araçlı: kütüphane F = m·a; Atlas'ın kendi sayısı eşleşti → doğrulandı
+    ra = arac.answer(qf)
+    assert ra["status"] == "dogrulandi" and ra["chain"]["formul_kaynagi"] == "arac_kutuphanesi"
+    assert ra["chain"]["dogrulama"]["eslesen_uzmanlar"] == ["fizik"]
     off = Brain({"fizik": Fake("t = sqrt(2*h/g)\nCevap: 1,43 s")}, chain=False).answer(Q)
     assert "chain" not in off and off["status"] == "dogrulanamadi"
 

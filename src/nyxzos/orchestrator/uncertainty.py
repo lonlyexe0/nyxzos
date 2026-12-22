@@ -24,7 +24,13 @@ from __future__ import annotations
 import re
 from typing import Any
 
-WEIGHTS = {"kisisel": 0.55, "guncel": 0.45, "uydurma": 0.7, "kayitsiz": 0.2, "model": 0.35, "kanit": -0.45}
+WEIGHTS = {"kisisel": 0.55, "guncel": 0.45, "uydurma": 0.7, "kayitsiz": 0.2, "tanidik_degil": 0.7, "model": 0.35,
+           "kanit": -0.45}
+FAMILIARITY_THRESHOLD = -2.95  # nat/karakter (cli.chat.name_familiarity; Kalliope 27,5k ölçümü)
+_COMMON_INITIAL = {"bugün", "yarın", "dün", "benim", "bizim", "senin", "bir", "bu", "şu", "o", "ne", "nasıl", "kim",
+                   "hangi", "neden", "niçin", "merhaba", "selam", "lütfen", "peki", "evet", "hayır", "acaba", "şimdi",
+                   "konuşma", "not", "soru", "kullanıcı", "asistan", "önceki", "sonra", "eğer", "hani", "yalnız",
+                   "kaç", "nerede", "neresi", "kimin", "bana", "beni", "sence", "sana", "bütün", "her", "hiç", "çok"}
 H_REF, LP_REF = 4.0, 6.0
 DEFAULT_THRESHOLD = 0.5
 
@@ -119,9 +125,15 @@ def question_flags(text: str, context: str = "") -> dict[str, Any]:
     codes = [c for c in _CODE_NAME.findall(q) if c.lower() not in ctx] if info_q else []
     fabricated_mark = info_q and bool(_FABRICATED_MARK.search(q))
     proper = [m for m in _PROPER.findall(q) if m.lower() not in ctx]
+    # cümle başındaki büyük harfli ad (ör. "Zorkanya gezegeninin…"): yaygın cümle başı sözcükleri hariç aday;
+    # yalnız model tanıdıklığı ile değerlendirilir (eski 'kayitsiz' kuralı değişmez)
+    first = re.match(rf"\s*([A-ZÇĞİÖŞÜ][{_W}]{{3,}})", q)
+    initial = []
+    if first and first.group(1).lower() not in _COMMON_INITIAL and first.group(1).lower() not in ctx:
+        initial = [first.group(1)]
     return {"soru": q_full, "bilgi_sorusu": info_q, "kisisel_terimler": pers, "baglamda_karsilik": supported,
             "kisisel": bool(pers) and not supported, "guncel": current, "kod_adlar": codes,
-            "uydurma_isareti": fabricated_mark, "ozel_adlar": proper,
+            "uydurma_isareti": fabricated_mark, "ozel_adlar": proper, "bas_ad": initial,
             "belirsiz_gonderim": bool(_UNDERSPEC.search(q))}
 
 
@@ -168,17 +180,39 @@ class UncertaintyGate:
         self.weights = dict(WEIGHTS) | dict(weights or {})
 
     def assess(self, question: str, answer: str = "", scores: dict | None = None, *, memory=None,
-               context: str = "") -> dict[str, Any]:
+               context: str = "", familiarity=None) -> dict[str, Any]:
+        """familiarity: callable(ad) → nat/karakter (cli.chat.name_familiarity; dil uzmanı return_scores ile verir).
+        Verilirse bilgi sorusundaki ≥4 harfli özel adlardan (cümle başı dahil) eşik altında kalan ve hafıza/araştırmada
+        karşılığı olmayan → 'tanidik_degil'; eşik üstündeki (tanıdık) adlar 'kayitsiz' sayılmaz."""
         f = question_flags(question, context)
         terms = f["kod_adlar"] + f["ozel_adlar"]
         ev = memory_evidence(memory, terms or [w for w in _TOKEN.findall(f["soru"]) if len(w) > 4])
         fabricated = 1.0 if (f["kod_adlar"] or f["uydurma_isareti"]) and ev["kanit"] < 1.0 else 0.0
         unregistered = 1.0 if f["ozel_adlar"] and not f["kod_adlar"] and ev["kanit"] == 0.0 else 0.0
+        unfamiliar, fam_scores = 0.0, {}
+        if familiarity is not None and f["bilgi_sorusu"] and not f["kod_adlar"]:
+            for name in dict.fromkeys(f["ozel_adlar"] + f["bas_ad"]):
+                if len(name) < 4:
+                    continue
+                try:
+                    v = familiarity(name)
+                except Exception:  # noqa: BLE001 - tanıdıklık ölçümü kapıyı düşürmez
+                    v = None
+                if v is None:
+                    continue
+                fam_scores[name] = round(float(v), 3)
+            if fam_scores:
+                strange = [n for n, v in fam_scores.items() if v < FAMILIARITY_THRESHOLD]
+                if strange and memory_evidence(memory, strange)["kanit"] == 0.0:
+                    unfamiliar = 1.0
+                if not strange:
+                    unregistered = 0.0  # model adları tanıyor: kayıtsızlık tek başına sinyal değil
         mu = model_uncertainty(scores)
         feats = {"kisisel": float(f["kisisel"]), "guncel": float(f["guncel"]), "uydurma": fabricated,
-                 "kayitsiz": unregistered, "model": mu if mu is not None else 0.0, "kanit": ev["kanit"]}
+                 "kayitsiz": unregistered, "tanidik_degil": unfamiliar, "model": mu if mu is not None else 0.0,
+                 "kanit": ev["kanit"]}
         score = min(1.0, max(0.0, sum(self.weights[k] * v for k, v in feats.items())))
-        reasons = [k for k in ("kisisel", "guncel", "uydurma", "kayitsiz") if feats[k] > 0]
+        reasons = [k for k in ("kisisel", "guncel", "uydurma", "kayitsiz", "tanidik_degil") if feats[k] > 0]
         if mu is not None and mu * self.weights["model"] >= 0.5 * self.threshold:
             reasons.append("model")
         abstain = self.mode == "abstain" and score >= self.threshold
@@ -188,7 +222,7 @@ class UncertaintyGate:
         elif f["belirsiz_gonderim"]:
             clarify = "Hangi şeyi kastettiğini biraz açar mısın?"
         return {"score": score, "threshold": self.threshold, "mode": self.mode, "abstain": abstain, "would_abstain":
-                score >= self.threshold, "features": feats, "reasons": reasons, "flags": f,
+                score >= self.threshold, "features": feats, "reasons": reasons, "flags": f, "tanidiklik": fam_scores,
                 "memory": ev, "model_scores": scores, "clarify": clarify,
                 "message": self.message(reasons, clarify)}
 
@@ -198,6 +232,7 @@ class UncertaintyGate:
                "guncel": "güncel/anlık bilgiye erişimim yok",
                "uydurma": "bu konuda doğrulanmış bir kaydım yok",
                "kayitsiz": "bu adla ilgili bir kaydım yok",
+               "tanidik_degil": "bu adı tanımıyorum; uydurma ya da çok az bilinen bir ad olabilir",
                "model": "cevabımdan emin değilim"}
         parts = [why[r] for r in reasons if r in why] or ["cevabımdan emin değilim"]
         msg = "Bilmiyorum / emin değilim: " + "; ".join(parts) + "."

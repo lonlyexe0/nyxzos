@@ -112,8 +112,11 @@ def test_user_statements_saved_low_confidence_and_used_in_context(mem):
     assert recs["user:ad"]["kind"] == "olay" and recs["user:kahve"]["kind"] == "kullanici_tercihi"
     assert all(r["confidence"] == 0.3 and r["verification_status"] == "dogrulanmadi"
                and r["source"] == "kullanici_beyani" for r in recs.values())
-    res = b.answer("Adımı hatırlıyor musun?")  # soru: yeni kayıt üretmez
+    rec = b.answer("Adımı hatırlıyor musun?")  # soru: yeni kayıt üretmez; geri çağırma kural tabanlı hafızadan
     assert len(_user_recs(mem)) == 2
+    assert rec["answer"].startswith("Adın Ali — daha önce söylemiştin") and rec["recall"]["kaynak"] == "hafiza"
+    assert rec["speaker_key"] == "bellek" and len(dil.messages) == 1  # dil modeli çağrılmadı
+    res = b.answer("Bugün ne içsem?")
     system = dil.messages[-1][0]
     assert system["role"] == "system" and "adı: Ali" in system["content"] and "sütsüz" in system["content"]
     assert "doğrulanmadı" in system["content"] and res["user_context"] == system["content"]
