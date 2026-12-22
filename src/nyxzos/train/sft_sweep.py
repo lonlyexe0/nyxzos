@@ -1,0 +1,269 @@
+"""Küçük SFT LR/adım taraması; gerçek eğitim yalnız komut çağrısında yapılır.
+
+Her kol aynı ebeveyn checkpoint'ten başlar. Çıktı satırları SFT val kaybı,
+ebeveyn val kaybına göre unutma ve sohbet şablonlu yalnız-model dialog ölçütlerini
+yan yana verir. Varsayılan model boyutu 20M parametreyle sınırlıdır.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import json
+import math
+import os
+import re
+import tempfile
+import time
+from statistics import NormalDist
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+def conservative_two_rate_n(*, delta: float = 0.05, p: float = 0.5,
+                            alpha: float = 0.05, power: float = 0.80) -> int:
+    """Normal-approximation n/group for independent rates, worst-case p=0.5 by default.
+
+    Paired before/after evaluations may need fewer examples, but that requires the
+    unknown discordant-pair rate. This deliberately uses the conservative independent
+    two-proportion planning formula and documents that it is not a post-hoc guarantee.
+    """
+    if not (0.0 < delta <= 1.0 and 0.0 < p < 1.0 and 0.0 < alpha < 1.0 and 0.0 < power < 1.0):
+        raise ValueError("delta, p, alpha ve power olasılık aralıklarında olmalı")
+    z_alpha = NormalDist().inv_cdf(1.0 - alpha / 2.0)
+    z_power = NormalDist().inv_cdf(power)
+    return math.ceil(2.0 * p * (1.0 - p) * (z_alpha + z_power) ** 2 / delta ** 2)
+
+
+def _csv_numbers(raw: str, *, cast, label: str) -> list:
+    try:
+        values = [cast(item.strip()) for item in raw.split(",") if item.strip()]
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} virgülle ayrılmış geçerli sayılar olmalı") from exc
+    if not values or len(set(values)) != len(values):
+        raise ValueError(f"{label} boş olamaz ve yinelenen değer içeremez")
+    return values
+
+
+def _expand_env(value: Any) -> Any:
+    if isinstance(value, str):
+        def sub(match):
+            name, default = match.group(1), match.group(2)
+            result = os.environ.get(name, default)
+            if result is None:
+                raise ValueError(f"Ortam değişkeni gerekli: {name}")
+            return result
+        return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}", sub, value)
+    if isinstance(value, list):
+        return [_expand_env(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _expand_env(item) for key, item in value.items()}
+    return value
+
+
+def data_epoch_plan(config: dict[str, Any], *, steps: list[int]) -> dict[str, Any]:
+    """SFT index token pencerelerini, yoksa kayıt sayısını global batch'e böler."""
+    training = config.get("training") or {}
+    data = _expand_env(config.get("data"))
+    records = None
+    windows_per_epoch = None
+    global_batch = max(1, int(training.get("micro_batch", 1)) * int(training.get("grad_accum", 1)))
+    index_path = Path(data) / "index.json" if isinstance(data, str) else None
+    if index_path and index_path.is_file():
+        index = json.loads(index_path.read_text(encoding="utf-8"))
+        splits = index.get("splits") if isinstance(index.get("splits"), dict) else {}
+        train_split = splits.get("train") if isinstance(splits.get("train"), dict) else {}
+        tokens = train_split.get("total_tokens")
+        seq_len = max(1, int(training.get("seq_len", 1024)))
+        if isinstance(tokens, int) and tokens >= 0:
+            records = train_split.get("num_conversations")
+            records = records if isinstance(records, int) else None
+            windows_per_epoch = math.ceil(tokens / (seq_len * global_batch))
+        for key in ("approved_records", "record_count", "records", "conversations"):
+            value = index.get(key)
+            if isinstance(value, int) and value >= 0:
+                records = value
+                break
+        if records is None and isinstance(index.get("counts"), dict):
+            records = sum(v for v in index["counts"].values() if isinstance(v, int) and v >= 0)
+    requested_epochs = max(1, int((config.get("sft") or {}).get("max_epochs", 1)))
+    steps_per_epoch = windows_per_epoch if windows_per_epoch is not None else (
+        math.ceil(records / global_batch) if records is not None else None)
+    epoch_limit = steps_per_epoch * requested_epochs if steps_per_epoch is not None else None
+    return {"records": records, "global_batch_examples": global_batch, "configured_max_epochs": requested_epochs,
+            "steps_per_epoch_estimate": steps_per_epoch, "epoch_step_limit_estimate": epoch_limit,
+            "candidate_steps": steps, "note": "index train.total_tokens varsa token penceresiyle; yoksa kayıt/global batch yaklaşımı"}
+
+
+def _summary_from_run(run: Path) -> dict[str, Any]:
+    latest = run / "LATEST"
+    generation = (run / latest.read_text(encoding="utf-8").strip()) if latest.is_file() else None
+    if generation is None or not (generation / "state.json").is_file():
+        raise RuntimeError(f"run checkpoint/state.json bulunamadı: {run}")
+    state = json.loads((generation / "state.json").read_text(encoding="utf-8"))
+    return {"step": state.get("step"), "sft_val_loss": state.get("val_loss_last"),
+            "train_loss": state.get("train_loss"), "state": state, "generation": str(generation)}
+
+
+def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list[float],
+              steps: list[int], val_text: Path, dialog_data: Path, max_per_category: int = 5,
+              device: str = "auto", max_params: int = 20_000_000, max_minutes: float = 28.0) -> dict[str, Any]:
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    if not isinstance(config, dict) or not isinstance(config.get("model"), dict):
+        raise ValueError("config model sözlüğü içermeli")
+    from nyxzos.common.config import ModelConfig, param_count
+
+    if not baseline_run.is_dir():
+        raise FileNotFoundError(f"taban run bulunamadı: {baseline_run}")
+    # If available, the checkpoint is authoritative; the same V5 config can then
+    # run a deliberately selected mini parent without accidentally building 103M.
+    parent_model = None
+    latest_path = baseline_run / "LATEST"
+    if latest_path.is_file():
+        parent_gen = baseline_run / latest_path.read_text(encoding="utf-8").strip()
+        state_path = parent_gen / "state.json"
+        if state_path.is_file():
+            parent_model = json.loads(state_path.read_text(encoding="utf-8")).get("model_config")
+    model_raw = parent_model if isinstance(parent_model, dict) else config["model"]
+    params = param_count(ModelConfig(**model_raw))
+    if params > max_params:
+        raise ValueError(f"SFT taraması {max_params:,} parametreyle sınırlı; model {params:,}")
+    config["model"] = dict(model_raw)
+    if not val_text.is_file():
+        raise FileNotFoundError(f"ön eğitim validation metni bulunamadı: {val_text}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + max_minutes * 60.0
+
+    # Tek taban NLL; her kolun NLL farkı unutma göstergesidir.
+    from nyxzos.eval.lm import _language_metrics, load_eval_run
+    baseline_loaded = load_eval_run(baseline_run, device=device)
+    baseline_nll = _language_metrics(baseline_loaded, val_text.read_text(encoding="utf-8"))["mean_nll_nats_per_token"]
+    del baseline_loaded
+    from nyxzos.eval.dialog import main as dialog_main
+    from nyxzos.train.__main__ import main as train_main
+
+    rows = []
+    incomplete = False
+    for lr in lrs:
+        for step_count in steps:
+            remaining = (deadline - time.monotonic()) / 60.0
+            if remaining <= 0.05:
+                incomplete = True
+                break
+            run_dir = out_dir / f"lr_{lr:g}_steps_{step_count}"
+            if run_dir.exists():
+                raise FileExistsError(f"tarama kolu zaten var: {run_dir}; yeni --out verin")
+            branch = dict(config)
+            branch["model"] = dict(model_raw)
+            branch["training"] = dict(config.get("training") or {})
+            branch["training"].update(peak_lr=lr, total_steps=step_count)
+            configured_limit = branch["training"].get("max_minutes")
+            branch["training"]["max_minutes"] = min(float(configured_limit), remaining) if configured_limit else remaining
+            branch["init_from"] = str(baseline_run)
+            branch["out"] = str(run_dir)
+            # Her dal bağımsız ebeveynden başlar; config'teki replay ve eval suite ayarları korunur.
+            with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8", delete=False) as fh:
+                yaml.safe_dump(branch, fh, allow_unicode=True, sort_keys=False)
+                branch_config = Path(fh.name)
+            try:
+                train_argv = ["--config", str(branch_config), "--sft", "--steps", str(step_count), "--device", device]
+                sft_settings = config.get("sft") or {}
+                replay_ratio = float(sft_settings.get("replay_ratio", 0.0))
+                if replay_ratio > 0:
+                    replay_value = _expand_env(sft_settings.get("replay_data"))
+                    if not replay_value:
+                        raise ValueError("SFT replay oranı pozitif; sft.replay_data / NYXZOS_SFT_REPLAY_DATA gerekli")
+                    replay_path = Path(replay_value)
+                    if not replay_path.exists():
+                        raise FileNotFoundError(f"SFT replay Parquet dizini bulunamadı: {replay_path}")
+                    train_argv.extend(["--sft-replay-data", str(replay_path),
+                                       "--sft-replay-ratio", str(replay_ratio)])
+                with contextlib.redirect_stdout(io.StringIO()):
+                    train_rc = train_main(train_argv)
+                if train_rc != 0:
+                    raise RuntimeError(f"SFT training kolu başarısız: lr={lr:g}, steps={step_count}, rc={train_rc}")
+            finally:
+                branch_config.unlink(missing_ok=True)
+            training = _summary_from_run(run_dir)
+            if time.monotonic() >= deadline:
+                rows.append({"lr": lr, "steps": step_count, "run": str(run_dir), "status": "trained_eval_budget_exhausted",
+                             "train": {"sft_val_loss": training["sft_val_loss"], "train_loss": training["train_loss"],
+                                       "step": training["step"]}})
+                incomplete = True
+                break
+            after_loaded = load_eval_run(run_dir, device=device)
+            after_nll = _language_metrics(after_loaded, val_text.read_text(encoding="utf-8"))["mean_nll_nats_per_token"]
+            del after_loaded
+            dialog_dir = run_dir / "dialog_eval"
+            with contextlib.redirect_stdout(io.StringIO()):
+                dialog_rc = dialog_main(["--run", str(run_dir), "--out", str(dialog_dir), "--data", str(dialog_data),
+                                         "--max-per-cat", str(max_per_category), "--device", device])
+            if dialog_rc != 0:
+                raise RuntimeError(f"dialog değerlendirmesi başarısız: {run_dir}")
+            dialog = json.loads((dialog_dir / "dialog.json").read_text(encoding="utf-8"))
+            overall = dialog.get("cevap_turleri", {}).get("genel", {}).get("yalniz_model") or {}
+            rows.append({"lr": lr, "steps": step_count, "run": str(run_dir), "train": {
+                "sft_val_loss": training["sft_val_loss"], "train_loss": training["train_loss"],
+                "step": training["step"]}, "pretraining_val": {"baseline_nll": baseline_nll,
+                "after_nll": after_nll, "delta_nll": after_nll - baseline_nll}, "dialog_template": {
+                "only_model_n": overall.get("n"), "em": overall.get("em"), "f1": overall.get("f1"),
+                "role_confusion_ratio": overall.get("role_confusion_ratio"),
+                "distinct_n": overall.get("distinct_n")}, "report": str(dialog_dir / "dialog.json")})
+        if incomplete:
+            break
+
+    eligible = [row for row in rows if isinstance(row["train"]["sft_val_loss"], (int, float))]
+    recommended = min(eligible, key=lambda row: row["train"]["sft_val_loss"]) if eligible else None
+    report = {"schema_version": 1, "baseline_run": str(baseline_run), "model_params": params,
+              "max_params": max_params, "val_text": str(val_text), "dialog_data": str(dialog_data),
+              "budget_minutes": max_minutes, "budget_exhausted": incomplete,
+              "data_epoch_plan": data_epoch_plan(config, steps=steps), "runs": rows,
+              "recommendation": (None if recommended is None else {"lr": recommended["lr"],
+                  "steps": recommended["steps"], "selection": "en düşük SFT val_loss; dialog-only metrics yanında incelenmeli",
+                  "caution": "küçük tarama sonucu tek başına Colab ölçeğinde kalite garantisi değildir"})}
+    (out_dir / "sft_sweep.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m nyxzos.train.sft_sweep",
+                                     description="20M altı SFT LR/adım taraması; model eğitimi yapar")
+    parser.add_argument("--config", type=Path, default=Path("configs/kalliope_v5_sft.yaml"))
+    parser.add_argument("--baseline", type=Path, default=None, help="küçük ön-eğitim run; config init_from kullanılabilir")
+    parser.add_argument("--out", type=Path, default=Path("runs/sft_sweep"))
+    parser.add_argument("--lrs", default="1e-5,3e-5,1e-4")
+    parser.add_argument("--steps", default="50,200,500")
+    parser.add_argument("--val-text", type=Path, default=None)
+    parser.add_argument("--dialog-data", type=Path, default=Path("tests/fixtures/eval_v5"))
+    parser.add_argument("--max-per-category", type=int, default=5)
+    parser.add_argument("--device", default="auto")
+    parser.add_argument("--max-params", type=int, default=20_000_000)
+    parser.add_argument("--max-minutes", type=float, default=28.0)
+    args = parser.parse_args(argv)
+    try:
+        lrs = _csv_numbers(args.lrs, cast=float, label="--lrs")
+        steps = _csv_numbers(args.steps, cast=int, label="--steps")
+        if any(not math.isfinite(lr) or lr <= 0 for lr in lrs) or any(step < 1 for step in steps):
+            raise ValueError("LR ve adım değerleri pozitif olmalı")
+        if not math.isfinite(args.max_minutes) or args.max_minutes <= 0:
+            raise ValueError("--max-minutes pozitif olmalı")
+        config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+        baseline = args.baseline or Path(_expand_env(config.get("init_from")))
+        val_text_env = os.environ.get("NYXZOS_PRETRAIN_VAL_TEXT")
+        val_text = args.val_text or (Path(val_text_env) if val_text_env else None)
+        if val_text is None:
+            raise ValueError("--val-text veya NYXZOS_PRETRAIN_VAL_TEXT gerekli")
+        report = run_sweep(config_path=args.config, baseline_run=baseline, out_dir=args.out, lrs=lrs, steps=steps,
+                           val_text=val_text, dialog_data=args.dialog_data, max_per_category=args.max_per_category,
+                           device=args.device, max_params=args.max_params, max_minutes=args.max_minutes)
+    except (ValueError, OSError, RuntimeError, TypeError) as exc:
+        parser.error(str(exc))
+    print(json.dumps({"out": str(args.out / "sft_sweep.json"), "runs": len(report["runs"]),
+                      "recommendation": report["recommendation"]}, ensure_ascii=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

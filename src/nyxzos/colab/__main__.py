@@ -491,7 +491,8 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
         approved_path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in pilot),
                                  encoding="utf-8")
     mix_args = _sft_mix_argv(out=mixed, train_out=train_jsonl, val_out=val_jsonl, fixture=fixture,
-                             report=ctx.step_out / "mix_report.json", total=8 if ctx.dry_run else 2000,
+                             report=ctx.step_out / "mix_report.json",
+                             total=8 if ctx.dry_run else int(sft_settings.get("mix_total_records", 3500)),
                              category_quotas=category_quotas, approved_donations=approved_path)
     print(f"SFT pilot: {len(pilot)} insan_onayi=true kayıt; yalnız bu kayıtlar sft_mix'e bağış kaynağı olarak verildi",
           flush=True)

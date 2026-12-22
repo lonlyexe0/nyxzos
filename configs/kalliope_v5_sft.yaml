@@ -13,8 +13,8 @@ training:
   seq_len: 1024
   micro_batch: 4
   grad_accum: 8
-  total_steps: 1200
-  peak_lr: 3.0e-5          # ön eğitimin (3e-4) 1/10'u: küçük SFT verisinde unutmayı sınırlar
+  total_steps: 500          # tarama gridindeki üst aday; Colab adımı bunu max_epochs ile ayrıca sınırlar
+  peak_lr: 3.0e-5          # küçük tarama varsayılanı; sft_sweep önerisi sonrası sahip günceller
   min_lr_frac: 0.1
   warmup_steps: 10         # kısa ısınma (taze AdamW momentleri)
   decay_frac: 0.2
@@ -37,7 +37,8 @@ dataset_id: ${NYXZOS_DATASET_ID:-sft_pilot}
 dataset_version: ${NYXZOS_DATASET_VERSION:-v1}
 sft:
   max_epochs: 3
-  min_approved_records: 100
+  min_approved_records: 3000
+  mix_total_records: 3500  # onaylı kayıtlar + kontrollü diğer SFT kaynakları; dry-run kendi küçük değerini kullanır
   replay_ratio: 0.20
   replay_data: ${NYXZOS_SFT_REPLAY_DATA}  # Türkçe metinli, train/val klasörlü Parquet dizini; yol kodda tutulmaz
   category_quotas:
@@ -57,3 +58,12 @@ eval_suite:
   per_category: 5
   seed: 1234
   max_new: 48
+forgetting_eval:
+  heldout_n: 1570             # güç planı: ±5 yüzde puan, %80 güç, %5 alfa, p=.5 muhafazakar varsayım
+  math_kinds: [add, sub, mul, div, mixed]
+  math_digits: [2, 3, 4]
+  per_category: 5             # sabit dialog fixture sınırında; küçük örneklem raporda uyarılır
+  power: 0.80
+  alpha: 0.05
+  delta_pp: 5
+  assumed_rate: 0.5

@@ -372,7 +372,8 @@ def test_colab_sft_config_uses_parent_env_epoch_cap_quotas_and_fixed_eval_suite(
     assert cfg["init_from"] == "${NYXZOS_SFT_PARENT}"
     assert cfg["training"]["peak_lr"] == 3e-5 and cfg["training"]["warmup_steps"] == 10
     assert cfg["training"]["eval_every"] == 200
-    assert cfg["sft"]["max_epochs"] == 3 and cfg["sft"]["min_approved_records"] == 100
+    assert cfg["sft"]["max_epochs"] == 3 and cfg["sft"]["min_approved_records"] == 3000
+    assert cfg["sft"]["mix_total_records"] == 3500
     assert cfg["sft"]["replay_ratio"] == 0.20
     assert cfg["sft"]["replay_data"] == "${NYXZOS_SFT_REPLAY_DATA}"
     assert set(cfg["sft"]["category_quotas"]) == {
@@ -380,6 +381,8 @@ def test_colab_sft_config_uses_parent_env_epoch_cap_quotas_and_fixed_eval_suite(
         "hata-duzeltme", "belirsizlik", "baglam-hatirlama", "deyim"}
     assert cfg["eval_suite"] == {"data": "${NYXZOS_SFT_EVAL_DIR:-tests/fixtures/eval_v5}",
                                  "every": 200, "per_category": 5, "seed": 1234, "max_new": 48}
+    assert cfg["forgetting_eval"]["heldout_n"] == 1570
+    assert cfg["forgetting_eval"]["delta_pp"] == 5 and cfg["forgetting_eval"]["power"] == 0.80
 
 
 def test_call_train_forwards_fixed_eval_suite_parameters(monkeypatch, tmp_path):
@@ -431,10 +434,10 @@ def test_kalliope_sft_dry_run_trains_tiny_model_and_writes_result(tmp_path, monk
     approved = sum(1 for f in sorted(pilot_dir.glob("*.jsonl")) for line in f.read_text(encoding="utf-8").splitlines()
                    if line.strip() and json.loads(line).get("insan_onayi") is True)
     assert payload["pilot_approved_records"] == approved
-    assert payload["approval_threshold"] == {"minimum": 100, "count": approved, "met": approved >= 100, "enforced": False}
+    assert payload["approval_threshold"] == {"minimum": 3000, "count": approved, "met": approved >= 3000, "enforced": False}
     output = capsys.readouterr().out
     assert "replay_ratio=20% (config; kuru etkili 0%)" in output
-    assert f"onayli={approved}/100" in output and "esik=bilgi amacli" in output
+    assert f"onayli={approved}/3000" in output and "esik=bilgi amacli" in output
 
 
 def test_sft_compare_script_runs_forgetting_and_dialog_for_both_runs():

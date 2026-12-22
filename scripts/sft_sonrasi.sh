@@ -26,18 +26,27 @@ fi
 
 # Küçük fixture smoke testleri aynı gerçek evaluator'ları düşük örnek sayısıyla çağırabilir.
 THRESHOLDS="$OUT/forgetting_thresholds.json"
-"$P" - "$THRESHOLDS" "${NYXZOS_SFT_MATH_N:-20}" "${NYXZOS_SFT_MATH_KINDS:-add,sub,mul,div,mixed}" \
+SFT_CONFIG="configs/kalliope_v5_sft.yaml"
+"$P" - "$SFT_CONFIG" "$THRESHOLDS" "${NYXZOS_SFT_MATH_N:-1570}" "${NYXZOS_SFT_MATH_KINDS:-add,sub,mul,div,mixed}" \
   "${NYXZOS_SFT_MATH_DIGITS:-2,3,4}" "${NYXZOS_SFT_PER_CATEGORY:-5}" \
   "${NYXZOS_SFT_ACCEPT_MAX_DROP:-1}" "${NYXZOS_SFT_REVIEW_MAX_DROP:-5}" \
-  "${NYXZOS_SFT_SMALL_SAMPLE_WARNING_N:-300}" <<'PY'
-import json, sys
+  "${NYXZOS_SFT_SMALL_SAMPLE_WARNING_N:-1570}" <<'PY'
+import json, sys, yaml
 from pathlib import Path
-out, n, kinds, digits, per_category, accept_drop, review_drop, small_n = sys.argv[1:]
+cfg_path, out, n, kinds, digits, per_category, accept_drop, review_drop, small_n = sys.argv[1:]
+configured = (yaml.safe_load(Path(cfg_path).read_text(encoding="utf-8")) or {}).get("forgetting_eval", {})
+n = int(n) if n else int(configured.get("heldout_n", 1570))
+kinds = kinds or ",".join(configured.get("math_kinds", ["add", "sub", "mul", "div", "mixed"]))
+digits = digits or ",".join(str(x) for x in configured.get("math_digits", [2, 3, 4]))
+per_category = int(per_category) if per_category else int(configured.get("per_category", 5))
 Path(out).write_text(json.dumps({"heldout_n": int(n),
     "math_kinds": [x for x in kinds.split(",") if x],
     "math_digits": [int(x) for x in digits.split(",") if x],
     "per_category": int(per_category), "accept_max_drop": float(accept_drop),
-    "review_max_drop": float(review_drop), "small_sample_warning_n": int(small_n)},
+    "review_max_drop": float(review_drop), "small_sample_warning_n": int(small_n),
+    "sample_size_power": {"method": "independent_two_proportions_normal_approximation",
+                          "delta_pp": 5, "alpha": 0.05, "power": 0.80,
+                          "assumed_rate": 0.5, "n_per_checkpoint": int(small_n)}},
     ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 PY
 
