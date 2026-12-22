@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import threading
 import uuid
@@ -47,6 +48,16 @@ class Store:
           approved_for_training INTEGER NOT NULL DEFAULT 0 CHECK(approved_for_training IN (0,1)),
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS human_eval_sessions(
+          id TEXT PRIMARY KEY, source_name TEXT NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('single','pair')),
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS human_eval_items(
+          session_id TEXT NOT NULL REFERENCES human_eval_sessions(id) ON DELETE CASCADE,
+          item_id TEXT NOT NULL, prompt TEXT NOT NULL, answer_a TEXT NOT NULL, answer_b TEXT NOT NULL DEFAULT '',
+          model_a TEXT NOT NULL, model_b TEXT, fluency_a INTEGER, accuracy_a INTEGER,
+          fluency_b INTEGER, accuracy_b INTEGER, preference TEXT, note TEXT NOT NULL DEFAULT '',
+          reviewed_at TEXT, PRIMARY KEY(session_id,item_id));
+        CREATE INDEX IF NOT EXISTS human_eval_items_order_idx ON human_eval_items(session_id,item_id);
         """)
         # Backward-compatible migrations for databases created by earlier UI versions.
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(messages)")}
@@ -135,6 +146,134 @@ class Store:
                         "approved_for_training=0,created_at=CURRENT_TIMESTAMP", (message_id, rating, note))
         self.db.commit()
         return True
+
+    @_serialized
+    def create_human_eval(self, source_name: str, items: list[dict[str, Any]], *, mode: str) -> str:
+        session_id = str(uuid.uuid4())
+        self.db.execute("INSERT INTO human_eval_sessions(id,source_name,mode) VALUES(?,?,?)",
+                        (session_id, source_name, mode))
+        self.db.executemany(
+            "INSERT INTO human_eval_items(session_id,item_id,prompt,answer_a,answer_b,model_a,model_b) "
+            "VALUES(?,?,?,?,?,?,?)",
+            [(session_id, str(row["id"]), row["prompt"], row["answer_a"], row.get("answer_b", ""),
+              row["model_a"], row.get("model_b")) for row in items],
+        )
+        self.db.commit()
+        return session_id
+
+    @_serialized
+    def list_human_eval_sessions(self) -> list[dict[str, Any]]:
+        sessions = []
+        for row in self.db.execute(
+            "SELECT s.id,s.mode,s.created_at,count(i.item_id) AS total, "
+            "sum(CASE WHEN i.reviewed_at IS NOT NULL THEN 1 ELSE 0 END) AS reviewed "
+            "FROM human_eval_sessions s LEFT JOIN human_eval_items i ON i.session_id=s.id "
+            "GROUP BY s.id ORDER BY s.created_at DESC,s.rowid DESC"
+        ):
+            item = dict(row)
+            item["total"] = int(item["total"] or 0)
+            item["reviewed"] = int(item["reviewed"] or 0)
+            item["complete"] = item["total"] > 0 and item["reviewed"] == item["total"]
+            sessions.append(item)
+        return sessions
+
+    @_serialized
+    def human_eval_next(self, session_id: str) -> dict[str, Any] | None:
+        row = self.db.execute(
+            "SELECT item_id,prompt,answer_a,answer_b,reviewed_at FROM human_eval_items "
+            "WHERE session_id=? AND reviewed_at IS NULL ORDER BY rowid LIMIT 1", (session_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    @_serialized
+    def human_eval_mode(self, session_id: str) -> str | None:
+        row = self.db.execute("SELECT mode FROM human_eval_sessions WHERE id=?", (session_id,)).fetchone()
+        return str(row["mode"]) if row else None
+
+    @_serialized
+    def save_human_eval_review(self, session_id: str, item_id: str, *, fluency_a: int, accuracy_a: int,
+                               fluency_b: int | None, accuracy_b: int | None,
+                               preference: str | None, note: str) -> bool:
+        row = self.db.execute("SELECT s.mode FROM human_eval_items i JOIN human_eval_sessions s "
+                              "ON s.id=i.session_id WHERE i.session_id=? AND i.item_id=?",
+                              (session_id, item_id)).fetchone()
+        if row is None:
+            return False
+        is_pair = row["mode"] == "pair"
+        cur = self.db.execute(
+            "UPDATE human_eval_items SET fluency_a=?,accuracy_a=?,fluency_b=?,accuracy_b=?,preference=?,note=?, "
+            "reviewed_at=CURRENT_TIMESTAMP WHERE session_id=? AND item_id=?",
+            (fluency_a, accuracy_a, fluency_b if is_pair else None, accuracy_b if is_pair else None,
+             preference if is_pair else None, note, session_id, item_id),
+        )
+        self.db.commit()
+        return cur.rowcount > 0
+
+    @_serialized
+    def human_eval_summary(self, session_id: str) -> dict[str, Any] | None:
+        session = self.db.execute("SELECT id,source_name,mode FROM human_eval_sessions WHERE id=?",
+                                  (session_id,)).fetchone()
+        if session is None:
+            return None
+        rows = [dict(row) for row in self.db.execute(
+            "SELECT * FROM human_eval_items WHERE session_id=? ORDER BY rowid", (session_id,)
+        )]
+        reviewed = [row for row in rows if row["reviewed_at"]]
+        if not rows or len(reviewed) != len(rows):
+            return {"status": "in_progress", "total": len(rows), "reviewed": len(reviewed)}
+        score_data: dict[str, dict[str, list[int]]] = {}
+        for row in reviewed:
+            for suffix in ("a", "b"):
+                model_name = row.get(f"model_{suffix}")
+                if not model_name:
+                    continue
+                entry = score_data.setdefault(model_name, {"fluency": [], "accuracy": []})
+                entry["fluency"].append(int(row[f"fluency_{suffix}"]))
+                entry["accuracy"].append(int(row[f"accuracy_{suffix}"]))
+        per_model = {name: {"n": len(scores["fluency"]),
+                            "mean_fluency": sum(scores["fluency"]) / len(scores["fluency"]),
+                            "mean_accuracy": sum(scores["accuracy"]) / len(scores["accuracy"])}
+                     for name, scores in sorted(score_data.items())}
+        summary: dict[str, Any] = {"status": "complete", "total": len(rows), "reviewed": len(reviewed),
+                                  "per_model": per_model}
+        if session["mode"] == "pair":
+            model_names = []
+            for row in rows:
+                for key in ("model_a", "model_b"):
+                    value = row.get(key)
+                    if value and value not in model_names:
+                        model_names.append(value)
+            wins = {name: 0 for name in model_names}
+            ties = 0
+            decisive = 0
+            for row in reviewed:
+                preference = row["preference"]
+                if preference == "tie":
+                    ties += 1
+                    continue
+                if preference not in {"a", "b"}:
+                    continue
+                decisive += 1
+                winner = row["model_a"] if preference == "a" else row["model_b"]
+                if winner:
+                    wins[winner] = wins.get(winner, 0) + 1
+            intervals = {}
+            for name in model_names:
+                success = wins.get(name, 0)
+                n = decisive
+                if n:
+                    z = 1.96
+                    p = success / n
+                    den = 1 + z * z / n
+                    center = (p + z * z / (2 * n)) / den
+                    half = z * math.sqrt((p * (1 - p) + z * z / (4 * n)) / n) / den
+                    interval = [max(0.0, center - half), min(1.0, center + half)]
+                else:
+                    interval = None
+                intervals[name] = {"wins": success, "decisive_n": n, "rate": success / n if n else None,
+                                   "wilson_95": interval}
+            summary["preference"] = {"ties": ties, "decisive_n": decisive, "by_model": intervals}
+        return summary
 
     @_serialized
     def stats(self) -> dict[str, Any]:
