@@ -408,6 +408,33 @@ def unreverse_output(text: str) -> str:
     return text[:m.start()] + m.group()[::-1] + text[m.end():]
 
 
+POSITION_COUPLING_REF = "arXiv:2405.20671 (Cho ve ark., Position Coupling)"
+
+
+def position_coupling_fns(tok, info: dict, seed: int = 0):
+    """(eğitim_fn(batches, adım) → [{"positions"}], değerlendirme_fn(pencere [1, T]) → [1, T]).
+    info = {"max_offset": K, "operand_lsb": bool, "answer_lsb": True}. Eğitimde satır başına rastgele ofset 0..K
+    ((seed, adım, mikro-batch)'tan belirlenimci → devam aynı), değerlendirmede 0. İşaretçi: "Cevap" token'ları."""
+    from nyxzos.model.transformer import coupled_positions
+
+    digits, marker = digit_token_ids(tok), tok.encode("Cevap")
+    k, op_lsb, ans_lsb = int(info["max_offset"]), bool(info["operand_lsb"]), bool(info.get("answer_lsb", True))
+
+    def train_fn(batches, step):
+        out = []
+        for i, (x, _) in enumerate(batches):
+            g = torch.Generator().manual_seed(int(seed) * 3_000_017 + int(step) * 31 + i)
+            off = torch.randint(0, k + 1, (x.shape[0],), generator=g)
+            out.append({"positions": coupled_positions(x, digits, marker, operand_lsb=op_lsb, answer_lsb=ans_lsb,
+                                                       offset=off)})
+        return out
+
+    def eval_fn(window):
+        return coupled_positions(window, digits, marker, operand_lsb=op_lsb, answer_lsb=ans_lsb, offset=0)
+
+    return train_fn, eval_fn
+
+
 def encode_problem(tok, p: dict) -> tuple[list[int], list[int]]:
     """(ids, mask) — mask=1 yalnız cevap token'ları ve <eos>. p["steps_lines"] doluysa (synth_physics
     --steps-format short|full): istem "Soru: q\n", hedef "<ara adımlar>\nCevap: a [birim]" (adımlar da kayıpta)."""
@@ -529,14 +556,16 @@ def write_preds(path: Path, rows: list[dict], append: bool = False) -> None:
 
 def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str, reverse: bool = False,
                            max_new_tokens: int = 8, loaded=None, set_name: str = "val", preds: list | None = None,
-                           extra: dict | None = None) -> dict:
+                           extra: dict | None = None, position_coupling: dict | None = None) -> dict:
     """reverse=True: uzman çıktısının ilk rakam dizisi Brain'e verilmeden geri çevrilir (aynı ölçüm yolu)."""
     from nyxzos.cli.chat import make_expert_callable
     from nyxzos.cli.common import load_run
     from nyxzos.orchestrator import Brain
 
     loaded = loaded if loaded is not None else load_run(run_dir, device=device)
-    raw = make_expert_callable(loaded, max_new_tokens=max_new_tokens, temperature=0.0, top_k=None, seed=0)
+    pfn = position_coupling_fns(loaded.tokenizer, position_coupling)[1] if position_coupling else None
+    raw = make_expert_callable(loaded, max_new_tokens=max_new_tokens, temperature=0.0, top_k=None, seed=0,
+                               **({"position_fn": pfn} if pfn is not None else {}))
     raw_log: list = []
 
     def mat(*a, **k):
@@ -566,7 +595,7 @@ def _set_sort_key(name: str):
 
 def evaluate_mat_sets(run_dir: Path, val: list[dict], heldout: dict, device: str,
                       max_digits: int, reverse: bool = False, preds: list | None = None,
-                      extra: dict | None = None) -> dict:
+                      extra: dict | None = None, position_coupling: dict | None = None) -> dict:
     """v0.4 val (geriye dönük) + ayrık setler ({ad: sorular}; eski {d: sorular} da kabul). max_new: en uzun
     beklenen cevap + pay. preds set adları: "v04_val", "d2".. (toplama), "sub_d2".. (diğer türler)."""
     from nyxzos.cli.common import load_run
@@ -574,7 +603,8 @@ def evaluate_mat_sets(run_dir: Path, val: list[dict], heldout: dict, device: str
     heldout = {(k if isinstance(k, str) else heldout_set_name("add", k)): v for k, v in heldout.items()}
     loaded = load_run(run_dir, device=device)
     longest = max([len(str(p["answer"])) for items in [val, *heldout.values()] for p in items] + [max_digits + 1])
-    kw = {"max_new_tokens": max(8, longest + 4), "loaded": loaded, "preds": preds, "extra": extra}
+    kw = {"max_new_tokens": max(8, longest + 4), "loaded": loaded, "preds": preds, "extra": extra,
+          "position_coupling": position_coupling}
     out = {"v04_val": evaluate_brain_aracsiz(run_dir, val, device, reverse, set_name="v04_val", **kw)}
     for name in sorted(heldout, key=_set_sort_key):
         r = evaluate_brain_aracsiz(run_dir, heldout[name], device, reverse, set_name=name, **kw)
@@ -600,8 +630,22 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
               heldout_digits=None, heldout_n: int = 500, rand_pos_offset: int = 0, rand_pos_mode: str = "offset",
               pad_width: int | None = None, abacus: int | None = None, abacus_positions: int = 128,
               reverse_operands: bool = False, nope: bool = False, kinds="add", answer_pad: bool = False,
-              pad_random: int = 0) -> dict:
+              pad_random: int = 0, position_coupling: int | None = None) -> dict:
     kinds = parse_kinds(kinds)
+    pc_info = None
+    if position_coupling is not None:
+        # Position Coupling (arXiv:2405.20671): aynı basamak anlamı → aynı RoPE konum kimliği; ters cevap şart
+        # (üretimde cevap uzunluğu bilinmez → yalnız ters cevapta konumlar önek-tutarlı).
+        if position_coupling < 0:
+            raise ValueError("--position-coupling K ≥ 0 (eğitimde rastgele konum ofseti üst sınırı)")
+        if not reverse_answer:
+            raise ValueError("--position-coupling --reverse-answer gerektirir (cevap birler basamağından başlamalı)")
+        if nope:
+            raise ValueError("--position-coupling RoPE konumlarıyla çalışır; --nope ile birlikte kullanılamaz")
+        if rand_pos_offset:
+            raise ValueError("--position-coupling ile --rand-pos-offset birlikte kullanılamaz (ikisi de konum belirler)")
+        pc_info = {"max_offset": int(position_coupling), "operand_lsb": bool(reverse_operands), "answer_lsb": True,
+                   "eval_offset": 0, "kaynak": POSITION_COUPLING_REF}
     seq_len = resolve_mat_seq_len(seq_len, kinds, max_digits, pad_width)
     if pad_random < 0:
         raise ValueError("pad_random ≥ 0")
@@ -663,7 +707,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
                     for name, items in sorted(heldout.items(), key=lambda kv: _set_sort_key(kv[0]))},
         "seed": seed, "max_digits": max_digits, "gosterim": "ters (E-EGT-71)" if reverse_answer else "normal",
         "pad_width": pad_width, "reverse_operands": reverse_operands, "nope": nope,
-        "answer_pad": answer_pad, "pad_random": pad_random,
+        "answer_pad": answer_pad, "pad_random": pad_random, "position_coupling": pc_info,
         "abacus": ({"rand_offset": abacus, "positions": abacus_positions, "eval_offset": 0,
                     "kaynak": "arXiv:2405.17399",
                     **({} if reverse_operands or pad_width else
@@ -708,16 +752,21 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         (rdir / "gosterim.json").write_text(json.dumps(  # run başına tam veri/gösterim meta verisi (eval-only)
             {"reverse_answer": reverse_answer, "reverse_operands": reverse_operands, "max_digits": max_digits,
              "pad_width": pad_width, "kinds": list(kinds), "answer_pad": answer_pad, "pad_random": pad_random,
-             "abacus": abacus, "nope": nope, "seed": seed}) + "\n", encoding="utf-8")
+             "abacus": abacus, "nope": nope, "seed": seed, "position_coupling": pc_info}) + "\n", encoding="utf-8")
         t1 = time.perf_counter()
         ab_kw = ({"abacus_digit_ids": digit_token_ids(tok), "abacus_positions": abacus_positions,
                   "abacus_rand_offset": abacus} if abacus is not None else {})
+        pc_kw = {}
+        if pc_info is not None:
+            digit_token_ids(tok)  # rakamlar tek token olmalı (değilse açık hata)
+            pc_kw = {"position_fn": position_coupling_fns(tok, pc_info, seed)[0],
+                     "position_info": {k: pc_info[k] for k in ("max_offset", "operand_lsb", "answer_lsb")}}
         summ = train(mcfg, tcfg, stream, rdir, tokenizer_hash=tok.hash, rand_pos_offset=rand_pos_offset,
-                     rand_pos_mode=rand_pos_mode, nope=nope, **ab_kw)
+                     rand_pos_mode=rand_pos_mode, nope=nope, **ab_kw, **pc_kw)
         train_s = time.perf_counter() - t1
         preds: list = []
         evs = evaluate_mat_sets(rdir, val, heldout, dev, max_digits, reverse_answer, preds=preds,
-                                extra={"run": kind})
+                                extra={"run": kind}, position_coupling=pc_info)
         write_preds(out / "preds.jsonl", preds, append=kind != tok_kinds[0])
         res["runs"][kind] = {"params": n_params, "params_base": param_count(mcfg), "params_abacus": n_abacus,
                              "vocab": tok.vocab_size, "steps": steps,
@@ -807,10 +856,12 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
     first = True
     for kind, rdir in runs.items():
         g = rdir / "gosterim.json"
-        rev = reverse if reverse is not None else (
-            bool(json.loads(g.read_text(encoding="utf-8")).get("reverse_answer")) if g.is_file() else False)
+        gmeta = json.loads(g.read_text(encoding="utf-8")) if g.is_file() else {}
+        rev = reverse if reverse is not None else bool(gmeta.get("reverse_answer"))
+        pc = gmeta.get("position_coupling")  # eğitimdeki konum şeması değerlendirmede de (ofset 0)
         preds: list = []
-        evs = evaluate_mat_sets(rdir, val, heldout, dev, md, rev, preds=preds, extra={"run": kind})
+        evs = evaluate_mat_sets(rdir, val, heldout, dev, md, rev, preds=preds, extra={"run": kind},
+                                position_coupling=pc)
         write_preds(out / "preds.jsonl", preds, append=not first)
         first = False
         res["runs"][kind] = {"run_dir": str(rdir), "gosterim": "ters (E-EGT-71)" if rev else "normal",
@@ -1468,6 +1519,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pad-random", type=int, default=0, metavar="P",
                     help="mat_smoke (toplama): eğitimde işlenenleri ortak genişliğe +0..P sıfırla doldur (değişken "
                          "uzunluk; --answer-pad içerir)")
+    ap.add_argument("--position-coupling", type=int, default=None, metavar="K",
+                    help="Position Coupling (arXiv:2405.20671): aynı basamak anlamı → aynı konum; eğitimde rastgele "
+                         "ofset 0..K (ör. 32); --reverse-answer gerekir; Abacus ile birleşebilir, NoPE ile değil")
     ap.add_argument("--nope", action="store_true",
                     help="mat_smoke: RoPE kapalı (NoPE) — RoPE'nin token sayacıyla EOS ezberini kaldırır")
     ap.add_argument("--eval-only", type=Path, default=None, metavar="RUN",
@@ -1532,7 +1586,7 @@ def main(argv: list[str] | None = None) -> int:
                     heldout_n=a.heldout_n, rand_pos_offset=a.rand_pos_offset, rand_pos_mode=a.rand_pos_mode,
                     pad_width=a.pad_width, abacus=a.abacus, abacus_positions=a.abacus_positions,
                     reverse_operands=a.reverse_operands, nope=a.nope, kinds=a.kinds, answer_pad=a.answer_pad,
-                    pad_random=a.pad_random)
+                    pad_random=a.pad_random, position_coupling=a.position_coupling)
     print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"],
                           **{d: r["accuracy_pct"] for d, r in v["ayrik"].items()}} for k, v in res["runs"].items()}
                      | {"baseline_majority": res["baseline_majority"]["accuracy_pct"], "v04": 8.8,

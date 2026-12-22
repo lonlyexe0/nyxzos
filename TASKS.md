@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| Colab kaos testleri (SIGKILL/bozuk arşiv/eşzamanlı oturum/kota/max-minutes) + ölü oturum kirası düzeltmesi | claude | mimari | bitti | tests/integration/test_colab_chaos.py, train/upload.py, train/v4_continue.py |
+| V5.2 Urania Position Coupling (--position-coupling; RoPE konum kimlikleri, ters cevap) | claude | mimari | bitti | model/transformer.py, train/recipes.py, train/loop.py, cli/chat.py, orchestrator/config.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |

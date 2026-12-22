@@ -130,6 +130,48 @@ class Block(nn.Module):
         return x + self.drop(self.ffn(self.ffn_norm(x)))
 
 
+def coupled_positions(idx: torch.Tensor, digit_ids, marker_ids, *, operand_lsb: bool = False,
+                      answer_lsb: bool = True, offset=0) -> torch.Tensor:
+    """Position Coupling (Cho ve ark., arXiv:2405.20671): aynı basamak anlamındaki rakam token'larına AYNI konum
+    kimliği. idx [B, T] (veya [T]) → konumlar aynı biçimde (long).
+    - Rakam olmayan token → 0.
+    - Bir sayı (ardışık rakam dizisi) içindeki rakamın basamak anlamı s (birler = 1): dizi işaretçiden (marker_ids,
+      ör. "Cevap" token'ları; son geçtiği yer) ÖNCEyse işlenen, SONRAysa cevap sayılır. İşlenen: operand_lsb ise
+      soldan (ters yazılmış) s = i + 1, değilse sağdan s = uzunluk − i. Cevap: answer_lsb (ters cevap) s = i + 1.
+      Ters cevap ZORUNLU değil ama yalnız onda konumlar önek-tutarlıdır (üretimde cevap uzunluğu bilinmez).
+    - Rakam konumu = s + offset (offset: int veya satır başına [B]; eğitimde rastgele, değerlendirmede 0).
+    Önek tutarlılığı: işlenenler istemde tamdır, ters cevapta s soldan sayılır → konumlar(önek) = konumlar(tam)[:önek]."""
+    squeeze = idx.dim() == 1
+    rows = idx.unsqueeze(0) if squeeze else idx
+    digit = set(int(d) for d in digit_ids)
+    marker = [int(m) for m in marker_ids]
+    off = torch.as_tensor(offset).reshape(-1)
+    out = torch.zeros(rows.shape, dtype=torch.long)
+    for b, row in enumerate(rows.tolist()):
+        ans_start = len(row)
+        if marker:
+            for i in range(len(row) - len(marker), -1, -1):
+                if row[i:i + len(marker)] == marker:
+                    ans_start = i + len(marker)
+                    break
+        o = int(off[b] if off.numel() > 1 else off[0])
+        i = 0
+        while i < len(row):
+            if row[i] not in digit:
+                i += 1
+                continue
+            j = i
+            while j < len(row) and row[j] in digit:
+                j += 1
+            n = j - i
+            lsb = answer_lsb if i >= ans_start else operand_lsb
+            for k in range(n):
+                out[b, i + k] = (k + 1 if lsb else n - k) + o
+            i = j
+    out = out.to(idx.device)
+    return out[0] if squeeze else out
+
+
 def digit_run_positions(idx: torch.Tensor, digit_ids: torch.Tensor) -> torch.Tensor:
     """Abacus basamak indeksi: her rakam token'ı için bulunduğu kesintisiz rakam dizisindeki 1 tabanlı sıra
     (soldan, nedensel — yalnız geçmişe bakar), rakam olmayan token 0. idx [B, T] → [B, T] long.
@@ -286,11 +328,13 @@ class Transformer(nn.Module):
 def generate_stream(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None,
                     pos_offset: int = 0, *, repetition_penalty: float = 1.0,
                     no_repeat_ngram_size: int = 0, top_p: float = 1.0,
-                    min_new_tokens: int = 0):
+                    min_new_tokens: int = 0, position_fn=None):
     """Token kimliği (int) üreten iterator; örnekleme ve determinizm `generate` ile birebir aynı.
     idx [1, T]; bağlam max_seq_len'i aşarsa model girdisi soldan kırpılır. temperature=0 → argmax.
     eos_id üretilince o kimlik de verilir ve akış biter. `generator` örneklemeyi deterministik yapar.
-    pos_offset: model girdisinin ilk token'ının RoPE konumu (her adımda aynı; varsayılan 0 → eski davranış)."""
+    pos_offset: model girdisinin ilk token'ının RoPE konumu (her adımda aynı; varsayılan 0 → eski davranış).
+    position_fn: verilirse her adımda model girdisi [1, T] → konum kimlikleri [1, T] (ör. Position Coupling);
+    pos_offset yok sayılır. None → eski yol birebir."""
     if not isinstance(repetition_penalty, (int, float)) or isinstance(repetition_penalty, bool) or \
             not math.isfinite(repetition_penalty) or repetition_penalty <= 0:
         raise ValueError("repetition_penalty pozitif olmalı")
@@ -307,7 +351,11 @@ def generate_stream(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos
     try:
         generated = 0
         for _ in range(max_new_tokens):
-            logits, _ = model(seq[:, -max_len:], pos_offset=pos_offset)
+            window = seq[:, -max_len:]
+            if position_fn is not None:
+                logits, _ = model(window, positions=position_fn(window).to(window.device))
+            else:
+                logits, _ = model(window, pos_offset=pos_offset)
             logits = logits[:, -1, :].to(torch.float32, copy=True)  # yerinde maskeleme model çıktısını bozmasın
             unmasked_logits = logits.clone()
             if repetition_penalty != 1.0:
@@ -363,12 +411,12 @@ def generate_stream(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos
 @torch.no_grad()
 def generate(model, idx, max_new_tokens, temperature=1.0, top_k=None, eos_id=None, generator=None,
              pos_offset: int = 0, *, repetition_penalty: float = 1.0,
-             no_repeat_ngram_size: int = 0, top_p: float = 1.0, min_new_tokens: int = 0):
+             no_repeat_ngram_size: int = 0, top_p: float = 1.0, min_new_tokens: int = 0, position_fn=None):
     """idx [1, T] → [1, T+k]; generate_stream'in topladığı kimlikler (aynı örnekleme)."""
     toks = list(generate_stream(model, idx, max_new_tokens, temperature, top_k, eos_id, generator, pos_offset,
                                 repetition_penalty=repetition_penalty,
                                 no_repeat_ngram_size=no_repeat_ngram_size, top_p=top_p,
-                                min_new_tokens=min_new_tokens))
+                                min_new_tokens=min_new_tokens, position_fn=position_fn))
     if not toks:
         return idx
     return torch.cat((idx, torch.tensor([toks], dtype=idx.dtype, device=idx.device)), dim=1)

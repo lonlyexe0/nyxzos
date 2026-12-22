@@ -21,6 +21,7 @@ COMMAND_MODULES = {
     "tokenizer": "nyxzos.tokenizer.train",
     "data": "nyxzos.data.prepare",
     "data-report": "nyxzos.data.report",
+    "data-quality": "nyxzos.data.quality_report",
     "import-run": "nyxzos.importer",
     "colab": "nyxzos.colab.__main__",
     "v4-continue": "nyxzos.train.v4_continue",

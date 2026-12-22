@@ -21,9 +21,10 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
-KEYS = ("reverse_answer", "reverse_operands", "pad_width", "answer_pad", "abacus", "nope")
+KEYS = ("reverse_answer", "reverse_operands", "pad_width", "answer_pad", "abacus", "nope", "position_coupling")
 _DEFAULTS: dict[str, Any] = {"reverse_answer": False, "reverse_operands": False, "pad_width": None,
-                             "answer_pad": False, "abacus": None, "nope": False}
+                             "answer_pad": False, "abacus": None, "nope": False,
+                             "position_coupling": None}
 _NUM = re.compile(r"\d+")
 _SORU = re.compile(r"(Soru:\s*)(.*?)(\n|$)", re.S)
 

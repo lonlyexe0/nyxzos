@@ -313,7 +313,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
           abacus_rand_offset: int | None = None, nope: bool = False,
           run_meta: dict[str, Any] | None = None, on_checkpoint=None,
           growth_trial_hook=None, setup_metrics: dict[str, float] | None = None,
-          legacy_data_state: str | None = None, extra_state=None) -> dict:
+          legacy_data_state: str | None = None, extra_state=None, position_fn=None,
+          position_info: dict | None = None) -> dict:
     """init_from: ince ayar için ebeveyn run dizini veya gen-* nesli. Yalnız `out_dir`'de devam
     edilecek checkpoint YOKSA kullanılır: ağırlıklar (ve mimari) ebeveynden, optimizer/adım/veri
     imleci sıfırdan; state.json'a "parent" kaydı ve ebeveynin growth_history'si yazılır.
@@ -391,6 +392,14 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                                                           opts["abacus_rand_offset"])
     if rand_pos_offset < 0 or rand_pos_mode not in ("offset", "sorted") or abacus_rand_offset < 0:
         raise ValueError("rand_pos_offset ≥ 0, abacus_rand_offset ≥ 0 ve rand_pos_mode ∈ {offset, sorted}")
+    # position_fn(batches, step) → mikro-batch başına {"positions": [B, T]} (ör. Position Coupling); position_info
+    # train_options'a yazılır ve devamda aynı olmalı (konum şeması sessizce değişmesin).
+    saved_pc = saved_opts.get("position_coupling")
+    if ckpt is not None and saved_pc != position_info and (saved_pc is not None or position_info is not None):
+        raise ValueError(f"devam: position_coupling={position_info!r} checkpoint'teki {saved_pc!r} ile uyuşmuyor "
+                         "(aynı konum şemasıyla devam edin; değiştirmek için yeni out_dir)")
+    if position_fn is not None and rand_pos_offset > 0:
+        raise ValueError("position_fn ile rand_pos_offset birlikte kullanılamaz (ikisi de konumları belirler)")
     if ckpt is not None:
         # Büyümüş bir nesilden devam: mimari state.json'daki model_config'ten kurulur.
         peek = json.loads((ckpt / CKPT_STATE).read_text(encoding="utf-8"))
@@ -568,7 +577,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                               "abacus_rand_offset": abacus_rand_offset, "nope": bool(model.nope),
                               "abacus_positions": model.abacus.n_positions if model.abacus is not None else None,
                               "gradient_checkpointing": train_cfg.gradient_checkpointing,
-                              "torch_compile": train_cfg.torch_compile},
+                              "torch_compile": train_cfg.torch_compile,
+                              "position_coupling": position_info},
             "params": model_param_counts(model),
         }
         if distributed:
@@ -639,6 +649,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 global_step_tokens = step_tokens * world_size
                 pos_kw = (random_position_kwargs(batches, rand_pos_offset, rand_pos_mode, train_cfg.seed, step)
                           if rand_pos_offset > 0 else None)
+                if position_fn is not None:
+                    pos_kw = position_fn(batches, step)
                 if abacus_rand_offset > 0:
                     ab = abacus_offset_kwargs(batches, abacus_rand_offset, train_cfg.seed, step)
                     pos_kw = [a | b for a, b in zip(pos_kw, ab)] if pos_kw else ab

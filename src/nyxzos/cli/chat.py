@@ -222,6 +222,7 @@ def make_expert_callable(
     min_new_tokens: int = 0,
     seed: int | None = None,
     reseed_each_call: bool = False,
+    position_fn=None,
 ) -> Callable[[str], str]:
     """Yüklenmiş bir run'ı `Brain` uzman arayüzüne (`Callable[[str], str]`) sarar.
     reseed_each_call=True (seed verilmişse): her çağrı aynı tohumdan başlar → aynı istem, aynı ağırlık = aynı
@@ -265,6 +266,7 @@ def make_expert_callable(
             eos_id=END_TURN_ID,
             generator=(make_generator(seed, loaded.device) if reseed_each_call and seed is not None else gen),
             **gen_options,
+            **({"position_fn": position_fn} if position_fn is not None else {}),  # ör. Position Coupling
         )
         new_ids = out[0, idx.size(1) :].tolist()
         return decode_reply(loaded.tokenizer, new_ids)

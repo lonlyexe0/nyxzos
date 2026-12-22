@@ -821,7 +821,6 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                     if kind == "meta":
                         if event.get("final"):
                             final_meta = event
-                            emit("final", self._stream_meta(event))
                         else:
                             initial_meta = True
                             emit("meta", self._stream_meta(event))
@@ -834,13 +833,17 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                         emit("replace", {"text": visible})
                     elif kind == "final":
                         final_meta = event
-                        emit("final", self._stream_meta(event))
                     elif kind == "done":
                         final_answer = event.get("answer") or {}
                         if isinstance(final_answer, dict):
                             visible = str(final_answer.get("answer", visible))
                         break
                 result = final_answer
+                final_event = dict(final_meta)
+                if isinstance(result, dict):
+                    final_event.update(result)
+                final_event["tools"] = self._tool_names(result) if isinstance(result, dict) else []
+                emit("final", self._stream_meta(final_event))
                 status = self._status(result) if result else self._status(final_meta)
                 route = result.get("route", final_meta.get("route", []))
                 key = result.get("speaker_key") or final_meta.get("speaker_key") or (route[-1] if route else "brain")
@@ -866,7 +869,7 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             return {"speaker": event.get("speaker") or DISPLAY_NAMES.get(key, key),
                     "speaker_key": key, "route": event.get("route", []),
                     "verified": event.get("verified"), "tool_mode": store.settings()["tool_mode"],
-                    "status": self._status(event)}
+                    "status": self._status(event), "tools": event.get("tools", self._tool_names(event))}
 
         def _status(self,result):
             if "status" in result:
