@@ -660,3 +660,81 @@ def test_stream_status_legacy_vocabulary_maps_to_ui_contract(tmp_path):
         assert final["status"]=="dogrulandi"
     finally:
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def _write_run_fixture(root, name="kalliope"):
+    run = root / name
+    generation = run / "gen-00000003"
+    generation.mkdir(parents=True)
+    (run / "LATEST").write_text("gen-00000003\n", encoding="utf-8")
+    (generation / "state.json").write_text(json.dumps({
+        "step": 3, "tokens_seen": 960, "schema_version": 1,
+        "model_config": {"vocab_size": 100, "d_model": 16, "n_layers": 1, "n_heads": 2,
+                       "d_ff": 32, "max_seq_len": 64},
+        "train_config": {"total_steps": 5},
+        "meta": {"git_commit": "abc123", "dataset_id": "fixture", "hardware_profile": "a100_40"},
+    }), encoding="utf-8")
+    (run / "log.jsonl").write_text("\n".join([
+        json.dumps({"step": 1, "loss": 2.0, "val_loss": 2.2, "lr": 0.001, "grad_norm": 1.2}),
+        json.dumps({"event": "profil", "step": 1, "end_to_end_wall_s": 10, "end_to_end_tok_s": 40,
+                    "gpu_run_peak_allocated_mb": 100}),
+        json.dumps({"step": 2, "loss": 1.5, "val_loss": 1.8}),
+        json.dumps({"event": "profil", "step": 3, "end_to_end_wall_s": 12, "end_to_end_tok_s": 60,
+                    "gpu_run_peak_allocated_mb": 110}),
+    ]) + "\n", encoding="utf-8")
+    (run / "upload_status.json").write_text(json.dumps({"son_yukleme_zamani": "today", "son_dogrulama_zamani": "verified"}))
+    (run / "eval_report.json").write_text(json.dumps({"expert": "dil", "metrics": {"accuracy_pct": 72.0}}))
+    return run
+
+
+def test_runs_series_and_experts_endpoints_read_real_fixture_data(tmp_path, monkeypatch):
+    run = _write_run_fixture(tmp_path / "runs")
+
+    class BrainWithTrainingMeta:
+        config = {"experts": {"dil": {"run": str(run), "notes": "aile disi TR eval eksik"}}}
+
+        def available_experts(self):
+            return {"brain", "dil", "mat"}
+
+        def answer(self, _text):
+            return {"answer": "ok"}
+
+    app, thread, base = start(tmp_path, BrainWithTrainingMeta)
+    try:
+        listing = json.loads(request(base + "/api/runs")[2])["runs"]
+        assert len(listing) == 1
+        row = listing[0]
+        assert row["name"] == "kalliope" and row["step"] == 3 and row["total_tokens"] == 960
+        assert row["params"] == 4208 and row["source"] == "eğitilmiş"
+        assert row["meta"]["dataset_id"] == "fixture" and row["upload"]["son_dogrulama_zamani"] == "verified"
+
+        series = json.loads(request(base + "/api/runs/kalliope/series?keys=loss,val_loss,tok_s,peak_mem_mb,profil&limit=2")[2])
+        assert len(series["series"]["loss"]) == 2
+        assert series["series"]["tok_s"][-1]["value"] == 60
+        assert series["series"]["peak_mem_mb"][-1]["value"] == 110
+        assert series["eta_seconds"] == 2 and isinstance(series["cost_estimate"], str)
+        monkeypatch.setenv("NYXZOS_HOURLY_CREDIT", "2.5")
+        priced = json.loads(request(base + "/api/runs/kalliope/series?keys=tok_s")[2])
+        assert priced["cost_estimate"]["hardware_profile"] == "a100_40"
+        assert priced["cost_estimate"]["remaining_credit"] > 0
+
+        experts = json.loads(request(base + "/api/experts")[2])["experts"]
+        dil = next(item for item in experts if item["key"] == "dil")
+        assert dil["architecture"]["d_model"] == 16 and dil["params"] == 4208
+        assert dil["known_gaps"] == "aile disi TR eval eksik"
+        assert dil["eval_results"][0]["result"]["accuracy_pct"] == 72.0
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_runs_endpoints_reject_traversal_and_show_empty_state(tmp_path):
+    app, thread, base = start(tmp_path)
+    try:
+        assert json.loads(request(base + "/api/runs")[2]) == {"runs": []}
+        assert request(base + "/api/runs/%2e%2e/secret/series")[0] == 404
+        assert request(base + "/api/runs/missing/series")[0] == 404
+        experts = json.loads(request(base + "/api/experts")[2])["experts"]
+        assert experts and all(item["known_gaps"] == "veri yok" for item in experts)
+        assert all(item["architecture"] == {} and item["eval_results"] == [] for item in experts)
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
