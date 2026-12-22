@@ -186,15 +186,13 @@ def _independent_solve(problem: dict) -> tuple[Fraction, str]:
     # Yeni ailelerde soru metnindeki fiziksel değerleri bağımsız formülle hesapla.
     p = problem["params"]
     if kind == "pressure":
-        if q.startswith("Alanı "):
-            return Fraction(nums[1], nums[0]), "Pa"
-        return Fraction(nums[0], nums[1]), "Pa"
+        if "Alanı " in q:
+            return Fraction(p["F"], p["A"]), "Pa"
+        return Fraction(p["F"], p["A"]), "Pa"
     if kind == "density":
         return Fraction(nums[0], nums[1]), "kg/m^3"
     if kind == "power_work":
-        if q.startswith("Bir makine "):
-            return Fraction(nums[1], nums[0]), "W"
-        return Fraction(nums[0], nums[1]), "W"
+        return Fraction(p["W"], p["t"]), "W"
     if kind == "energy_conversion":
         return Fraction(nums[0] * nums[1] ** 2, 2), "J"
     if kind == "average_speed_multi":
@@ -205,6 +203,32 @@ def _independent_solve(problem: dict) -> tuple[Fraction, str]:
     if kind == "resistance_network":
         r1, r2 = Fraction(nums[0]), Fraction(nums[1])
         return (r1 + r2 if sub == "series" else r1 * r2 / (r1 + r2)), "ohm"
+    if kind == "collision":
+        m1, m2 = Fraction(p["m1"]), Fraction(p["m2"])
+        v1, v2 = Fraction(p["v1"]), Fraction(p["v2"])
+        if sub == "elastic":
+            result = ((m1 - m2) * v1 + 2 * m2 * v2) / (m1 + m2)
+            v2_after = ((m2 - m1) * v2 + 2 * m1 * v1) / (m1 + m2)
+            assert m1 * v1 + m2 * v2 == m1 * result + m2 * v2_after
+            assert m1 * v1**2 + m2 * v2**2 == m1 * result**2 + m2 * v2_after**2
+        else:
+            result = (m1 * v1 + m2 * v2) / (m1 + m2)
+        return result, "m/s"
+    if kind == "friction":
+        normal = Fraction(p["m"]) * G_EXACT * Fraction(p["cos_theta"])
+        return Fraction(p["mu"]) * normal, "N"
+    if kind == "vector_components":
+        trig = Fraction(p["cos"] if sub == "x_component" else p["sin"])
+        return Fraction(p["magnitude"]) * trig, "m/s"
+    if kind == "simple_machines":
+        weight = Fraction(p["m"]) * G_EXACT
+        if sub == "lever":
+            return weight * Fraction(p["load_arm"], p["effort_arm"]), "N"
+        return weight / Fraction(p["supporting_segments"]), "N"
+    if kind == "torque_equilibrium":
+        return Fraction(p["F1"] * p["r1"], p["r2"]), "N"
+    if kind == "buoyancy":
+        return Fraction(p["density"]) * G_EXACT * Fraction(p["volume_l"], 1000), "N"
 
     raise AssertionError(f"Beklenmeyen tür: {kind}/{sub} -> {q}")
 
@@ -249,17 +273,26 @@ def test_1000_physics_problems_100_percent_independent_and_math_verify_compatibl
 
 
 def test_new_physics_families_have_tr_en_template_coverage_and_exact_math():
-    new_kinds = ("pressure", "density", "power_work", "energy_conversion", "average_speed_multi", "circular_motion", "resistance_network")
+    new_kinds = ("pressure", "density", "power_work", "energy_conversion", "average_speed_multi", "circular_motion",
+                 "resistance_network", "collision", "friction", "vector_components", "simple_machines",
+                 "torque_equilibrium", "buoyancy")
     for kind in new_kinds:
         rows = generate_physics_problems(1200, seed=120, kinds=(kind,))
         assert {r["lang"] for r in rows} == {"tr", "en"}
-        for lang in ("tr", "en"):
-            assert {r["family_id"].split(":")[-2].removeprefix("t") for r in rows if r["lang"] == lang} >= {"0", "1", "2"}
+        expected_by_lang = {
+            "tr": {"0", "1", "2", "3", "4"},
+            "en": {"0", "1", "2"} if kind in {
+                "pressure", "density", "power_work", "energy_conversion", "average_speed_multi",
+                "circular_motion", "resistance_network",
+            } else {"0", "1"},
+        }
+        for lang, expected_templates in expected_by_lang.items():
+            assert {str(r["template_id"]) for r in rows if r["lang"] == lang} >= expected_templates
         if kind == "energy_conversion":
             assert {r["subkind"] for r in rows} == {"kinetic_to_potential", "potential_to_kinetic"}
             for direction in ("kinetic_to_potential", "potential_to_kinetic"):
-                for lang in ("tr", "en"):
-                    assert {r["family_id"].split(":")[-2].removeprefix("t") for r in rows if r["subkind"] == direction and r["lang"] == lang} >= {"0", "1", "2"}
+                for lang, expected_templates in expected_by_lang.items():
+                    assert {str(r["template_id"]) for r in rows if r["subkind"] == direction and r["lang"] == lang} >= expected_templates
         for row in rows:
             expected, unit = _independent_solve(row)
             assert Fraction(row["answer"]) == expected
@@ -267,7 +300,9 @@ def test_new_physics_families_have_tr_en_template_coverage_and_exact_math():
 
 
 def test_new_physics_families_split_by_family_with_new_families_in_validation():
-    kinds = ("pressure", "density", "power_work", "energy_conversion", "average_speed_multi", "circular_motion", "resistance_network")
+    kinds = ("pressure", "density", "power_work", "energy_conversion", "average_speed_multi", "circular_motion",
+             "resistance_network", "collision", "friction", "vector_components", "simple_machines",
+             "torque_equilibrium", "buoyancy")
     rows = generate_physics_problems(700, seed=15, kinds=kinds)
     splits = split_physics_by_family(rows, val_ratio=0.25, test_ratio=0.1, seed=4)
     by_split = {name: {p["family_id"] for p in values} for name, values in splits.items()}
@@ -276,6 +311,46 @@ def test_new_physics_families_split_by_family_with_new_families_in_validation():
     assert by_split["val"].isdisjoint(by_split["test"])
     val_kinds = {p["kind"] for p in splits["val"]}
     assert val_kinds == set(kinds)
+
+
+def test_every_atlas_topic_has_five_tr_templates_with_independent_answer_and_steps():
+    for kind in DEFAULT_KINDS:
+        rows = generate_physics_problems(3000, seed=771, kinds=(kind,))
+        subkinds = {row["subkind"] for row in rows}
+        for subkind in subkinds:
+            tr_rows = [row for row in rows if row["lang"] == "tr" and row["subkind"] == subkind]
+            assert {row["template_id"] for row in tr_rows} == {0, 1, 2, 3, 4}, (kind, subkind)
+        for row in rows:
+            expected, unit = _independent_solve(row)
+            assert Fraction(row["answer"]) == expected and row["unit"] == unit, row
+            text = format_physics_text(row, steps_format="full")
+            assert "Formül: " in text and "Hesap: " in text
+            assert text.splitlines()[-1] == f"Cevap: {row['answer']} {row['unit']}"
+
+
+def test_physics_heldout_value_template_and_topic_sets_are_separate_and_leak_free():
+    from nyxzos.data.synth_physics import split_physics_v5
+
+    rows = generate_physics_problems(12_000, seed=1337, kinds=DEFAULT_KINDS)
+    split = split_physics_v5(rows, value_n=4, topic_heldout=("buoyancy",), seed=19)
+    held = split["heldout"]
+    assert split["metrics"]["deger_ayrik"]["label"] == "ana_metrik"
+    assert split["metrics"]["sablon_ayrik"]["label"] == "ayri_sablon_genellemesi"
+    assert split["metrics"]["konu_ayrik"]["label"] == "görülmemiş_konu"
+    assert all(p["kind"] == "buoyancy" for p in held["konu_ayrik"])
+    assert all(p["template_id"] == 4 and p["kind"] != "buoyancy" for p in held["sablon_ayrik"])
+    assert not any(p["kind"] == "buoyancy" for p in split["train"])
+    assert not any(p["template_id"] == 4 for p in split["train"])
+    def key(p):
+        return (p["kind"], p["subkind"], json.dumps(p["params"], sort_keys=True))
+    value_keys = {key(p) for p in held["deger_ayrik"]}
+    assert value_keys.isdisjoint({key(p) for p in split["train"]})
+    for kind in DEFAULT_KINDS:
+        if kind == "buoyancy":
+            continue
+        selected = [p for p in held["deger_ayrik"] if p["kind"] == kind]
+        assert len(selected) == 4
+        assert {p["template_id"] for p in selected} == {0, 1, 2, 3}
 
 
 def test_unit_mandatory_and_conversion_accuracy():
