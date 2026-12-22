@@ -30,9 +30,9 @@ DEFAULT_THRESHOLD = 0.5
 
 _W = "A-Za-zÇĞİÖŞÜçğıöşüâîûÂÎÛ"
 _TOKEN = re.compile(rf"[{_W}0-9'’-]+")
-_INFO_Q = re.compile(r"\?|\b(?:ne|neydi|nedir|nerede|nereye|kim|kimin|kaç|hangi|hangisi|nasıl|mı|mi|mu|mü)\b|"
+_INFO_Q = re.compile(r"\?|\b(?:ne|neydi|nedir|nerede|nereye|neresi|nereli|kim|kimin|kaç|hangi|hangisi|nasıl|mı|mi|mu|mü)\b|"
                      r"\b(?:söyle|tahmin\s+et|bil|açıkla)\b", re.IGNORECASE)
-_PERSONAL_WORD = re.compile(r"^(?:benim|bana|bende|bizim|bizi|beni)$", re.IGNORECASE)
+_PERSONAL_WORD = re.compile(r"^(?:benim|bende|bizim)$", re.IGNORECASE)  # "bana/beni" nesne: istek, olgu değil
 _POSS_1SG = re.compile(rf"^[{_W}]{{2,}}(?:ım|im|um|üm|m)(?:ın|in|un|ün|ı|i|u|ü|da|de|ta|te|daki|deki|dan|den)?$",
                        re.IGNORECASE)
 _PAST_1SG = re.compile(rf"^[{_W}]{{2,}}(?:dım|dim|dum|düm|tım|tim|tum|tüm)$", re.IGNORECASE)
@@ -78,11 +78,20 @@ def _content_words(text: str) -> list[str]:
     return [w.lower() for w in _TOKEN.findall(text) if len(w) >= 4 and w.lower() not in _STOP]
 
 
-def _context_support(q: str, ctx: str) -> list[str]:
+_POSS_SUFFIX = re.compile(r"(?:ım|im|um|üm|m)(?:ın|in|un|ün|ı|i|u|ü|da|de|ta|te|daki|deki|dan|den)?$")
+
+
+def _context_support(q: str, ctx: str, personal: list[str] | None = None) -> list[str]:
     """Sorunun içerik sözcüklerinden bağlamda (istemin öncesi, geçmiş, kullanıcı hafızası) 4 harflik önekle
-    geçenler — 'bilgi verilmiş' sayılır (Türkçe ek değişimi: koltuğum/koltuk → 'kolt')."""
+    geçenler — 'bilgi verilmiş' sayılır (Türkçe ek değişimi: koltuğum/koltuk → 'kolt'). Kişisel terimlerin iyelik
+    eki atılmış kökü bağlamda sözcük başı olarak geçiyorsa da (adım → 'ad', kullanıcı hafızasında 'ad: Ali')."""
     pre = {w[:4] for w in _content_words(ctx)}
-    return [w for w in _content_words(q) if w[:4] in pre]
+    out = [w for w in _content_words(q) if w[:4] in pre]
+    for t in personal or []:
+        root = _POSS_SUFFIX.sub("", t)
+        if len(root) >= 2 and t not in out and re.search(rf"(?<![{_W}]){re.escape(root)}", ctx):
+            out.append(t)
+    return out
 
 
 def _question_part(text: str) -> tuple[str, str]:
@@ -105,7 +114,7 @@ def question_flags(text: str, context: str = "") -> dict[str, Any]:
     ctx = f"{ctx_in} {context}".lower()
     info_q = bool(_INFO_Q.search(q)) and not _REQUEST_2SG.search(q)
     pers = _personal_terms(q) if info_q else []
-    supported = _context_support(q, ctx) if pers else []
+    supported = _context_support(q, ctx, pers) if pers and ctx.strip() else []
     current = info_q and bool(_CURRENT.search(q))
     codes = [c for c in _CODE_NAME.findall(q) if c.lower() not in ctx] if info_q else []
     fabricated_mark = info_q and bool(_FABRICATED_MARK.search(q))

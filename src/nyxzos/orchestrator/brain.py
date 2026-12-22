@@ -116,6 +116,7 @@ UNSURE = "Emin değilim: matematik sonucu doğrulanamadı."
 UNVERIFIED_NOTE = "[doğrulanamadı]"
 OUT_OF_SCOPE = "Bu konuda (ör. kod) henüz bir uzmanım yok; emin değilim."
 PANDORA_NOTE = "Bilmiyorum; araştırma kuyruğuna aldım."
+SHORT_MAX_NEW = 48  # persona length=short: sohbet üretim üst sınırı
 _STATUS_RANK = {"dogrulandi": 3, "aracla_hesaplandi": 2, None: 1, "dogrulanamadi": 0, "henuz_egitilmedi": 0}
 
 
@@ -207,7 +208,7 @@ class Brain:
                  budget_factory: Callable[[], Budget] = Budget, tool_mode: str = "arac", memory=None,
                  curiosity=None, token_counter=None, router: str = "rules", learned_router=None,
                  code_timeout: float = 5.0, chain: bool = True, chain_workers: int = 4,
-                 world_predictor=None, research_journal=None, uncertainty=None):
+                 world_predictor=None, research_journal=None, uncertainty=None, persona=None):
         if tool_mode not in TOOL_MODES:
             raise ValueError(f"tool_mode {TOOL_MODES} olmalı")
         if router not in ("rules", "learned"):
@@ -242,6 +243,9 @@ class Brain:
         # kuralları + hafıza karşılığı + uzman token skorları (ScoredText.scores) → eşik üstünde 'bilmiyorum'
         # + Pandora kuyruğu + (kişisel/belirsiz soruda) açıklama isteği. None → eski davranış birebir.
         self.uncertainty = uncertainty
+        # Persona (V5.1, memory.persona.PersonaStore | None): summary() sohbet sistem istemine; kullanıcının açık stil
+        # komutları ("kısa cevap ver") tercihleri günceller; length=short → sohbet cevabı ilk cümleye kısalır.
+        self.persona = persona
 
     def available_experts(self) -> list[str]:
         """Çalışan uzman anahtarları: yüklü uzmanlar (from_config'te geçerli checkpoint'i olanlar) +
@@ -412,6 +416,20 @@ class Brain:
         """temperature / max_new / top_k: istek kapsamlı üretim parametreleri. None → uzmanın kendi
         varsayılanı (eski davranış). Yalnız kabul eden uzmanlara iletilir; max_new ayrıca kalan token
         bütçesiyle sınırlanır."""
+        persona_update = None
+        if self.persona is not None and not _single:
+            from nyxzos.orchestrator.knowledge import persona_command
+
+            changes, rest = persona_command(text)
+            if changes:
+                try:
+                    self.persona.update(changes, explicit=True, source="brain:komut")
+                    persona_update = changes
+                except Exception as e:  # noqa: BLE001 - tercih hatası cevabı engellemez
+                    persona_update = {"hata": f"{type(e).__name__}: {e}"}
+                if len(rest) < 3:
+                    return self._persona_ack(persona_update)
+                text = rest
         gen_kw = dict(temperature=temperature, max_new=max_new, top_k=top_k, repetition_penalty=repetition_penalty,
                       no_repeat_ngram_size=no_repeat_ngram_size, top_p=top_p, min_new_tokens=min_new_tokens)
         if self.chain and not _single:
@@ -457,6 +475,9 @@ class Brain:
             elif dec.intent == "chat":
                 prompt, mem_ids = self._with_memory(text, res)
                 prompt, messages, mem_ids = self._chat_messages(text, prompt, mem_ids, history, res)
+                if self._persona_style("length") == "short":
+                    cur = budget.gen.get("max_new")
+                    budget.gen["max_new"] = SHORT_MAX_NEW if cur is None else min(int(cur), SHORT_MAX_NEW)
                 out = self._call(task_id, "dil", prompt, trace, budget, memory_ids=mem_ids,
                                  extra={"messages": messages})
                 scores = getattr(out, "scores", None)
@@ -469,8 +490,19 @@ class Brain:
                     out = cleaned
                 res["answer"] = out if out is not None else "Şu an yanıt üretemedim."
                 res["_speaker"] = "dil" if out is not None else "brain"
-                if out is not None and self.uncertainty is not None:
+                knowledge = self._knowledge(text, str(out), res) if out is not None else None
+                if knowledge is not None:
+                    res["answer_raw"], res["answer"] = str(out), knowledge["metin"]
+                elif out is not None and self.uncertainty is not None:
                     self._gate(text, str(out), scores, history, res)
+                if out is not None and not res.get("abstained") and knowledge is None and \
+                        self._persona_style("length") == "short":
+                    from nyxzos.orchestrator.knowledge import shorten
+
+                    short = shorten(res["answer"])
+                    if short != res["answer"]:
+                        res.setdefault("answer_raw", res["answer"])
+                        res["answer"], res["shortened"] = short, True
             else:
                 self._math(text, dec, task_id, trace, budget, res)
         except BudgetExceeded as e:
@@ -499,7 +531,51 @@ class Brain:
         else:
             res["status"] = None
         self._mark_unverified(res)
+        if persona_update is not None:
+            res["persona_update"] = persona_update
         return res
+
+    # -------------------------------------------------------------- bilgi / persona (V5.1)
+    def _persona_style(self, key: str):
+        if self.persona is None:
+            return None
+        try:
+            return self.persona.get()["preferences"]["style"].get(key)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _persona_ack(self, changes) -> dict:
+        task_id = new_task_id()
+        st = (changes or {}).get("style", {})
+        words = {"short": "kısa", "detailed": "ayrıntılı", "medium": "normal uzunlukta"}
+        bits = []
+        if "length" in st:
+            bits.append(f"{words.get(st['length'], st['length'])} cevap vereceğim")
+        if "address" in st:
+            bits.append(f"'{st['address']}' diye hitap edeceğim")
+        if "emoji" in st:
+            bits.append("emoji kullanmayacağım" if st["emoji"] == "avoid" else "emoji kullanabilirim")
+        msg = ("Tamam, bundan sonra " + ", ".join(bits) + ".") if bits else "Tercihini kaydettim."
+        if "hata" in (changes or {}):
+            msg = "Tercihini kaydedemedim."
+        return {"answer": msg, "route": [], "intent": "persona", "reason": "açık stil komutu", "verified": None,
+                "trace": [], "task_id": task_id, "tool_mode": self.tool_mode, "addressed": None,
+                "persona_update": changes, "speaker_key": "brain", "speaker": display("brain"), "status": None}
+
+    def _knowledge(self, text: str, out: str, res: dict) -> dict | None:
+        """Bilgi sorusunda araştırma kaydı: doğrulanmış → kaynak etiketi; çelişkili → iki kayıt birlikte."""
+        if self.memory is None:
+            return None
+        from nyxzos.orchestrator.knowledge import knowledge_note, research_lookup
+        from nyxzos.orchestrator.uncertainty import question_flags
+
+        if not question_flags(text)["bilgi_sorusu"]:
+            return None
+        note = knowledge_note(research_lookup(self.memory, text), out)
+        if note is not None:
+            res["knowledge"] = note
+            res["_speaker"] = "dil" if note.get("kullanilan") == "model" else "bellek"
+        return note
 
     def _run_code(self, request: str, out: str, res: dict) -> None:
         """Uzman çıktısındaki ilk Python kod bloğunu nyxzos.tools.pyrun.run_python ile çalıştırır; istekte
@@ -896,6 +972,12 @@ class Brain:
                 system_parts.append(ctx)
                 mem_ids = list(mem_ids or []) + ids
                 res["user_context"] = ctx
+        if self.persona is not None:
+            try:
+                system_parts.append(self.persona.summary())
+                res["persona"] = system_parts[-1]
+            except Exception as e:  # noqa: BLE001
+                res["persona_error"] = f"{type(e).__name__}: {e}"
         hist = normalize_history(history, MAX_HISTORY_TURNS)
         system = " | ".join(p for p in system_parts if p)
         messages = ([{"role": "system", "content": system}] if system else []) + hist + \

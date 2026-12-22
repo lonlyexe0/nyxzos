@@ -16,6 +16,7 @@ brain.yaml:
     device: auto                 # isteğe bağlı
     generation: {max_new_tokens: 64, temperature: 0.0, top_k: null, seed: 0,
                  repetition_penalty: 1.0, no_repeat_ngram_size: 0, top_p: 1.0, min_new_tokens: 0}   # isteğe bağlı
+    persona_db: runs/persona.db  # isteğe bağlı (V5.1): tercihler sistem istemine; "kısa cevap ver" → kısa cevap
     uncertainty: {threshold: 0.5}  # isteğe bağlı (V5 P2.1): belirsizlikte 'bilmiyorum' + Pandora; true = varsayılan
     # Sayı gösterimi (orchestrator/representation): run'daki gosterim.json/results.json'dan OTOMATİK okunur
     # (reverse_answer, reverse_operands, pad_width, answer_pad); geçersiz kılmak için:
@@ -33,7 +34,7 @@ from nyxzos.orchestrator.budget import Budget
 
 KNOWN = {"dil_run", "mat_run", "dil_ckpt", "mat_ckpt", "dil_gosterim", "mat_gosterim", "experts", "tool_mode",
          "dil_generation", "mat_generation", "memory_db", "curiosity", "budget", "device", "generation",
-         "uncertainty"}
+         "uncertainty", "persona_db"}
 GEN_KEYS = {"max_new_tokens", "temperature", "top_k", "seed", "repetition_penalty",
             "no_repeat_ngram_size", "top_p", "min_new_tokens"}
 CURIOSITY_STEPS = 100
@@ -155,6 +156,7 @@ def load_brain_config(path: str | Path) -> dict[str, Any]:
     cfg["budget"] = b
     cfg["generation"] = _validate_generation(cfg.get("generation"), "generation")
     cfg["memory_db"] = _resolve(base, cfg.get("memory_db"))
+    cfg["persona_db"] = _resolve(base, cfg.get("persona_db"))
     u = cfg.get("uncertainty")
     if u is not None and u is not False:
         u = {} if u is True else u
@@ -219,6 +221,11 @@ def build_brain(path: str | Path, brain_cls):
         curiosity = CuriosityQueue(budget_steps=CURIOSITY_STEPS)
     budget_kw = dict(cfg["budget"])
     extra_kw = {}
+    if cfg.get("persona_db") is not None:
+        from nyxzos.memory.persona import PersonaStore
+
+        Path(cfg["persona_db"]).parent.mkdir(parents=True, exist_ok=True)
+        extra_kw["persona"] = PersonaStore(cfg["persona_db"])
     if cfg.get("uncertainty") is not None:
         from nyxzos.orchestrator.uncertainty import UncertaintyGate
 
