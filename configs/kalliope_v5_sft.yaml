@@ -1,4 +1,4 @@
-# V5.1 P1.3 — Kalliope V4 (103,8M) tabanında Türkçe sohbet SFT'si (A100, bf16).
+# V5.1 — Kalliope 27,5k checkpoint tabanında Türkçe sohbet SFT'si (A100, bf16).
 # python -m nyxzos.train --config configs/kalliope_v5_sft.yaml --sft
 # Taban (init_from) yalnız OKUNUR: çıktı ayrı run dizinidir; taban dizini veya içi çıktı olarak reddedilir.
 # Kayıp yalnız asistan içeriği + <end_turn> (data.sft.format_chat — çıkarımla aynı şablon).
@@ -16,11 +16,11 @@ training:
   total_steps: 1200
   peak_lr: 3.0e-5          # ön eğitimin (3e-4) 1/10'u: küçük SFT verisinde unutmayı sınırlar
   min_lr_frac: 0.1
-  warmup_steps: 30         # kısa ısınma (taze AdamW momentleri)
+  warmup_steps: 10         # kısa ısınma (taze AdamW momentleri)
   decay_frac: 0.2
   weight_decay: 0.1
   grad_clip: 1.0
-  eval_every: 100
+  eval_every: 200
   eval_batches: 8
   ckpt_every: 100
   keep_last: 3
@@ -29,9 +29,29 @@ training:
   max_minutes: 55
   log_every: 10
 data_kind: sft
-init_from: ${NYXZOS_SFT_PARENT:-runs/kalliope_v4}
+init_from: ${NYXZOS_SFT_PARENT}      # 27,5k taban checkpoint'i; Colab'da yol ortam değişkeninden verilir
 data: ${NYXZOS_SFT_DATA_DIR}          # prepare_sft çıktısı (index.json kind=sft)
-tokenizer: ${NYXZOS_TOKENIZER_DIR:-runs/kalliope_v4/tokenizer}
+tokenizer: ${NYXZOS_TOKENIZER_DIR}
 out: ${NYXZOS_RUN_DIR:-runs/kalliope_v5_sft}
 dataset_id: ${NYXZOS_DATASET_ID:-sft_pilot}
 dataset_version: ${NYXZOS_DATASET_VERSION:-v1}
+sft:
+  max_epochs: 3
+  min_approved_records: 100
+  category_quotas:
+    gundelik: 25
+    soru-cevap: 15
+    cok-turlu: 15
+    mantik: 10
+    matematik-aciklama: 10
+    talimat: 10
+    hata-duzeltme: 5
+    belirsizlik: 5
+    baglam-hatirlama: 3
+    deyim: 2
+eval_suite:
+  data: ${NYXZOS_SFT_EVAL_DIR:-tests/fixtures/eval_v5}
+  every: 200
+  per_category: 5
+  seed: 1234
+  max_new: 48

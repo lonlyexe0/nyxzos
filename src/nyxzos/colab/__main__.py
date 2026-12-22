@@ -95,7 +95,8 @@ def _write_yaml(path: Path, values: dict) -> None:
 
 def _call_train(ctx: StepContext, *, data: Path, run: Path, model: Path | None = None,
                 sft: bool = False, init_from: Path | None = None, tok: Path | None = None,
-                steps: int | None = None, overrides: dict | None = None) -> int:
+                steps: int | None = None, overrides: dict | None = None,
+                eval_suite: dict | None = None) -> int:
     from nyxzos.train.__main__ import main as train_main
 
     cfg = ctx.step_out / f"{run.name}.train.yaml"
@@ -132,7 +133,59 @@ def _call_train(ctx: StepContext, *, data: Path, run: Path, model: Path | None =
         argv += ["--init-from", str(init_from)]
     if tok is not None:
         argv += ["--tok", str(tok)]
+    if eval_suite:
+        argv += ["--eval-suite-data", str(eval_suite["data"]),
+                 "--eval-suite-every", str(eval_suite.get("every", 200)),
+                 "--eval-suite-per-category", str(eval_suite.get("per_category", 5)),
+                 "--eval-suite-seed", str(eval_suite.get("seed", 1234)),
+                 "--eval-suite-max-new", str(eval_suite.get("max_new", 48))]
     return train_main(argv)
+
+
+def _approved_pilot_records(paths: list[Path], *, minimum: int, enforce_minimum: bool = True) -> list[dict]:
+    """Pilot dosyalarından yalnız açık insan onaylı, şeması geçerli satırları döndür."""
+    if minimum < 0:
+        raise ValueError("min_approved_records negatif olamaz")
+    if not paths:
+        records = []
+    else:
+        from nyxzos.data.sft_schema import load_sft_pilot
+
+        records = load_sft_pilot(paths)
+    approved = [row for row in records if row.get("insan_onayi") is True]
+    if enforce_minimum and len(approved) < minimum:
+        raise ValueError(f"SFT için en az {minimum} insan_onayi=true kayıt gerekli; bulunan {len(approved)}. "
+                         "data/sft_pilot/*.jsonl kayıtlarını SFT Onay sekmesinde onaylayın.")
+    return approved
+
+
+def _sft_epoch_step_limit(shards: Path, *, epochs: int, micro_batch: int,
+                          grad_accum: int, seq_len: int, seed: int = 1234) -> int:
+    """SftStream'in gerçek paketlenmiş pencere sayısından tam epoch adım tavanı hesapla."""
+    import math
+    from nyxzos.data.sft import SftStream
+
+    if min(epochs, micro_batch, grad_accum, seq_len) < 1:
+        raise ValueError("SFT epoch/batch/sequence değerleri pozitif olmalı")
+    stream = SftStream(shards, batch_size=1, seq_len=seq_len, split="train", seed=seed,
+                       verify_hashes=False)
+    updates_per_epoch = math.ceil(stream.n_windows / (micro_batch * grad_accum))
+    return max(1, int(epochs) * updates_per_epoch)
+
+
+def _sft_mix_argv(*, out: Path, train_out: Path, val_out: Path, fixture: Path, report: Path,
+                  total: int, category_quotas: dict | None, approved_donations: Path | None) -> list[str]:
+    argv = ["--out", str(out), "--train-out", str(train_out), "--val-out", str(val_out),
+            "--fixture", str(fixture), "--total", str(total), "--synth-ratio", "0.7",
+            "--fixture-ratio", "0.3", "--report", str(report)]
+    if category_quotas:
+        argv += ["--category-quotas", json.dumps(category_quotas, ensure_ascii=False)]
+    if approved_donations is not None:
+        argv += ["--donations", str(approved_donations), "--donations-ratio", "0.15",
+                 "--synth-ratio", "0.70", "--fixture-ratio", "0.15"]
+    else:
+        argv += ["--donations-ratio", "0"]
+    return argv
 
 
 def _run_olcum(ctx: StepContext) -> dict:
@@ -266,23 +319,41 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
     from nyxzos.data.sft_mix import main as mix_main
     from nyxzos.data.prepare_sft import main as prepare_sft_main
 
-    # V5.1 P1.3: taban Kalliope V4 (NYXZOS_SFT_PARENT); yalnız okunur, SFT ayrı run'a yazılır (guard_parent_run)
-    parent = Path(os.environ.get("NYXZOS_SFT_PARENT", "runs/kalliope_v4"))
+    # Parent yalnız ortam değişkeninden gelir; 27,5k taban checkpoint'i okunur, SFT ayrı run'a yazılır.
+    parent_value = os.environ.get("NYXZOS_SFT_PARENT")
+    if not ctx.dry_run and not parent_value:
+        raise ValueError("NYXZOS_SFT_PARENT ortam değişkeni 27,5k taban run/checkpoint yolunu göstermeli")
+    parent = Path(parent_value or "runs/kalliope_v4")
     sft_cfg = Path("configs/kalliope_v5_sft.yaml")
-    pilot = sorted(Path("data/sft_pilot").glob("*.jsonl"))
+    from nyxzos.common.config import load_yaml
+
+    config = load_yaml(sft_cfg) if sft_cfg.is_file() else {}
+    sft_settings = config.get("sft") or {}
+    pilot_dir = Path(os.environ.get("NYXZOS_SFT_PILOT_DIR", "data/sft_pilot"))
+    pilot_paths = sorted(pilot_dir.glob("*.jsonl")) if pilot_dir.is_dir() else []
+    donation_path = ctx.out / "donations" / "onayli.jsonl"
+    if donation_path.is_file():
+        pilot_paths.append(donation_path)
+    minimum = int(os.environ.get("NYXZOS_SFT_MIN_APPROVED_RECORDS",
+                                sft_settings.get("min_approved_records", 100)))
+    pilot = _approved_pilot_records(pilot_paths, minimum=minimum, enforce_minimum=not ctx.dry_run)
+    pilot_approved_count = len(pilot)
     fixture = ctx.fixture_dir.parent / "data" / "fixtures" / "chat_tiny.jsonl"
     if not fixture.is_file():
         raise FileNotFoundError(f"SFT fixture bulunamadı: {fixture}")
     ctx.step_out.mkdir(parents=True, exist_ok=True)
     mixed, train_jsonl, val_jsonl = (ctx.step_out / n for n in ("mix.jsonl", "train.jsonl", "val.jsonl"))
-    mix_args = ["--out", str(mixed), "--train-out", str(train_jsonl), "--val-out", str(val_jsonl),
-                "--fixture", str(fixture), "--total", "8" if ctx.dry_run else "2000",
-                "--synth-ratio", "0.7", "--fixture-ratio", "0.3", "--donations-ratio", "0",
-                "--report", str(ctx.step_out / "mix_report.json")]
-    approved = ctx.out / "donations" / "onayli.jsonl"
-    if approved.is_file() and not ctx.dry_run:
-        mix_args += ["--donations", str(approved), "--donations-ratio", "0.15",
-                     "--synth-ratio", "0.70", "--fixture-ratio", "0.15"]
+    category_quotas = sft_settings.get("category_quotas")
+    approved_path = None
+    if pilot:
+        approved_path = ctx.step_out / "sft_pilot_onayli.jsonl"
+        approved_path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in pilot),
+                                 encoding="utf-8")
+    mix_args = _sft_mix_argv(out=mixed, train_out=train_jsonl, val_out=val_jsonl, fixture=fixture,
+                             report=ctx.step_out / "mix_report.json", total=8 if ctx.dry_run else 2000,
+                             category_quotas=category_quotas, approved_donations=approved_path)
+    print(f"SFT pilot: {len(pilot)} insan_onayi=true kayıt; yalnız bu kayıtlar sft_mix'e bağış kaynağı olarak verildi",
+          flush=True)
     mix_main(mix_args)
     if ctx.dry_run:
         tok = "byte"
@@ -291,32 +362,26 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
         if not (tok / "tokenizer.json").is_file():
             raise FileNotFoundError(f"Kalliope ebeveyn run tokenizer'ı bulunamadı: {tok}")
     shards = ctx.step_out / "sft_shards"
-    if pilot:
-        from nyxzos.data.sft import load_sft_pilot
-
-        records = load_sft_pilot(pilot)  # şema + kişisel veri bayrağı doğrulanmadan eğitime girmez
-        approved = [r for r in records if r.get("insan_onayi") is True]  # onaysız model taslağı eğitime GİRMEZ
-        print(f"SFT pilot: {len(approved)}/{len(records)} kayıt insan onaylı; onaysızlar atlandı", flush=True)
-        pilot = []
-        if approved:
-            import json as _json
-
-            approved_path = ctx.step_out / "sft_pilot_onayli.jsonl"
-            approved_path.write_text("".join(_json.dumps(r, ensure_ascii=False) + "\n" for r in approved),
-                                     encoding="utf-8")
-            pilot = [approved_path]
-    prepare_sft_main(["--input", str(train_jsonl), *map(str, pilot), "--tok", str(tok), "--out", str(shards),
+    prepare_sft_main(["--input", str(train_jsonl), "--tok", str(tok), "--out", str(shards),
                       "--val-ratio", "0.05", "--seed", "1234"])
     overrides = None
     if not ctx.dry_run and sft_cfg.is_file():
-        from nyxzos.common.config import load_yaml
-
         overrides = {k: v for k, v in (load_yaml(sft_cfg).get("training") or {}).items()
                      if k not in ("device",)}
+        max_epochs = int(sft_settings.get("max_epochs", 3))
+        step_limit = _sft_epoch_step_limit(
+            shards, epochs=max_epochs, micro_batch=int(overrides.get("micro_batch", 4)),
+            grad_accum=int(overrides.get("grad_accum", 1)), seq_len=int(overrides.get("seq_len", 1024)),
+            seed=int(overrides.get("seed", 1234)))
+        overrides["total_steps"] = min(int(overrides.get("total_steps", step_limit)), step_limit)
+    eval_suite = config.get("eval_suite") or {}
+    if eval_suite:
+        eval_suite = dict(eval_suite)
+        eval_suite["data"] = os.environ.get("NYXZOS_SFT_EVAL_DIR", "tests/fixtures/eval_v5")
     rc = _call_train(ctx, data=shards, run=ctx.step_out / "kalliope_sft", sft=True,
                      init_from=parent if not ctx.dry_run else None, tok=tok,
                      model=Path("configs/model/m0.yaml") if ctx.dry_run else None,
-                     steps=3 if ctx.dry_run else None, overrides=overrides)
+                     steps=3 if ctx.dry_run else None, overrides=overrides, eval_suite=eval_suite)
     from nyxzos.cli.common import load_run
     from nyxzos.cli.chat import decode_reply
     from nyxzos.common.interfaces import END_TURN_ID
@@ -344,7 +409,7 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
                              generator=torch.Generator(device=loaded.device).manual_seed(1234))
     new_ids = generated[0, tensor.shape[1]:].tolist()
     report = {"parent_run": str(parent), "sft_run": str(run), "role_imitation": role_eval,
-              "pilot_files": [str(x) for x in pilot],
+              "pilot_approved_records": pilot_approved_count,
               "sample_chat": {"user": last_user, "assistant": decode_reply(loaded.tokenizer, new_ids)}}
     _atomic_json(ctx.step_out / "result.json", report)
     return {"train_returncode": rc, "parent_run": str(parent), "result": str(ctx.step_out / "result.json")}
