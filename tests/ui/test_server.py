@@ -125,6 +125,52 @@ def test_feedback_is_saved_for_assistant_and_stats_are_grouped_by_expert(tmp_pat
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
 
+def test_code_execution_result_is_forwarded_and_persisted_for_ui(tmp_path):
+    class CodeBrain:
+        def answer(self, text):
+            return {"answer": "```python\ndef solve():\n    return 7\n```\n[çalıştırıldı ✓]",
+                    "speaker": "Hephaistos", "speaker_key": "kod", "route": ["kod"],
+                    "verified": True, "status": "dogrulandi",
+                    "code_run": {"ok": True, "tests_passed": True, "stdout": "7\n", "stderr": "",
+                                 "timeout_s": 5, "memory_limit_mb": 512, "attempts": 1}}
+
+    app, thread, base = start(tmp_path, brain_factory=CodeBrain)
+    try:
+        chat_id = json.loads(request(base + "/api/chats", "POST", {})[2])["id"]
+        status, _, raw = request(base + f"/api/chats/{chat_id}/messages", "POST", {"content": "kod yaz"})
+        assert status == 200 and b'"code_run"' in raw
+        saved = json.loads(request(base + f"/api/chats/{chat_id}/messages")[2])
+        answer = next(row for row in saved if row["role"] == "assistant")
+        assert answer["code_run"]["stdout"] == "7\n" and answer["code_run"]["memory_limit_mb"] == 512
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_hephaistos_latest_pass_at_1_is_read_from_real_run_summary(tmp_path):
+    runs = tmp_path / "runs"
+    run = runs / "heph"
+    run.mkdir(parents=True)
+    (run / "ozet.json").write_text(json.dumps({
+        "created_at": "2026-12-22T10:00:00Z",
+        "kod": {"aile_ayrik": {"pass_at_1_pct": 18.5, "n": 20}},
+    }), encoding="utf-8")
+
+    class HephaistosBrain:
+        config = {"experts": {"kod": {"run": str(run)}}}
+        def available_experts(self): return {"kod"}
+        def answer(self, _text): return {"answer": "ok"}
+
+    app, thread, base = start(tmp_path, HephaistosBrain)
+    try:
+        experts = json.loads(request(base + "/api/experts")[2])["experts"]
+        hephaistos = next(item for item in experts if item["key"] == "kod")
+        assert hephaistos["last_pass_at_1"] == {
+            "pct": 18.5, "set": "veri yok", "file": "heph/ozet.json",
+            "date": "2026-12-22T10:00:00Z"}
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
 def test_feedback_rejects_user_message_and_is_not_a_training_record(tmp_path):
     app, thread, base = start(tmp_path)
     try:

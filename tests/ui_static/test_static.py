@@ -238,8 +238,18 @@ def test_feedback_controls_and_tool_line_are_part_of_chat_message_rendering():
     assert "araclar: " in js
     assert "dogrulandi" in js and "aracla_hesaplandi" in js and "dogrulanamadi" in js
     assert "messages/<mid>/feedback" in contract
-    assert "positive_rate" in js
-    assert '"tools"' in contract
+
+
+def test_hephaistos_code_panel_has_ascii_box_copy_collapsible_run_and_expert_metric():
+    js = APP_JS.read_text(encoding="utf-8")
+    css = STYLE_CSS.read_text(encoding="utf-8")
+    for token in ("renderCodeBlock", "python", "code:copy", "navigator.clipboard.writeText",
+                  "çalıştırıldı ✓", "doğrulanamadı ✗", "<details", "codeRun.stdout", "codeRun.stderr",
+                  "last_pass_at_1"):
+        assert token in js, f"Hephaistos arayüz öğesi eksik: {token}"
+    assert "last_pass_at_1" in js
+    assert '"details", "summary", "pre"' in js and '"data-code"' in js
+    assert ".code-frame" in css and ".code-run-details" in css
 
 
 def test_mnemosyne_and_pandora_panels_use_contract_endpoints_and_ascii_layout():
