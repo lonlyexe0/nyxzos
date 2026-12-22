@@ -145,6 +145,10 @@ def inspect(*, pilot: Path, parent: Path, config_path: Path = DEFAULT_CONFIG,
     parent_hash = (state or {}).get("tokenizer_hash")
     tokenizer_path_value = _expand(config.get("tokenizer"))
     tokenizer_path = Path(tokenizer_path_value).expanduser() if tokenizer_path_value and not str(tokenizer_path_value).startswith("${") else None
+    if tokenizer_path is None:
+        candidate = parent / "tokenizer"
+        if (candidate / "tokenizer.json").is_file():
+            tokenizer_path = candidate
     data_path_value = _expand(os.environ.get("NYXZOS_SFT_DATA_DIR") or config.get("data", ""))
     data_index = Path(data_path_value).expanduser() / "index.json" if data_path_value and not data_path_value.startswith("${") else None
     data_hash = None
@@ -154,15 +158,24 @@ def inspect(*, pilot: Path, parent: Path, config_path: Path = DEFAULT_CONFIG,
     except (OSError, ValueError):
         pass
     tokenizer_match: bool | None = None
-    if parent_hash and data_hash:
-        tokenizer_match = parent_hash == data_hash
-    elif parent_hash and tokenizer_path and tokenizer_path.is_dir():
+    tokenizer_actual = None
+    if parent_hash and tokenizer_path and (tokenizer_path / "tokenizer.json").is_file():
         try:
-            from nyxzos.common.interfaces import load_tokenizer
-            tokenizer_match = parent_hash == str(load_tokenizer(tokenizer_path).hash)
+            meta = json.loads((tokenizer_path / "tokenizer.json").read_text(encoding="utf-8"))
+            if meta.get("kind") == "byte":
+                tokenizer_actual = "byte-v1"
+                tokenizer_match = parent_hash == tokenizer_actual and (data_hash is None or data_hash == tokenizer_actual)
+            else:
+                from nyxzos.tokenizer import load
+                from nyxzos.common.interfaces import checkpoint_tokenizer_hash
+                tokenizer = load(tokenizer_path)
+                tokenizer_actual = str(tokenizer.hash)
+                checkpoint_tokenizer_hash(tokenizer, parent_hash)
+                if data_hash:
+                    checkpoint_tokenizer_hash(tokenizer, data_hash)
+                tokenizer_match = True
         except Exception:
             tokenizer_match = False
-
     count = len(approved)
     sequences_per_step = max(1, int(training.get("micro_batch", 1)) * int(training.get("grad_accum", 1)))
     replay_ratio = float(sft.get("replay_ratio", 0.0))
@@ -204,10 +217,13 @@ def inspect(*, pilot: Path, parent: Path, config_path: Path = DEFAULT_CONFIG,
             "pii_flagged": len(pii_bad), "eval_v5_leakage": {"checked_messages": checked, "matches": leaked,
                                                                   "error": leak_error},
             "replay": {"path": str(replay_path) if replay_path else None, "exists": replay_exists,
-                       "ratio": replay_ratio},
+                       "ratio": replay_ratio,
+                       "command": 'python -m nyxzos data replay-pool --parquet "$NYXZOS_REPLAY_SOURCE" '
+                                  '--tokens <hedef_token> --out "$NYXZOS_SFT_REPLAY_DATA"'},
             "parent": {"path": str(parent), "exists": state is not None, "error": parent_error,
                        "step": (state or {}).get("step"), "tokenizer_hash": parent_hash},
-            "tokenizer": {"match": tokenizer_match, "data_hash": data_hash,
+            "tokenizer": {"match": tokenizer_match, "parent_hash": parent_hash,
+                          "actual_hash": tokenizer_actual, "data_hash": data_hash,
                           "tokenizer_path": str(tokenizer_path) if tokenizer_path else None},
             "estimate": {"steps": steps, "seconds": estimated_seconds, "tokens": total_training_tokens,
                          "tokens_per_second": rate,
@@ -236,6 +252,8 @@ def main(argv: list[str] | None = None) -> int:
           f"{len(report['eval_v5_leakage']['matches'])}")
     replay = report["replay"]
     print(f"Replay havuzu: {'var' if replay['exists'] else 'yok'} · oran {replay['ratio']:.0%}")
+    if not replay["exists"]:
+        print("Üretim komutu: " + replay["command"])
     print(f"Ebeveyn: {report['parent']['path']} · adım {report['parent']['step'] or 'veri yok'} · "
           f"tokenizer uyumu {report['tokenizer']['match'] if report['tokenizer']['match'] is not None else 'doğrulanamadı'}")
     estimate = report["estimate"]

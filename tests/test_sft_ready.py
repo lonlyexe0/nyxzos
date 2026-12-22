@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import sys
+import types
 from pathlib import Path
 
 import yaml
@@ -22,10 +24,12 @@ def _setup(tmp_path):
     generation = parent / "gen-4"
     generation.mkdir(parents=True)
     (parent / "LATEST").write_text("gen-4\n", encoding="utf-8")
-    (generation / "state.json").write_text(json.dumps({"step": 27500, "tokenizer_hash": "tok-fixture"}))
+    (generation / "state.json").write_text(json.dumps({"step": 27500, "tokenizer_hash": "byte-v1"}))
+    (parent / "tokenizer").mkdir()
+    (parent / "tokenizer" / "tokenizer.json").write_text(json.dumps({"kind": "byte"}))
     data = tmp_path / "prepared"
     data.mkdir()
-    (data / "index.json").write_text(json.dumps({"tokenizer_hash": "tok-fixture"}))
+    (data / "index.json").write_text(json.dumps({"tokenizer_hash": "byte-v1"}))
     replay = tmp_path / "replay"
     replay.mkdir()
     (replay / "train-000.parquet").write_bytes(b"fixture")
@@ -40,7 +44,7 @@ def _setup(tmp_path):
     cfg_path.write_text(yaml.safe_dump(config), encoding="utf-8")
     hw_path = tmp_path / "hw.yaml"
     hw_path.write_text(yaml.safe_dump({"name": "fixture", "tokens_per_second_env": "TEST_SFT_TOK_S"}), encoding="utf-8")
-    (data / "index.json").write_text(json.dumps({"tokenizer_hash": "tok-fixture"}))
+    (data / "index.json").write_text(json.dumps({"tokenizer_hash": "byte-v1"}))
     return pilot, parent, cfg_path, hw_path, data
 
 
@@ -83,10 +87,49 @@ def test_inspect_blocks_pii_eval_leakage_quota_replay_parent_and_tokenizer_misma
 def test_cli_exit_code_and_router_are_torch_free(tmp_path, monkeypatch, capsys):
     pilot, parent, cfg, hw, data = _setup(tmp_path)
     monkeypatch.setenv("NYXZOS_SFT_DATA_DIR", str(data))
+    config = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    config["sft"]["replay_data"] = str(tmp_path / "missing-replay")
+    cfg.write_text(yaml.safe_dump(config), encoding="utf-8")
     (pilot / "pilot.jsonl").write_text(json.dumps(_record("one", "gundelik")) + "\n")
     assert sft_ready.main(["--pilot", str(pilot), "--parent", str(parent), "--config", str(cfg), "--hw", str(hw)]) == 1
-    assert "EKSİK" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "EKSİK" in output and "python -m nyxzos data replay-pool" in output
 
     from nyxzos import __main__ as cli
     assert cli.COMMAND_MODULES["sft-ready"] == "nyxzos.sft_ready"
+
+
+def test_parent_raw_tokenizer_hash_matches_loaded_canonical_without_sft_shards(tmp_path, monkeypatch):
+    pilot, parent, cfg, hw, _data = _setup(tmp_path)
+    tokenizer_dir = parent / "tokenizer"
+    tokenizer_dir.mkdir(exist_ok=True)
+    (tokenizer_dir / "tokenizer.json").write_text(json.dumps({"kind": "bpe"}))
+    (parent / "gen-4" / "state.json").write_text(json.dumps({"step": 27500, "tokenizer_hash": "0d5f-raw"}))
+    rows = [_record(f"g{i}", "gundelik") for i in range(3)] + [_record("m0", "mantik")]
+    (pilot / "pilot.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+
+    class FakeTokenizer:
+        hash = "e876-canonical"
+
+        def hash_match(self, value):
+            return value in {"0d5f-raw", self.hash}
+
+    tok_module = types.ModuleType("nyxzos.tokenizer")
+    tok_module.load = lambda _path: FakeTokenizer()
+    common_module = types.ModuleType("nyxzos.common.interfaces")
+
+    def checkpoint_tokenizer_hash(tokenizer, saved):
+        if not tokenizer.hash_match(saved):
+            raise ValueError("mismatch")
+        return saved
+
+    common_module.checkpoint_tokenizer_hash = checkpoint_tokenizer_hash
+    monkeypatch.setitem(sys.modules, "nyxzos.tokenizer", tok_module)
+    monkeypatch.setitem(sys.modules, "nyxzos.common.interfaces", common_module)
+
+    report = sft_ready.inspect(pilot=pilot, parent=parent, config_path=cfg, hw_path=hw)
+    assert report["tokenizer"]["match"] is True
+    assert report["tokenizer"]["parent_hash"] == "0d5f-raw"
+    assert report["tokenizer"]["actual_hash"] == "e876-canonical"
+    assert "tokenizer uyumu doğrulanamadı" not in " ".join(report["missing"])
 
