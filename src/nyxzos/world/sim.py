@@ -245,10 +245,12 @@ class World2D:
                 e_use = 0.0 if e_eff < 1.0 else 0.0
             else:
                 e_use = e_eff
+            resting = abs(vn) < 1.5 * self.gravity * ny * h and self.gravity > 0.0
             jn = -(1.0 + e_use) * b.mass * vn
             b.vx += (jn / b.mass) * nx
             b.vy += (jn / b.mass) * ny
-            if mu_eff > 0.0 and jn > 0.0:
+            # duran temasta (yalnız yerçekimi bileşeni) sürtünme aşağıdaki sürekli Coulomb terimiyle → çift sayım yok
+            if mu_eff > 0.0 and jn > 0.0 and not resting:
                 vt = b.vx * tx + b.vy * ty
                 if abs(vt) > 0.0:
                     jt = min(abs(vt) * b.mass, mu_eff * jn)
@@ -293,11 +295,13 @@ class World2D:
             else:
                 b.y = min_y
                 if b.vy < 0.0:
+                    resting = abs(b.vy) < 1.5 * self.gravity * h  # yalnız bu alt adımın yerçekimi → duran temas
                     jn = -(1.0 + e_eff) * b.mass * b.vy
                     b.vy = -e_eff * b.vy
                     if abs(b.vy) < 1e-6 and self.gravity > 0.0 and e_eff < 1.0:
                         b.vy = 0.0
-                    self._apply_floor_friction_impulse(b, jn)
+                    if not resting:  # duran temasta sürtünme aşağıdaki sürekli Coulomb terimiyle (çift sayım yok)
+                        self._apply_floor_friction_impulse(b, jn)
 
         # Zemin üzerinde sürekli kayma sürtünmesi
         if b.friction > 0.0 and self.gravity > 0.0 and b.y <= min_y + 1e-6 and b.vy <= 1e-6:
@@ -336,9 +340,11 @@ class World2D:
         if b.y < min_y:
             b.y = min_y
             if b.vy < 0.0:
+                resting = abs(b.vy) < 1.5 * self.gravity * (self.dt / self.substeps)
                 jn = -(1.0 + e_eff) * b.mass * b.vy
                 b.vy = -e_eff * b.vy
-                self._apply_floor_friction_impulse(b, jn)
+                if not resting:
+                    self._apply_floor_friction_impulse(b, jn)
         if self.ceiling_y is not None:
             max_y = self.ceiling_y - b.half_height
             if b.y > max_y:

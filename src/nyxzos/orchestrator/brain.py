@@ -206,7 +206,8 @@ class Brain:
     def __init__(self, experts: dict[str, Callable[[str], str]], verifier=_DEFAULT,
                  budget_factory: Callable[[], Budget] = Budget, tool_mode: str = "arac", memory=None,
                  curiosity=None, token_counter=None, router: str = "rules", learned_router=None,
-                 code_timeout: float = 5.0, chain: bool = True, chain_workers: int = 4):
+                 code_timeout: float = 5.0, chain: bool = True, chain_workers: int = 4,
+                 world_predictor=None, research_journal=None):
         if tool_mode not in TOOL_MODES:
             raise ValueError(f"tool_mode {TOOL_MODES} olmalı")
         if router not in ("rules", "learned"):
@@ -232,6 +233,9 @@ class Brain:
         self.token_counter = token_counter
         # Çok uzmanlı zincir (V5 P2.1, chain.py): fizikte Atlas formül verirse araç+doğrulayıcı+anlatım+bellek;
         # birden çok bağımsız sayısal alt soru paralel. Atlas formül vermezse eski fizik yolu birebir.
+        # Dünya döngüsü (V5 §12–13): tahminci (GaiaPredictor | AnalyticPredictor varsayılan) + araştırma günlüğü
+        self.world_predictor = world_predictor
+        self.research_journal = research_journal
         self.chain = bool(chain)
         self.chain_workers = int(chain_workers)
 
@@ -437,6 +441,8 @@ class Brain:
                 res["answer"] = dec.clarify_question
             elif dec.intent == "out_of_scope":
                 res["answer"] = OUT_OF_SCOPE
+            elif dec.intent == "world_sim":
+                self._world_answer(text, res)
             elif dec.intent in ("code", "expert"):  # kod (veya kayıtlı başka) uzmanı
                 ex = dec.experts[0]
                 out = self._call(task_id, ex, text, trace, budget)
@@ -861,3 +867,56 @@ class Brain:
         res["history_turns"] = len(hist) // 2
         plain = f"<system>{system}\n{text}" if system else text
         return plain, messages, mem_ids
+
+
+    # -------------------------------------------------------------- dünya: önce tahmin, sonra simülasyon (V5 §12–13)
+    def _world_answer(self, text: str, res: dict) -> None:
+        """Varsayılan sahne (oda, 0,75 m masa, 10 cm/0,5 kg küp) üzerinde soru eylemi: önce tahmin (Gaia varsa
+        GaiaPredictor, yoksa analitik), sonra sahte Unity ortamında (nyx-world/1) simülasyon; karşılaştırma düz metin
+        (Kalliope'nin anlatacağı biçim). Beklenmeyen olay → araştırma günlüğü (verilmişse)."""
+        from nyxzos.orchestrator.router import lower_tr
+        from nyxzos.world.fake_env import TABLE_TOP, FakeUnityEnv, reset_msg, table_scene
+        from nyxzos.world_model.loop import AnalyticPredictor, predict_then_simulate
+
+        norm = lower_tr(text)
+        drop = any(w in norm for w in ("bırak", "düşür"))
+        env = FakeUnityEnv("brain-dunya")
+        if drop:
+            scene = table_scene(with_ramp=False, with_sphere=False)
+            scene["objects"][1]["position"] = [1.5, 1.2, 0.0]  # küp elde, zeminden 1,2 m yukarıda
+            verb, force, duration, horizon = "drop", [0.0, 0.0, 0.0], 0.05, 1.0
+        else:
+            scene = table_scene(cube_x=0.45, with_ramp=False, with_sphere=False)
+            verb, force, duration, horizon = "push", [6.0, 0.0, 0.0], 0.1, 1.2
+        obs = env.handle(reset_msg(scene, experiment_id="brain-dunya"))[0]
+        predictor = self.world_predictor or AnalyticPredictor()
+        rep = predict_then_simulate(env, obs, predictor, target="kup", verb=verb, force=force, duration=duration,
+                                    horizon=horizon, journal=self.research_journal, question=text)
+        p, sim = rep["tahmin"], rep["simulasyon"]
+        f = lambda v: f"{v:.2f}".replace(".", ",")  # noqa: E731
+        if drop:
+            guess = f"küp {f(p.get('dusus_yuksekligi', 1.15))} m düşer ve yaklaşık {f(p.get('inis_zamani', 0))} s sonra yere iner"
+            seen = f"küp yere indi (son konum yüksekliği {f(sim['son_konum'][1])} m)"
+            setup = "Varsayımlar: 0,5 kg, 10 cm küp; zeminden 1,2 m yükseklikten bırakılıyor."
+        else:
+            if p["masadan_duser"]:
+                guess = (f"küp masanın kenarından düşer; yaklaşık {f(p['inis_zamani'])} s sonra masa kenarından "
+                         f"{f(p['inis_x'] - 0.6)} m ötede yere iner")
+            else:
+                guess = f"küp masada kalır, son konumu x = {f(p['son_konum'][0])} m"
+            seen = ("küp masadan düştü" if sim["masadan_dustu"] else "küp masada kaldı") + \
+                f", son konum x = {f(sim['son_konum'][0])} m, y = {f(sim['son_konum'][1])} m"
+            setup = (f"Varsayımlar: 0,5 kg, 10 cm küp masa kenarına 0,15 m uzakta; masa {f(TABLE_TOP)} m; "
+                     "μ = 0,3; itme 6 N × 0,1 s.")
+        if rep["beklenmeyen"]:
+            verdict = f"Beklenmeyen olay: {rep['neden']}."
+            if rep.get("arastirma_id"):
+                verdict += f" Araştırma günlüğüne kaydedildi ({rep['arastirma_id']})."
+        else:
+            verdict = f"Tahmin simülasyonla uyumlu (konum farkı RMSE {rep['pos_rmse']:.3f} m).".replace(".", ",", 1)
+        src = "Gaia" if getattr(predictor, "name", "") == "gaia" else "analitik fizik"
+        res["answer"] = (f"Tahmin ({src}): {guess}. Simülasyon (Python fizik ortamı; Unity bağlı değil): {seen}. "
+                         f"{verdict} {setup}")
+        res["world"] = rep
+        res["verified"] = not rep["beklenmeyen"]
+        res["_speaker"] = "dunya"

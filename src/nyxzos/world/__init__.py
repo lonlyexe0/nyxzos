@@ -7,6 +7,8 @@ Ayrı fizik hattı (`docs/data/DATA_PIPELINE.md`, `docs/cognition/WORLD_MODEL.md
 - Durum vektörü SI birimleriyle (`m`, `m/s`, `kg`, `N`, `s`, `J`) kaydedilir; dil
   tokenizer'ına girmez.
 - CLI: `python -m nyxzos.world.gen --episodes 10 --steps 50 --out runs/world.jsonl`
+- Unity protokolü v1: `nyxzos.world.protocol` (nyx-world/1 JSON satırları, katı doğrulayıcı, Stdio/TCP taşıyıcı);
+  Unity yokken aynı protokolü konuşan sahte ortam: `nyxzos.world.fake_env.FakeUnityEnv` (oda, masa, küp/küre/rampa).
 """
 from __future__ import annotations
 

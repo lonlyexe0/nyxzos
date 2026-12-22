@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| V5.1 çok turlu sohbet + kullanıcı hafızası (geçmiş→şablon, beyan kayıt/çelişki, yankı kesimi) | claude | mimari | bitti | orchestrator/brain.py, user_memory.py, config.py, cli/chat.py, ui/server.py |
+| V5 §12–13 Gaia/Atlas dünya döngüsü + Unity protokolü v1 (sahte ortam, önce tahmin sonra simülasyon) | claude | mimari | bitti | world/protocol.py, world/fake_env.py, world_model/loop.py, world/sim.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
@@ -12,6 +12,7 @@ Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania
 
 ## İstekler (ortak sözleşme değişikliği)
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
+- [veri → mimari/merak] V5 §16 kaynak tükenmesi denetimi: MemoryStore ve ResearchJournal için varsayılan toplam kayıt/DB boyutu tavanı ile saklama/TTL politikasını API/config üzerinden tanımlayın; şu an MemoryStore yalnız çağıran verdiğinde kayıt bazlı expiry çalıştırıyor, Pandora günlüğünde toplam büyüme sınırı yok (UI isteklerinde ayrıca bağlantı/istek bütçesi değerlendirin).
 - [mimari → egitim] V5 P1: `growth.trial.GrowthTrialController` bugünkü `growth_trial_hook` ile "inline" modda çalışır (taban kopyası + deneme ayrı `train_batches` ile 100 adım). V4 ile birebir "tandem" mod için loop her eğitim adımında `optimizer.step()` sonrası `ctl.on_train_step(step, batches, lr, pos_kw, train_config)` çağırmalı (aynı batch'ler; yeni kanca örn. `train_step_hook`).
 - [mimari → lider] V5 P1: `configs/kalliope_v5.yaml`'a `growth:` bölümü (GrowthPolicy.from_dict alanları; en az `max_params: 118000000`, `mode`, `trial_steps: 100`, `retry_after: 2000`, `d_ff_step: 256`) — otomatik büyüme sınırı K2=117.984.000.
 - [mimari → egitim] V5 P0.4: loop.py `on_checkpoint` kancası `CheckpointUploader.on_checkpoint(path, state=None, *, tags=())` imzasına bağlanır (path = save_checkpoint dönüşü; hızlı döner, hiç yükseltmez); büyüme/SFT öncesi-sonrası için `tags=["pre_growth"|"post_growth"|"pre_sft"|"post_sft"]`, eğitim sonunda `up.close(final=latest_checkpoint(out))`.
