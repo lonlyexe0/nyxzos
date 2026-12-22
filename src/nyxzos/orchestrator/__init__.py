@@ -23,6 +23,12 @@
                      stop_ids=(END_TURN_ID, EOS_ID))   # generate_stream + güvenli UTF-8 çözme
     `.stream` olmayan uzmanlar tek "token" olayıyla çalışır (geri uyum).
 
+    Çok uzmanlı zincir (V5 P2.1, chain.py; Brain(chain=True) varsayılan): fizikte Atlas formül verirse
+    Atlas → (araç SymPy ‖ Urania) → doğrulayıcı (birim/boyut + sayı karşılaştırma, çelişki → araç) → Kalliope →
+    bellek; res["chain"] = {quantities, target, formul, dogrulama, steps[{id, kind, expert, group, status,
+    start_ms, end_ms}]}. Birden çok bağımsız sayısal alt soru → intent "multi", paralel, res["segments"].
+    Budget(max_seconds=...) zaman bütçesi. İz (trace) biçimi değişmedi (yalnız fizik/kod uzman adları geçerli).
+
     Öğrenilmiş yönlendirici (E-MIM-21, deney kodu; varsayılan KAPALI):
     Brain(experts, router="rules"|"learned", learned_router=LearnedRouter | model_dizini)
     python -m nyxzos.orchestrator.learned_router fit|eval --data etiketli.jsonl ...   (bkz. learned_router.py)

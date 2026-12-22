@@ -115,6 +115,7 @@ _PHYS_UNIT = re.compile(r"\d\s*(?:m/s²|m/s\^?2|m/s|km/sa|km/h|n\b|j\b|kj\b|w\b|
 _PHYS_CORE = re.compile(
     r"\bivme|\bsürtünme|\bsarkaç|\bnewton|\bmomentum|\btork|\byerçekimi|\byer çekimi|\bserbest düşme|"
     r"\bkinetik enerji|\bpotansiyel enerji|\bhava direnci|\bacceleration|\bfriction|\bpendulum|\btorque|"
+    r"yükseklikten bırak|yüksekten bırak|yere (?:kaç|ne kadar) (?:saniyede|sürede)|düşme süresi|"
     r"\bfree fall|\bkinetic energy|\bpotential energy"
 )
 _PHYS_GENERAL = re.compile(r"\bhız|\bkuvvet|\benerji|\bbasınç|\bjoule|\bwatt|\bspeed\b|\bvelocity|\bforce\b|\benergy\b")

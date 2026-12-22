@@ -11,7 +11,16 @@ import time
 from typing import Any
 
 PROTOCOL = "nyx-expert/0.1"
-EXPERTS = ("dil", "mat")
+def _expert_names() -> tuple[str, ...]:
+    """Kayıtlı uzman anahtarları (dil, mat + common.names: fizik, kod, …) — fizik/kod izleri de geçerli."""
+    try:
+        from nyxzos.common.names import DISPLAY_NAMES
+    except ImportError:  # pragma: no cover
+        return ("dil", "mat")
+    return tuple(dict.fromkeys(("dil", "mat", *DISPLAY_NAMES)))
+
+
+EXPERTS = _expert_names()
 STATUSES = ("ok", "partial", "missing_info", "error", "timeout", "refused")
 OUTPUT_TYPES = ("number", "expression", "bool", "text", "clarification")
 _counter = itertools.count(1)

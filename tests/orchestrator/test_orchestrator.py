@@ -75,7 +75,7 @@ def test_message_schema():
     assert validate_message(bad)
     corr = Message.request("T-1", "mat", "12+7", call_kind="correction", call_index=2)
     assert any("gerekçe" in e for e in validate_message(corr))
-    assert validate_message(Message.response("T-1", "fizik", "ok", text="x"))
+    assert validate_message(Message.response("T-1", "zeus", "ok", text="x"))  # kayıtsız uzman (fizik artık kayıtlı)
     assert validate_message(Message.response("T-1", "mat", "error"))  # hata nesnesi yok
 
 
@@ -330,7 +330,8 @@ def test_curiosity_proposed_on_unverified_and_unsure():
     assert res["trace"][-1]["curiosity_id"] == res["curiosity"]["id"]
     _all_valid(res)
     r2 = Brain({"dil": Spy("x"), "mat": Spy("x")}, curiosity=q, tool_mode="aracsiz").answer("12 + 7 kaç eder?")
-    assert r2["answer"] == UNSURE and r2["curiosity"]["reason"] == "emin_degilim"
+    # V5 P2.1: bilinmeyen → Pandora'ya düşer ve kullanıcıya açıkça söylenir
+    assert r2["answer"] == f"{UNSURE} Bilmiyorum; araştırma kuyruğuna aldım." and r2["curiosity"]["reason"] == "emin_degilim"
     assert q.next() is not None
 
 
