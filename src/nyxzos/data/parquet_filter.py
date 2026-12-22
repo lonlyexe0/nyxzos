@@ -22,6 +22,12 @@ def _memory_source(source: Any) -> bool:
     return source.strip().lower().replace("-", "_") in _MEMORY_SOURCE_MARKERS
 
 
+def normalized_content_hash(text: str) -> str:
+    """Tam hash için replay/prepare ile ortak whitespace+lower normalizasyonu."""
+    normalized = " ".join(text.lower().split())
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
 @dataclass(frozen=True)
 class ParquetFilterConfig:
     """Pilot filtreleri; sıfır eşikleri küçük fixture ve özel veri kümelerine izin verir."""
@@ -122,6 +128,4 @@ class ParquetDocumentFilter:
         )
         if not quality["passed"]:
             return None
-        normalized = " ".join(text.lower().split())
-        digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
-        return text, digest
+        return text, normalized_content_hash(text)
