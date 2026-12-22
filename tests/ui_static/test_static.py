@@ -138,15 +138,28 @@ def test_mnemosyne_and_pandora_panels_use_contract_endpoints_and_ascii_layout():
     curiosity = js.split('} else if (appState.activePanel === "curiosity")', 1)[1].split('} else if (appState.activePanel === "help")', 1)[0]
 
     assert '"[ Mnemosyne ]"' in header and '"[ Pandora ]"' in header
+    assert '"[ Araştırma ]"' in header and '"panel:research"' in header
     assert '"panel:memory"' in header and '"panel:curiosity"' in header
     assert "compactHeader" in header and "btnBlockLen" in header
-    for token in ("/api/memory", "memory-query", "memory:search", "memory:delete", "[x] unut", "api.deleteMemory(id)"):
+    for token in ("/api/memory", "memory-query", "memory-kind", "memory:search", "memory:delete", "[x] unut",
+                  "api.deleteMemory(id)", "memory:edit", "memory:save", "verification_status", "record.confidence",
+                  "memoryNamespace", "api.patchMemory(id"):
         assert token in memory or token in js, f"Mnemosyne panelinde eksik: {token}"
     for token in ("/api/curiosity", "KONU", "PUAN", "DURUM", "PARK", "parked_unlearnable", "item.topic", "item.score"):
         assert token in curiosity, f"Pandora ASCII tablosunda eksik: {token}"
     assert "white-space: pre" in css
     assert "button.b:hover" in css and "background: var(--text-primary)" in css
     assert "border: none" in css
+
+
+def test_research_panel_uses_real_api_and_shows_evidence_conflicts_and_failures():
+    js = APP_JS.read_text(encoding="utf-8")
+    research = js.split('} else if (appState.activePanel === "research")', 1)[1].split('} else if (appState.activePanel === "education")', 1)[0]
+    for token in ("/api/research", "getResearchEntry", "research:detail", "detail.question", "detail.hypothesis",
+                  "source.license", "detail.result", "failure_reason", "detail.confidence", "Celiskiler",
+                  "(kayit yok)", "researchEntries: []"):
+        assert token in research or token in js, f"Araştırma panelinde eksik: {token}"
+    assert 'async getResearch() { return { entries: [] }; }' in js  # açık mock kipinde de sahte araştırma kaydı yok
 
 
 def test_welcome_and_status_bar_use_stats_expert_availability():
