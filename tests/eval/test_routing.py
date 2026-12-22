@@ -1,34 +1,37 @@
 from __future__ import annotations
 
-import importlib
-import sys
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 
 import pytest
 
-if "nyxzos.eval" not in sys.modules:
-    _eval_package = ModuleType("nyxzos.eval")
-    _eval_package.__path__ = [str(__import__("pathlib").Path(__file__).resolve().parents[2] / "src/nyxzos/eval")]
-    sys.modules["nyxzos.eval"] = _eval_package
-generate_routing_set = importlib.import_module("nyxzos.eval.routing_set").generate_routing_set
-_routing = importlib.import_module("nyxzos.eval.routing")
-evaluate_routing, score_router = _routing.evaluate_routing, _routing.score_router
+from nyxzos.eval.routing import evaluate_routing, score_router
+from nyxzos.eval.routing_set import generate_routing_set
 
 
-def test_routing_set_is_seeded_and_families_do_not_cross_splits():
+def test_routing_set_is_seeded_and_has_template_and_family_splits():
     a = generate_routing_set(1200, seed=17)
     assert a == generate_routing_set(1200, seed=17)
     assert len(a) == 1200
     by_family = {}
+    by_template = {}
+    by_family_set = {}
     for row in a:
         by_family.setdefault(row["family_id"], set()).add(row["split"])
+        by_template.setdefault(row["template_id"], set()).add(row["split"])
+        by_family_set.setdefault(row["family_id"], set()).add(row["family_split"])
         assert isinstance(row["experts"], list)
         assert row["intent"] and row["language"] in {"tr", "en"}
-    assert all(len(splits) == 1 for splits in by_family.values())
+        assert row["set_version"] == "routing_v2_template_family"
+    assert all(splits == {"train", "test"} for splits in by_family.values())
+    assert all(len(splits) == 1 for splits in by_template.values())
+    assert all(len(splits) == 1 for splits in by_family_set.values())
+    assert {row["family_split"] for row in a} == {"family_train", "family_test"}
     assert {row["intent"] for row in a} >= {"math_expr", "math_word", "out_of_scope", "addressed:mat"}
     test_classes = {row["intent"] for row in a if row["split"] == "test"}
     assert test_classes >= {"chat", "math_expr", "math_word", "physics", "code", "addressed:mat",
                             "addressed:dil", "not_yet:fizik", "not_yet:kod", "out_of_scope"}
+    family_test_classes = {row["intent"] for row in a if row["family_split"] == "family_test"}
+    assert family_test_classes >= {"chat", "math_expr", "math_word", "physics", "code", "out_of_scope"}
     assert all(row["experts"] for row in a if row["intent"].startswith("not_yet:"))
 
 

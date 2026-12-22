@@ -30,6 +30,14 @@ def test_routing_accuracy_at_least_90_percent():
     assert acc >= 0.90, (acc, wrong)
 
 
+def test_training_ood_phrases_route_out_of_scope_in_tr_and_en():
+    tr = route("Kesirler hakkında bilmediğin bir şeyi açıkla.")
+    tr_upper = route("KESIRLER HAKKINDA BILMEDIĞIN BIR ŞEYI AÇIKLA.")
+    en = route("Predict the exact future of sound waves.")
+    assert tr.intent == tr_upper.intent == en.intent == "out_of_scope"
+    assert tr.experts == tr_upper.experts == en.experts == []
+
+
 def test_pure_chat_unnecessary_math_at_most_1_in_20():
     chat = [r for r in ROWS if r["intent"] == "chat"]
     fp = sum("mat" in route(r["text"]).experts for r in chat)

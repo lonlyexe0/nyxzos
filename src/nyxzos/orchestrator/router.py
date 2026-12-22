@@ -265,6 +265,7 @@ def route(text: str, available=None) -> RouteDecision:
 # Sayı içeren fizik soruları fizik yolunda kalır (Atlas zinciri).
 _WORLD = re.compile(r"\b(?:itersem|itsem|iterse|bırakırsam|bırakırsak|düşürürsem|kaydırırsam|çekersem|itilirse|"
                     r"bırakılırsa)\b.*\b(?:ne olur|düşer mi|nereye düşer|ne kadar sürede|kayar mı)")
+_OUT_OF_SCOPE = re.compile(r"\bb[iı]lmed[iı]ğ[iı]n b[iı]r şey[iı]\b|\bpredict the exact future\b")
 
 
 # Kapsam dışı (V5 yönlendirici): sistemin YAPAMAYACAĞI ya da yapmaması gereken istekler — uzman çağrılmaz,
@@ -330,6 +331,8 @@ def _route_plain(text: str, avail=None) -> RouteDecision:
         return RouteDecision([], f"kapsam dışı ({scope})", "out_of_scope", scope=scope)
     if _WORLD.search(norm) and not re.search(r"\d", norm):
         return RouteDecision([], "eylem-sonuç sorusu → önce tahmin, sonra simülasyon (Gaia/dünya)", "world_sim")
+    if _OUT_OF_SCOPE.search(norm):
+        return RouteDecision([], "bilinemez tahmin / bilinmeyen bilgiyi isteme → kapsam dışı", "out_of_scope")
     if _CODE.search(norm):
         if "kod" in avail:
             return RouteDecision(["kod"], "kod isteği → kod uzmanı", "code", target="kod")

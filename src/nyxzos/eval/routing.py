@@ -10,6 +10,7 @@ from typing import Any, Callable
 import yaml
 
 from nyxzos.eval.routing_set import generate_routing_set
+from nyxzos.eval.routing_set import SET_VERSION
 from nyxzos.eval.suite import rate_with_wilson
 
 _ROUTE_COST = {("mat", "dil"): 5.0, ("dil", "mat"): 2.0}
@@ -153,7 +154,13 @@ def evaluate_routing(rows: list[dict[str, Any]], *, epochs: int = 150,
     test = [row for row in rows if row["split"] == "test"]
     if not train_dev or not test:
         raise ValueError("train/dev ve kilitli test bölümleri boş olamaz")
-    if {r["family_id"] for r in train_dev} & {r["family_id"] for r in test}:
+    train_templates = {r.get("template_id") for r in train_dev if r.get("template_id") is not None}
+    test_templates = {r.get("template_id") for r in test if r.get("template_id") is not None}
+    if train_templates or test_templates:
+        if train_templates & test_templates:
+            raise ValueError("şablon kimliği train/dev ile test arasında örtüşüyor")
+    elif {r["family_id"] for r in train_dev} & {r["family_id"] for r in test}:
+        # Eski veri şeması: template_id yoksa eski family-disjoint kontrolü sürer.
         raise ValueError("şablon ailesi train/dev ile test arasında örtüşüyor")
     # Mevcut LearnedRouter üç uzman kümesini öğrenir; doğrudan hitap ve bilinmeyen uzman
     # davranışlarını learned_route mevcut güvenli kural katmanında tutar.
@@ -266,6 +273,9 @@ def main(argv: list[str] | None = None) -> int:
         model_meta=model.meta if model else None,
     )
     report["config"] = str(args.config)
+    versions = {row.get("set_version") for row in rows if row.get("set_version")}
+    report["set_version"] = next(iter(versions)) if len(versions) == 1 else (
+        "custom_unknown" if args.data else SET_VERSION)
     report["n_requested"] = count if not args.data else len(rows)
     report["seed"] = seed if not args.data else None
     report["config_experts"] = sorted(configured)
@@ -279,13 +289,24 @@ def main(argv: list[str] | None = None) -> int:
 
         report["egitim_kural_analizi"] = score_router(
             lambda row: route(row["text"], available=row.get("available_experts")), training_rows)
+    if not args.data and any("family_split" in row for row in rows):
+        family_rows = [row | {"split": "train" if row["family_split"] == "family_train" else "test"}
+                       for row in rows]
+        family_report = evaluate_routing(
+            family_rows, epochs=int(options.get("epochs", 12)), k=int(options.get("k", 3)))
+        family_report["set_version"] = SET_VERSION
+        family_report["split_kind"] = "family-disjoint"
+        family_report["train_families"] = sorted({row["family_id"] for row in family_rows
+                                                    if row["split"] == "train"})
+        report["aile_ayrik"] = family_report
     report["dataset_sha256"] = __import__("hashlib").sha256(
         "\n".join(json.dumps(r, ensure_ascii=False, sort_keys=True) for r in rows).encode()).hexdigest()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"oneri": report["oneri"], "test_n": report["test_n"],
-                      "rules_pct": report["kurallar"]["accuracy_pct"],
-                      "learned_pct": report["ogrenilmis"]["accuracy_pct"]}, ensure_ascii=False))
+    print(json.dumps({"set_version": report["set_version"], "oneri": report["oneri"],
+                      "test_n": report["test_n"], "rules_pct": report["kurallar"]["accuracy_pct"],
+                      "learned_pct": report["ogrenilmis"]["accuracy_pct"],
+                      "family_test_n": report.get("aile_ayrik", {}).get("test_n")}, ensure_ascii=False))
     return 0
 
 
