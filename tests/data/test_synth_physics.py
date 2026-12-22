@@ -245,7 +245,7 @@ def test_1000_physics_problems_100_percent_independent_and_math_verify_compatibl
         assert p["origin"] == "programatik"
         assert p["unit"] in VALID_UNITS, f"Geçersiz birim [{idx}]: {p['unit']}"
         if p["uses_g"]:
-            assert G_LABEL in p["question"], f"g sabiti soruda eksik [{idx}]: {p['question']}"
+            assert re.search(r"g\s*=\s*9[.,]81\s*m/s(\^2|²)", p["question"]), f"g sabiti soruda eksik [{idx}]: {p['question']}"
 
         exp_frac, exp_unit = _independent_solve(p)
         assert p["unit"] == exp_unit, f"Birim uyuşmazlığı [{idx}]: {p['unit']} != {exp_unit}"
