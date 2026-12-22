@@ -164,6 +164,18 @@ def test_weighted_mix_warns_and_tracks_epoch_when_source_repeats(tmp_path):
     assert stream.warnings and "tükendi" in stream.warnings[0]
 
 
+def test_weighted_mix_replay_source_shuffles_and_resumes(tmp_path):
+    path = _mix_file(tmp_path / "replay.parquet", "replay", n=12)
+    specs = [{"name": "replay", "ratio": 0.25, "paths": [path], "replay": True}]
+    stream = WeightedParquetStream(specs, ByteTokenizer(), 1, 8, seed=19)
+    assert stream.replay_sources == [True]
+    assert stream.streams[0].shuffle is True
+    _batch(stream)
+    resumed = WeightedParquetStream(specs, ByteTokenizer(), 1, 8, seed=19, state=stream.state_dict())
+    assert resumed.replay_sources == [True]
+    assert _batch(stream) == _batch(resumed)
+
+
 def test_data_report_counts_unique_documents_and_encoded_tokens(tmp_path):
     from nyxzos.data.parquet_filter import ParquetDocumentFilter
     from nyxzos.data.report import scan_source

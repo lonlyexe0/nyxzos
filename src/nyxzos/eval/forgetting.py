@@ -2,12 +2,174 @@
 from __future__ import annotations
 
 import math
+import argparse
+import json
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 ACCEPT_MAX_DROP = 1.0   # ≤ 1 yüzde puan → accept
 REVIEW_MAX_DROP = 5.0   # 1 < düşüş ≤ 5 yüzde puan → review; > 5 → rollback
 _THRESHOLD_TOL = Decimal("1e-9")
+
+
+def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
+                            thresholds: dict[str, float] | None = None) -> dict[str, Any]:
+    """Aynı sabit paketin skorlarını, kategori bazlı düşüş ve belirsizlikle karşılaştır."""
+    limits = {"accept_max_drop": ACCEPT_MAX_DROP, "review_max_drop": REVIEW_MAX_DROP,
+              "max_ppl_ratio": 1.10, "max_repeat_increase_pp": 2.0}
+    limits.update(thresholds or {})
+    if not isinstance(before.get("scores"), dict) or not before["scores"]:
+        raise ValueError("önceki değerlendirmede karşılaştırılacak skor yok")
+    for key in ("max_ppl_ratio", "max_repeat_increase_pp"):
+        value = limits[key]
+        if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"{key} sonlu, negatif olmayan sayı olmalı")
+    if not isinstance(limits.get("new_categories", []), list):
+        raise ValueError("new_categories liste olmalı")
+    old_scores = before.get("scores", {})
+    new_scores = after.get("scores", {})
+    decision = forgetting_decision(old_scores, new_scores,
+                                   accept_max_drop=limits["accept_max_drop"],
+                                   review_max_drop=limits["review_max_drop"])
+    intervals = {}
+    for key, old_value in old_scores.items():
+        new_value = new_scores[key]
+        old_ci = before.get("wilson", {}).get(key)
+        new_ci = after.get("wilson", {}).get(key)
+        if old_ci and new_ci:
+            intervals[key] = {"before": old_ci, "after": new_ci,
+                              "delta_conservative_pp": [new_ci[0] - old_ci[1], new_ci[1] - old_ci[0]]}
+    ci_worst_drop = max((max(0.0, -value["delta_conservative_pp"][0]) for value in intervals.values()), default=0.0)
+    if ci_worst_drop > limits["review_max_drop"]:
+        decision["decision"] = "rollback"
+    elif ci_worst_drop > limits["accept_max_drop"] and decision["decision"] == "accept":
+        decision["decision"] = "review"
+    old_ppl, new_ppl = before.get("val_ppl"), after.get("val_ppl")
+    ppl_ratio = (new_ppl / old_ppl) if isinstance(old_ppl, (int, float)) and old_ppl > 0 and isinstance(new_ppl, (int, float)) else None
+    old_repeat = before.get("repeat_ratio")
+    new_repeat = after.get("repeat_ratio")
+    repeat_delta_pp = ((new_repeat - old_repeat) * 100 if old_repeat is not None and new_repeat is not None else None)
+    target_categories = set(limits.get("new_categories", []))
+    category_deltas = {key: value for key, value in decision["deltas"].items()
+                       if key != "dialog:overall"}
+    if not target_categories:
+        target_categories = {name for name, delta in category_deltas.items()
+                             if name.startswith("dialog:") and delta > 0}
+    new_gain = {name.removeprefix("dialog:"): delta for name, delta in category_deltas.items()
+                if name in target_categories or name.removeprefix("dialog:") in target_categories}
+    target_keys = target_categories | {f"dialog:{name}" for name in target_categories}
+    old_drops = {name: max(0.0, -delta) for name, delta in category_deltas.items() if name not in target_keys}
+    negative_transfer = {name: drop for name, drop in old_drops.items() if drop > limits["accept_max_drop"]}
+    quality_ok = (ppl_ratio is None or ppl_ratio <= limits["max_ppl_ratio"])
+    repeat_ok = (repeat_delta_pp is None or repeat_delta_pp <= limits["max_repeat_increase_pp"])
+    accepted = decision["decision"] == "accept" and quality_ok and repeat_ok and not negative_transfer
+    final = "accept" if accepted else ("rollback" if decision["decision"] == "rollback" else "review")
+    return {"decision": final, "accepted": accepted, "score_decision": decision,
+            "wilson_comparison": intervals, "wilson_conservative_worst_drop_pp": ci_worst_drop,
+            "new_knowledge_gain_pp": new_gain,
+            "old_knowledge_drop_pp": old_drops, "negative_transfer": negative_transfer,
+            "val_ppl": {"before": old_ppl, "after": new_ppl, "ratio": ppl_ratio,
+                        "max_ratio": limits["max_ppl_ratio"], "passed": quality_ok},
+            "repetition": {"before": old_repeat, "after": new_repeat, "delta_pp": repeat_delta_pp,
+                           "max_increase_pp": limits["max_repeat_increase_pp"], "passed": repeat_ok},
+            "thresholds": limits}
+
+
+def _evaluate_run_package(run: str | Path, *, data_dir: Path, text_path: Path,
+                          per_category: int = 5, heldout_n: int = 20,
+                          heldout_kinds: tuple[str, ...] = ("add", "sub", "mul", "div", "mixed"),
+                          heldout_digits: tuple[int, ...] = (2, 3, 4), device: str = "auto") -> dict[str, Any]:
+    from nyxzos.cli.common import load_run
+    from nyxzos.eval.lm import _language_metrics
+    from nyxzos.train.eval_suite import fixed_subset, run_eval_suite
+    from nyxzos.train.recipes import evaluate_mat_sets, heldout_sets_by_kind
+
+    loaded = load_run(run, device=device)
+    text = text_path.read_text(encoding="utf-8")
+    language = _language_metrics(loaded, text)
+    dialog_rows = fixed_subset(data_dir, per_category=per_category, seed=1234)
+    suite = run_eval_suite(loaded.model, loaded.tokenizer, dialog_rows,
+                           step=int(loaded.state.get("step", 0)),
+                           val_loss=language["mean_nll_nats_per_token"], max_new=48)
+    heldout = heldout_sets_by_kind(heldout_kinds, heldout_digits, n=heldout_n, seed=2)
+    math_results = evaluate_mat_sets(Path(run), [], heldout, str(loaded.device), max_digits=3)
+    scores: dict[str, float] = {}
+    wilson: dict[str, list[float]] = {}
+    for category, metrics in suite["by_category"].items():
+        if metrics.get("f1") is not None:
+            key = f"dialog:{category}"
+            scores[key] = 100.0 * float(metrics.get("em") or 0.0)
+            n = int(metrics.get("em_f1_n", metrics.get("n", 0)))
+            k = round(float(metrics["em"]) * n) if metrics.get("em") is not None else 0
+            from nyxzos.eval.suite import rate_with_wilson
+            wilson[key] = rate_with_wilson(k, n)["wilson_95_pct"]
+    for name, result in math_results.items():
+        if name == "v04_val":
+            continue
+        key = f"math:{name}"
+        scores[key] = float(result["accuracy_pct"])
+        wilson[key] = result["wilson_95_pct"]
+    scores["dialog:overall"] = 100.0 * float(suite["overall"].get("f1") or 0.0)
+    return {"run": str(Path(run).resolve()), "scores": scores, "wilson": wilson,
+            "val_ppl": language["perplexity"], "val_nll": language["mean_nll_nats_per_token"],
+            "dialog": suite["overall"], "dialog_by_category": suite["by_category"],
+            "math_aracsiz": {key: value for key, value in math_results.items() if key != "v04_val"},
+            "repeat_ratio": suite["overall"].get("repeated_answer_ratio"),
+            "evaluation": {"dialog_subset_id": suite["subset_id"], "dialog_n": suite["n"],
+                           "math_n_per_set": heldout_n, "math_evaluation_id": __import__(
+                               "nyxzos.train.recipes", fromlist=["_math_exam_id"])._math_exam_id([], heldout),
+                           "math_kinds": list(heldout_kinds), "math_digits": list(heldout_digits),
+                           "text_path": str(text_path), "data_dir": str(data_dir)}}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Aynı sabit eval paketinde iki run'ı ve unutmayı karşılaştır")
+    parser.add_argument("--before", required=True, type=Path)
+    parser.add_argument("--after", required=True, type=Path)
+    parser.add_argument("--data", type=Path, default=Path("tests/fixtures/eval_v5"))
+    parser.add_argument("--text", type=Path, default=None)
+    parser.add_argument("--thresholds", type=Path, help="JSON eşikleri: accept/review, ppl, tekrar, new_categories")
+    parser.add_argument("--out", type=Path, default=Path("runs/forgetting.json"))
+    parser.add_argument("--device", default="auto")
+    args = parser.parse_args(argv)
+    if args.text is None:
+        from nyxzos.eval.lm import _default_eval_paths
+        args.text = _default_eval_paths()[0]
+    config = json.loads(args.thresholds.read_text(encoding="utf-8")) if args.thresholds else {}
+    eval_config = {key: config.pop(key) for key in ("math_kinds", "math_digits", "heldout_n", "per_category")
+                   if key in config}
+    heldout_kinds = tuple(eval_config.get("math_kinds", ("add", "sub", "mul", "div", "mixed")))
+    heldout_digits = tuple(int(d) for d in eval_config.get("math_digits", (2, 3, 4)))
+    heldout_n = int(eval_config.get("heldout_n", 20))
+    per_category = int(eval_config.get("per_category", 5))
+    if heldout_n < 1 or per_category < 1:
+        parser.error("heldout_n ve per_category en az 1 olmalı")
+    thresholds = config
+    before = _evaluate_run_package(args.before, data_dir=args.data, text_path=args.text,
+                                   per_category=per_category, heldout_n=heldout_n,
+                                   heldout_kinds=heldout_kinds, heldout_digits=heldout_digits, device=args.device)
+    after = _evaluate_run_package(args.after, data_dir=args.data, text_path=args.text,
+                                  per_category=per_category, heldout_n=heldout_n,
+                                  heldout_kinds=heldout_kinds, heldout_digits=heldout_digits, device=args.device)
+    comparison = compare_package_metrics(before, after, thresholds=thresholds)
+    report = {"schema_version": 1, "eval_config": eval_config, "before": before, "after": after,
+              "comparison": comparison}
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    from nyxzos.train.checkpoint import latest_checkpoint
+    from nyxzos.train.versions import record_version
+    parent = latest_checkpoint(args.before)
+    candidate = latest_checkpoint(args.after)
+    if candidate is not None:
+        record_version(args.after, candidate, evaluation=comparison, accepted=comparison["accepted"],
+                       parent=parent.name if parent else None)
+    print(json.dumps({"decision": comparison["decision"], "out": str(args.out)}, ensure_ascii=False))
+    return 0 if comparison["accepted"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
 
 
 def _to_finite_decimal(val: float, label: str) -> Decimal:

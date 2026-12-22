@@ -375,17 +375,21 @@ class WeightedParquetStream:
             raise ValueError("weighted Parquet akışı en az bir kaynak ister")
         self.names: list[str] = []
         self.weights: list[float] = []
+        self.replay_sources: list[bool] = []
         self.streams: list[ParquetStream] = []
         for spec in sources:
             name = str(spec.get("name", "")).strip()
             weight = float(spec.get("ratio", spec.get("weight", 0)))
             paths = spec.get("paths")
+            replay = bool(spec.get("replay", False))
             if not name or name in self.names or not paths or not math.isfinite(weight) or weight <= 0:
                 raise ValueError("kaynak adı benzersiz, paths dolu ve ratio pozitif olmalı")
             self.names.append(name)
             self.weights.append(weight)
+            self.replay_sources.append(replay)
             self.streams.append(ParquetStream(paths, tokenizer, batch_size, seq_len, seed=seed,
-                                              filter_config=filter_config, benchmark_paths=benchmark_paths))
+                                              shuffle=replay, filter_config=filter_config,
+                                              benchmark_paths=benchmark_paths))
         total = sum(self.weights)
         self.normalized_weights = [value / total for value in self.weights]
         self.credits = [0.0] * len(self.names)
@@ -442,6 +446,7 @@ class WeightedParquetStream:
     def state_dict(self) -> dict[str, Any]:
         return {
             "kind": "weighted_parquet", "names": list(self.names), "weights": list(self.weights),
+            "replay_sources": list(self.replay_sources),
             "credits": list(self.credits), "streams": [stream.state_dict() for stream in self.streams],
             "source_batch_counts": dict(self.source_batch_counts), "source_epochs": dict(self.source_epochs),
             "warned_sources": sorted(self.warned_sources), "warnings": list(self.warnings),
@@ -455,6 +460,8 @@ class WeightedParquetStream:
         saved_weights = [float(v) for v in state.get("weights", [])]
         if saved_weights != self.weights:
             raise ValueError("Resume ağırlıklı Parquet oranları uyuşmuyor")
+        if list(state.get("replay_sources", [False] * len(self.names))) != self.replay_sources:
+            raise ValueError("Resume replay kaynak ayarları uyuşmuyor")
         saved_streams = state.get("streams", [])
         if len(saved_streams) != len(self.streams):
             raise ValueError("Resume Parquet kaynak sayısı uyuşmuyor")

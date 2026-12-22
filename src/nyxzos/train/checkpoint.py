@@ -323,6 +323,22 @@ def latest_checkpoint(root) -> Path | None:
     root = Path(root)
     if not root.is_dir():
         return None
+    # Explicit version rollback marker makes the selected older, verified generation authoritative.
+    # Ordinary stale LATEST pointers remain informational and cannot hide a newer completed generation.
+    rollback_marker = root / "ROLLBACK"
+    try:
+        selected = rollback_marker.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        selected = ""
+    if selected.startswith(CKPT_PREFIX) and selected[4:].isdigit():
+        target = root / selected
+        if target.parent == root and verify_generation(target):
+            try:
+                pointed = (root / CKPT_LATEST).read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeError):
+                pointed = ""
+            if pointed == selected:
+                return target
     for c in reversed(_generations(root)):
         if verify_generation(c):
             return c
