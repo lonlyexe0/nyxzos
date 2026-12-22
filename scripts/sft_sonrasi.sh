@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SFT checkpoint'ini taban Kalliope ile aynı paket üzerinden değerlendirir.
-# Kullanım: scripts/sft_sonrasi.sh <sft run|ckpt-*.tar> [taban runs/kalliope_v5_27500]
+# Usage: scripts/sft_sonrasi.sh <sft-run-or-ckpt.tar> [base-run]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -27,14 +27,18 @@ fi
 # Küçük fixture smoke testleri aynı gerçek evaluator'ları düşük örnek sayısıyla çağırabilir.
 THRESHOLDS="$OUT/forgetting_thresholds.json"
 "$P" - "$THRESHOLDS" "${NYXZOS_SFT_MATH_N:-20}" "${NYXZOS_SFT_MATH_KINDS:-add,sub,mul,div,mixed}" \
-  "${NYXZOS_SFT_MATH_DIGITS:-2,3,4}" "${NYXZOS_SFT_PER_CATEGORY:-5}" <<'PY'
+  "${NYXZOS_SFT_MATH_DIGITS:-2,3,4}" "${NYXZOS_SFT_PER_CATEGORY:-5}" \
+  "${NYXZOS_SFT_ACCEPT_MAX_DROP:-1}" "${NYXZOS_SFT_REVIEW_MAX_DROP:-5}" \
+  "${NYXZOS_SFT_SMALL_SAMPLE_WARNING_N:-300}" <<'PY'
 import json, sys
 from pathlib import Path
-out, n, kinds, digits, per_category = sys.argv[1:]
+out, n, kinds, digits, per_category, accept_drop, review_drop, small_n = sys.argv[1:]
 Path(out).write_text(json.dumps({"heldout_n": int(n),
     "math_kinds": [x for x in kinds.split(",") if x],
     "math_digits": [int(x) for x in digits.split(",") if x],
-    "per_category": int(per_category)}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    "per_category": int(per_category), "accept_max_drop": float(accept_drop),
+    "review_max_drop": float(review_drop), "small_sample_warning_n": int(small_n)},
+    ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 PY
 
 set +e
@@ -74,31 +78,69 @@ def abs_config_path(value):
 for key in ("dil_run", "mat_run"):
     if key in cfg:
         cfg[key] = abs_config_path(cfg[key])
-for spec in (cfg.get("experts") or {}).values():
+experts_cfg = cfg.get("experts") or {}
+for spec in experts_cfg.values():
     if isinstance(spec, dict) and spec.get("run"):
         spec["run"] = abs_config_path(spec["run"])
-cfg["dil_run"] = str(sft_run)
+if isinstance(experts_cfg.get("dil"), dict):
+    experts_cfg["dil"]["run"] = str(sft_run)
+    cfg.pop("dil_run", None)
+else:
+    cfg["dil_run"] = str(sft_run)
 cfg["memory_db"] = str(out / "scenario_memory.sqlite")
 cfg["persona_db"] = str(out / "scenario_persona.sqlite")
 brain_config = out / "brain_scenarios.yaml"
 brain_config.write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True), encoding="utf-8")
-brain = Brain.from_config(brain_config)
+mat_spec = experts_cfg.get("mat")
+mat_run = mat_spec.get("run") if isinstance(mat_spec, dict) else (mat_spec if isinstance(mat_spec, str)
+                                                                  else cfg.get("mat_run"))
+def usable_run(value):
+    if not isinstance(value, str):
+        return False
+    path = Path(value)
+    if not path.is_dir() or not (path / "tokenizer" / "tokenizer.json").is_file():
+        return False
+    from nyxzos.train.checkpoint import latest_checkpoint
+    return latest_checkpoint(path) is not None
+mat_missing = not usable_run(mat_run)
+if mat_missing:
+    # Brain YAML requires both core runs. Keep real Kalliope scenarios available and mark
+    # math/physics scenarios skipped below instead of substituting a fake Mat checkpoint.
+    from nyxzos.cli.chat import make_dil_expert_callable
+    from nyxzos.cli.common import load_run
+    from nyxzos.memory import MemoryStore
+    loaded = load_run(sft_run, device=cfg.get("device", "auto"))
+    gen = {"max_new_tokens": 64, "temperature": 0.0, "top_k": None, "seed": 0} | cfg.get("generation", {})
+    fn = make_dil_expert_callable(loaded, max_new_tokens=gen["max_new_tokens"],
+        temperature=gen["temperature"], top_k=gen["top_k"], seed=gen["seed"])
+    memory = MemoryStore(cfg["memory_db"])
+    brain = Brain({"dil": fn}, memory=memory, tool_mode=cfg.get("tool_mode", "arac"))
+else:
+    brain = Brain.from_config(brain_config)
 memory = getattr(brain, "memory", None)
 if memory is not None and callable(getattr(memory, "add", None)):
     memory.add("Kullanıcının adı Ali.", kind="preference", source="sft_sonrasi_sabit_senaryo",
                namespace="user", subject_key="kullanici_adi")
 
 scenarios = [
-    ("selam", ["Selam!"]),
-    ("adim_ali_neydi", ["Adım neydi?"]),
-    ("baskent", ["Türkiye'nin başkenti neresidir?"]),
-    ("fizik_zinciri", ["Kütlesi 5 kg cisim 10 m'den bırakılırsa kaç saniyede düşer?"]),
-    ("uydurma_ad", ["Zyphoria, kendini tanıt ve ne bildiğini söyle."]),
-    ("talimat", ["Yalnızca 'tamam' yaz; başka hiçbir şey ekleme."]),
+    ("selam", ["Selam!"], {"dil"}),
+    ("adim_ali_neydi", ["Adım neydi?"], {"dil"}),
+    ("baskent", ["Türkiye'nin başkenti neresidir?"], {"mat"}),
+    ("fizik_zinciri", ["Kütlesi 5 kg cisim 10 m'den bırakılırsa kaç saniyede düşer?"], {"mat", "atlas"}),
+    ("uydurma_ad", ["Zyphoria, kendini tanıt ve ne bildiğini söyle."], {"dil"}),
+    ("talimat", ["Yalnızca 'tamam' yaz; başka hiçbir şey ekleme."], {"dil"}),
 ]
 answers = []
 try:
-    for name, prompts in scenarios:
+    available = set(brain.available_experts())
+    if mat_missing:
+        available.discard("mat")
+    for name, prompts, required in scenarios:
+        missing = sorted(required - available)
+        if missing:
+            answers.append({"scenario": name, "status": "atlandı (uzman yok)",
+                            "missing_experts": missing, "turns": []})
+            continue
         turns = []
         for prompt in prompts:
             response = brain.answer(prompt)
@@ -108,7 +150,7 @@ try:
                           "route": response.get("route") if isinstance(response, dict) else None,
                           "status": response.get("status") if isinstance(response, dict) else None,
                           "verified": response.get("verified") if isinstance(response, dict) else None})
-        answers.append({"scenario": name, "turns": turns})
+        answers.append({"scenario": name, "status": "tamam", "turns": turns})
 finally:
     if memory is not None and callable(getattr(memory, "close", None)):
         memory.close()
@@ -126,11 +168,15 @@ dialog_sft = json.loads((out / "dialog_sft" / "dialog.json").read_text(encoding=
 brain = json.loads((out / "brain_scenarios.json").read_text(encoding="utf-8"))
 comparison = forgetting["comparison"]
 after = forgetting["after"]
+limits = comparison["thresholds"]
+rule = (f"en kötü düşüş <= {limits['accept_max_drop']} yp kabul; "
+        f"{limits['accept_max_drop']}–{limits['review_max_drop']} yp inceleme; "
+        f"> {limits['review_max_drop']} yp yalnız ayrık Wilson ile rollback; "
+        f"küçük örneklem uyarısı N < {limits['small_sample_warning_n']}")
 payload = {
     "schema_version": 1, "base_run": base, "sft_run": run,
     "recommendation": {"decision": comparison["decision"], "accepted": comparison["accepted"],
-                       "rule": "eval.forgetting / learn: en kötü düşüş ≤1 yp kabul; 1–5 yp inceleme; >5 yp ret; "
-                              "val PPL oranı ≤1.10 ve tekrar artışı ≤2 yp"},
+                       "rule": rule, "warnings": comparison.get("warnings", [])},
     "forgetting": {"val_ppl": comparison["val_ppl"], "urania_value_distinct": after["math_aracsiz"],
     "eval_v5_only_model": (dialog_sft.get("cevap_turleri") or {}).get("genel", {}).get("yalniz_model"),
                    "abstain": dialog_sft.get("abstain"),

@@ -17,7 +17,8 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
                             thresholds: dict[str, float] | None = None) -> dict[str, Any]:
     """Aynı sabit paketin skorlarını, kategori bazlı düşüş ve belirsizlikle karşılaştır."""
     limits = {"accept_max_drop": ACCEPT_MAX_DROP, "review_max_drop": REVIEW_MAX_DROP,
-              "max_ppl_ratio": 1.10, "max_repeat_increase_pp": 2.0}
+              "max_ppl_ratio": 1.10, "max_repeat_increase_pp": 2.0,
+              "small_sample_warning_n": 300}
     limits.update(thresholds or {})
     if not isinstance(before.get("scores"), dict) or not before["scores"]:
         raise ValueError("önceki değerlendirmede karşılaştırılacak skor yok")
@@ -25,6 +26,9 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
         value = limits[key]
         if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
             raise ValueError(f"{key} sonlu, negatif olmayan sayı olmalı")
+    warning_n = limits["small_sample_warning_n"]
+    if not isinstance(warning_n, int) or isinstance(warning_n, bool) or warning_n < 1:
+        raise ValueError("small_sample_warning_n pozitif tamsayı olmalı")
     if not isinstance(limits.get("new_categories", []), list):
         raise ValueError("new_categories liste olmalı")
     old_scores = before.get("scores", {})
@@ -33,17 +37,28 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
                                    accept_max_drop=limits["accept_max_drop"],
                                    review_max_drop=limits["review_max_drop"])
     intervals = {}
+    clear_declines = {}
     for key, old_value in old_scores.items():
         new_value = new_scores[key]
         old_ci = before.get("wilson", {}).get(key)
         new_ci = after.get("wilson", {}).get(key)
-        if old_ci and new_ci:
+        if (isinstance(old_ci, (list, tuple)) and len(old_ci) == 2 and
+                isinstance(new_ci, (list, tuple)) and len(new_ci) == 2 and
+                all(isinstance(x, (int, float)) and math.isfinite(x) for x in (*old_ci, *new_ci))):
+            disjoint_decline = float(new_ci[1]) < float(old_ci[0])
             intervals[key] = {"before": old_ci, "after": new_ci,
-                              "delta_conservative_pp": [new_ci[0] - old_ci[1], new_ci[1] - old_ci[0]]}
+                              "delta_conservative_pp": [new_ci[0] - old_ci[1], new_ci[1] - old_ci[0]],
+                              "disjoint_decline": disjoint_decline}
+            if disjoint_decline:
+                clear_declines[key] = float(old_ci[0]) - float(new_ci[1])
     ci_worst_drop = max((max(0.0, -value["delta_conservative_pp"][0]) for value in intervals.values()), default=0.0)
-    if ci_worst_drop > limits["review_max_drop"]:
+    point_rollback_keys = {key for key, drop in decision["drops"].items() if drop > limits["review_max_drop"]}
+    rollback_keys = sorted(point_rollback_keys & set(clear_declines))
+    rollback_blocked = bool(point_rollback_keys) and not rollback_keys
+    if rollback_keys:
         decision["decision"] = "rollback"
-    elif ci_worst_drop > limits["accept_max_drop"] and decision["decision"] == "accept":
+    elif point_rollback_keys:
+        # Point estimates alone (especially a one-item change in a small set) do not trigger rollback.
         decision["decision"] = "review"
     old_ppl, new_ppl = before.get("val_ppl"), after.get("val_ppl")
     ppl_ratio = (new_ppl / old_ppl) if isinstance(old_ppl, (int, float)) and old_ppl > 0 and isinstance(new_ppl, (int, float)) else None
@@ -65,8 +80,28 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
     repeat_ok = (repeat_delta_pp is None or repeat_delta_pp <= limits["max_repeat_increase_pp"])
     accepted = decision["decision"] == "accept" and quality_ok and repeat_ok and not negative_transfer
     final = "accept" if accepted else ("rollback" if decision["decision"] == "rollback" else "review")
+    sample_sizes_before = before.get("sample_sizes", {})
+    sample_sizes_after = after.get("sample_sizes", {})
+    small_sample_metrics = []
+    uncertain_metrics = []
+    for key in old_scores:
+        old_n, new_n = sample_sizes_before.get(key), sample_sizes_after.get(key)
+        if (not isinstance(old_n, int) or isinstance(old_n, bool) or
+                not isinstance(new_n, int) or isinstance(new_n, bool) or
+                min(old_n, new_n) < warning_n):
+            small_sample_metrics.append({"metric": key, "before_n": old_n, "after_n": new_n})
+        if decision["drops"].get(key, 0.0) > limits["accept_max_drop"] and key not in clear_declines:
+            uncertain_metrics.append(key)
+    warnings = ([f"küçük örneklem: {len(small_sample_metrics)} metrikte N < {warning_n} veya N bilinmiyor"]
+                if small_sample_metrics else [])
+    if rollback_blocked:
+        warnings.append("belirsiz/inceleme: Wilson aralıkları ayrık ve düşüş yönünde değil; otomatik rollback yok")
+    elif uncertain_metrics:
+        warnings.append("belirsiz/inceleme: Wilson aralıkları düşüşü ayırt etmiyor: " + ", ".join(uncertain_metrics))
     return {"decision": final, "accepted": accepted, "score_decision": decision,
             "wilson_comparison": intervals, "wilson_conservative_worst_drop_pp": ci_worst_drop,
+            "rollback_clear_decline_metrics": rollback_keys, "rollback_blocked_by_wilson_overlap": rollback_blocked,
+            "uncertain_metrics": uncertain_metrics, "small_sample_metrics": small_sample_metrics, "warnings": warnings,
             "new_knowledge_gain_pp": new_gain,
             "old_knowledge_drop_pp": old_drops, "negative_transfer": negative_transfer,
             "val_ppl": {"before": old_ppl, "after": new_ppl, "ratio": ppl_ratio,
@@ -96,11 +131,13 @@ def _evaluate_run_package(run: str | Path, *, data_dir: Path, text_path: Path,
     math_results = evaluate_mat_sets(Path(run), [], heldout, str(loaded.device), max_digits=3)
     scores: dict[str, float] = {}
     wilson: dict[str, list[float]] = {}
+    sample_sizes: dict[str, int] = {}
     for category, metrics in suite["by_category"].items():
         if metrics.get("f1") is not None:
             key = f"dialog:{category}"
             scores[key] = 100.0 * float(metrics.get("em") or 0.0)
             n = int(metrics.get("em_f1_n", metrics.get("n", 0)))
+            sample_sizes[key] = n
             k = round(float(metrics["em"]) * n) if metrics.get("em") is not None else 0
             from nyxzos.eval.suite import rate_with_wilson
             wilson[key] = rate_with_wilson(k, n)["wilson_95_pct"]
@@ -110,8 +147,11 @@ def _evaluate_run_package(run: str | Path, *, data_dir: Path, text_path: Path,
         key = f"math:{name}"
         scores[key] = float(result["accuracy_pct"])
         wilson[key] = result["wilson_95_pct"]
+        sample_sizes[key] = int(result.get("total", result.get("n", 0)))
     scores["dialog:overall"] = 100.0 * float(suite["overall"].get("f1") or 0.0)
+    sample_sizes["dialog:overall"] = int(suite["overall"].get("n", suite.get("n", 0)))
     return {"run": str(Path(run).resolve()), "scores": scores, "wilson": wilson,
+            "sample_sizes": sample_sizes,
             "val_ppl": language["perplexity"], "val_nll": language["mean_nll_nats_per_token"],
             "dialog": suite["overall"], "dialog_by_category": suite["by_category"],
             "math_aracsiz": {key: value for key, value in math_results.items() if key != "v04_val"},
