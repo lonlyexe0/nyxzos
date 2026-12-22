@@ -89,6 +89,27 @@ def test_replay_pool_cli_and_nonempty_output_protection(tmp_path):
         raise AssertionError("Var olan replay havuzu ezilmemeli")
 
 
+def test_replay_budget_stops_scanning_when_next_document_does_not_fit(tmp_path):
+    source = tmp_path / "large-candidate.parquet"
+    pq.write_table(pa.table({"text": [f"Aday belge numarası {i} yeterli uzunlukta." for i in range(100_000)]}),
+                   source, row_group_size=128)
+
+    class FixedTokenizer:
+        hash = "fixed-60"
+
+        def encode(self, text):
+            return [1] * 60
+
+    began = time.perf_counter()
+    report = extract_replay_pool([source], 100, tmp_path / "early-stop", benchmark_paths=[],
+                                 tokenizer=FixedTokenizer(), filter_config={"min_chars": 1, "min_words": 1})
+    elapsed = time.perf_counter() - began
+    assert elapsed < 10
+    assert report["documents"] == 1 and report["actual_tokens"] == 60
+    assert report["source_rows_scanned"] <= 2
+    assert report["complete"] is False
+
+
 def test_replay_pool_cli_accepts_byte_tokenizer(tmp_path):
     source = tmp_path / "train.parquet"
     _source(source)

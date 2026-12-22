@@ -568,6 +568,21 @@ def _case_tests(cases: list[tuple[object, object]]) -> str:
     return "\n".join(f"assert solve({arg!r}) == {expected!r}" for arg, expected in cases)
 
 
+_COMPOSITE_SPECS = (
+    ("combo_filter_count", "Bir listedeki çift sayıların adedini bul.", "Count even numbers in a list.",
+     "def solve(values):\n    count = 0\n    for value in values:\n        if value % 2 == 0:\n            count += 1\n    return count"),
+    ("combo_dict_sort", "Sözlük anahtarlarını sıralı olarak döndür.", "Return dictionary keys in sorted order.",
+     "def solve(data):\n    return sorted(data.keys())"),
+    ("combo_split_count", "Metni sözcüklere böl ve sözcük sayısını döndür.", "Split text and return its word count.",
+     "def solve(text):\n    return len(text.split())"),
+    ("combo_recursive_sum", "Liste toplamını özyinelemeli hesapla.", "Compute a list sum recursively.",
+     "def solve(values):\n    if not values:\n        return 0\n    return values[0] + solve(values[1:])"),
+    ("combo_filter_sort", "Pozitif sayıları seçip artan sırada döndür.", "Filter positive numbers and sort them ascending.",
+     "def solve(values):\n    return sorted(value for value in values if value > 0)"),
+)
+_COMPOSITE_HELDOUT = frozenset({"combo_split_count", "combo_recursive_sum", "combo_filter_sort"})
+
+
 def _family_specs():
     return (
         ("list_sum", "Toplamı döndüren bir `solve` fonksiyonu yaz.", "Write `solve` to return the list sum.",
@@ -674,7 +689,93 @@ def _family_specs():
          "def solve(dates):\n    return sorted(dates)"),
         ("time_format_seconds", "Saniye sayısını SS:DD:SN biçiminde biçimlendir.", "Format seconds as HH:MM:SS.",
          "def solve(total):\n    hours = total // 3600\n    minutes = total % 3600 // 60\n    seconds = total % 60\n    return str(hours).zfill(2) + ':' + str(minutes).zfill(2) + ':' + str(seconds).zfill(2)"),
-    )
+    ) + _COMPOSITE_SPECS
+
+
+_PRIMITIVE_LABELS = {
+    "liste_dolas": "listeyi dolaş",
+    "kosullu_filtre": "koşulu sağlayanları seç",
+    "sayac": "eşleşenleri say",
+    "sozluk_say": "sözlükteki eşleşmeleri say",
+    "siralama": "sonuçları sırala",
+    "metin_bol": "metni parçalara böl",
+    "ozyineleme": "alt problemi kendine çağır",
+    "birikimli_toplam": "ara sonucu biriktir",
+    "sonuc_donusumu": "istenen sonucu oluştur",
+}
+
+
+def primitive_skills_from_solution(solution: str) -> list[str]:
+    """Extract the small, documented primitive vocabulary from a reference solution AST."""
+    try:
+        tree = ast.parse(solution)
+    except (SyntaxError, TypeError):
+        return []
+    nodes = list(ast.walk(tree))
+    skills: set[str] = set()
+    if any(isinstance(node, ast.Return) for node in nodes):
+        skills.add("sonuc_donusumu")
+    loops = [node for node in nodes if isinstance(node, (ast.For, ast.AsyncFor, ast.While))]
+    if loops or any(isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) for node in nodes):
+        skills.add("liste_dolas")
+    if any(isinstance(node, ast.If) for node in nodes) or any(
+            isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp))
+            and any(gen.ifs for gen in node.generators) for node in nodes):
+        skills.add("kosullu_filtre")
+    if any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"sorted", "reversed"}
+           or isinstance(node, ast.Attribute) and node.attr == "sort" for node in nodes):
+        skills.add("siralama")
+    if any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "split"
+           for node in nodes):
+        skills.add("metin_bol")
+    fn_names = {node.name for node in nodes if isinstance(node, ast.FunctionDef)}
+    if any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in fn_names
+           for node in nodes):
+        skills.add("ozyineleme")
+    dict_ops = any(isinstance(node, (ast.Dict, ast.DictComp)) for node in nodes) or any(
+        isinstance(node, ast.Attribute) and node.attr in {"get", "items", "keys", "values"} for node in nodes)
+    if dict_ops:
+        skills.add("sozluk_say")
+    if any(isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Add) for node in nodes):
+        skills.add("birikimli_toplam")
+    if any(isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Add)
+           and isinstance(node.value, ast.Constant) and node.value.value == 1 for node in nodes):
+        skills.add("sayac")
+    if any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"sum", "len", "count"}
+           for node in nodes):
+        skills.add("sayac")
+    if "sozluk_say" in skills and any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                                      and node.func.attr == "get" for node in nodes):
+        skills.add("sayac")
+    return sorted(skills)
+
+
+def _make_plan(skills: list[str]) -> str:
+    actions = [_PRIMITIVE_LABELS[skill] for skill in skills if skill in _PRIMITIVE_LABELS]
+    if not actions:
+        actions = ["girdiyi incele"]
+    # Group actions when a solution uses several primitives, retaining every AST-backed step.
+    if len(actions) == 1:
+        steps = ["girdiyi incele", actions[0], "sonucu döndür"]
+    else:
+        steps = [" ve ".join(actions[i:i + 2]) for i in range(0, len(actions), 2)]
+        steps.append("sonucu döndür")
+    steps = steps[:4]
+    return "\n".join(f"{i}) {step}" for i, step in enumerate(steps, 1))
+
+
+def validate_task_plan(task: dict) -> bool:
+    """Validate plan/skill agreement against solution AST only; hidden tests are not consulted."""
+    skills = task.get("primitive_skills")
+    plan = task.get("plan")
+    if not isinstance(skills, list) or not isinstance(plan, str):
+        return False
+    ast_skills = set(primitive_skills_from_solution(str(task.get("solution", ""))))
+    if not set(skills) <= ast_skills:
+        return False
+    if not 2 <= len(plan.splitlines()) <= 4:
+        return False
+    return all(_PRIMITIVE_LABELS[skill] in plan for skill in skills if skill in _PRIMITIVE_LABELS)
 
 
 def _make_task(index: int, seed: int) -> dict[str, str]:
@@ -769,6 +870,11 @@ def _make_task(index: int, seed: int) -> dict[str, str]:
     elif family == "date_format_tr": cases = [("2026-12-22", "22.12.2026"), ("2001-01-09", "09.01.2001"), ("1999-10-31", "31.10.1999")]
     elif family == "date_sort_iso": cases = [(["2026-12-22", "2020-01-03", "2024-06-12"], ["2020-01-03", "2024-06-12", "2026-12-22"]), ([], []), (["2000-01-01"], ["2000-01-01"])]
     elif family == "time_format_seconds": cases = [(3661, "01:01:01"), (0, "00:00:00"), (59, "00:00:59")]
+    elif family == "combo_filter_count": cases = [([1, 2, 4, 7], 2), ([], 0), ([-2, 3, 8], 2)]
+    elif family == "combo_dict_sort": cases = [({"z": 1, "a": 2}, ["a", "z"]), ({}, []), ({"x": 1}, ["x"])]
+    elif family == "combo_split_count": cases = [("iki kısa sözcük", 3), ("", 0), ("tek", 1)]
+    elif family == "combo_recursive_sum": cases = [([1, 2, 3], 6), ([], 0), ([-2, 5], 3)]
+    elif family == "combo_filter_sort": cases = [([4, -1, 2, -3], [2, 4]), ([], []), ([0, -2], [])]
     else:
         raise ValueError(f"test vakası yazılmamış görev ailesi: {family}")
     variant_index = index // len(specs)
@@ -817,6 +923,8 @@ def _make_task(index: int, seed: int) -> dict[str, str]:
     # Keep `split` family-only (train/dev/test) for existing recipe consumers.
     # The architecture/evaluation path can additionally select unseen variants
     # from the train families through `variant_holdout`.
+    primitive_skills = primitive_skills_from_solution(solution)
+    composite = family.startswith("combo_")
     return {"instruction": instruction, "solution": solution, "tests": tests,
             "family_id": family, "split": family_split, "family_split": family_split,
             "variant_holdout": in_family_validation,
@@ -826,7 +934,10 @@ def _make_task(index: int, seed: int) -> dict[str, str]:
             "variant_split": "in_family_val" if in_family_validation else "train",
             "value_id": value_id,
             "variant_index": str(variant_index), "variant_id": f"{family}:{variant_index}",
-            "origin": "programatik"}
+            "origin": "programatik", "primitive_skills": primitive_skills,
+            "plan": _make_plan(primitive_skills), "composite": composite,
+            "composite_holdout": family in _COMPOSITE_HELDOUT if composite else False,
+            "composition_id": "+".join(primitive_skills) if composite else None}
 
 
 def _family_split_map(seed: int) -> dict[str, str]:
@@ -835,13 +946,23 @@ def _family_split_map(seed: int) -> dict[str, str]:
     random.Random(seed).shuffle(families)
     train_end = max(1, int(len(families) * 0.8))
     dev_end = max(train_end + 1, int(len(families) * 0.9)) if len(families) > 2 else train_end
-    return {family: "train" if i < train_end else "dev" if i < dev_end else "test"
-            for i, family in enumerate(families)}
+    split = {family: "train" if i < train_end else "dev" if i < dev_end else "test"
+             for i, family in enumerate(families)}
+    # Reserve distinct, explicit composition-heldout families. Their individual primitives
+    # occur in base training tasks and in other composite combinations.
+    for family in ("string_word_count", "recursion_sum"):
+        if family in split:
+            split[family] = "train"
+    for family in _COMPOSITE_SPECS:
+        split[family[0]] = "dev" if family[0] in _COMPOSITE_HELDOUT else "train"
+    return split
 
 
-def split_tasks_v5(tasks: list[dict]) -> tuple[list[dict], list[dict], list[dict], list[dict], dict[str, str]]:
+def split_tasks_v5(tasks: list[dict], *, include_composite: bool = False):
     """Create value-, instruction-template-, and whole-family held-outs without overlap."""
-    family = [task for task in tasks if task.get("family_split", task.get("split")) in {"dev", "test"}]
+    composite = [task for task in tasks if task.get("composite_holdout") is True]
+    family = [task for task in tasks if task.get("family_split", task.get("split")) in {"dev", "test"}
+              and task.get("composite_holdout") is not True]
     in_family = [task for task in tasks if task.get("family_split", task.get("split")) == "train"]
     template = [task for task in in_family if task.get("template_holdout") is True]
     value = [task for task in in_family if task.get("value_holdout") is True
@@ -878,11 +999,15 @@ def split_tasks_v5(tasks: list[dict]) -> tuple[list[dict], list[dict], list[dict
     if value_keys & {str(task.get("value_id") or hashlib.sha256(str(task.get("tests", "")).encode()).hexdigest())
                      for task in train}:
         raise RuntimeError("değer-ayrık heldout eğitim girdisiyle çakışıyor")
-    return train, value, template, family, {
+    names = {
         "deger_ayrik": "aynı aile/şablon, farklı test girdileri",
         "sablon_ayrik": "aynı aile, eğitimde görülmemiş instruction_template_id",
         "aile_ayrik": "family_split dev/test; aile bütünü eğitim dışında",
     }
+    if include_composite:
+        names["bilesik_ayrik"] = "tekil ilkeller eğitimde; bileşik ilkel birleşimi eğitimde yok"
+        return train, value, template, family, composite, names
+    return train, value, template, family, names
 
 
 def _mutate_value(value, variant_index: int):
@@ -926,11 +1051,16 @@ def generate_tasks(n: int = 3000, seed: int = 21, *, timeout: float = 2.0) -> li
     # first one or two variants from every family.
     if 3 <= n < len(specs) * 6:
         family_map = _family_split_map(seed)
-        family_count = min(len(specs), max(3, n // 6))
+        composite_indices = [index for index, spec in enumerate(specs) if spec[0].startswith("combo_")]
+        core_families = {"string_word_count", "recursion_sum"}
+        core_indices = [index for index, spec in enumerate(specs) if spec[0] in core_families]
+        family_count = min(len(specs), max(3, n // 6, len(composite_indices) + len(core_indices) + 3))
         selected: list[int] = []
         for split_name in ("train", "dev", "test"):
             selected.append(next(index for index, spec in enumerate(specs)
                                  if family_map[spec[0]] == split_name))
+        selected.extend(index for index in composite_indices if index not in selected)
+        selected.extend(index for index in core_indices if index not in selected)
         selected.extend(index for index, spec in enumerate(specs)
                         if family_map[spec[0]] == "train" and index not in selected)
         if len(selected) < family_count:

@@ -2155,7 +2155,8 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     out = prepare_output_dir(out, "hephaistos_smoke", overwrite)
     t0 = time.perf_counter()
     tasks = generate_tasks(n_tasks, seed=21)
-    train_t, val_value, val_template, val_family, kaynak = split_tasks_v5(tasks)
+    train_t, val_value, val_template, val_family, val_composite, kaynak = split_tasks_v5(
+        tasks, include_composite=True)
     external_report = None
     if extra_code_data is not None:
         extra_tasks, external_report = load_extra_code_tasks(extra_code_data, eval_hash_files=eval_hash_files,
@@ -2168,7 +2169,10 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
         val_value = val_value[:val_limit]
         val_template = val_template[:val_limit]
         val_family = val_family[:val_limit]
+        val_composite = val_composite[:val_limit]
     assert not ({t["family_id"] for t in train_t} & {t["family_id"] for t in val_family})
+    held_compositions = {t.get("composition_id") for t in val_composite}
+    assert not held_compositions.intersection(t.get("composition_id") for t in train_t)
     assert not any(t.get("template_holdout") or t.get("value_holdout") for t in train_t)
     # Üç ayrık sınama: değer (aynı şablon), şablon (aynı aile), aile (hiç görülmemiş).
     train_keys = {(t["instruction"], t["solution"]) for t in train_t}
@@ -2206,6 +2210,8 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
                                        set_name="sablon_ayrik", training_solutions=train_solutions)
     ev_family = evaluate_code_expert(rdir, val_family, dev, max_new_tokens=max_new_tokens, preds=preds,
                                      set_name="aile_ayrik", training_solutions=train_solutions)
+    ev_composite = evaluate_code_expert(rdir, val_composite, dev, max_new_tokens=max_new_tokens, preds=preds,
+                                        set_name="bilesik_ayrik", training_solutions=train_solutions)
     # Legacy summary keys remain first-class prediction set names as well as aliases.
     # Copy rows after evaluation so the model is not run twice for the same heldout set.
     for alias, canonical in (("aile_ici", "sablon_ayrik"), ("aile_disi", "aile_ayrik")):
@@ -2248,10 +2254,17 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
                     "aile_ici": {"n": len(val_template), "families": sorted({t["family_id"] for t in val_template}),
                                  "kaynak": kaynak["sablon_ayrik"]},
                     "aile_disi": {"n": len(val_family), "families": sorted({t["family_id"] for t in val_family}),
-                                  "kaynak": kaynak["aile_ayrik"]}},
+                                  "kaynak": kaynak["aile_ayrik"]},
+                    "bilesik_ayrik": {"n": len(val_composite),
+                                      "families": sorted({t["family_id"] for t in val_composite}),
+                                      "compositions": sorted(held_compositions),
+                                      "primitives_seen_in_training": sorted(set().union(*(
+                                          set(t["primitive_skills"]) for t in val_composite)) if val_composite else set()),
+                                      "kaynak": kaynak["bilesik_ayrik"]}},
             "train_loss_son": summ["train_loss"], "train_saniye": train_seconds,
             "time_budget_minutes": max_minutes, "kod": {"deger_ayrik": ev_value,
                 "sablon_ayrik": ev_template, "aile_ayrik": ev_family,
+                "bilesik_ayrik": ev_composite,
                 "aile_ici": ev_template, "aile_disi": ev_family},
             "preds": "preds.jsonl",
             **({"uyari": f"benzersiz eğitim metni oranı %{100 * oran:.1f} (< %50): eğitim örnekleri büyük ölçüde "

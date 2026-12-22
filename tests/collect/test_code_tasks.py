@@ -99,12 +99,33 @@ def test_hephaistos_has_four_turkish_templates_per_family_and_three_disjoint_hel
     assert train_families.intersection(task["family_id"] for task in values)
 
 
+def test_tasks_have_ast_consistent_primitive_plans_and_compositional_heldout():
+    from nyxzos.collect.code_tasks import validate_task_plan
+
+    tasks = generate_tasks(500, seed=21)
+    assert all(task.get("primitive_skills") and task.get("plan") for task in tasks)
+    assert all(validate_task_plan(task) for task in tasks)
+    assert all(2 <= len(task["plan"].splitlines()) <= 4 for task in tasks)
+    train, values, templates, families, bilesik, _ = split_tasks_v5(tasks, include_composite=True)
+    assert bilesik
+    train_combos = {tuple(sorted(task["primitive_skills"])) for task in train if task.get("composite")}
+    held_combos = {tuple(sorted(task["primitive_skills"])) for task in bilesik}
+    assert held_combos and not held_combos.intersection(train_combos)
+    train_primitives = set().union(*(set(task["primitive_skills"]) for task in train))
+    assert all(set(task["primitive_skills"]) <= train_primitives for task in bilesik)
+    assert not {task["family_id"] for task in train}.intersection(task["family_id"] for task in bilesik)
+
+
 def test_short_hephaistos_smoke_still_gets_marked_family_and_template_validation():
     tasks = generate_tasks(60, seed=21)
     train, values, templates, families, _ = split_tasks_v5(tasks)
     assert train and values and templates and families
     assert len(values) >= 2
     assert not any(task["template_holdout"] or task["value_holdout"] for task in train)
+    train, _, _, _, composite, _ = split_tasks_v5(tasks, include_composite=True)
+    assert composite
+    training_primitives = set().union(*(set(task["primitive_skills"]) for task in train))
+    assert all(set(task["primitive_skills"]) <= training_primitives for task in composite)
 
 
 def test_every_code_family_parametric_solution_passes_hidden_tests_in_pyrun():
