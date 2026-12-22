@@ -1,40 +1,53 @@
-189:        return norm, {"iban": 0, "email": 0, "tckn": 0, "phone": 0}
-190:    return mask_pii(norm)
+`b477c24..b313216` arasındaki `src` değişikliklerinde **5 P1 ve 9 P2** buldum.
 
-codex
-The Parquet integration breaks configuration-free resume for filtered runs and can silently include held-out data in training. Automatic format detection and leakage filtering also have correctness gaps. Targeted pytest execution aborted during native module initialization, so the findings are based on static inspection.
+## P1 — Ciddi doğruluk hataları
 
-Full review comments:
+- [P1] DDP süre sınırında kilitlenebilir — `src/nyxzos/train/loop.py:592–595,610,748`  
+  Son tarih paylaşılıyor ancak durma kararını her rank bağımsız veriyor. Rank 0 doğrulama veya checkpoint yazarken diğer rank sonraki adıma geçebilir. Bir taraf `all_gather_object`, diğeri `all_reduce` bekler. Durma kararı her adımda ortak alınmalı.
 
-- [P1] Restore Parquet filter settings when resuming a run — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/train/__main__.py:214-215
-  Starting a Parquet run with `kalliope_v5.yaml` and subsequently using `python -m nyxzos resume --run RUN` constructs the stream with empty filter settings instead of the original thresholds. This changes `filter_version`, so `ParquetStream.load_state_dict()` rejects the checkpoint. Restore the saved `filter_params` when no explicit configuration is supplied, and persist the benchmark paths needed to reconstruct the leakage filter while retaining the content-version check.
+- [P1] Yükleme doğrulaması farklı checkpoint’i başarılı sayabilir — `src/nyxzos/train/v4_continue.py:216–221`  
+  Aynı adımdaki herhangi bir sağlam uzak arşiv yeterli kabul ediliyor. Yerel son neslin içeriğiyle karşılaştırma yapılmıyor. Yeniden eğitim sonrası aynı adımda farklı ağırlıklar varsa ve yeni yükleme başarısız olursa CLI başarı dönebilir. Bu hata normal `train` CLI’sını da etkiliyor.
 
-- [P1] Keep held-out Parquet splits out of the training stream — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/train/__main__.py:319-319
-  Recursively collecting every Parquet file trains on validation and test documents whenever the dataset directory contains separate `train/`, `validation/`, or `test/` partitions. The branch also sets `val = None`, so the configured periodic evaluation cannot use those held-out documents. Resolve training and validation sources separately, or reject ambiguous multi-split directories rather than silently combining them.
+- [P1] Gaia düşüş tahmin ettiğinde Brain çöker — `src/nyxzos/orchestrator/brain.py:902–904`  
+  `GaiaPredictor` yalnızca `adim` ve `train_dt` ayrıntılarını üretiyor. Brain ise `masadan_duser=True` olduğunda zorunlu olarak `inis_zamani` ve `inis_x` okuyor. Sonuç `KeyError`. Bırakma senaryosunda da eksik iniş zamanı yanlışlıkla `0,00 s` gösteriliyor.
 
-- [P2] Detect individual Parquet files in automatic mode — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/train/__main__.py:299-302
-  `detect_data_kind()` returns `text` for every file, and the new Parquet detection only handles directories. Consequently, passing a single `.parquet` file with the default `data_kind: auto` routes binary data into `_text_streams()` rather than `ParquetStream`. Check the file suffix before falling back to text and cover this path with a CLI test.
+- [P1] Growth-check sıfır öğrenme oranlı sağlam checkpoint’i reddeder — `src/nyxzos/growth/check.py:99–107`  
+  WSD'nin varsayılan son öğrenme oranı sıfır. Aktarılan optimizer bu değeri koruduğu için deneme adımı yeni `w2` sütunlarını güncellemiyor. Ardından `w1/w3` gradyan kontrolü başarısız oluyor. Sağlam büyüme yanlışlıkla `KALDI` alıyor.
 
-- [P2] Preserve indexed shard precedence during format detection — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/train/__main__.py:301-302
-  An existing shard directory with a valid `index.json` and even one nested Parquet source file is now reclassified as Parquet. This bypasses `_dir_streams()`, including its tokenizer-hash validation and indexed train/validation split selection, and can train on different data than before. Prefer an existing shard index and only infer Parquet for directories without a recognized index.
+- [P1] DDP resume sırasında ortak log dosyasında yarış var — `src/nyxzos/train/loop.py:522–524`  
+  `_archive_stale_log()` bütün rank’lerde çalışıyor. Kesintiden kalan kayıtlar varsa aynı `.jsonl.tmp` dosyasını yazıp `os.replace()` çağırıyorlar. Resume `FileNotFoundError` ile kesilebilir veya log kaybı oluşabilir. Arşivleme de rank 0 ile sınırlandırılmalı.
 
-- [P2] Check benchmark leakage before PII masking changes the text — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/data/parquet_stream.py:177-178
-  Benchmark texts are indexed without `clean_text()`, but training documents are checked only after PII masking. An exact copy of a short benchmark question containing an email address or phone number therefore no longer matches the original benchmark string and can enter training. Check the raw document as well as the cleaned document, or apply equivalent preprocessing to the benchmark index so masking cannot hide an overlap.
-The Parquet integration breaks configuration-free resume for filtered runs and can silently include held-out data in training. Automatic format detection and leakage filtering also have correctness gaps. Targeted pytest execution aborted during native module initialization, so the findings are based on static inspection.
+## P2 — Diğer doğruluk sorunları
 
-Full review comments:
+- [P2] DDP toplam token sayısını eksik kaydediyor — `src/nyxzos/train/loop.py:625,663–665`  
+  `tokens_seen` yalnızca yerel batch üzerinden artıyor. Dört GPU'da gerçek tüketimin dörtte biri checkpoint'e yazılıyor.
 
-- [P1] Restore Parquet filter settings when resuming a run — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/train/__main__.py:214-215
-  Starting a Parquet run with `kalliope_v5.yaml` and subsequently using `python -m nyxzos resume --run RUN` constructs the stream with empty filter settings instead of the original thresholds. This changes `filter_version`, so `ParquetStream.load_state_dict()` rejects the checkpoint. Restore the saved `filter_params` when no explicit configuration is supplied, and persist the benchmark paths needed to reconstruct the leakage filter while retaining the content-version check.
+- [P2] DDP doğrulaması yalnızca rank 0 veri bölümünü ölçüyor — `src/nyxzos/train/__main__.py:217,485–498`  
+  Val akışı rank’lere bölünüyor ancak `loop.py:700` yalnızca rank 0 üzerinde değerlendirme yapıyor. Diğer bölümler ölçülmüyor. GPU sayısı değişince değerlendirme örneklemi de değişiyor.
 
-- [P1] Keep held-out Parquet splits out of the training stream — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/train/__main__.py:319-319
-  Recursively collecting every Parquet file trains on validation and test documents whenever the dataset directory contains separate `train/`, `validation/`, or `test/` partitions. The branch also sets `val = None`, so the configured periodic evaluation cannot use those held-out documents. Resolve training and validation sources separately, or reject ambiguous multi-split directories rather than silently combining them.
+- [P2] Parquet akışında büyük bellek regresyonu — `src/nyxzos/data/parquet_stream.py:187`  
+  `shuffle=False` yolunda önceden tembel `range` kullanılırken artık bütün satır numaraları listeye dönüştürülüyor. Büyük V4 veri kümelerinde tek süreçte bile ciddi RAM tüketimi yaratır. Doğrudan `range(...)` yeterli.
 
-- [P2] Detect individual Parquet files in automatic mode — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/train/__main__.py:299-302
-  `detect_data_kind()` returns `text` for every file, and the new Parquet detection only handles directories. Consequently, passing a single `.parquet` file with the default `data_kind: auto` routes binary data into `_text_streams()` rather than `ParquetStream`. Check the file suffix before falling back to text and cover this path with a CLI test.
+- [P2] Growth-check eşdeğer tokenizer hash’lerini reddediyor — `src/nyxzos/growth/check.py:51–52`  
+  Checkpoint hash’i doğrudan `ShardStream` içine veriliyor. Aynı BPE'nin eski ham dosya hash’i ile yeni içerik hash’i farklıysa geçerli val shard reddedilir. `--text-file` yolunda ise tokenizer kimliği hiç doğrulanmıyor.
 
-- [P2] Preserve indexed shard precedence during format detection — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/train/__main__.py:301-302
-  An existing shard directory with a valid `index.json` and even one nested Parquet source file is now reclassified as Parquet. This bypasses `_dir_streams()`, including its tokenizer-hash validation and indexed train/validation split selection, and can train on different data than before. Prefer an existing shard index and only infer Parquet for directories without a recognized index.
+- [P2] Unity protokolü geçersiz sahneyi kabul ediyor — `src/nyxzos/world/protocol.py:124–128`  
+  `scene=None` doğrulamadan geçiyor ve ortam `_reset()` sırasında çöküyor. Bunu salt okunur Python kontrolüyle doğruladım.
 
-- [P2] Check benchmark leakage before PII masking changes the text — /Users/lonly/Developer/nyxzos-ekip/veri/src/nyxzos/data/parquet_stream.py:177-178
-  Benchmark texts are indexed without `clean_text()`, but training documents are checked only after PII masking. An exact copy of a short benchmark question containing an email address or phone number therefore no longer matches the original benchmark string and can enter training. Check the raw document as well as the cleaned document, or apply equivalent preprocessing to the benchmark index so masking cannot hide an overlap.
+- [P2] Episode doğrulaması yanlış mesaj türünü kabul ediyor — `src/nyxzos/world/protocol.py:142–144`  
+  `observation` alanına geçerli bir `reward` mesajı konulabiliyor. Farklı `episode_id` ve deney kimlikleri de kabul ediliyor. Bunu da doğruladım.
+
+- [P2] Eski veya yinelenen Unity eylemleri tekrar uygulanabiliyor — `src/nyxzos/world/fake_env.py:129–135`  
+  Yalnızca `episode_id` kontrol ediliyor. `step` ve `experiment_id` kontrol edilmediğinden tekrar gönderilen eylem fizik durumunu ikinci kez değiştirebilir.
+
+- [P2] Gaia zaman örneklemesi simülasyonla kayabiliyor — `src/nyxzos/world_model/loop.py:175–177,212–214`  
+  Tahmin en yakın eğitim adımından alınırken simülatör her beklemeyi kendi fizik adımına yuvarlıyor. Örneğin fizik adımı `0,02 s` ve örnekleme `0,05 s` olduğunda zaman farkı birikiyor. Yanlış RMSE ve sahte beklenmeyen olay üretilebilir.
+
+- [P2] Araç kullanım bilgisi canlı yanıtta görünmüyor — `src/nyxzos/ui/server.py:856–857`  
+  Araçlar veritabanına kaydediliyor ancak SSE `done` mesajına eklenmiyor. `app.js:2178–2182` de yalnızca mesaj kimliğini ve hızı alıyor. Araç satırı sohbet yeniden yüklenince görünür.
+
+## Kapsam notu
+
+Tokenizer'ın temel `hash_match` düzeltmesi bu diff'in başlangıcında zaten mevcut. `eval.dialog` run dizini yolundaki sayaç ve yeniden tohumlama değişikliğinde ayrıca ciddi bir hata saptamadım.
+
+İnceleme salt okunur tamamlandı. Dosya değiştirmedim. Torch gerektiren testleri ve eğitimleri çalıştırmadım. İki protokol hatasını doğrudan doğruladım, diğer bulgular statik kod incelemesine dayanıyor.

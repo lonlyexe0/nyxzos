@@ -2143,6 +2143,7 @@
             if (Array.isArray(meta.route)) assistMsg.route = meta.route;
             if ("verified" in meta) assistMsg.verified = meta.verified;
             if ("status" in meta) assistMsg.status = meta.status;
+            if (Array.isArray(meta.tools)) assistMsg.tools = meta.tools;
             appState.activeSpeaker = assistMsg.speaker || "Nyx";
             renderBody();
             renderFooter();
@@ -2170,6 +2171,7 @@
             if (meta && Array.isArray(meta.route)) assistMsg.route = meta.route;
             if (meta && "verified" in meta) assistMsg.verified = meta.verified;
             if (meta && "status" in meta) assistMsg.status = meta.status;
+            if (meta && Array.isArray(meta.tools)) assistMsg.tools = meta.tools;
             assistMsg._streaming = false;
             appState.activeSpeaker = assistMsg.speaker || "Nyx";
             renderBody();

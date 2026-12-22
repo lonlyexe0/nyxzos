@@ -137,11 +137,13 @@ def test_feedback_controls_and_tool_line_are_part_of_chat_message_rendering():
     assert "/feedback" in js
     assert 'data-action="message:feedback"' in js or '"message:feedback"' in js
     assert "tools" in js and "feedback" in js
+    assert "assistMsg.tools = meta.tools" in js
     assert "aria-label" in js
     assert "araclar: " in js
     assert "dogrulandi" in js and "aracla_hesaplandi" in js and "dogrulanamadi" in js
     assert "messages/<mid>/feedback" in contract
     assert "positive_rate" in js
+    assert '"tools"' in contract
 
 
 def test_mnemosyne_and_pandora_panels_use_contract_endpoints_and_ascii_layout():
