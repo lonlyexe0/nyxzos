@@ -23,7 +23,7 @@ memory_db: ../runs/brain_v5_mem.db
 persona_db: ../runs/brain_v5_persona.db
 curiosity: true
 uncertainty:
-  threshold: 0.5   # eval_v5 kalibrasyonu (V4, kategori başına 10: doğru reddetme 10/10, gereksiz 1/83)
+  threshold: 0.65  # eval_v5 kalibrasyonu, Kalliope 27,5k (kategori başına 10; test: doğru reddetme 4/4, gereksiz 0/47 — küçük örneklem)
 device: auto
 generation:
   max_new_tokens: 128
