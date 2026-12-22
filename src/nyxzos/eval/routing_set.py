@@ -39,9 +39,11 @@ def generate_routing_set(n: int = 1200, seed: int = 0) -> list[dict[str, Any]]:
     if n < 1000:
         raise ValueError("routing değerlendirme kümesi en az 1000 örnek olmalı")
     rng = random.Random(seed)
-    # Sabit, tabakalı aile bölümü her seed'de testin iki dili ve unknown sınıfını kapsar.
-    test_families = {"math_expr_en", "physics_en", "address_mat_tr", "unknown_en"}
-    dev_families = {"chat_en", "math_word_tr", "code_en", "not_yet_physics_tr"}
+    # Kilitli test her intent sınıfını içerir; varyantlar aynı ailede kalır.
+    test_families = {"chat_en", "math_expr_en", "math_word_en", "physics_tr", "code_en",
+                     "address_mat_tr", "address_dil_en", "not_yet_physics_tr",
+                     "not_yet_code_en", "unknown_en"}
+    dev_families = {"physics_en", "code_tr", "unknown_tr"}
     assignment = {row[0]: ("test" if row[0] in test_families else
                            "dev" if row[0] in dev_families else "train") for row in _FAMILIES}
     rows = []
@@ -61,7 +63,8 @@ def generate_routing_set(n: int = 1200, seed: int = 0) -> list[dict[str, Any]]:
         available = ["dil", "mat", "fizik", "kod"]
         if intent.startswith("not_yet:"):
             available = ["dil", "mat"]
-        rows.append({"id": f"route-{i + 1:05d}", "text": text, "experts": list(experts),
+        expected_experts = [intent.split(":", 1)[1]] if intent.startswith("not_yet:") else list(experts)
+        rows.append({"id": f"route-{i + 1:05d}", "text": text, "experts": expected_experts,
                      "intent": intent, "language": language, "family_id": family,
                      "split": assignment[family], "available_experts": available})
     return rows
