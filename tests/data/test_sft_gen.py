@@ -35,6 +35,15 @@ def test_sft_gen_builds_diverse_linted_5000_record_batch(tmp_path):
                               or "sıra:" in row["messages"][-1]["content"].casefold()
                               or "evet" in row["messages"][-1]["content"].casefold()
                               for row in logic_rows)
+    for category in CATEGORIES:
+        subset = [row for row in records if row["producer_category"] == category]
+        styles = {row["assistant_style"] for row in subset}
+        assert styles == {"kisa", "aciklamali", "maddeli", "samimi", "resmi"}
+        assert abs(sum(row["question_form"] == "yazim_hatasi" for row in subset) / len(subset) - 0.05) < 0.002
+        openings = {}
+        for row in subset:
+            openings[row["opening"]] = openings.get(row["opening"], 0) + 1
+        assert max(openings.values()) / len(subset) <= 0.10
 
     output = tmp_path / "batch_001"
     saved = write_batch(output, 55, seed=6)
@@ -67,6 +76,24 @@ def test_sft_batch_report_aggregates_categories_and_review_state(tmp_path, capsy
     assert report["batch_count"] == 2 and report["total_records"] == 28
     assert sum(report["category_counts"].values()) == 28
     assert report["human_approval_required"] is True
+    assert sum(report["assistant_style_counts"].values()) == 28
+    assert sum(report["opening_counts"].values()) == 28
     assert main(["--report"]) == 0
     printed = json.loads(capsys.readouterr().out)
     assert "category_balance" in printed and "batches" in printed
+
+
+def test_producer_version_writes_new_batches_without_mutating_old_party(tmp_path):
+    import pytest
+
+    from nyxzos.data.sft_gen import PRODUCER_VERSION
+
+    output = tmp_path / "batch_old"
+    manifest = write_batch(output, 20, seed=93)
+    record_bytes = (output / "conversations.jsonl").read_bytes()
+    manifest_bytes = (output / "batch.json").read_bytes()
+    assert manifest["producer_version"] == PRODUCER_VERSION == "sft-gen-v3"
+    with pytest.raises(FileExistsError):
+        write_batch(output, 20, seed=94)
+    assert (output / "conversations.jsonl").read_bytes() == record_bytes
+    assert (output / "batch.json").read_bytes() == manifest_bytes
