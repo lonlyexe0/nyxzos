@@ -2,7 +2,7 @@ import json
 
 from nyxzos.collect.code_tasks import (
     _STRUCTURAL_VARIANTS, _family_specs, _make_task, augment_training_tasks, diversity_report,
-    load_extra_code_tasks, split_tasks_v5,
+    family_novelty_report, load_extra_code_tasks, split_tasks_v5,
     generate_tasks, verify_task, write_jsonl,
 )
 
@@ -113,6 +113,28 @@ def test_every_code_family_parametric_solution_passes_hidden_tests_in_pyrun():
         ok, reason = verify_task(task, timeout=2.0)
         assert ok, f"{spec[0]}: {reason}"
         assert len(task["tests"].splitlines()) >= 4, spec[0]
+
+
+def test_family_novelty_separates_structural_transfer_from_new_primitives():
+    train = [
+        {"family_id": "list_filter", "instruction": "Listedeki sayıları filtrele.",
+         "solution": "def solve(values):\n    result = []\n    for value in values:\n        if value > 0:\n            result.append(value)\n    return result"},
+        {"family_id": "dict_count", "instruction": "Sözlükteki değerleri say.",
+         "solution": "def solve(values):\n    return sum(values.values())"},
+    ]
+    test = [
+        {"family_id": "new_filter", "instruction": "Dizideki elemanları seç.",
+         "solution": "def solve(items):\n    result = []\n    for item in items:\n        if item > 0:\n            result.append(item)\n    return result"},
+        {"family_id": "new_recursion", "instruction": "Liste toplamını kendine çağırarak hesapla.",
+         "solution": "def solve(items):\n    if not items:\n        return 0\n    return items[0] + solve(items[1:])"},
+    ]
+    report = family_novelty_report(train, test, structural_threshold=0.7)
+    by_family = {row["family_id"]: row for row in report["families"]}
+    assert by_family["new_filter"]["subset"] == "kolay_transfer"
+    assert by_family["new_recursion"]["subset"] == "gercekten_yeni"
+    assert "oyku" in by_family["new_recursion"]["unseen_primitives"]
+    assert by_family["new_filter"]["all_primitives_covered"] is True
+    assert {row["family_id"] for row in report["training_family_primitives"]} == {"list_filter", "dict_count"}
 
 
 def test_malformed_or_unsafe_solution_is_rejected():
