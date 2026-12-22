@@ -102,8 +102,43 @@ def _leakage_check(rows: list[dict[str, Any]], eval_dir: Path) -> tuple[int, lis
     return checked, leaked, None
 
 
+def _approved_batch_rows(directory: Path) -> tuple[list[dict[str, Any]], dict[str, int], list[str]]:
+    rows: list[dict[str, Any]] = []
+    stats = {"approved_batches": 0, "approved_records": 0, "pending_batches": 0, "rejected_batches": 0}
+    errors = []
+    if not directory.is_dir():
+        return rows, stats, errors
+    root = directory.resolve()
+    for folder in sorted(directory.iterdir()):
+        if folder.is_symlink() or not folder.is_dir() or not folder.resolve().is_relative_to(root):
+            continue
+        manifest_path = folder / "batch.json"
+        if manifest_path.is_symlink() or not manifest_path.is_file() or not manifest_path.resolve().is_relative_to(folder.resolve()):
+            continue
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            status = manifest.get("review_status", "pending")
+            if status != "approved":
+                if status == "rejected": stats["rejected_batches"] += 1
+                else: stats["pending_batches"] += 1
+                continue
+            records_name = str(manifest.get("records_file", "conversations.jsonl"))
+            records_path = folder / records_name
+            if records_path.is_symlink() or not records_path.resolve().is_relative_to(folder.resolve()):
+                raise ValueError("kayıt yolu kök dışına çıkıyor")
+            batch_rows = _jsonl(records_path)
+            if any(not _approved(row) for row in batch_rows):
+                raise ValueError("onaylı parti kaydında insan_onayi=true eksik")
+            rows.extend(batch_rows)
+            stats["approved_batches"] += 1
+            stats["approved_records"] += len(batch_rows)
+        except (OSError, ValueError) as exc:
+            errors.append(f"{folder.name}: {exc}")
+    return rows, stats, errors
+
+
 def inspect(*, pilot: Path, parent: Path, config_path: Path = DEFAULT_CONFIG,
-            hw_path: Path = DEFAULT_HW) -> dict[str, Any]:
+            hw_path: Path = DEFAULT_HW, batches: Path | None = None) -> dict[str, Any]:
     config = _yaml(config_path)
     hw = _yaml(hw_path)
     sft = config.get("sft") or {}
@@ -116,6 +151,9 @@ def inspect(*, pilot: Path, parent: Path, config_path: Path = DEFAULT_CONFIG,
             rows.extend(_jsonl(path))
     except (OSError, ValueError) as exc:
         parse_error = str(exc)
+    batch_dir = batches or Path(os.environ.get("NYXZOS_SFT_BATCH_DIR") or pilot.parent / "sft_gen")
+    batch_rows, batch_stats, batch_errors = _approved_batch_rows(batch_dir.expanduser())
+    rows.extend(batch_rows)
     approved = [row for row in rows if _approved(row)]
     rejected = [row for row in rows if str(row.get("durum", "")).casefold() in {"rejected", "reddedildi", "red"}
                 or row.get("inceleme_durumu") == "reddedildi"
@@ -123,9 +161,12 @@ def inspect(*, pilot: Path, parent: Path, config_path: Path = DEFAULT_CONFIG,
     pending = max(0, len(rows) - len(approved) - len(rejected))
     from nyxzos.data.sft_mix import _CATEGORY_ALIASES  # sft_mix ile aynı eşleme (ör. bilmiyorum → belirsizlik)
 
-    category_counts = Counter(_CATEGORY_ALIASES.get(c, c) for c in (
-        str(row.get("mix_kategori") or row.get("kategori") or "bilinmiyor") for row in approved))
     quotas = sft.get("category_quotas") or {}
+    category_counts: Counter[str] = Counter()
+    for row in approved:
+        raw_category = str(row.get("mix_kategori") or row.get("kategori") or row.get("producer_category") or "diger")
+        mapped = _CATEGORY_ALIASES.get(raw_category, raw_category)
+        category_counts[mapped if mapped in quotas else "diger"] += 1
     min_records = int(sft.get("min_approved_records", 100))
     quota_sum = sum(float(value) for value in quotas.values())
     targets = {str(key): math.ceil(min_records * float(value) / quota_sum) for key, value in quotas.items()} if quota_sum else {}
@@ -228,6 +269,7 @@ def inspect(*, pilot: Path, parent: Path, config_path: Path = DEFAULT_CONFIG,
 
     blockers = []
     if parse_error: blockers.append("pilot JSONL okunamadı: " + parse_error)
+    if batch_errors: blockers.append("SFT partisi okunamadı: " + "; ".join(batch_errors))
     if count < min_records: blockers.append(f"onaylı kayıt eşiği eksik ({count}/{min_records})")
     if missing_quota: blockers.append("kategori kotası eksik: " + ", ".join(f"{k} {category_counts[k]}/{targets[k]}" for k in missing_quota))
     if pii_bad: blockers.append(f"kişisel veri temizleme bayrağı eksik ({len(pii_bad)} kayıt)")
@@ -239,6 +281,7 @@ def inspect(*, pilot: Path, parent: Path, config_path: Path = DEFAULT_CONFIG,
     elif not tokenizer_match: blockers.append("ebeveyn ve SFT tokenizer hash'i uyuşmuyor")
     return {"status": "HAZIR" if not blockers else "EKSİK", "approved": count, "pending": pending,
             "rejected": len(rejected), "total": len(rows), "category_counts": dict(category_counts),
+            "batches": {**batch_stats, "directory": str(batch_dir), "errors": batch_errors},
             "category_targets": targets, "category_missing": missing_quota,
             "pii_flagged": len(pii_bad), "eval_v5_leakage": {"checked_messages": checked, "matches": leaked,
                                                                   "error": leak_error},
@@ -263,18 +306,24 @@ def inspect(*, pilot: Path, parent: Path, config_path: Path = DEFAULT_CONFIG,
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m nyxzos sft-ready")
     parser.add_argument("--pilot", type=Path, default=Path("data/sft_pilot"))
+    parser.add_argument("--batches", type=Path, default=None, help="SFT üretici parti dizini (varsayılan data/sft_gen)")
     parser.add_argument("--parent", type=Path, default=Path("runs/kalliope_v5_27500"))
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--hw", type=Path, default=DEFAULT_HW)
     args = parser.parse_args(argv)
     try:
-        report = inspect(pilot=args.pilot.expanduser(), parent=args.parent.expanduser(),
+        report = inspect(pilot=args.pilot.expanduser(), batches=args.batches.expanduser() if args.batches else None,
+                         parent=args.parent.expanduser(),
                          config_path=args.config.expanduser(), hw_path=args.hw.expanduser())
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"EKSİK: {exc}", file=sys.stderr)
         return 1
     print(f"SFT hazırlık: {report['status']}")
     print(f"Kayıt: onaylı {report['approved']} · bekleyen {report['pending']} · red {report['rejected']}")
+    batches = report.get("batches", {})
+    print(f"Partiler: onaylı {batches.get('approved_batches', 0)} "
+          f"({batches.get('approved_records', 0)} kayıt) · bekleyen {batches.get('pending_batches', 0)} "
+          f"· red {batches.get('rejected_batches', 0)}")
     print("Kategori: " + (", ".join(f"{key} {report['category_counts'].get(key, 0)}/{value}"
                                     for key, value in report["category_targets"].items()) or "kota yok"))
     print(f"Kişisel veri bayrağı eksik: {report['pii_flagged']} · eval_v5 sızıntı eşleşmesi: "

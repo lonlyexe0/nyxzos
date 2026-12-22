@@ -860,6 +860,12 @@
         });
       },
       getSftPilot() { return jsonFetch("/api/sft-pilot"); },
+      getSftBatches() { return jsonFetch("/api/sft-batches"); },
+      updateSftBatch(id, changes) {
+        return jsonFetch("/api/sft-batches/" + encodeURIComponent(id), {
+          method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes),
+        });
+      },
       updateSftPilot(id, changes) {
         return jsonFetch("/api/sft-pilot/" + encodeURIComponent(id), {
           method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes),
@@ -943,6 +949,11 @@
     sftPilot: { records: [], summary: { onayli: 0, reddedildi: 0, beklemede: 0, total: 0 }, category_quota: {} },
     sftPilotIndex: 0,
     sftPilotDraft: { onaylayan: "", note: "", messages: {} },
+    sftPilotView: "records",
+    sftBatches: [],
+    sftBatchIndex: 0,
+    sftBatchSampleIndex: 0,
+    sftBatchDraft: { reviewer: "", note: "" },
     reviewPool: [],
     reviewPoolIndex: 0,
     reviewPoolDraft: { note: "", messages: {} },
@@ -1747,12 +1758,60 @@
       }
     } else if (appState.activePanel === "sft-pilot") {
       const title = "SFT ONAY (/api/sft-pilot)";
-      const headBtns = B("[ Yenile ]", "sft-pilot:refresh") + "  " + B("[ Kapat ]", "panel:close");
-      const headGap = Math.max(1, inner - visLen(title) - visLen("[ Yenile ]  [ Kapat ]"));
+      const viewLabel = appState.sftPilotView === "batches" ? "[ Tekil kayitlar ]" : "[ Partiler ]";
+      const headBtns = B(viewLabel, "sft-pilot:view") + "  " + B("[ Yenile ]", "sft-pilot:refresh") + "  " + B("[ Kapat ]", "panel:close");
+      const headGap = Math.max(1, inner - visLen(title) - visLen(viewLabel + "  [ Yenile ]  [ Kapat ]"));
       rows.push(renderPanelRow('<span class="n">' + esc(title) + "</span>" + " ".repeat(headGap) + headBtns,
-        visLen(title) + headGap + visLen("[ Yenile ]  [ Kapat ]"), W));
+        visLen(title) + headGap + visLen(viewLabel + "  [ Yenile ]  [ Kapat ]"), W));
       rows.push(F("+" + "-".repeat(W - 2) + "+"));
       const pilot = appState.sftPilot || {};
+      if (appState.sftPilotView === "batches") {
+        const batches = Array.isArray(appState.sftBatches) ? appState.sftBatches : [];
+        if (!batches.length) {
+          rows.push(renderPanelRow('<span class="m">SFT partisi yok (/api/sft-batches)</span>', 37, W));
+        } else {
+          appState.sftBatchIndex = Math.min(Math.max(0, appState.sftBatchIndex), batches.length - 1);
+          const batch = batches[appState.sftBatchIndex];
+          const meta = batch.manifest || {};
+          const samples = Array.isArray(batch.sample) ? batch.sample : [];
+          rows.push(renderPanelRow(B("[ Onceki parti ]", "sft-batch:prev") + " " +
+            B("[ Sonraki parti ]", "sft-batch:next") + "  " + String(appState.sftBatchIndex + 1) + "/" + batches.length,
+            Math.min(inner, 42), W));
+          const distribution = meta.category_distribution || meta.category_counts || {};
+          const lint = meta.lint_summary || {};
+          for (const line of wrapText("parti=" + String(meta.batch_id || "?") + " · durum=" + String(meta.review_status || "beklemede") +
+            " · uretici=" + String(meta.producer_version || meta.generator_version || "veri yok") +
+            " · tohum=" + String(meta.seed == null ? "veri yok" : meta.seed), inner)) {
+            rows.push(renderPanelRow(esc(line), visLen(line), W));
+          }
+          const batchLabel = meta.review_label || (meta.review_status === "approved" ? "parti_orneklem_onayi" : "");
+          if (batchLabel) rows.push(renderPanelRow(esc("onay etiketi=" + String(batchLabel)),
+            Math.min(inner, visLen("onay etiketi=" + String(batchLabel))), W));
+          rows.push(renderPanelRow(esc("kategori=" + JSON.stringify(distribution) + " · lint=" + JSON.stringify(lint) +
+            " · review_rate=" + String(meta.review_rate == null ? "veri yok" : meta.review_rate)), Math.min(inner, 80), W));
+          if (!samples.length) {
+            rows.push(renderPanelRow('<span class="m">rastgele inceleme orneklemi yok</span>', 36, W));
+          } else {
+            appState.sftBatchSampleIndex = Math.min(Math.max(0, appState.sftBatchSampleIndex), samples.length - 1);
+            const sample = samples[appState.sftBatchSampleIndex];
+            rows.push(renderPanelRow("ORNEK " + (appState.sftBatchSampleIndex + 1) + "/" + samples.length + " · " +
+              String(sample.id || "?"), Math.min(inner, 42), W));
+            for (const message of (Array.isArray(sample.messages) ? sample.messages : [])) {
+              const text = String(message.role || "mesaj").toUpperCase() + ": " + String(message.content || "");
+              for (const part of wrapText(text, inner)) rows.push(renderPanelRow(esc(part), visLen(part), W));
+            }
+            rows.push(renderPanelRow(B("[ Onceki ornek ]", "sft-batch:sample-prev") + " " +
+              B("[ Sonraki ornek ]", "sft-batch:sample-next"), 44, W));
+          }
+          rows.push(renderPanelRow(F("Sahip takma adi: ") + '<input id="sft-batch-reviewer" class="ascii-input panel-search" type="text" ' +
+            'aria-label="SFT parti onaylayan" value="' + esc(appState.sftBatchDraft.reviewer) + '">', Math.min(inner, 34), W));
+          rows.push(renderPanelRow(F("Not: ") + '<input id="sft-batch-note" class="ascii-input panel-search" type="text" ' +
+            'aria-label="SFT parti notu" value="' + esc(appState.sftBatchDraft.note) + '">', Math.min(inner, 24), W));
+          rows.push(renderPanelRow(B("[ Partiyi onayla ]", "sft-batch:approve") + "  " + B("[ Partiyi reddet ]", "sft-batch:reject"), 42, W));
+        }
+        if (appState.panelError) for (const line of wrapText(appState.panelError, inner))
+          rows.push(renderPanelRow('<span class="err">' + esc(line) + "</span>", visLen(line), W));
+      } else {
       const summary = pilot.summary || {};
       const totals = "onayli " + (summary.onayli || 0) + " | reddedildi " + (summary.reddedildi || 0) +
         " | beklemede " + (summary.beklemede || 0) + " | toplam " + (summary.total || 0);
@@ -1803,6 +1862,7 @@
       }
       if (appState.panelError) {
         for (const line of wrapText(appState.panelError, inner)) rows.push(renderPanelRow('<span class="err">' + esc(line) + "</span>", visLen(line), W));
+      }
       }
     } else if (appState.activePanel === "review-pool") {
       const title = "INCELEME HAVUZU (/api/review-pool)";
@@ -2417,6 +2477,43 @@
     renderPanel();
   }
 
+  async function refreshSftBatches() {
+    try {
+      const result = await api.getSftBatches();
+      appState.sftBatches = result && Array.isArray(result.batches) ? result.batches : [];
+      appState.sftBatchIndex = Math.min(appState.sftBatchIndex, Math.max(0, appState.sftBatches.length - 1));
+      appState.sftBatchSampleIndex = 0;
+      appState.panelError = null;
+    } catch (err) {
+      appState.panelError = "SFT partileri yuklenemedi: " + err.message;
+    }
+    renderPanel();
+  }
+
+  function captureSftBatchDraft() {
+    const reviewer = document.getElementById("sft-batch-reviewer");
+    const note = document.getElementById("sft-batch-note");
+    if (reviewer) appState.sftBatchDraft.reviewer = reviewer.value;
+    if (note) appState.sftBatchDraft.note = note.value;
+  }
+
+  async function updateSftBatch(action) {
+    captureSftBatchDraft();
+    const batch = (appState.sftBatches || [])[appState.sftBatchIndex];
+    if (!batch || !batch.manifest) return;
+    try {
+      await api.updateSftBatch(batch.manifest.batch_id, { action, reviewer: appState.sftBatchDraft.reviewer,
+        note: appState.sftBatchDraft.note });
+      appState.panelNotice = action === "approve" ? "SFT partisi orneklem onayiyla onaylandi." : "SFT partisi reddedildi.";
+      appState.sftBatchDraft.note = "";
+      await refreshSftBatches();
+      await refreshSftPilot();
+    } catch (err) {
+      appState.panelError = "SFT parti karari kaydedilemedi: " + err.message;
+      renderPanel();
+    }
+  }
+
   function captureSftPilotDraft() {
     const reviewer = document.getElementById("sft-reviewer");
     const note = document.getElementById("sft-note");
@@ -2913,6 +3010,7 @@
       renderAll();
     } else if (action === "panel:sft-pilot") {
       appState.activePanel = appState.activePanel === "sft-pilot" ? null : "sft-pilot";
+      appState.sftPilotView = "records";
       appState.panelError = null;
       if (appState.activePanel === "sft-pilot") await refreshSftPilot();
       renderAll();
@@ -3057,7 +3155,35 @@
     } else if (action === "human-eval:refresh") {
       await refreshHumanEval();
     } else if (action === "sft-pilot:refresh") {
-      await refreshSftPilot();
+      if (appState.sftPilotView === "batches") await refreshSftBatches();
+      else await refreshSftPilot();
+    } else if (action === "sft-pilot:view") {
+      captureSftBatchDraft();
+      appState.sftPilotView = appState.sftPilotView === "batches" ? "records" : "batches";
+      if (appState.sftPilotView === "batches") await refreshSftBatches();
+      else await refreshSftPilot();
+    } else if (action === "sft-batch:prev") {
+      captureSftBatchDraft();
+      appState.sftBatchIndex = Math.max(0, appState.sftBatchIndex - 1);
+      appState.sftBatchSampleIndex = 0;
+      renderPanel();
+    } else if (action === "sft-batch:next") {
+      captureSftBatchDraft();
+      appState.sftBatchIndex = Math.min((appState.sftBatches || []).length - 1, appState.sftBatchIndex + 1);
+      appState.sftBatchSampleIndex = 0;
+      renderPanel();
+    } else if (action === "sft-batch:sample-prev") {
+      appState.sftBatchSampleIndex = Math.max(0, appState.sftBatchSampleIndex - 1);
+      renderPanel();
+    } else if (action === "sft-batch:sample-next") {
+      const batch = (appState.sftBatches || [])[appState.sftBatchIndex];
+      appState.sftBatchSampleIndex = Math.min((batch && batch.sample || []).length - 1,
+        appState.sftBatchSampleIndex + 1);
+      renderPanel();
+    } else if (action === "sft-batch:approve") {
+      await updateSftBatch("approve");
+    } else if (action === "sft-batch:reject") {
+      await updateSftBatch("reject");
     } else if (action === "sft-pilot:prev") {
       captureSftPilotDraft();
       appState.sftPilotIndex = Math.max(0, appState.sftPilotIndex - 1);
@@ -3352,6 +3478,8 @@
     if (ev.target && ev.target.id === "human-eval-note") appState.humanEvalDraft.note = ev.target.value;
     if (ev.target && ev.target.id === "sft-reviewer") appState.sftPilotDraft.onaylayan = ev.target.value;
     if (ev.target && ev.target.id === "sft-note") appState.sftPilotDraft.note = ev.target.value;
+    if (ev.target && ev.target.id === "sft-batch-reviewer") appState.sftBatchDraft.reviewer = ev.target.value;
+    if (ev.target && ev.target.id === "sft-batch-note") appState.sftBatchDraft.note = ev.target.value;
     if (ev.target && ev.target.id === "review-pool-note") appState.reviewPoolDraft.note = ev.target.value;
     if (ev.target && ev.target.id && ev.target.id.startsWith("review-pool-message-")) {
       const index = Number(ev.target.id.slice("review-pool-message-".length));

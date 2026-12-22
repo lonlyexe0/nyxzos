@@ -47,9 +47,13 @@ def test_sft_batch_sample_review_approves_or_rejects_whole_batch(tmp_path):
         status, result = _request(base, "/api/sft-batches/batch_001", "PATCH",
                                   {"action": "approve", "reviewer": "sahip"})
         assert status == 200 and result["approved_records"] == 20
+        assert result["backup"] == "conversations.jsonl.v001.bak"
+        assert (root / "batch_001" / result["backup"]).is_file()
         rows = [json.loads(line) for line in (root / "batch_001/conversations.jsonl").read_text().splitlines()]
         assert all(row["human_onayi"] is True for row in rows)
-        assert all(row["meta"]["review"]["label"] == "parti örneklem onayı" for row in rows)
+        assert all(row["parti_orneklem_onayi"] is True and row["review_label"] == "parti_orneklem_onayi" for row in rows)
+        assert all(row["onaylayan"] == "sahip" and row["onay_zamani"] for row in rows)
+        assert all(row["meta"]["review"]["label"] == "parti_orneklem_onayi" for row in rows)
         assert _request(base, "/api/sft-batches/batch_001", "PATCH",
                         {"action": "reject", "reviewer": "sahip"})[0] == 400
     finally:

@@ -42,7 +42,7 @@ sft:
   replay_ratio: 0.20
   replay_data: ${NYXZOS_SFT_REPLAY_DATA}  # Türkçe metinli, train/val klasörlü Parquet dizini; yol kodda tutulmaz
   category_quotas:
-    gundelik: 25
+    gundelik: 22
     soru-cevap: 15
     cok-turlu: 15
     mantik: 10
@@ -52,6 +52,7 @@ sft:
     belirsizlik: 5
     baglam-hatirlama: 3
     deyim: 2
+    diger: 3
 eval_suite:
   data: ${NYXZOS_SFT_EVAL_DIR:-tests/fixtures/eval_v5}
   every: 200
