@@ -13,7 +13,12 @@ from pathlib import Path
 from typing import Any, Sequence
 
 DEFAULT_KINDS: tuple[str, ...] = ("add", "sub", "mul", "div", "mixed", "word_tr", "word_en", "word2", "linear")
-VALID_KINDS: frozenset[str] = frozenset(DEFAULT_KINDS)
+V5_KINDS: tuple[str, ...] = (
+    "carry_add", "borrow_sub", "signed_add", "signed_sub", "signed_mul", "div_rem",
+    "frac_add", "frac_sub", "frac_mul", "frac_simplify", "decimal", "paren", "algebra",
+    "unit_conv", "geometry", "word2_tr",
+)
+VALID_KINDS: frozenset[str] = frozenset((*DEFAULT_KINDS, *V5_KINDS))
 
 _TR_UNITS: tuple[str, ...] = ("elma", "kalem", "TL", "kitap", "litre", "sayfa")
 _EN_UNITS: tuple[str, ...] = ("apples", "books", "pencils", "dollars", "pages", "liters")
@@ -293,9 +298,9 @@ _WORD2_NAMES_EN: tuple[str, ...] = ("Alex", "Sam", "Jordan", "Taylor")
 _WORD2_ORDERS: tuple[str, ...] = ("mul_sub", "mul_add", "add_mul", "sub_mul")
 
 
-def _gen_word2(rng: random.Random, max_digits: int) -> dict[str, Any]:
+def _gen_word2(rng: random.Random, max_digits: int, *, language: str | None = None) -> dict[str, Any]:
     """İki işlemli, tam sayı cevaplı ve ara işlemleri kaydedilmiş TR/EN sözel problem."""
-    language = rng.choice(("tr", "en"))
+    language = language or rng.choice(("tr", "en"))
     template_id = rng.randrange(4)
     order = rng.choice(_WORD2_ORDERS)
     limit = (10**max_digits) - 1
@@ -415,6 +420,13 @@ def _gen_word2(rng: random.Random, max_digits: int) -> dict[str, Any]:
         "family_id": f"word2:{language}:t{template_id}:{order}",
     }
 
+
+def _gen_word2_tr(rng: random.Random, max_digits: int) -> dict[str, Any]:
+    problem = _gen_word2(rng, max_digits, language="tr")
+    problem["kind"] = "word2_tr"
+    problem["family_id"] = problem["family_id"].replace("word2:tr:", "word2_tr:tr:", 1)
+    return problem
+
 def _gen_linear(rng: random.Random, max_digits: int) -> dict[str, Any]:
     """Doğrusal denklem: ax + b = c veya ax - b = c; tüm sabitler <= 10^max_digits - 1."""
     max_val = (10**max_digits) - 1
@@ -471,6 +483,215 @@ def _gen_linear(rng: random.Random, max_digits: int) -> dict[str, Any]:
     }
 
 
+def _carry_count(a: int, b: int) -> int:
+    count, carry = 0, 0
+    while a or b or carry:
+        total = a % 10 + b % 10 + carry
+        carry = int(total >= 10)
+        count += carry
+        a //= 10
+        b //= 10
+    return count
+
+
+def _borrow_count(a: int, b: int) -> int:
+    """a>=b için onluk basamaklar arasında yapılan ödünçlerin sayısı."""
+    count, borrow = 0, 0
+    while a or b:
+        da, db = a % 10, b % 10
+        needs = da - borrow < db
+        borrow = int(needs)
+        count += borrow
+        a //= 10
+        b //= 10
+    return count
+
+
+def _family(kind: str, template: int, *parts: str) -> str:
+    return f"{kind}:t{template}:" + ":".join(parts)
+
+
+def _gen_carry_add(rng: random.Random, max_digits: int) -> dict[str, Any]:
+    # Aile yalnız şablon ve basamak yapısına bağlı; operand değerleri aile anahtarına girmez.
+    a, b = _rand_int_digits(rng, max_digits), _rand_int_digits(rng, max_digits)
+    while max_digits > 1 and _carry_count(a, b) == 0:
+        a, b = _rand_int_digits(rng, max_digits), _rand_int_digits(rng, max_digits)
+    template = rng.randrange(2)
+    question = (f"{a} + {b} işleminde toplam kaçtır?" if template == 0
+                else f"{a} ile {b} sayısını toplayın.")
+    return {"question": question, "answer": str(a + b), "raw_answer": str(a + b), "unit": None,
+            "kind": "carry_add", "origin": "programatik", "meta": {"carry_count": _carry_count(a, b)},
+            "params": {"a": a, "b": b}, "family_id": _family("carry_add", template,
+                                                                     f"d{_ndigits(a)}", f"d{_ndigits(b)}")}
+
+
+def _gen_borrow_sub(rng: random.Random, max_digits: int) -> dict[str, Any]:
+    a, b = _rand_int_digits(rng, max_digits), _rand_int_digits(rng, max_digits)
+    if a < b:
+        a, b = b, a
+    while max_digits > 1 and _borrow_count(a, b) == 0:
+        a, b = _rand_int_digits(rng, max_digits), _rand_int_digits(rng, max_digits)
+        if a < b:
+            a, b = b, a
+    template = rng.randrange(2)
+    question = (f"{a} sayısından {b} çıkarılırsa sonuç kaçtır?" if template == 0
+                else f"{a} − {b} işlemini hesaplayın.")
+    return {"question": question, "answer": str(a - b), "raw_answer": str(a - b), "unit": None,
+            "kind": "borrow_sub", "origin": "programatik", "meta": {"borrow_count": _borrow_count(a, b)},
+            "params": {"a": a, "b": b}, "family_id": _family("borrow_sub", template,
+                                                                     f"d{_ndigits(a)}", f"d{_ndigits(b)}")}
+
+
+def _signed_pair(rng: random.Random, max_digits: int) -> tuple[int, int]:
+    a, b = _rand_int_digits(rng, max_digits), _rand_int_digits(rng, max_digits)
+    return (a if rng.randrange(2) else -a), (b if rng.randrange(2) else -b)
+
+
+def _gen_signed(rng: random.Random, max_digits: int, op: str) -> dict[str, Any]:
+    a, b = _signed_pair(rng, max_digits)
+    symbol = {"add": "+", "sub": "−", "mul": "×"}[op]
+    answer = {"add": a + b, "sub": a - b, "mul": a * b}[op]
+    template = rng.randrange(2)
+    question = f"({a}) {symbol} ({b}) kaç eder?" if template == 0 else f"Hesaplayın: ({a}) {symbol} ({b})"
+    kind = f"signed_{op}"
+    family = _family(kind, template, f"d{_ndigits(a)}", f"d{_ndigits(b)}", "same" if (a < 0) == (b < 0) else "mixed_sign")
+    return {"question": question, "answer": str(answer), "raw_answer": str(answer), "unit": None,
+            "kind": kind, "origin": "programatik", "params": {"a": a, "b": b}, "family_id": family}
+
+
+def _gen_div_rem(rng: random.Random, max_digits: int) -> dict[str, Any]:
+    max_value = 10**max_digits - 1
+    divisor = rng.randint(2, max(2, min(99, max_value)))
+    quotient_max = max(1, min(999, max_value // divisor))
+    quotient = rng.randint(1, quotient_max)
+    remainder = rng.randint(0, min(divisor - 1, max_value - divisor * quotient))
+    dividend = divisor * quotient + remainder
+    template = rng.randrange(2)
+    question = (f"{dividend}'yi {divisor}'e bölünce bölüm ve kalan nedir?" if template == 0
+                else f"{dividend} ÷ {divisor} işleminin bölümünü ve kalanını bulun.")
+    return {"question": question, "answer": f"Bölüm: {quotient}, kalan: {remainder}",
+            "raw_answer": f"Bölüm: {quotient}, kalan: {remainder}", "unit": None, "kind": "div_rem",
+            "origin": "programatik", "params": {"dividend": dividend, "divisor": divisor,
+                                                    "quotient": quotient, "remainder": remainder},
+            "family_id": _family("div_rem", template, f"d{_ndigits(dividend)}", f"d{_ndigits(divisor)}")}
+
+
+def _gen_fraction(rng: random.Random, max_digits: int, op: str) -> dict[str, Any]:
+    a, b = rng.randint(1, 99), rng.randint(2, 99)
+    if op == "simplify":
+        g = rng.randint(2, 9)
+        a, b = a * g, b * g
+        result = Fraction(a, b)
+        expr = f"{a}/{b} kesrini sadeleştirin."
+        template = 0
+        kind = "frac_simplify"
+        params = {"a": a, "b": b}
+    else:
+        c, d = rng.randint(1, 99), rng.randint(2, 99)
+        left, right = Fraction(a, b), Fraction(c, d)
+        result = {"add": left + right, "sub": left - right, "mul": left * right}[op]
+        symbol = {"add": "+", "sub": "−", "mul": "×"}[op]
+        expr = f"{a}/{b} {symbol} {c}/{d} işlemini sadeleştirerek hesaplayın."
+        template = rng.randrange(2)
+        kind = f"frac_{op}"
+        params = {"a": a, "b": b, "c": c, "d": d}
+    family = _family(kind, template, f"d{_ndigits(a)}", f"d{_ndigits(b)}")
+    return {"question": expr, "answer": _fmt_fraction(result), "raw_answer": _fmt_fraction(result),
+            "unit": None, "kind": kind, "origin": "programatik", "params": params,
+            "family_id": family}
+
+
+def _gen_decimal(rng: random.Random, max_digits: int) -> dict[str, Any]:
+    # Ondalıklar iki basamaklıdır; ROUND_HALF_UP ile iki ondalık basamağa yuvarlanır.
+    from decimal import Decimal, ROUND_HALF_UP
+
+    a = Decimal(rng.randint(-999, 999)).scaleb(-2)
+    b = Decimal(rng.randint(-999, 999)).scaleb(-2)
+    op = rng.choice(("add", "sub", "mul"))
+    exact = {"add": a + b, "sub": a - b, "mul": a * b}[op]
+    answer = exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    template = rng.randrange(2)
+    symbol = {"add": "+", "sub": "−", "mul": "×"}[op]
+    question = f"{a:.2f} {symbol} {b:.2f} işlemini iki ondalık basamağa ROUND_HALF_UP ile yuvarlayın."
+    family = _family("decimal", template, "d2", "d2", op)
+    return {"question": question, "answer": f"{answer:.2f}", "raw_answer": f"{answer:.2f}", "unit": None,
+            "kind": "decimal", "origin": "programatik", "meta": {"rounding": "ROUND_HALF_UP", "places": 2},
+            "params": {"a": f"{a:.2f}", "b": f"{b:.2f}", "op": op}, "family_id": family}
+
+
+def _gen_paren(rng: random.Random, max_digits: int) -> dict[str, Any]:
+    a, b, c = (_rand_int_digits(rng, max_digits) for _ in range(3))
+    subtract = bool(rng.randrange(2))
+    inner = a - b if subtract else a + b
+    answer = inner * c
+    symbol = "−" if subtract else "+"
+    template = rng.randrange(2)
+    question = f"({a} {symbol} {b}) × {c} işlemini hesaplayın." if template == 0 else f"Önce parantezi, sonra çarpımı yapın: ({a} {symbol} {b}) × {c}."
+    kind = "paren"
+    return {"question": question, "answer": str(answer), "raw_answer": str(answer), "unit": None, "kind": kind,
+            "origin": "programatik", "params": {"a": a, "b": b, "c": c, "op": "sub" if subtract else "add"},
+            "family_id": _family(kind, template, "sub" if subtract else "add", f"d{_ndigits(a)}",
+                                 f"d{_ndigits(b)}", f"d{_ndigits(c)}")}
+
+
+def _gen_algebra(rng: random.Random, max_digits: int) -> dict[str, Any]:
+    a = rng.randint(1, min(20, 10**max_digits - 1))
+    b = rng.randint(-99, 99)
+    x = rng.randint(-30, 30)
+    c = a * x + b
+    template = rng.randrange(2)
+    question = f"{a}x + ({b}) = {c} denkleminde x'i bulun." if template == 0 else f"Denklemi çöz: {a}x + ({b}) = {c}."
+    return {"question": question, "answer": str(x), "raw_answer": str(x), "unit": None, "kind": "algebra",
+            "origin": "programatik", "params": {"a": a, "b": b, "c": c, "x": x},
+            "family_id": _family("algebra", template, f"d{_ndigits(a)}", "integer_solution")}
+
+
+def _gen_unit_conv(rng: random.Random, max_digits: int) -> dict[str, Any]:
+    choices = (("km", "m", 1000, 1), ("m", "km", 1, 1000), ("m", "cm", 100, 1),
+               ("cm", "m", 1, 100), ("kg", "g", 1000, 1), ("g", "kg", 1, 1000),
+               ("saat", "dakika", 60, 1), ("dakika", "saat", 1, 60))
+    source, target, factor_num, factor_den = rng.choice(choices)
+    numerator, denominator = rng.randint(1, 50), rng.choice((1, 2, 4, 5, 10))
+    value = Fraction(numerator, denominator)
+    result = value * Fraction(factor_num, factor_den)
+    template = rng.randrange(2)
+    question = f"{_fmt_fraction(value)} {source} kaç {target} eder?" if template == 0 else f"{_fmt_fraction(value)} {source} değerini {target} cinsine çevirin."
+    return {"question": question, "answer": _fmt_fraction(result), "raw_answer": _fmt_fraction(result), "unit": target,
+            "kind": "unit_conv", "origin": "programatik",
+            "params": {"value_num": value.numerator, "value_den": value.denominator,
+                       "factor_num": factor_num, "factor_den": factor_den,
+                       "source": source, "target": target},
+            "family_id": _family("unit_conv", template, source, target, f"d{_ndigits(numerator)}")}
+
+
+def _gen_geometry(rng: random.Random, max_digits: int) -> dict[str, Any]:
+    shape = rng.choice(("rectangle", "triangle"))
+    measure = rng.choice(("alan", "çevre"))
+    template = rng.randrange(2)
+    if shape == "rectangle":
+        a, b = rng.randint(2, 50), rng.randint(2, 50)
+        value = a * b if measure == "alan" else 2 * (a + b)
+        params = {"shape": shape, "measure": measure, "a": a, "b": b}
+        subject = f"kenarları {a} cm ve {b} cm olan dikdörtgenin {measure}"
+    else:
+        a, b = rng.randint(3, 20), rng.randint(3, 20)
+        if measure == "alan":
+            height = rng.randint(2, 20)
+            value = Fraction(a * height, 2)
+            params = {"shape": shape, "measure": measure, "a": a, "b": height}
+            subject = f"tabanı {a} cm, yüksekliği {height} cm olan üçgenin alanı"
+        else:
+            c = rng.randint(abs(a - b) + 1, a + b - 1)
+            value = a + b + c
+            params = {"shape": shape, "measure": measure, "a": a, "b": b, "sides": [a, b, c]}
+            subject = f"kenarları {a} cm, {b} cm ve {c} cm olan üçgenin çevresi"
+    question = f"{subject} kaç cm{'²' if measure == 'alan' else ''} eder?" if template == 0 else f"Hesaplayın: {subject}."
+    answer = _fmt_fraction(Fraction(value))
+    return {"question": question, "answer": answer, "raw_answer": answer, "unit": "cm²" if measure == "alan" else "cm",
+            "kind": "geometry", "origin": "programatik", "params": params,
+            "family_id": _family("geometry", template, shape, measure)}
+
+
 _GENERATORS = {
     "add": _gen_add,
     "sub": _gen_sub,
@@ -481,6 +702,22 @@ _GENERATORS = {
     "word_en": _gen_word_en,
     "word2": _gen_word2,
     "linear": _gen_linear,
+    "carry_add": _gen_carry_add,
+    "borrow_sub": _gen_borrow_sub,
+    "signed_add": lambda rng, digits: _gen_signed(rng, digits, "add"),
+    "signed_sub": lambda rng, digits: _gen_signed(rng, digits, "sub"),
+    "signed_mul": lambda rng, digits: _gen_signed(rng, digits, "mul"),
+    "div_rem": _gen_div_rem,
+    "frac_add": lambda rng, digits: _gen_fraction(rng, digits, "add"),
+    "frac_sub": lambda rng, digits: _gen_fraction(rng, digits, "sub"),
+    "frac_mul": lambda rng, digits: _gen_fraction(rng, digits, "mul"),
+    "frac_simplify": lambda rng, digits: _gen_fraction(rng, digits, "simplify"),
+    "decimal": _gen_decimal,
+    "paren": _gen_paren,
+    "algebra": _gen_algebra,
+    "unit_conv": _gen_unit_conv,
+    "geometry": _gen_geometry,
+    "word2_tr": _gen_word2_tr,
 }
 
 
