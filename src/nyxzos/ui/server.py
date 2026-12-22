@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from nyxzos.common.names import AVAILABLE, DISPLAY_NAMES, NOT_YET
 from nyxzos.ui.store import Store
+from nyxzos.ui.sft_pilot import SftPilotStore
 
 
 def _human_eval_import(payload):
@@ -131,7 +132,8 @@ class PayloadTooLarge(ValueError):
     """Request body exceeded the UI server's bounded JSON payload size."""
 
 
-def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=None, runs_root=None, runs_dirs=None):
+def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=None, runs_root=None, runs_dirs=None,
+               sft_pilot_dir=None):
     initial_settings = {"router": "rules"} | (getattr(brain_factory, "ui_settings", None) or {})
     store = Store(db_path, initial_settings=initial_settings)
     from nyxzos.memory.persona import PersonaStore
@@ -152,6 +154,9 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
     runs_roots = list(dict.fromkeys(Path(root).expanduser().resolve()
                                     for root in [default_runs_root, *(runs_dirs or ())]))
     runs_root = runs_roots[0]
+    pilot_dir = Path(sft_pilot_dir or os.environ.get("NYXZOS_SFT_PILOT_DIR") or
+                     Path(__file__).resolve().parents[3] / "data" / "sft_pilot")
+    sft_pilot = SftPilotStore(pilot_dir)
     shared_memory = getattr(brain_factory, "memory_store", None)
     shared_curiosity = getattr(brain_factory, "curiosity_queue", None)
     shared_research = getattr(brain_factory, "research_journal", None)
@@ -704,6 +709,11 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 query = parse_qs(parsed.query, keep_blank_values=True)
                 payload = human_eval_payload(query.get("session_id", [""])[0] or None)
                 return self._json(200, payload) if payload is not None else self._json(404, {"error": "Değerlendirme oturumu bulunamadı"})
+            if path == "/api/sft-pilot":
+                try:
+                    return self._json(200, sft_pilot.payload())
+                except (OSError, ValueError) as exc:
+                    return self._json(500, {"error": f"SFT pilot okunamadı: {exc}"})
             if path == "/api/memory":
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
                 q = query.get("q", [""])[0]
@@ -937,6 +947,21 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             return self._json(200,{"ok":True}) if store.delete_chat(parts[2]) else self._json(404,{"error":"Sohbet bulunamadı"})
         def do_PATCH(self):
             parts = urlsplit(self.path).path.strip("/").split("/")
+            if len(parts) == 3 and parts[:2] == ["api", "sft-pilot"]:
+                try:
+                    data = self._body()
+                except PayloadTooLarge as exc:
+                    return self._json(413, {"error": str(exc)})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                try:
+                    return self._json(200, sft_pilot.update(unquote(parts[2]), data))
+                except KeyError:
+                    return self._json(404, {"error": "SFT pilot kaydı bulunamadı"})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                except (OSError, RuntimeError) as exc:
+                    return self._json(500, {"error": f"SFT pilot kaydedilemedi: {exc}"})
             if parts == ["api", "persona"]:
                 try:
                     data = self._body()

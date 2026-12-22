@@ -145,6 +145,18 @@ def test_human_evaluation_panel_imports_reviews_blindly_and_shows_real_summary()
     assert re.search(r'jsonFetch\("/api/curiosity"\)', js)
 
 
+def test_sft_pilot_panel_uses_review_api_and_exposes_real_record_fields():
+    js = APP_JS.read_text(encoding="utf-8")
+    server = (ROOT / "src" / "nyxzos" / "ui" / "server.py").read_text(encoding="utf-8")
+    store = (ROOT / "src" / "nyxzos" / "ui" / "sft_pilot.py").read_text(encoding="utf-8")
+    for token in ("/api/sft-pilot", "panel:sft-pilot", "sft-pilot:approve", "sft-pilot:edit",
+                  "sft-pilot:reject", "sft-pilot:note", "record.kategori", "record.kaynak",
+                  "kisisel_veri_temizlendi", "category_quota", "review_status"):
+        assert token in js or token in store, f"SFT Onay alanı eksik: {token}"
+    assert "SftPilotStore" in server and "self.send_response(200)" in server
+    assert "_atomic_write" in store and "os.replace(tmp, path)" in store
+
+
 def test_feedback_controls_and_tool_line_are_part_of_chat_message_rendering():
     js = APP_JS.read_text(encoding="utf-8")
     contract = UI_INIT.read_text(encoding="utf-8")
