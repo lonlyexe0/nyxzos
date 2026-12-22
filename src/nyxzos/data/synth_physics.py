@@ -39,6 +39,12 @@ DEFAULT_KINDS: tuple[str, ...] = (
     "average_speed_multi",
     "circular_motion",
     "resistance_network",
+    "collision",
+    "friction",
+    "vector_components",
+    "simple_machines",
+    "torque_equilibrium",
+    "buoyancy",
 )
 VALID_KINDS: frozenset[str] = frozenset(DEFAULT_KINDS)
 
@@ -89,6 +95,13 @@ def _make_record(
     uses_g: bool,
     params: dict[str, Any],
 ) -> dict[str, Any]:
+    if lang == "tr" and tmpl_idx >= 2:
+        prefixes = {
+            2: "Aşağıdaki fiziksel durumu çözün: ",
+            3: "Verilen bilgilere göre istenen niceliği hesaplayın. ",
+            4: "Fiziksel büyüklüğü bulun: ",
+        }
+        question = prefixes[tmpl_idx] + question
     if unit not in VALID_UNITS:
         raise ValueError(f"Geçersiz fizik birimi: {unit!r}")
     if uses_g and "9.81" not in question:
@@ -103,6 +116,7 @@ def _make_record(
         "origin": "programatik",
         "uses_g": uses_g,
         "family_id": f"{kind}:{subkind}:{lang}:t{tmpl_idx}:{unit}",
+        "template_id": tmpl_idx,
         "params": params,
     }
 
@@ -110,7 +124,7 @@ def _make_record(
 def _gen_kinematics_accel(rng: random.Random) -> dict[str, Any]:
     subkind = rng.choice(["v_final", "displacement", "accel", "v_final_kmh"])
     lang = rng.choice(["tr", "en"])
-    tmpl_idx = rng.randrange(2)
+    tmpl_idx = rng.randrange(5) if lang == "tr" else rng.randrange(2)
 
     if subkind == "v_final":
         v0 = rng.randint(0, 25)
@@ -205,7 +219,7 @@ def _gen_kinematics_accel(rng: random.Random) -> dict[str, Any]:
 def _gen_free_fall(rng: random.Random) -> dict[str, Any]:
     subkind = rng.choice(["fall_speed", "fall_height", "vertical_peak"])
     lang = rng.choice(["tr", "en"])
-    tmpl_idx = rng.randrange(2)
+    tmpl_idx = rng.randrange(5) if lang == "tr" else rng.randrange(2)
 
     if subkind == "fall_speed":
         t = rng.randint(1, 10)
@@ -271,7 +285,7 @@ def _gen_free_fall(rng: random.Random) -> dict[str, Any]:
 def _gen_projectile(rng: random.Random) -> dict[str, Any]:
     subkind = rng.choice(["flight_time", "max_height", "range"])
     lang = rng.choice(["tr", "en"])
-    tmpl_idx = rng.randrange(2)
+    tmpl_idx = rng.randrange(5) if lang == "tr" else rng.randrange(2)
     cos_t, sin_t, trig_desc = rng.choice(_PYTHAGOREAN_ANGLES)
     # v0'ı paydanın katı seçerek vx0 ve vy0 tam sayı olsun
     denom = int(cos_t.denominator)
@@ -343,7 +357,7 @@ def _gen_projectile(rng: random.Random) -> dict[str, Any]:
 def _gen_newton(rng: random.Random) -> dict[str, Any]:
     subkind = rng.choice(["force", "accel", "mass", "force_grams"])
     lang = rng.choice(["tr", "en"])
-    tmpl_idx = rng.randrange(2)
+    tmpl_idx = rng.randrange(5) if lang == "tr" else rng.randrange(2)
 
     if subkind == "force":
         m = rng.randint(1, 30)
@@ -433,7 +447,7 @@ def _gen_newton(rng: random.Random) -> dict[str, Any]:
 def _gen_work_energy(rng: random.Random) -> dict[str, Any]:
     subkind = rng.choice(["work", "kinetic", "kinetic_kmh", "potential"])
     lang = rng.choice(["tr", "en"])
-    tmpl_idx = rng.randrange(2)
+    tmpl_idx = rng.randrange(5) if lang == "tr" else rng.randrange(2)
 
     if subkind == "work":
         f = rng.randint(5, 80)
@@ -524,7 +538,7 @@ def _gen_work_energy(rng: random.Random) -> dict[str, Any]:
 def _gen_momentum(rng: random.Random) -> dict[str, Any]:
     subkind = rng.choice(["single_p", "inelastic_merge", "collision_v2"])
     lang = rng.choice(["tr", "en"])
-    tmpl_idx = rng.randrange(2)
+    tmpl_idx = rng.randrange(5) if lang == "tr" else rng.randrange(2)
 
     if subkind == "single_p":
         m = rng.randint(1, 20)
@@ -600,7 +614,7 @@ def _gen_momentum(rng: random.Random) -> dict[str, Any]:
 def _gen_ohm(rng: random.Random) -> dict[str, Any]:
     subkind = rng.choice(["voltage", "current", "resistance", "power"])
     lang = rng.choice(["tr", "en"])
-    tmpl_idx = rng.randrange(2)
+    tmpl_idx = rng.randrange(5) if lang == "tr" else rng.randrange(2)
 
     if subkind == "voltage":
         i_val = rng.randint(1, 15)
@@ -690,7 +704,7 @@ def _gen_ohm(rng: random.Random) -> dict[str, Any]:
 def _gen_unit_conv(rng: random.Random) -> dict[str, Any]:
     subkind = rng.choice(["kmh_to_ms", "ms_to_kmh", "g_to_kg", "kg_to_g"])
     lang = rng.choice(["tr", "en"])
-    tmpl_idx = rng.randrange(2)
+    tmpl_idx = rng.randrange(5) if lang == "tr" else rng.randrange(2)
 
     if subkind == "kmh_to_ms":
         v_kmh = rng.choice([18, 27, 36, 45, 54, 72, 90, 108, 126, 144, 180])
@@ -779,8 +793,8 @@ def _new_family_record(rng: random.Random, kind: str, subkind: str, numbers: tup
                       unit: str, answer: Fraction, templates: dict[str, tuple[str, str, str]],
                       params: dict[str, Any]) -> dict[str, Any]:
     lang = rng.choice(("tr", "en"))
-    idx = rng.randrange(3)
-    question = templates[lang][idx].format(*numbers)
+    idx = rng.randrange(5) if lang == "tr" else rng.randrange(len(templates[lang]))
+    question = templates[lang][min(idx, len(templates[lang]) - 1)].format(*numbers)
     return _make_record(question=question, answer_frac=answer, unit=unit, kind=kind,
                         subkind=subkind, lang=lang, tmpl_idx=idx, uses_g=False, params=params)
 
@@ -857,6 +871,123 @@ def _gen_resistance_network(rng: random.Random) -> dict[str, Any]:
                               {"tr": tr, "en": en}, {"R1": r1, "R2": r2})
 
 
+def _gen_collision(rng: random.Random) -> dict[str, Any]:
+    sub = rng.choice(("elastic", "inelastic"))
+    m1, m2 = rng.randint(1, 8), rng.randint(1, 8)
+    v1, v2 = rng.randint(-8, 16), rng.randint(-8, 16)
+    if sub == "elastic":
+        v1_after = Fraction((m1 - m2) * v1 + 2 * m2 * v2, m1 + m2)
+        formula_tr = f"Tek boyutta esnek çarpışmada m1={m1} kg, v1={v1} m/s ve m2={m2} kg, v2={v2} m/s. İlk cismin son hızı kaç m/s?"
+        formula_en = f"In a 1D elastic collision, m1={m1} kg, v1={v1} m/s and m2={m2} kg, v2={v2} m/s. Find the first object's final velocity in m/s."
+    else:
+        v1_after = Fraction(m1 * v1 + m2 * v2, m1 + m2)
+        formula_tr = f"m1={m1} kg hız v1={v1} m/s ve m2={m2} kg hız v2={v2} m/s cisimler yapışarak çarpışıyor. Ortak son hız kaç m/s?"
+        formula_en = f"Objects m1={m1} kg at v1={v1} m/s and m2={m2} kg at v2={v2} m/s stick together. Find their final velocity in m/s."
+    lang = rng.choice(("tr", "en"))
+    template = rng.randrange(5) if lang == "tr" else rng.randrange(2)
+    question = formula_tr if lang == "tr" else formula_en
+    if lang == "tr" and template == 1:
+        question = "Çarpışma sonucunu bulun: " + question
+    return _make_record(question=question, answer_frac=v1_after, unit="m/s", kind="collision", subkind=sub,
+                        lang=lang, tmpl_idx=template, uses_g=False,
+                        params={"m1": m1, "m2": m2, "v1": v1, "v2": v2})
+
+
+def _gen_friction(rng: random.Random) -> dict[str, Any]:
+    sub = rng.choice(("horizontal", "incline"))
+    mass = rng.randint(1, 20)
+    mu = Fraction(rng.randint(1, 6), 10)
+    cos_theta = rng.choice((Fraction(3, 5), Fraction(4, 5), Fraction(1))) if sub == "incline" else Fraction(1)
+    normal = Fraction(mass) * G_EXACT * cos_theta
+    friction = mu * normal
+    lang = rng.choice(("tr", "en"))
+    template = rng.randrange(5) if lang == "tr" else rng.randrange(2)
+    if lang == "tr":
+        q = (f"{mass} kg cisme μ={format_exact_value(mu)} sürtünme katsayısı etki ediyor. Yatay düzlemde g=9.81 m/s^2. Sürtünme kuvveti kaç N?"
+             if sub == "horizontal" else
+             f"{mass} kg cisim eğik düzlemde, cosθ={format_exact_value(cos_theta)} ve μ={format_exact_value(mu)}. g=9.81 m/s^2 ise sürtünme kuvveti kaç N?")
+    else:
+        q = (f"A {mass} kg object has friction coefficient mu={format_exact_value(mu)} on a horizontal surface. Use g=9.81 m/s^2; find friction force in N."
+             if sub == "horizontal" else
+             f"A {mass} kg object is on an incline with cos(theta)={format_exact_value(cos_theta)} and mu={format_exact_value(mu)}. Use g=9.81 m/s^2; find friction in N.")
+    if lang == "tr" and template == 1:
+        q = "Sürtünme hesabını yapın: " + q
+    return _make_record(question=q, answer_frac=friction, unit="N", kind="friction", subkind=sub,
+                        lang=lang, tmpl_idx=template, uses_g=True,
+                        params={"m": mass, "mu": str(mu), "cos_theta": str(cos_theta)})
+
+
+def _gen_vector_components(rng: random.Random) -> dict[str, Any]:
+    axis = rng.choice(("x", "y"))
+    speed = rng.choice((5, 10, 13, 15, 20, 25, 26, 30, 39, 40, 50, 65))
+    cos_theta, sin_theta, angle = rng.choice(_PYTHAGOREAN_ANGLES)
+    component = Fraction(speed) * (cos_theta if axis == "x" else sin_theta)
+    lang = rng.choice(("tr", "en"))
+    template = rng.randrange(5) if lang == "tr" else rng.randrange(2)
+    q_tr = f"Büyüklüğü {speed} m/s olan vektör {angle} yönünde. {axis} bileşeni kaç m/s'dir?"
+    q_en = f"A vector has magnitude {speed} m/s and direction {angle}. Find its {axis} component in m/s."
+    if lang == "tr" and template == 1:
+        q_tr = "Bileşen hesabını yapın: " + q_tr
+    return _make_record(question=q_tr if lang == "tr" else q_en, answer_frac=component, unit="m/s",
+                        kind="vector_components", subkind=f"{axis}_component", lang=lang,
+                        tmpl_idx=template, uses_g=False,
+                        params={"magnitude": speed, "cos": str(cos_theta), "sin": str(sin_theta), "axis": axis})
+
+
+def _gen_simple_machines(rng: random.Random) -> dict[str, Any]:
+    sub = rng.choice(("lever", "movable_pulley"))
+    mass = rng.randint(2, 30)
+    if sub == "lever":
+        load_arm, effort_arm = rng.randint(1, 8), rng.randint(2, 12)
+        force = Fraction(mass) * G_EXACT * Fraction(load_arm, effort_arm)
+        q_tr = f"İdeal kaldıraçta {mass} kg yükün kolu {load_arm} m, kuvvet kolu {effort_arm} m. g=9.81 m/s^2 ile denge kuvveti kaç N?"
+        q_en = f"An ideal lever lifts a {mass} kg load with arms {load_arm} m and {effort_arm} m. Use g=9.81 m/s^2; find effort in N."
+        params = {"m": mass, "load_arm": load_arm, "effort_arm": effort_arm}
+    else:
+        force = Fraction(mass) * G_EXACT / 2
+        q_tr = f"İdeal hareketli makarada {mass} kg yükü taşıyan iki ip parçası var. g=9.81 m/s^2 ise gerekli çekme kuvveti kaç N?"
+        q_en = f"An ideal movable pulley supports a {mass} kg load with two rope segments. Use g=9.81 m/s^2; find pull force in N."
+        params = {"m": mass, "supporting_segments": 2}
+    lang = rng.choice(("tr", "en"))
+    template = rng.randrange(5) if lang == "tr" else rng.randrange(2)
+    if lang == "tr" and template == 1:
+        q_tr = "Mekanik dengeyi kullanın: " + q_tr
+    return _make_record(question=q_tr if lang == "tr" else q_en, answer_frac=force, unit="N",
+                        kind="simple_machines", subkind=sub, lang=lang, tmpl_idx=template, uses_g=True,
+                        params=params)
+
+
+def _gen_torque_equilibrium(rng: random.Random) -> dict[str, Any]:
+    force, arm1, arm2 = rng.randint(5, 100), rng.randint(1, 10), rng.randint(1, 10)
+    balancing = Fraction(force * arm1, arm2)
+    lang = rng.choice(("tr", "en"))
+    template = rng.randrange(5) if lang == "tr" else rng.randrange(2)
+    q_tr = f"Denge durumundaki çubukta {force} N kuvvet {arm1} m kol üzerinde. Karşı tarafta {arm2} m kol varsa denge kuvveti kaç N?"
+    q_en = f"A balanced rod has {force} N at a {arm1} m arm. Find the opposing force in N at a {arm2} m arm."
+    if lang == "tr" and template == 1:
+        q_tr = "Torkların toplamı sıfır olmalı. " + q_tr
+    return _make_record(question=q_tr if lang == "tr" else q_en, answer_frac=balancing, unit="N",
+                        kind="torque_equilibrium", subkind="balancing_force", lang=lang,
+                        tmpl_idx=template, uses_g=False,
+                        params={"F1": force, "r1": arm1, "r2": arm2})
+
+
+def _gen_buoyancy(rng: random.Random) -> dict[str, Any]:
+    fluid, density = rng.choice((("su", 1000), ("yağ", 800), ("water", 1000), ("oil", 800)))
+    volume_l = rng.randint(1, 20)
+    volume = Fraction(volume_l, 1000)
+    force = Fraction(density) * G_EXACT * volume
+    lang = "en" if fluid in {"water", "oil"} else "tr"
+    template = rng.randrange(5) if lang == "tr" else rng.randrange(2)
+    q_tr = f"Yoğunluğu {density} kg/m^3 olan {fluid} içinde hacmi {volume_l} L cisim var. g=9.81 m/s^2 ile kaldırma kuvveti kaç N?"
+    q_en = f"A {volume_l} L object displaces {fluid} of density {density} kg/m^3. Use g=9.81 m/s^2; find buoyant force in N."
+    if lang == "tr" and template == 1:
+        q_tr = "Arşimet ilkesini uygulayın: " + q_tr
+    return _make_record(question=q_tr if lang == "tr" else q_en, answer_frac=force, unit="N",
+                        kind="buoyancy", subkind="archimedes", lang=lang, tmpl_idx=template, uses_g=True,
+                        params={"density": density, "volume_l": volume_l})
+
+
 _GENERATORS = {
     "kinematics_accel": _gen_kinematics_accel,
     "free_fall": _gen_free_fall,
@@ -873,6 +1004,12 @@ _GENERATORS = {
     "average_speed_multi": _gen_average_speed_multi,
     "circular_motion": _gen_circular_motion,
     "resistance_network": _gen_resistance_network,
+    "collision": _gen_collision,
+    "friction": _gen_friction,
+    "vector_components": _gen_vector_components,
+    "simple_machines": _gen_simple_machines,
+    "torque_equilibrium": _gen_torque_equilibrium,
+    "buoyancy": _gen_buoyancy,
 }
 
 
@@ -1215,6 +1352,54 @@ def build_physics_steps(problem: dict[str, Any], steps_format: str = "full") -> 
         formula = "R_eq = R1 + R2 (seri)" if sub == "series" else "1/R_eq = 1/R1 + 1/R2 (paralel)"
         short_calc = full_calc = (f"{fval(r1)} + {fval(r2)} = {fval(ans)}" if sub == "series" else
                                   f"({fval(r1)}·{fval(r2)}) / ({fval(r1)} + {fval(r2)}) = {fval(ans)}")
+    elif kind == "collision":
+        m1, m2 = Fraction(params["m1"]), Fraction(params["m2"])
+        v1, v2 = Fraction(params["v1"]), Fraction(params["v2"])
+        if sub == "elastic":
+            numerator = (m1 - m2) * v1 + 2 * m2 * v2
+            ans = numerator / (m1 + m2)
+            formula = "v1' = ((m1 - m2)·v1 + 2·m2·v2) / (m1 + m2) (esnek)"
+        else:
+            numerator = m1 * v1 + m2 * v2
+            ans = numerator / (m1 + m2)
+            formula = "v' = (m1·v1 + m2·v2) / (m1 + m2) (esnek olmayan)"
+        short_calc = full_calc = f"{fval(numerator)} / ({fval(m1)} + {fval(m2)}) = {fval(ans)}"
+    elif kind == "friction":
+        mass, mu = Fraction(params["m"]), Fraction(params["mu"])
+        cos_theta = Fraction(params["cos_theta"])
+        normal = mass * G_EXACT * cos_theta
+        ans = mu * normal
+        formula = "F_s = μ·N = μ·m·g·cos(θ)" if sub == "incline" else "F_s = μ·N = μ·m·g"
+        short_calc = full_calc = f"{fval(mu)}·{fval(mass)}·9.81·{fval(cos_theta)} = {fval(ans)}"
+    elif kind == "vector_components":
+        magnitude = Fraction(params["magnitude"])
+        trig = Fraction(params["cos"] if sub == "x_component" else params["sin"])
+        ans = magnitude * trig
+        formula = "v_x = |v|·cos(θ)" if sub == "x_component" else "v_y = |v|·sin(θ)"
+        short_calc = full_calc = f"{fval(magnitude)}·{fval(trig)} = {fval(ans)}"
+    elif kind == "simple_machines":
+        mass = Fraction(params["m"])
+        if sub == "lever":
+            load_arm, effort_arm = Fraction(params["load_arm"]), Fraction(params["effort_arm"])
+            numerator = mass * G_EXACT * load_arm
+            ans = numerator / effort_arm
+            formula = "F_girdi·r_girdi = m·g·r_yük"
+            short_calc = full_calc = f"({fval(mass)}·9.81·{fval(load_arm)}) / {fval(effort_arm)} = {fval(ans)}"
+        else:
+            ans = mass * G_EXACT / Fraction(params["supporting_segments"])
+            formula = "F_çekme = m·g / 2 (iki taşıyıcı ip parçası)"
+            short_calc = full_calc = f"{fval(mass)}·9.81 / 2 = {fval(ans)}"
+    elif kind == "torque_equilibrium":
+        force, arm1, arm2 = Fraction(params["F1"]), Fraction(params["r1"]), Fraction(params["r2"])
+        ans = force * arm1 / arm2
+        formula = "τ1 = τ2; F1·r1 = F2·r2"
+        short_calc = full_calc = f"({fval(force)}·{fval(arm1)}) / {fval(arm2)} = {fval(ans)}"
+    elif kind == "buoyancy":
+        density, volume_l = Fraction(params["density"]), Fraction(params["volume_l"])
+        volume = volume_l / 1000
+        ans = density * G_EXACT * volume
+        formula = "F_kaldırma = ρ·g·V"
+        short_calc = full_calc = f"{fval(density)}·9.81·({fval(volume_l)} / 1000) = {fval(ans)}"
     else:
         raise ValueError(f"Bilinmeyen fizik türü: {kind!r}")
 
@@ -1309,6 +1494,94 @@ def split_physics_by_family(
     return splits
 
 
+def split_physics_v5(
+    problems: Sequence[dict[str, Any]], *, value_n: int = 100, topic_heldout: Sequence[str] = (), seed: int = 42,
+) -> dict[str, Any]:
+    """Ayrı value-, template- ve topic-disjoint Atlas ölçümleri üretir.
+
+    Ana `deger_ayrik` seti her uygun konuda eğitimde kalan şablon 0..3'ü kapsar;
+    operand/parametre kimlikleri eğitimden çıkarılır. `sablon_ayrik`, şablon 4'tür
+    ve eğitimden bütünüyle çıkarılır. `konu_ayrik` seçilen kind'ların tamamıdır.
+    """
+    if isinstance(value_n, bool) or not isinstance(value_n, int) or value_n < 4:
+        raise ValueError("value_n en az 4 olmalı (her eğitim şablonundan bir örnek)")
+    topics = set(topic_heldout)
+    unknown = topics - VALID_KINDS
+    if unknown:
+        raise ValueError(f"Bilinmeyen heldout konuları: {sorted(unknown)}")
+
+    def value_key(problem: dict[str, Any]) -> str:
+        payload = {"kind": problem.get("kind"), "subkind": problem.get("subkind"),
+                   "params": problem.get("params", {})}
+        return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+    topic_rows = [dict(p) for p in problems if p.get("kind") in topics]
+    other_rows = [dict(p) for p in problems if p.get("kind") not in topics]
+    template_rows = [p for p in other_rows if int(p.get("template_id", 0)) == 4]
+    value_candidates = [p for p in other_rows if int(p.get("template_id", 0)) in {0, 1, 2, 3}]
+
+    by_kind_template: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    for p in value_candidates:
+        by_kind_template.setdefault((str(p.get("kind")), int(p["template_id"])), []).append(p)
+    value_rows: list[dict[str, Any]] = []
+    value_keys: set[str] = set()
+    template_ids_seen: dict[str, set[int]] = {}
+    for kind in sorted({str(p.get("kind")) for p in other_rows}):
+        if kind in topics:
+            continue
+        selected: list[dict[str, Any]] = []
+        local_keys: set[str] = set()
+        candidates = {}
+        for template_id in range(4):
+            rows = by_kind_template.get((kind, template_id), [])
+            rows = sorted(rows, key=lambda p: hashlib.sha256(
+                f"{seed}:{value_key(p)}:{template_id}".encode("ascii")).digest())
+            candidates[template_id] = rows
+        while len(selected) < value_n:
+            made_progress = False
+            for template_id in range(4):
+                for p in candidates[template_id]:
+                    key = value_key(p)
+                    if key in local_keys:
+                        continue
+                    local_keys.add(key)
+                    selected.append(p)
+                    made_progress = True
+                    break
+                if len(selected) >= value_n:
+                    break
+            if not made_progress:
+                break
+        if selected and len({int(p["template_id"]) for p in selected}) != 4:
+            raise ValueError(f"{kind}: value-ayrık ana set 0..3 şablonlarının tümünü içermiyor")
+        value_rows.extend(selected[:value_n])
+        value_keys.update(value_key(p) for p in selected[:value_n])
+        template_ids_seen[kind] = {int(p["template_id"]) for p in selected[:value_n]}
+
+    template_rows = sorted(template_rows, key=lambda p: hashlib.sha256(
+        f"{seed}:{p.get('family_id')}:{value_key(p)}".encode("utf-8")).digest())
+    template_unique: list[dict[str, Any]] = []
+    seen_template_values: set[str] = set()
+    for p in template_rows:
+        key = value_key(p)
+        if key in seen_template_values:
+            continue
+        seen_template_values.add(key)
+        template_unique.append(p)
+    train = [p for p in other_rows if int(p.get("template_id", 0)) != 4 and value_key(p) not in value_keys]
+    return {
+        "train": train,
+        "heldout": {"deger_ayrik": value_rows, "sablon_ayrik": template_unique, "konu_ayrik": topic_rows},
+        "metrics": {
+            "deger_ayrik": {"label": "ana_metrik", "n": len(value_rows), "template_ids":
+                            {kind: sorted(ids) for kind, ids in template_ids_seen.items()}},
+            "sablon_ayrik": {"label": "ayri_sablon_genellemesi", "n": len(template_unique),
+                             "template_id": 4},
+            "konu_ayrik": {"label": "görülmemiş_konu", "n": len(topic_rows), "topics": sorted(topics)},
+        },
+    }
+
+
 def _write_output(
     problems: Sequence[dict[str, Any]],
     path: Path,
@@ -1363,6 +1636,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--txt-out", default=None, help="İsteğe bağlı ek düz metin (.txt) çıktı yolu")
     parser.add_argument("--val-ratio", type=float, default=0.0, help=">0 ise aile bazlı train/val bölmesi yazar")
     parser.add_argument("--test-ratio", type=float, default=0.0, help=">0 ise aile bazlı test bölmesi yazar")
+    parser.add_argument("--heldout-n", type=int, default=0,
+                        help=">0 ise değer-ayrık ana set ve ayrı şablon-ayrık set üretir (konu başına)")
+    parser.add_argument("--heldout-topics", nargs="*", default=[], choices=DEFAULT_KINDS,
+                        help="konu-ayrık heldout için eğitimden tamamen çıkarılacak kind adları")
     args = parser.parse_args(argv)
 
     problems = generate_physics_problems(n=args.n, seed=args.seed, kinds=args.kinds)
@@ -1371,7 +1648,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     steps_fmt = str(args.steps_format)
     written_files: dict[str, str] = {}
 
-    if args.val_ratio > 0.0 or args.test_ratio > 0.0:
+    heldout_metrics: dict[str, Any] = {}
+    if args.heldout_n > 0:
+        if args.val_ratio > 0.0 or args.test_ratio > 0.0:
+            parser.error("--heldout-n, --val-ratio/--test-ratio ile birlikte kullanılmaz")
+        split = split_physics_v5(problems, value_n=args.heldout_n, topic_heldout=args.heldout_topics,
+                                 seed=args.seed)
+        _write_output(split["train"], out_path, fmt, steps_format=steps_fmt)
+        written_files["train"] = str(out_path)
+        for metric_name, items in split["heldout"].items():
+            metric_path = out_path.with_name(f"{out_path.stem}.{metric_name}{out_path.suffix}")
+            _write_output(items, metric_path, fmt, steps_format=steps_fmt)
+            written_files[metric_name] = str(metric_path)
+            if args.txt_out:
+                txt_base = Path(args.txt_out)
+                metric_txt = txt_base.with_name(f"{txt_base.stem}.{metric_name}{txt_base.suffix}")
+                _write_output(items, metric_txt, "txt", steps_format=steps_fmt)
+                written_files[metric_name + "_txt"] = str(metric_txt)
+        split_counts = {"train": len(split["train"]),
+                        **{name: len(items) for name, items in split["heldout"].items()}}
+        heldout_metrics = split["metrics"]
+    elif args.val_ratio > 0.0 or args.test_ratio > 0.0:
         splits = split_physics_by_family(
             problems,
             val_ratio=args.val_ratio,
@@ -1416,6 +1713,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "units": dict(sorted(Counter(p["unit"] for p in problems).items())),
         "unique_families": len({p["family_id"] for p in problems}),
         "split_counts": split_counts,
+        "heldout_metrics": heldout_metrics,
         "files": written_files,
     }
     print(json.dumps(summary, indent=2, ensure_ascii=False, sort_keys=True))
