@@ -378,7 +378,7 @@ def test_colab_sft_config_uses_parent_env_epoch_cap_quotas_and_fixed_eval_suite(
     assert cfg["sft"]["replay_data"] == "${NYXZOS_SFT_REPLAY_DATA}"
     assert set(cfg["sft"]["category_quotas"]) == {
         "gundelik", "soru-cevap", "cok-turlu", "mantik", "matematik-aciklama", "talimat",
-        "hata-duzeltme", "belirsizlik", "baglam-hatirlama", "deyim"}
+        "hata-duzeltme", "belirsizlik", "baglam-hatirlama", "deyim", "diger"}  # diger: eşlemesiz yeni üretici kategorileri
     assert cfg["eval_suite"] == {"data": "${NYXZOS_SFT_EVAL_DIR:-tests/fixtures/eval_v5}",
                                  "every": 200, "per_category": 5, "seed": 1234, "max_new": 48}
     assert cfg["forgetting_eval"]["heldout_n"] == 1570
