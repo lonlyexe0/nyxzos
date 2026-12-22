@@ -40,8 +40,8 @@ _PATTERNS: list[tuple[str, str, re.Pattern]] = [
     ("olay", "konum", re.compile(rf"\b({_WORD})['’]?(?:da|de|ta|te)\s+(?:yaşıyorum|oturuyorum)\b", re.IGNORECASE)),
     ("olay", "meslek", re.compile(rf"\b(?:mesleğim|işim)\s+({_WORD})", re.IGNORECASE)),
 ]
-_PREF = re.compile(rf"\b({_WORD})\s+((?:{_WORD}\s+){{0,3}}?)(severim|sevmem|tercih ederim|içerim|içmem|yerim|yemem|"
-                   r"kullanırım|kullanmam)\b", re.IGNORECASE)
+_PREF = re.compile(rf"\b({_WORD})\s+((?:{_WORD}\s+){{0,3}}?)(severim|sevmem|seviyorum|sevmiyorum|tercih ederim|içerim|"
+                   r"içmem|yerim|yemem|kullanırım|kullanmam)\b", re.IGNORECASE)
 _TEMPLATES = {"ad": "Kullanıcının adı {v}.", "yas": "Kullanıcı {v} yaşında.", "konum": "Kullanıcı {v} şehrinde yaşıyor.",
               "meslek": "Kullanıcının mesleği {v}."}
 _SUBJECT_TR = {"ad": "adı", "yas": "yaşı", "konum": "yaşadığı yer", "meslek": "mesleği"}
@@ -181,9 +181,11 @@ def recall_answer(store, history: list[dict] | None, subject: str) -> dict | Non
                  if (f.subject == subject) or (subject == "tercih" and f.kind == "kullanici_tercihi")]
         if facts:
             f = facts[-1]
-            body = _ANSWER[subject].format(v=f.value) if subject in _ANSWER else f"Tercihin: {f.value}"
-            return {"answer": f"{body} — bu sohbette söylemiştin.", "value": f.value, "kaynak": "sohbet",
-                    "record_id": None}
+            if subject in _ANSWER:
+                ans = f"{_ANSWER[subject].format(v=f.value)} — bu sohbette söylemiştin."
+            else:
+                ans = f"Bu sohbette “{f.value[:1].upper() + f.value[1:]}” demiştin."
+            return {"answer": ans, "value": f.value, "kaynak": "sohbet", "record_id": None}
     if store is None or not hasattr(store, "list_records"):
         return None
     try:
@@ -198,6 +200,8 @@ def recall_answer(store, history: list[dict] | None, subject: str) -> dict | Non
         return None
     r = max(recs, key=lambda x: int(x.get("created_at") or 0))
     v = (r.get("meta") or {}).get("value", r.get("text"))
-    body = _ANSWER[subject].format(v=v) if subject in _ANSWER else f"Tercihin: {v}"
-    return {"answer": f"{body} — daha önce söylemiştin (hafızamda kayıtlı, doğrulanmadı).", "value": v,
-            "kaynak": "hafiza", "record_id": r["id"]}
+    if subject in _ANSWER:
+        ans = f"{_ANSWER[subject].format(v=v)} — daha önce söylemiştin (hafızamda kayıtlı, doğrulanmadı)."
+    else:
+        ans = f"Daha önce “{str(v)[:1].upper() + str(v)[1:]}” demiştin (hafızamda kayıtlı, doğrulanmadı)."
+    return {"answer": ans, "value": v, "kaynak": "hafiza", "record_id": r["id"]}

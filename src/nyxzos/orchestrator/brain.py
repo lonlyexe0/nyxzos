@@ -208,7 +208,8 @@ class Brain:
                  budget_factory: Callable[[], Budget] = Budget, tool_mode: str = "arac", memory=None,
                  curiosity=None, token_counter=None, router: str = "rules", learned_router=None,
                  code_timeout: float = 5.0, chain: bool = True, chain_workers: int = 4,
-                 world_predictor=None, research_journal=None, uncertainty=None, persona=None, pandora=None):
+                 world_predictor=None, research_journal=None, uncertainty=None, persona=None, pandora=None,
+                 social: bool = False, reply_filter: bool = False):
         if tool_mode not in TOOL_MODES:
             raise ValueError(f"tool_mode {TOOL_MODES} olmalı")
         if router not in ("rules", "learned"):
@@ -248,6 +249,9 @@ class Brain:
         self.persona = persona
         # Pandora döngüsü (V5.3, orchestrator/pandora.PandoraLoop | None): belirsiz ve araştırılabilir soru kuyruğa.
         self.pandora = pandora
+        # Sohbet kalıbı (V5.1, orchestrator/social): kısa sosyal mesajlara kural cevabı (answer_source="kural", model
+        # çağrılmaz); alaka süzgeci: dil cevabında URL/şablon/rol taklidi/alakasızlık → "Bunu iyi cevaplayamıyorum."
+        self.social, self.reply_filter = bool(social), bool(reply_filter)
 
     def available_experts(self) -> list[str]:
         """Çalışan uzman anahtarları: yüklü uzmanlar (from_config'te geçerli checkpoint'i olanlar) +
@@ -481,6 +485,8 @@ class Brain:
                     self._run_code(text, out, res)  # Hephaistos araçlı modu: pyrun ile çalıştır/test et
             elif dec.intent == "chat" and self._recall(text, history, res):
                 pass  # kullanıcının kendi beyanı: kural tabanlı hafıza cevabı (model çağrılmaz)
+            elif dec.intent == "chat" and self.social and self._social(text, history, res):
+                pass  # selam/teşekkür/veda/hal hatır: kural cevabı (model çağrılmaz)
             elif dec.intent == "chat":
                 prompt, mem_ids = self._with_memory(text, res)
                 prompt, messages, mem_ids = self._chat_messages(text, prompt, mem_ids, history, res)
@@ -504,8 +510,10 @@ class Brain:
                     res["answer_raw"], res["answer"] = str(out), knowledge["metin"]
                 elif out is not None and self.uncertainty is not None:
                     self._gate(text, str(out), scores, history, res)
-                if out is not None and not res.get("abstained") and knowledge is None and \
-                        self._persona_style("length") == "short":
+                if out is not None and self.reply_filter and not res.get("abstained") and knowledge is None:
+                    self._filter(text, res)
+                if out is not None and not res.get("abstained") and knowledge is None and not res.get("filtered") \
+                        and self._persona_style("length") == "short":
                     from nyxzos.orchestrator.knowledge import shorten
 
                     short = shorten(res["answer"])
@@ -553,6 +561,42 @@ class Brain:
         except Exception:  # noqa: BLE001
             return None
 
+    def _social(self, text: str, history, res: dict) -> bool:
+        from nyxzos.orchestrator.social import social_reply
+        from nyxzos.orchestrator.user_memory import recall_answer
+
+        style = {}
+        if self.persona is not None:
+            try:
+                style = self.persona.get()["preferences"]["style"]
+            except Exception:  # noqa: BLE001
+                style = {}
+        known = None
+        try:
+            hit = recall_answer(self.memory, normalize_history(history, MAX_HISTORY_TURNS * 4), "ad")
+            known = hit["value"] if hit else None
+        except Exception:  # noqa: BLE001
+            known = None
+        rep = social_reply(text, style, known_name=known)
+        if rep is None:
+            return False
+        res.update(answer=rep["metin"], answer_source="kural", kural=f"sohbet:{rep['tur']}", _speaker="brain")
+        return True
+
+    def _filter(self, text: str, res: dict) -> None:
+        from nyxzos.orchestrator.social import CANNOT, reply_quality
+
+        q = reply_quality(text, res["answer"])
+        if q["ok"]:
+            return
+        res["answer_raw"] = res.get("answer_raw", res["answer"])
+        words = [w for w in re.findall(r"[^\W\d_]{4,}", text)]
+        res["filtered"] = {"nedenler": q["nedenler"], "ortusme": q["ortusme"]}
+        res["answer"] = CANNOT + (" Biraz daha açar mısın?" if len(words) <= 3 else "")
+        if len(words) <= 3:
+            res["clarify"] = True
+        res["_speaker"] = "brain"
+
     def _recall(self, text: str, history, res: dict) -> bool:
         """'Benim adım neydi?' türü geri çağırma: bu sohbetin kullanıcı turları, sonra kullanıcı hafızası. Ön-SFT dil
         modeli bağlamı kullanamadığı için model çağrılmaz; bulunamazsa uydurmaz, söylemesini ister."""
@@ -561,8 +605,12 @@ class Brain:
         subject = recall_subject(text)
         if subject is None:
             return False
+        hist = normalize_history(history, MAX_HISTORY_TURNS * 4)
+        inline = re.split(r"(?:^|\s)Kullanıcı\s*:", text)
+        if len(inline) > 2:  # aynı mesajda yazılmış konuşma ("Konuşma: Kullanıcı: Adım Ece. … Kullanıcı: Adım neydi?")
+            hist = hist + [{"role": "user", "content": seg.split("Asistan:")[0].strip()} for seg in inline[1:-1]]
         try:
-            hit = recall_answer(self.memory, normalize_history(history, MAX_HISTORY_TURNS * 4), subject)
+            hit = recall_answer(self.memory, hist, subject)
         except Exception as e:  # noqa: BLE001
             res["memory_error"] = f"{type(e).__name__}: {e}"
             hit = None
@@ -574,6 +622,7 @@ class Brain:
         else:
             res["answer"] = hit["answer"]
         res["_speaker"] = "bellek"
+        res["answer_source"], res["kural"] = "kural", f"hafiza:{subject}"
         return True
 
     def _persona_ack(self, changes) -> dict:

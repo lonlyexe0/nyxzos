@@ -18,6 +18,8 @@ brain.yaml:
                  repetition_penalty: 1.0, no_repeat_ngram_size: 0, top_p: 1.0, min_new_tokens: 0}   # isteğe bağlı
     pandora: {web: false}        # isteğe bağlı (V5.3): belirsiz soru → Pandora kuyruğu → araştırma → 'Araştırdım: …'
                                  #   web yalnız {web: true, web_allowlist: [alan], web_urls: [url]} ile (salt okunur)
+    social: true                 # isteğe bağlı (V5.1): selam/teşekkür/veda/hal → kural cevabı (answer_source=kural)
+    reply_filter: true           # isteğe bağlı (V5.1): dil cevabı alaka süzgeci → "Bunu iyi cevaplayamıyorum."
     persona_db: runs/persona.db  # isteğe bağlı (V5.1): tercihler sistem istemine; "kısa cevap ver" → kısa cevap
     uncertainty: {threshold: 0.5}  # isteğe bağlı (V5 P2.1): belirsizlikte 'bilmiyorum' + Pandora; true = varsayılan
     # Sayı gösterimi (orchestrator/representation): run'daki gosterim.json/results.json'dan OTOMATİK okunur
@@ -36,7 +38,7 @@ from nyxzos.orchestrator.budget import Budget
 
 KNOWN = {"dil_run", "mat_run", "dil_ckpt", "mat_ckpt", "dil_gosterim", "mat_gosterim", "experts", "tool_mode",
          "dil_generation", "mat_generation", "memory_db", "curiosity", "budget", "device", "generation",
-         "uncertainty", "persona_db", "pandora"}
+         "uncertainty", "persona_db", "pandora", "social", "reply_filter"}
 GEN_KEYS = {"max_new_tokens", "temperature", "top_k", "seed", "repetition_penalty",
             "no_repeat_ngram_size", "top_p", "min_new_tokens"}
 CURIOSITY_STEPS = 100
@@ -238,7 +240,7 @@ def build_brain(path: str | Path, brain_cls):
 
         curiosity = CuriosityQueue(budget_steps=CURIOSITY_STEPS)
     budget_kw = dict(cfg["budget"])
-    extra_kw = {}
+    extra_kw = {"social": bool(cfg.get("social", False)), "reply_filter": bool(cfg.get("reply_filter", False))}
     if cfg.get("pandora") is not None and memory is not None:
         from nyxzos.curiosity.research_store import ResearchJournal
         from nyxzos.orchestrator.pandora import loop_from_settings

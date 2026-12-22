@@ -24,6 +24,10 @@ persona_db: ../runs/brain_v5_persona.db
 curiosity: true
 # V5.3 Pandora: belirsiz soru → kuyruk → yerel deney (SymPy/arith, world sim) → doğrulanmış hafıza → 'Araştırdım: …'.
 # Web varsayılan KAPALI; açmak için (salt okunur, GET, robots, bütçe): web: true, web_allowlist: [alan], web_urls: [url]
+# V5.1 SFT öncesi: kısa sosyal mesajlara kural cevabı (answer_source=kural; model başarısı sayılmaz) ve dil cevabı
+# alaka süzgeci (URL/şablon/rol taklidi/alakasız → "Bunu iyi cevaplayamıyorum."). SFT sonrası yeniden değerlendirilmeli.
+social: true
+reply_filter: true
 pandora:
   web: false
   budget: 20
