@@ -1,0 +1,20 @@
+{"id":"mantik-en-01","category":"mantik","prompt":"All bronze tokens are round. This token is bronze. What shape is it?","answer":"round","source":"programatik","language":"en","expected_answer":"round"}
+{"id":"mantik-en-02","category":"mantik","prompt":"M is before N, and N is before P. Who is in the middle?","answer":"N","source":"programatik","language":"en","expected_answer":"N"}
+{"id":"mantik-en-03","category":"mantik","prompt":"The red box is heavier than blue; blue is heavier than white. Which is lightest?","answer":"white","source":"programatik","language":"en","expected_answer":"white"}
+{"id":"mantik-en-04","category":"mantik","prompt":"A task is either filed or discarded. It was not discarded. What happened?","answer":"It was filed.","source":"programatik","language":"en","expected_answer":"It was filed."}
+{"id":"mantik-en-05","category":"mantik","prompt":"Every marked card has a star. This card has no star. Is it marked?","answer":"No, not under the stated rule.","source":"programatik","language":"en","expected_answer":"No, not under the stated rule."}
+{"id":"mantik-en-06","category":"mantik","prompt":"The ferry leaves at 10:20 or 10:50. The earlier departure is selected. Which time?","answer":"10:20","source":"programatik","language":"en","expected_answer":"10:20"}
+{"id":"mantik-en-07","category":"mantik","prompt":"J is taller than K; L is taller than J. Who is tallest?","answer":"L","source":"programatik","language":"en","expected_answer":"L"}
+{"id":"mantik-en-08","category":"mantik","prompt":"Only one lamp is on. The green lamp is on. Can the blue lamp also be on?","answer":"No","source":"programatik","language":"en","expected_answer":"No"}
+{"id":"mantik-en-09","category":"mantik","prompt":"A is immediately before B, and B immediately before C. Give the order.","answer":"A, B, C","source":"programatik","language":"en","expected_answer":"A, B, C"}
+{"id":"mantik-en-10","category":"mantik","prompt":"A bag contains only squares and circles. A shape is neither a square nor a circle. Can it be from the bag?","answer":"No","source":"programatik","language":"en","expected_answer":"No"}
+{"id":"mantik-en-11","category":"mantik","prompt":"Two routes are 4 km and 7 km. Which is shorter?","answer":"4 km","source":"programatik","language":"en","expected_answer":"4 km"}
+{"id":"mantik-en-12","category":"mantik","prompt":"All sealed jars are labeled. This jar is sealed. What follows?","answer":"It is labeled.","source":"programatik","language":"en","expected_answer":"It is labeled."}
+{"id":"mantik-en-13","category":"mantik","prompt":"The meeting is after lunch but before 4 pm. Is 2 pm possible?","answer":"Yes","source":"programatik","language":"en","expected_answer":"Yes"}
+{"id":"mantik-en-14","category":"mantik","prompt":"R is left of S; S is left of T. Which is rightmost?","answer":"T","source":"programatik","language":"en","expected_answer":"T"}
+{"id":"mantik-en-15","category":"mantik","prompt":"If both switches are on, the fan runs. The fan is off. Must both be on?","answer":"No","source":"programatik","language":"en","expected_answer":"No"}
+{"id":"mantik-en-16","category":"mantik","prompt":"Three books are ordered by weight x<y<z. Name the heaviest.","answer":"z","source":"programatik","language":"en","expected_answer":"z"}
+{"id":"mantik-en-17","category":"mantik","prompt":"The only open day is Wednesday. Could it be open Tuesday?","answer":"No","source":"programatik","language":"en","expected_answer":"No"}
+{"id":"mantik-en-18","category":"mantik","prompt":"A code has 3 digits and starts with 8. Is 824 possible?","answer":"Yes","source":"programatik","language":"en","expected_answer":"Yes"}
+{"id":"mantik-en-19","category":"mantik","prompt":"Either the key is in the drawer or on the shelf. It is not in the drawer. Where is it?","answer":"On the shelf","source":"programatik","language":"en","expected_answer":"On the shelf"}
+{"id":"mantik-en-20","category":"mantik","prompt":"A train arrives before noon and after 9 am. Is 10 am consistent?","answer":"Yes","source":"programatik","language":"en","expected_answer":"Yes"}

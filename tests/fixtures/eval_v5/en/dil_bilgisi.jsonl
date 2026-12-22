@@ -1,0 +1,20 @@
+{"id":"dil_bilgisi-en-01","category":"dil_bilgisi","prompt":"The list ___ on the desk. (is/are)","answer":"is","source":"programatik","language":"en","expected_answer":"is"}
+{"id":"dil_bilgisi-en-02","category":"dil_bilgisi","prompt":"The keys ___ inside the drawer. (is/are)","answer":"are","source":"programatik","language":"en","expected_answer":"are"}
+{"id":"dil_bilgisi-en-03","category":"dil_bilgisi","prompt":"Yesterday, she ___ the final page. (read/reads)","answer":"read","source":"programatik","language":"en","expected_answer":"read"}
+{"id":"dil_bilgisi-en-04","category":"dil_bilgisi","prompt":"They ___ to the station last night. (walk/walked)","answer":"walked","source":"programatik","language":"en","expected_answer":"walked"}
+{"id":"dil_bilgisi-en-05","category":"dil_bilgisi","prompt":"One of the boxes ___ empty. (is/are)","answer":"is","source":"programatik","language":"en","expected_answer":"is"}
+{"id":"dil_bilgisi-en-06","category":"dil_bilgisi","prompt":"These notes ___ easy to follow. (is/are)","answer":"are","source":"programatik","language":"en","expected_answer":"are"}
+{"id":"dil_bilgisi-en-07","category":"dil_bilgisi","prompt":"He ___ the window before leaving. (closed/closes)","answer":"closed","source":"programatik","language":"en","expected_answer":"closed"}
+{"id":"dil_bilgisi-en-08","category":"dil_bilgisi","prompt":"The flowers ___ in early spring. (bloom/blooms)","answer":"bloom","source":"programatik","language":"en","expected_answer":"bloom"}
+{"id":"dil_bilgisi-en-09","category":"dil_bilgisi","prompt":"A pair of gloves ___ beside the coat. (is/are)","answer":"is","source":"programatik","language":"en","expected_answer":"is"}
+{"id":"dil_bilgisi-en-10","category":"dil_bilgisi","prompt":"We ___ the map carefully yesterday. (check/checked)","answer":"checked","source":"programatik","language":"en","expected_answer":"checked"}
+{"id":"dil_bilgisi-en-11","category":"dil_bilgisi","prompt":"The train ___ at noon each day. (arrive/arrives)","answer":"arrives","source":"programatik","language":"en","expected_answer":"arrives"}
+{"id":"dil_bilgisi-en-12","category":"dil_bilgisi","prompt":"Both lamps ___ switched off. (was/were)","answer":"were","source":"programatik","language":"en","expected_answer":"were"}
+{"id":"dil_bilgisi-en-13","category":"dil_bilgisi","prompt":"My neighbor ___ a small garden. (have/has)","answer":"has","source":"programatik","language":"en","expected_answer":"has"}
+{"id":"dil_bilgisi-en-14","category":"dil_bilgisi","prompt":"The team ___ ready for the test. (is/are)","answer":"is","source":"programatik","language":"en","expected_answer":"is"}
+{"id":"dil_bilgisi-en-15","category":"dil_bilgisi","prompt":"Several pages ___ missing. (is/are)","answer":"are","source":"programatik","language":"en","expected_answer":"are"}
+{"id":"dil_bilgisi-en-16","category":"dil_bilgisi","prompt":"She ___ her notes every evening. (review/reviews)","answer":"reviews","source":"programatik","language":"en","expected_answer":"reviews"}
+{"id":"dil_bilgisi-en-17","category":"dil_bilgisi","prompt":"The child ___ quietly while reading. (sit/sat)","answer":"sat","source":"programatik","language":"en","expected_answer":"sat"}
+{"id":"dil_bilgisi-en-18","category":"dil_bilgisi","prompt":"There ___ two cups on the shelf. (is/are)","answer":"are","source":"programatik","language":"en","expected_answer":"are"}
+{"id":"dil_bilgisi-en-19","category":"dil_bilgisi","prompt":"The bridge ___ built from stone. (was/were)","answer":"was","source":"programatik","language":"en","expected_answer":"was"}
+{"id":"dil_bilgisi-en-20","category":"dil_bilgisi","prompt":"I ___ the message this morning. (send/sent)","answer":"sent","source":"programatik","language":"en","expected_answer":"sent"}

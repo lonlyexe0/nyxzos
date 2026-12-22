@@ -189,7 +189,6 @@ def write_fixtures(out_dir: str | Path, n_per_category: int = 100, seed: int = 2
     root = Path(out_dir)
     root.mkdir(parents=True, exist_ok=True)
     generated = generate_all(n_per_category, seed)
-    paths = []
     for category, rows in generated.items():
         path = root / f"{category}.jsonl"
         handwritten = []
@@ -205,12 +204,15 @@ def write_fixtures(out_dir: str | Path, n_per_category: int = 100, seed: int = 2
                 row["expected_class"] = "bilmiyorum"
         merged = handwritten + rows
         path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in merged), encoding="utf-8")
-        paths.append(path)
     hashes_path = root / "hashes.txt"
+    # Nested `en/` and `zor/` subsets are first-class benchmarks too. Keep the
+    # legacy top-level comment spelling stable while hashing every JSONL fixture.
+    all_paths = sorted(root.rglob("*.jsonl"))
     lines = ["# Fixture dosyalarının SHA-256 değerleri ve prompt/cevap normalize SHA-256 değerleri."]
     text_hashes: set[str] = set()
-    for path in paths:
-        lines.append(f"# {path.name} sha256={hashlib.sha256(path.read_bytes()).hexdigest()}")
+    for path in all_paths:
+        label = path.name if path.parent == root else path.relative_to(root).as_posix()
+        lines.append(f"# {label} sha256={hashlib.sha256(path.read_bytes()).hexdigest()}")
         for line in path.read_text(encoding="utf-8").splitlines():
             row = json.loads(line)
             text_hashes.update(_normalized_hashes(row["prompt"]))

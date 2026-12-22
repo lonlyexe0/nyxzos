@@ -1,0 +1,20 @@
+{"id":"cumle_tamamlama-en-01","category":"cumle_tamamlama","prompt":"The kettle began to whistle, so I turned off the ___.","answer":"stove","source":"programatik","language":"en","expected_answer":"stove"}
+{"id":"cumle_tamamlama-en-02","category":"cumle_tamamlama","prompt":"After the rain stopped, the children went ___.","answer":"outside","source":"programatik","language":"en","expected_answer":"outside"}
+{"id":"cumle_tamamlama-en-03","category":"cumle_tamamlama","prompt":"Please place the folded map in the front ___.","answer":"pocket","source":"programatik","language":"en","expected_answer":"pocket"}
+{"id":"cumle_tamamlama-en-04","category":"cumle_tamamlama","prompt":"The library closes at six, so we arrived before ___.","answer":"six","source":"programatik","language":"en","expected_answer":"six"}
+{"id":"cumle_tamamlama-en-05","category":"cumle_tamamlama","prompt":"A seed needs water, air, and suitable ___.","answer":"conditions","source":"programatik","language":"en","expected_answer":"conditions"}
+{"id":"cumle_tamamlama-en-06","category":"cumle_tamamlama","prompt":"The cyclist checked the brakes before riding down the ___.","answer":"hill","source":"programatik","language":"en","expected_answer":"hill"}
+{"id":"cumle_tamamlama-en-07","category":"cumle_tamamlama","prompt":"We wrote the meeting date at the top of the ___.","answer":"page","source":"programatik","language":"en","expected_answer":"page"}
+{"id":"cumle_tamamlama-en-08","category":"cumle_tamamlama","prompt":"When the light turned green, the bus moved ___.","answer":"forward","source":"programatik","language":"en","expected_answer":"forward"}
+{"id":"cumle_tamamlama-en-09","category":"cumle_tamamlama","prompt":"The soup was hot, so we waited for it to ___.","answer":"cool","source":"programatik","language":"en","expected_answer":"cool"}
+{"id":"cumle_tamamlama-en-10","category":"cumle_tamamlama","prompt":"She returned the borrowed book to the ___.","answer":"library","source":"programatik","language":"en","expected_answer":"library"}
+{"id":"cumle_tamamlama-en-11","category":"cumle_tamamlama","prompt":"The painter covered the floor before opening the ___.","answer":"paint","source":"programatik","language":"en","expected_answer":"paint"}
+{"id":"cumle_tamamlama-en-12","category":"cumle_tamamlama","prompt":"The path was muddy, so we walked more ___.","answer":"carefully","source":"programatik","language":"en","expected_answer":"carefully"}
+{"id":"cumle_tamamlama-en-13","category":"cumle_tamamlama","prompt":"He saved the file and then closed the ___.","answer":"laptop","source":"programatik","language":"en","expected_answer":"laptop"}
+{"id":"cumle_tamamlama-en-14","category":"cumle_tamamlama","prompt":"The clouds cleared and the sun appeared ___.","answer":"again","source":"programatik","language":"en","expected_answer":"again"}
+{"id":"cumle_tamamlama-en-15","category":"cumle_tamamlama","prompt":"We packed a reusable bottle for the long ___.","answer":"trip","source":"programatik","language":"en","expected_answer":"trip"}
+{"id":"cumle_tamamlama-en-16","category":"cumle_tamamlama","prompt":"The sign points visitors toward the main ___.","answer":"entrance","source":"programatik","language":"en","expected_answer":"entrance"}
+{"id":"cumle_tamamlama-en-17","category":"cumle_tamamlama","prompt":"The gardener loosened the soil around the ___.","answer":"plant","source":"programatik","language":"en","expected_answer":"plant"}
+{"id":"cumle_tamamlama-en-18","category":"cumle_tamamlama","prompt":"They compared both schedules before choosing a ___.","answer":"time","source":"programatik","language":"en","expected_answer":"time"}
+{"id":"cumle_tamamlama-en-19","category":"cumle_tamamlama","prompt":"A quiet room helped her focus on the ___.","answer":"text","source":"programatik","language":"en","expected_answer":"text"}
+{"id":"cumle_tamamlama-en-20","category":"cumle_tamamlama","prompt":"The last train had left, so we checked the next ___.","answer":"departure","source":"programatik","language":"en","expected_answer":"departure"}

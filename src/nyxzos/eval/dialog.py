@@ -287,8 +287,11 @@ def evaluate(brain: Any, rows: Iterable[dict[str, Any]], *, calibrate_threshold:
             row["intent"] = response.get("intent")
         results.append(row)
     by_category = {category: _metrics([r for r in results if r["category"] == category]) for category in CATEGORIES}
+    languages = sorted({str(row.get("language", "tr")) for row in results})
+    by_language = {language: _metrics([row for row in results if str(row.get("language", "tr")) == language])
+                   for language in languages}
     rep = {"count": len(results), "overall": _metrics(results), "by_category": by_category,
-           "abstain": abstain_metrics(results), "results": results}
+           "by_language": by_language, "abstain": abstain_metrics(results), "results": results}
     if calibrate_threshold:
         rep["abstain_kalibrasyon"] = calibrate(results)
     return rep
@@ -309,6 +312,12 @@ def _write(out_dir: Path, report: dict[str, Any], hashes: dict[str, str]) -> Non
         lines.append(f"| {category} | {metrics['n']} | {pct(metrics['distinct_n']['1'])} | "
                      f"{pct(metrics['loop_heuristic_ratio'])} | {pct(metrics['role_confusion_ratio'])} | "
                      f"{pct(metrics['em'])} | {pct(metrics['f1'])} |")
+    if report.get("by_language"):
+        lines += ["", "| Dil | N | EM | F1 | Döngü sezgisi |", "|---|---:|---:|---:|---:|"]
+        for language, metrics in report["by_language"].items():
+            def lpct(value): return "—" if value is None else f"{value:.3f}"
+            lines.append(f"| {language} | {metrics['n']} | {lpct(metrics['em'])} | {lpct(metrics['f1'])} | "
+                         f"{lpct(metrics['loop_heuristic_ratio'])} |")
     ab = report.get("abstain")
     if ab:
         def pc(v): return "—" if v is None else f"{v:.3f}"
@@ -331,6 +340,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run", required=True, help="Brain YAML config'i veya yüklenebilir run dizini")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--data", type=Path, default=Path("tests/fixtures/eval_v5"))
+    parser.add_argument("--subset", choices=("tr", "zor", "en"), default="tr",
+                        help="eval_v5 veri alt kümesi; tr varsayılan eski Türkçe setidir")
     parser.add_argument("--max-per-cat", type=int, default=None)
     parser.add_argument("--abstain", action="store_true",
                         help="belirsizlik kapısı açık (orchestrator/uncertainty): eşik üstünde 'bilmiyorum'")
@@ -342,7 +353,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.max_per_cat is not None and args.max_per_cat < 1:
         parser.error("--max-per-cat en az 1 olmalı")
-    rows = load_dialog_items(args.data, args.max_per_cat)
+    data_dir = args.data if args.subset == "tr" else args.data / args.subset
+    rows = load_dialog_items(data_dir, args.max_per_cat)
     abstain = None
     if args.abstain or args.calibrate:
         abstain = {"mode": "score" if args.calibrate else "abstain"}
@@ -353,7 +365,12 @@ def main(argv: list[str] | None = None) -> int:
         _answer = brain.answer
         brain.answer = lambda text, **kw: _answer(text, **({"max_new": args.max_new} | kw))
     report = evaluate(brain, rows, calibrate_threshold=args.calibrate)
-    _write(args.out, report, _file_hashes(args.data))
+    report["subset"] = args.subset
+    hashes = _file_hashes(data_dir)
+    manifest = args.data / "hashes.txt"
+    if manifest.is_file():
+        hashes["hashes.txt"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    _write(args.out, report, hashes)
     ab = report["abstain"]
     summary = {"count": report["count"], "out": str(args.out), "dogru_reddetme": ab["dogru_reddetme"],
                "gereksiz_reddetme": ab["gereksiz_reddetme"], "abstain_kaynak": ab["kaynak"]}
