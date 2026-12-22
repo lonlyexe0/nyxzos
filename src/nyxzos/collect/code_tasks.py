@@ -700,7 +700,8 @@ def _make_task(index: int, seed: int) -> dict[str, str]:
             "family_id": family, "split": family_split, "family_split": family_split,
             "variant_holdout": in_family_validation,
             "template_holdout": template_holdout, "value_holdout": value_holdout,
-            "instruction_template_id": template_id, "instruction_language": language,
+            "instruction_template_id": template_id, "instruction_template_family_id": f"{family}:{template_index}",
+            "instruction_language": language,
             "variant_split": "in_family_val" if in_family_validation else "train",
             "value_id": value_id,
             "variant_index": str(variant_index), "variant_id": f"{family}:{variant_index}",
@@ -724,6 +725,25 @@ def split_tasks_v5(tasks: list[dict]) -> tuple[list[dict], list[dict], list[dict
     template = [task for task in in_family if task.get("template_holdout") is True]
     value = [task for task in in_family if task.get("value_holdout") is True
              and task.get("template_holdout") is not True]
+    # Very small smoke sets may not reach the generator's normal value_holdout index.
+    # Stratify a small fallback by family and template form (shared across TR/EN),
+    # retaining at least one training row from every eligible group.
+    if not value:
+        by_family_template: dict[tuple[str, str], list[dict]] = {}
+        for task in in_family:
+            if task.get("template_holdout") is True:
+                continue
+            template_form = task.get("instruction_template_family_id")
+            if template_form is None:
+                template_id = str(task.get("instruction_template_id", ""))
+                pieces = template_id.rsplit(":", 2)
+                template_form = f"{pieces[0]}:{pieces[-1]}" if len(pieces) == 3 else template_id
+            by_family_template.setdefault((str(task["family_id"]), str(template_form)), []).append(task)
+        for rows in by_family_template.values():
+            distinct_values = {str(row.get("value_id", row.get("tests", ""))) for row in rows}
+            if len(rows) > 1 and len(distinct_values) > 1:
+                chosen = sorted(rows, key=lambda row: str(row.get("variant_id", row.get("id", ""))))[-1]
+                value.append(chosen | {"value_holdout": True})
     value_keys = {str(task.get("value_id") or hashlib.sha256(str(task.get("tests", "")).encode()).hexdigest())
                   for task in value}
     # Any identical hidden input/assertion belongs wholly to value-heldout.
@@ -778,10 +798,40 @@ def generate_tasks(n: int = 3000, seed: int = 21, *, timeout: float = 2.0) -> li
     if n < 0:
         raise ValueError("n negatif olamaz")
     tasks: list[dict[str, str]] = []
+    specs = _family_specs()
+    candidate_order: list[int] | None = None
+    # Tiny smoke sets need enough variants per family to populate every evaluation
+    # axis. Spread them across representative families instead of taking only the
+    # first one or two variants from every family.
+    if 3 <= n < len(specs) * 6:
+        family_map = _family_split_map(seed)
+        family_count = min(len(specs), max(3, n // 6))
+        selected: list[int] = []
+        for split_name in ("train", "dev", "test"):
+            selected.append(next(index for index, spec in enumerate(specs)
+                                 if family_map[spec[0]] == split_name))
+        selected.extend(index for index, spec in enumerate(specs)
+                        if family_map[spec[0]] == "train" and index not in selected)
+        if len(selected) < family_count:
+            selected.extend(index for index in range(len(specs)) if index not in selected)
+        selected = selected[:family_count]
+        per_family, extra = divmod(n, family_count)
+        candidate_order = []
+        for variant in range(per_family):
+            candidate_order.extend(variant * len(specs) + family_index for family_index in selected)
+        candidate_order.extend(per_family * len(specs) + family_index for family_index in selected[:extra])
+        used = set(candidate_order)
+        for variant in range(per_family, per_family + n * 3):
+            for family_index in selected:
+                fallback = variant * len(specs) + family_index
+                if fallback not in used:
+                    candidate_order.append(fallback)
+                    used.add(fallback)
     candidate = 0
-    max_candidates = max(n * 3, n)
+    max_candidates = len(candidate_order) if candidate_order is not None else max(n * 3, n)
     while len(tasks) < n and candidate < max_candidates:
-        task = _make_task(candidate, seed)
+        task_index = candidate_order[candidate] if candidate_order is not None else candidate
+        task = _make_task(task_index, seed)
         valid, _ = verify_task(task, timeout=timeout)
         if valid:
             tasks.append(task)

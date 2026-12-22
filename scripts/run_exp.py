@@ -282,9 +282,10 @@ def _worker_seeded_locked(payload: dict[str, Any]) -> int:
     summary_path = RUNS / f"{exp_id}.seeds.json"
     summary_line_path = RUNS / f"{exp_id}.summary.txt"
     summary_text = f"{exp_id} seeds={','.join(map(str, payload['seeds']))} summary=failed"
+    summary_error = None
     if not failure and len(seed_rows) >= 2:
         eval_cmd = [sys.executable, "-m", "nyxzos.eval.seeds", "--runs",
-                    *[row["out"] for row in seed_rows], "--out", str(summary_path)]
+                    *[str(Path(row["out"]) / "results.json") for row in seed_rows], "--out", str(summary_path)]
         try:
             evaluated = subprocess.run(eval_cmd, cwd=ROOT, text=True, capture_output=True, check=False)
         except OSError:
@@ -299,12 +300,17 @@ def _worker_seeded_locked(payload: dict[str, Any]) -> int:
                 summary_text = f"{exp_id} seeds={','.join(map(str, payload['seeds']))} " + "; ".join(cells)
             except (OSError, ValueError, KeyError, TypeError):
                 failure = True
+                summary_error = "eval.seeds JSON raporu beklenen metrics şemasında değil"
         else:
             failure = True
+            summary_error = ("eval.seeds başlatılamadı" if evaluated is None else
+                             (evaluated.stderr or evaluated.stdout or f"returncode={evaluated.returncode}").strip())
+    if summary_error:
+        summary_text += f"; hata={summary_error[:1000]}"
     summary_line_path.write_text(summary_text[:20_000] + "\n", encoding="utf-8")
     done = {"id": exp_id, "status": "failed" if failure else "ok", "seeds": seed_rows,
             "summary_json": str(summary_path) if summary_path.is_file() else None,
-            "summary_text": str(summary_line_path)}
+            "summary_text": str(summary_line_path), "summary_error": summary_error}
     _write_json_atomic(RUNS / f"{exp_id}.done", done)
     return 1 if failure else 0
 

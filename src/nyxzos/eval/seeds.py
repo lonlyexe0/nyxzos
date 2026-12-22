@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 _CONFIG_KEYS = ("recipe", "kinds", "max_digits", "gosterim", "pad_width", "reverse_operands",
-                "nope", "answer_pad", "pad_random", "abacus", "konum", "steps", "batch",
+                "nope", "answer_pad", "pad_random", "abacus", "konum", "batch",
                 "seq_len", "lr", "n_per_stage")
 _T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365,
         8: 2.306, 9: 2.262, 10: 2.228, 11: 2.201, 12: 2.179, 13: 2.160, 14: 2.145,
@@ -73,7 +73,8 @@ def summarize_runs(paths: list[str | Path]) -> dict[str, Any]:
     output: dict[str, Any] = {
         "schema_version": 1,
         "arac_kullanildi": any(bool(data.get("arac_kullanildi")) for _, data, _ in by_run),
-        "runs": [{"id": name, "seed": data.get("seed")} for name, data, _ in by_run],
+        "runs": [{"id": name, "seed": data.get("seed"), "steps": data.get("steps")}
+                 for name, data, _ in by_run],
         "evaluation_id": exam_ids[0],
         "ayarlar": signature,
         "metrics": {},
