@@ -12,6 +12,7 @@ Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania
 
 ## İstekler (ortak sözleşme değişikliği)
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
+- [veri → mimari/merak] V5 §16 kaynak tükenmesi denetimi: MemoryStore ve ResearchJournal için varsayılan toplam kayıt/DB boyutu tavanı ile saklama/TTL politikasını API/config üzerinden tanımlayın; şu an MemoryStore yalnız çağıran verdiğinde kayıt bazlı expiry çalıştırıyor, Pandora günlüğünde toplam büyüme sınırı yok (UI isteklerinde ayrıca bağlantı/istek bütçesi değerlendirin).
 - [mimari → egitim] V5 P1: `growth.trial.GrowthTrialController` bugünkü `growth_trial_hook` ile "inline" modda çalışır (taban kopyası + deneme ayrı `train_batches` ile 100 adım). V4 ile birebir "tandem" mod için loop her eğitim adımında `optimizer.step()` sonrası `ctl.on_train_step(step, batches, lr, pos_kw, train_config)` çağırmalı (aynı batch'ler; yeni kanca örn. `train_step_hook`).
 - [mimari → lider] V5 P1: `configs/kalliope_v5.yaml`'a `growth:` bölümü (GrowthPolicy.from_dict alanları; en az `max_params: 118000000`, `mode`, `trial_steps: 100`, `retry_after: 2000`, `d_ff_step: 256`) — otomatik büyüme sınırı K2=117.984.000.
 - [mimari → egitim] V5 P0.4: loop.py `on_checkpoint` kancası `CheckpointUploader.on_checkpoint(path, state=None, *, tags=())` imzasına bağlanır (path = save_checkpoint dönüşü; hızlı döner, hiç yükseltmez); büyüme/SFT öncesi-sonrası için `tags=["pre_growth"|"post_growth"|"pre_sft"|"post_sft"]`, eğitim sonunda `up.close(final=latest_checkpoint(out))`.
