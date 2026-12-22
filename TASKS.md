@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| Tur 31: Urania varyans azaltma (--ckpt-avg K, --ema D, --length-balanced + uzunluk başına kayıp) | claude | mimari | bitti | train/recipes.py, train/loop.py, train/checkpoint.py |
+| Tur 32: A100 öncesi bf16 sayısal denetimi (fp32 artık akışı, RMSNorm tek yuvarlama, FSDP cast_forward_inputs=False, bf16↔fp32 testleri) | claude | mimari | bitti | model/transformer.py, train/sharded.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
