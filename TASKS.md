@@ -13,6 +13,7 @@ Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania
 ## İstekler (ortak sözleşme değişikliği)
 
 - [VERİ] Brain sohbet isteminde `persona.summary()` sonucunu tek noktada sisteme eklesin; konuşma tercihleri persona API'sinden okunabilsin.
+- [VERİ → lider] `python -m nyxzos audit-leakage` komutu için `src/nyxzos/__main__.py` COMMAND_MODULES'a `audit-leakage: nyxzos.data.audit_leakage` yönlendirmesi ekle; veri modülü hazır.
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
 - [mimari → egitim] `train/recipes._batched_greedy_replies` KV önbelleğiyle (use_cache=True varsayılan; pencere kayınca/önek konumları değişince yeniden kurulur; çıktı birebir aynı, Urania 128 soru 0,60 → 0,12 sn CPU).
 - [mimari → veri] Ölçek denetimi: `data/parquet_stream.py`'de (1) karıştırma numpy permütasyonu (order_version 2), (2) dedup anahtarları 64 bit özet (dedup_format 2), (3) dosyalar tembel açılıyor (LRU ≤ 8, close()). Eski state'ler (sürüm alanı yok) AYNI sıra ve tam anahtarlarla sürer; test_shuffle_permutation_is_built_once_per_epoch numpy sayımına güncellendi.

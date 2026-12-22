@@ -76,6 +76,27 @@ def test_parquet_stream_rejects_half_written_parquet_file(tmp_path):
         ParquetStream(partial, ByteTokenizer(), 1, 6)
 
 
+def test_parquet_stream_rejects_missing_text_column_without_skipping(tmp_path):
+    path = tmp_path / "missing-text.parquet"
+    pq.write_table(pa.table({"document_id": ["a", "b"]}), path, row_group_size=1)
+    with pytest.raises(ValueError, match="metin sütunu yok.*text"):
+        ParquetStream(path, ByteTokenizer(), 1, 6)
+
+
+def test_parquet_stream_rejects_corrupt_row_group_when_consumed(tmp_path):
+    path = _source(tmp_path / "valid.parquet")
+    parquet = pq.ParquetFile(path)
+    column = parquet.metadata.row_group(0).column(1)
+    page_offset = int(column.data_page_offset)
+    raw = bytearray(path.read_bytes())
+    raw[page_offset:page_offset + 8] = b"\xff" * 8
+    corrupt = tmp_path / "corrupt-row-group.parquet"
+    corrupt.write_bytes(raw)
+    stream = ParquetStream(corrupt, ByteTokenizer(), 1, 6)
+    with pytest.raises((ArrowInvalid, OSError), match=".*"):
+        stream.next_batch()
+
+
 def test_parquet_stream_empty_input_is_rejected(tmp_path):
     path = tmp_path / "empty.parquet"
     pq.write_table(pa.table({"text": pa.array([], type=pa.string())}), path)
