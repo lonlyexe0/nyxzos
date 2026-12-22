@@ -567,14 +567,17 @@ def main(argv: list[str] | None = None) -> int:
                         run_meta=run_meta, on_checkpoint=uploader.on_checkpoint if uploader else None,
                         setup_metrics=setup_metrics)
     finally:
+        upload_ok = True
         if uploader is not None:
-            from nyxzos.train.checkpoint import latest_checkpoint
+            from types import SimpleNamespace
 
-            uploader.close(final=latest_checkpoint(out_path), timeout=600)
+            from nyxzos.train.v4_continue import _close_and_verify
+
+            upload_ok = _close_and_verify(uploader, SimpleNamespace(run=out_path, upload_close_timeout=1800.0))
     summary["data_kind"] = kind
     if rank == 0:
         print(json.dumps(summary, ensure_ascii=False))
-    return 0
+    return 0 if upload_ok else 3  # son kayıt depoda doğrulanmadıysa başarı bildirilmez
 
 
 if __name__ == "__main__":

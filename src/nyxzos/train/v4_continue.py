@@ -204,6 +204,29 @@ def plan_lines(state: dict, summary: dict) -> list[str]:
     return lines
 
 
+def _close_and_verify(uploader, a) -> bool:
+    """Kapanış: son yerel nesli kuyruğa koy, yüklemenin bitmesini bekle, son kaydın depoda DOĞRULANDIĞINI denetle.
+    Doğrulanmadıysa (kota, ağ, zaman aşımı, kira kaybı) stderr'e açık hata; dönüş False."""
+    from nyxzos.train.checkpoint import latest_checkpoint
+    from nyxzos.train.upload import list_records
+
+    final = latest_checkpoint(a.run)
+    st = uploader.close(final=final, timeout=a.upload_close_timeout)
+    final_step = json.loads((final / "state.json").read_text(encoding="utf-8"))["step"] if final else None
+    try:
+        be = uploader.backend
+        ok = any(int(r["step"]) == final_step and be.verify(r["name"], r["sha256"], int(r["size"]))
+                 for r in list_records(be, uploader.run))
+    except Exception:  # noqa: BLE001
+        ok = False
+    ok = ok and bool(st.get("kapandi"))
+    if not ok:
+        print(f"HATA: son kayıt (adım {final_step}) depoda doğrulanmadı — kapandi={st.get('kapandi')}, "
+              f"son_hata={st.get('son_hata')!r}. Yerel checkpoint {final} korunuyor; yeni oturum yerelden ya da "
+              "depodaki son geçerli kayıttan sürer.", file=sys.stderr)
+    return ok
+
+
 # ------------------------------------------------------------------ süre / kredi tahmini
 def measured_step_ms(run: Path, last: int = 50) -> float | None:
     """Run günlüğündeki (log.jsonl) son ölçülmüş step_time_ms değerlerinin medyanı; yoksa None."""
@@ -306,6 +329,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-minutes", type=float, default=None)
     ap.add_argument("--upload-dir", type=Path, default=None)
     ap.add_argument("--upload-run", default=None)
+    ap.add_argument("--upload-lock-ttl", type=float, default=600.0,
+                    help="depo kirası süresi (sn); ölen oturumun kirası bu süre sonra devralınır")
+    ap.add_argument("--force-upload-lock", action="store_true",
+                    help="depo kirasını hemen devral (önceki oturumun ÖLDÜĞÜNDEN eminseniz)")
+    ap.add_argument("--upload-close-timeout", type=float, default=1800.0,
+                    help="kapanışta son kaydın yüklenip doğrulanmasını bekleme süresi (sn)")
     ap.add_argument("--hw-profile", type=Path, default=None)
     ap.add_argument("--device", default=None)
     ap.add_argument("--stop-after", type=int, default=None, help="bu oturumda en çok N adım (test/duman)")
@@ -407,8 +436,16 @@ def main(argv: list[str] | None = None) -> int:
     if a.upload_dir is not None:
         from nyxzos.train.upload import CheckpointUploader, LocalDirBackend
 
-        uploader = CheckpointUploader(LocalDirBackend(a.upload_dir), a.upload_run or a.run.name,
-                                      status_path=a.run / "upload_status.json").start()
+        from nyxzos.train.upload import SessionConflict
+
+        try:
+            uploader = CheckpointUploader(LocalDirBackend(a.upload_dir), a.upload_run or a.run.name,
+                                          status_path=a.run / "upload_status.json", lock_ttl=a.upload_lock_ttl,
+                                          force_lock=a.force_upload_lock).start()
+        except SessionConflict as e:
+            raise SystemExit(f"depo başka oturumca tutuluyor (SessionConflict): {e}. Aynı anda iki eğitim "
+                             f"koşturmayın; önceki oturum öldüyse kira {a.upload_lock_ttl:g} sn sonra düşer ya da "
+                             "--force-upload-lock ile hemen devralın.") from None
     hooks = []
     extra_state = None
     if a.growth:
@@ -428,9 +465,12 @@ def main(argv: list[str] | None = None) -> int:
                     run_meta=run_meta, on_checkpoint=uploader.on_checkpoint if uploader else None,
                     growth_trial_hook=chain_hooks(*hooks), extra_state=extra_state)
     finally:
+        upload_ok = True
         if uploader is not None:
-            uploader.close(final=latest_checkpoint(a.run), timeout=600)
+            upload_ok = _close_and_verify(uploader, a)
     print(json.dumps(res, ensure_ascii=False, default=str))
+    if not upload_ok:  # eğitim sürdü ve yerel kayıt var; ama son kayıt depoda doğrulanmadı → başarı bildirilmez
+        return 3
     return 0
 
 

@@ -31,11 +31,11 @@ def _doc(rng):
     return " ".join(rng.choice(WORDS) for _ in range(rng.randint(90, 140))).capitalize() + "."
 
 
-def _fixture(tmp_path, step=None, eval_every=None, growth_policy=None):
+def _fixture(tmp_path, step=None, eval_every=None, growth_policy=None, ckpt_every=None):
     step = STEP if step is None else step
     tmp_path.mkdir(parents=True, exist_ok=True)
-    tc = V4_TC if eval_every is None else TrainConfig(**{**to_dict(V4_TC), "betas": tuple(V4_TC.betas),
-                                                          "eval_every": eval_every})
+    over = {k: v for k, v in (("eval_every", eval_every), ("ckpt_every", ckpt_every)) if v is not None}
+    tc = V4_TC if not over else TrainConfig(**{**to_dict(V4_TC), "betas": tuple(V4_TC.betas), **over})
     data = tmp_path / "veri"
     data.mkdir()
     rng = random.Random(0)

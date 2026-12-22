@@ -378,7 +378,8 @@ class CheckpointUploader:
     queue_size: bekleyen iş sınırı. on_full: "wait" (eğitim yer açılana dek bekler) | "drop_oldest" (en eski
     bekleyen kilometre-taşı-OLMAYAN iş düşer; hepsi kilometre taşıysa bekler).
     retries/backoff: geçici hatada deneme sayısı ve üstel bekleme tabanı (saniye).
-    lock_ttl: kiranın kalp atışı bu süreden eskiyse başka oturum devralabilir (çöken oturum).
+    lock_ttl: kiranın kalp atışı bu süreden eskiyse başka oturum devralabilir (çöken oturum). Varsayılan 10 dk:
+        canlı oturum her ttl/4'te kalp atar; ölen Colab VM'inin kirası yeni VM'i en çok 10 dk bekletir (eskiden 2 saat).
     heartbeat_every: kalp atışı aralığı (saniye, varsayılan lock_ttl/4); yüklemeden bağımsız atar.
     force_lock: canlı kiraya rağmen devral (önceki oturum çitlenir).
     require_optimizer: optimizer durumu olmayan nesil yüklenmez; yuva koruması da buna göre yapılır.
@@ -387,7 +388,7 @@ class CheckpointUploader:
 
     def __init__(self, backend: UploadBackend, run: str, *, session_id: str | None = None,
                  queue_size: int = 2, on_full: str = "wait", retries: int = 4, backoff: float = 2.0,
-                 milestones: MilestonePolicy | None = None, status_path=None, lock_ttl: float = 2 * 3600,
+                 milestones: MilestonePolicy | None = None, status_path=None, lock_ttl: float = 600.0,
                  heartbeat_every: float | None = None, force_lock: bool = False, require_optimizer: bool = True,
                  price_per_gb_month: float | None = None, staging_dir=None,
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.time):
