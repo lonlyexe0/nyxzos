@@ -20,6 +20,11 @@
 - 22.12 sabah: main 1136 test. Birleşenler: P1.3 SFT (mimari; tek şablon format_chat, taban koruma, pilot 30 model-taslak → insan onayı olmadan eğitime girmez), sft_mix + parquet çok kaynaklı karışım + eval_v5 ≥1000 (veri), eval/chain + araçlı/araçsız + Urania --seed/Wilson (egitim). V4 diyalog tabanı: EM %0, F1 0,022, döngü %8. Tur 5: mimari P2.1 zincir beyin; veri Mnemosyne v2; egitim yönetim paneli arka ucu. E22 (toplama+çıkarma ≤5 bsm) koşuyor.
 - Deneyler: E20b karışık işlem+Abacus/NoPE: 3 bsm toplama %96,2, çıkarma %92,2, bölme %76,2, çarpma %2,6. E18 olumsuz (6 bsm %14,8); E19 yalnız çarpma 2/3 bsm %17/%2,4; E20 karışık işlem + Abacus/NoPE/ters işlenen koşuyor.
 
+## SAHİBE SORULAR
+- SFT pilot verisi (data/sft_pilot/pilot_v1.jsonl, 30 model-taslak örnek): gözden geçirip insan_onayi=true mı yapalım, yoksa kendi sohbet verini mi vereceksin? Onaysız SFT eğitime girmez.
+- Git geçmişinde eski docs/SPEC.md ve docs/data/DATASET_INVENTORY.md sürümlerinde Drive klasör adları duruyor (güncel dosyalardan çıkarıldı). Repo public olmadan önce geçmiş temizliği (history rewrite) istiyor musun?
+- Urania varsayılan mat uzmanı: brain_exp.yaml'da E27 (position coupling) seçeneği eklendi; varsayılan yapılsın mı? (araçlı mod zaten %100; araçsız E27 6 bsm %100 ama tohum varyansı var)
+
 ## PROJE SAHİBİNİN KURALLARI (skill varsayılanlarını EZER)
 - v0.1 KAPANDI. Sahip v0.2'yi onayladı (kodlama). Claude kotası az: lider kısa çalışır. Ana kod yine de mimari (claude) görevinde.
 - **PUSH YOK**: Spec §26 "GitHub'a otomatik olarak yayınlama". Repo PUBLIC. Push yalnız proje sahibi sohbette açıkça onaylayınca. Döngüde push adımlarını ATLA, sadece main'e commit et.
@@ -39,6 +44,7 @@
 - Tur 3: CRITIQUE bulgularını sahip görevlere dağıt.
 
 ## Kararlar
+- 2026-12-22 10:45: SAHİP — SESLİ UYARI KAPATILDI ("sus artık daha fazla sesli uyarı yapma"). ONAY_GEREKLI işaret dosyasını KULLANMA. Sahip kararı gereken konuları (ör. 30 SFT pilot örneğinin onayı) LIDER.md'de 'SAHİBE SORULAR' altında topla, onları bekleyerek durma; diğer işlere devam.
 - 2026-12-22 10:30: KALLIOPE 25K TAMAM (Colab L4, b477c24): 12.400→25.000, val 3,87 (V4) → 3,72 (val 23.000'de 3,82 iken 23.500'de ani 3,68 — incelenecek), kilometre taşı 25.000 Drive'da, 0 başarısız yükleme, temiz kapanış, ~3 saat, ~8 kredi. SOĞUMA DALI koşuyor (e6e23d7): 25.000→27.500, LR 3e-4→0 doğrusal, ayrı depo kalliope_v5_sogutma, bitiş ~10:55. Sonra sahibin oturumu VM'de V4 vs 25k vs 27,5k karşılaştırmasını (scripts/kalliope_karsilastir.sh) koşturacak.
 - 2026-12-22 09:35: P0 (sahibin oturumu, eğitim izlenirken) — SOĞUMA DENEYİ: v4-continue V4 yaması gereği sabit LR (warmup_constant, decay 0) koşuyor; 21k'da lr hâlâ 3e-4. 25k'ya kadar AYNEN bitsin (V4 ile kıyas). Sonra ayrı dalda soğuma: v4-continue'ya `--cooldown-steps N` (+ isteğe `--cooldown-min-lr-frac 0.1`) ekle: o anki adımdan N adımda lr'yi doğrusal min_lr'ye indir (WSD sönümü, toplam=adım+N), çıktıyı AYRI upload_run'a yaz (ör. kalliope_v5_sogu), 25k kilometre taşı zincirine/A-B yuvalarına DOKUNMA, başlangıç 25k doğrulanmış kayıttan; veri imleci kaldığı yerden (tekrar yok). Testler: lr eğrisi (ilk adım tepe, son adım min), ayrı depo, 25k zinciri değişmedi, 2 oturum kuru çalıştırma. Bitince LIDER.md'ye 'SOĞUMA HAZIR: <commit>' yaz; push ve Colab'ı sahibin oturumu yapar. mimari'ye ver (Claude).
 - 2026-12-22 07:20: KALLIOPE V5 DEVAM EĞİTİMİ BAŞLADI (Colab L4, b477c24; A100/G4 kapasite yok): 12.400'den devam, ilk loss 3,66–3,87 (V4 train 3,65 → sıfırlanma yok), 26,4k tok/s, 0,62 sn/adım, bellek 5,3/23 GB (a100_80 profili, mikro 4×4), tahmini bitiş ~09:45, ~2,7 kredi/saat. Kayıtlar Drive'a (A/B + 25k kilometre taşı). Sahibin oturumu izliyor. Ekip için hazırlık: bitince 25k kaydını yerelde değerlendirmek (eval.dialog V4 tabanı cd7526a ile karşılaştırma, val loss, örnek cevaplar) — komutları ve karşılaştırma tablosunu şimdiden hazırla (belge değil, betik/test).
