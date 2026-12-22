@@ -1844,7 +1844,8 @@ def split_code_tasks(tasks: list[dict], val_ratio: float = 0.2, seed: int = 21
 
 
 def evaluate_code_expert(run_dir: Path, tasks: list[dict], device: str, max_new_tokens: int = 160,
-                         timeout: float = 2.0, preds: list | None = None, set_name: str = "val") -> dict:
+                         timeout: float = 2.0, preds: list | None = None, set_name: str = "val",
+                         training_solutions: set[str] | None = None) -> dict:
     """Uzmana eğitim biçimiyle sorar; nyxzos.tools.code_eval.evaluate_tasks (pyrun ile testler) görev başına
     çağrılır → pass@1 + Wilson %95 + hata kategorileri; preds'e her görev için satır."""
     from nyxzos.cli.chat import make_expert_callable
@@ -1853,9 +1854,11 @@ def evaluate_code_expert(run_dir: Path, tasks: list[dict], device: str, max_new_
 
     loaded = load_run(run_dir, device=device)
     expert = make_expert_callable(loaded, max_new_tokens=max_new_tokens, temperature=0.0, top_k=None, seed=0)
-    passed, errors, examples = 0, collections.Counter(), []
+    passed, copied, errors, examples = 0, 0, collections.Counter(), []
     for i, t in enumerate(tasks):
         out = expert(code_prompt(t["instruction"]))
+        prediction = extract_python_block(out)
+        copied += int(prediction is not None and prediction.strip() in (training_solutions or set()))
         r = evaluate_tasks([t | {"task_id": i}], [{"task_id": i, "answer": out}], timeout=timeout)
         ok = r["passed"] == 1
         passed += ok
@@ -1866,21 +1869,30 @@ def evaluate_code_expert(run_dir: Path, tasks: list[dict], device: str, max_new_
                 examples.append(r["examples"][0] | {"instruction": t["instruction"], "family_id": t["family_id"]})
         if preds is not None:
             preds.append({"set": set_name, "question": t["instruction"], "expected": t["solution"], "unit": None,
-                          "output": out, "pred": extract_python_block(out), "ok": ok, "reason": cat or "ok",
+                          "output": out, "pred": prediction, "ok": ok, "reason": cat or "ok",
                           "detail": "" if ok else r["examples"][0]["detail"], "family_id": t["family_id"],
                           "kind": "code", "tests": t["tests"]})
     n = len(tasks)
     lo, hi = wilson_interval(passed, n)
+    errors = dict(errors)
     return {"passed": passed, "total": n, "pass_at_1": passed / n if n else 0.0,
             "pass_at_1_pct": 100 * passed / n if n else 0.0, "wilson_95_pct": [100 * lo, 100 * hi],
-            "errors": dict(errors), "sample_errors": examples}
+            "errors": errors, "syntax_error_rate": errors.get("syntax_error", 0) / n if n else 0.0,
+            "timeout_rate": errors.get("timeout", 0) / n if n else 0.0,
+            "wrong_result_rate": errors.get("test_failure", 0) / n if n else 0.0,
+            "sandbox_rejection_rate": errors.get("sandbox_rejection", 0) / n if n else 0.0,
+            "exact_training_solution_copies": copied, "solution_copy_rate": copied / n if n else 0.0,
+            "sample_errors": examples}
 
 
 def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int = 192, n_tasks: int = 3000,
                      device: str = "auto", lr: float = 2e-3, seed: int = 1234, bpe_vocab: int = 512,
                      d_model: int = 256, n_layers: int = 6, n_heads: int = 8, d_ff: int = 672,
                      val_ratio: float = 0.2, val_limit: int | None = None, max_new_tokens: int = 160,
-                     overwrite: bool = False) -> dict:
+                     overwrite: bool = False, extra_code_data: Path | None = None,
+                     eval_hash_files: tuple[Path, ...] = (), eval_files: tuple[Path, ...] = (),
+                     ident_rename: bool = False, docstring_shuffle: bool = False,
+                     multi_solution: bool = False, max_minutes: float = 28.0) -> dict:
     """Hephaistos (kod) duman tarifi: nyxzos.collect.code_tasks (instruction → `solve` kodu, testler pyrun ile
     doğrulanmış), BPE (girinti/boşluk birebir korunur — test), ~5M model (≤20M), aile bazlı val (val aileleri
     eğitimde yok), yalnız-kod kaybı. Değerlendirme: uzman doğrudan "Görev: …\nKod:\n" → code_eval
@@ -1892,13 +1904,22 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     ozet.train.benzersiz_oran = benzersiz
     eğitim metni / eğitim örneği; < %50 ise "uyari" (eski tek-çözüm verisinde ≈ %13, güncel veride ≈ %100).
     Üç sonuç ayrı raporlanır; eski `aile_ici`/`aile_disi` özet anahtarları şablon/aile metriklerine alias kalır."""
-    from nyxzos.collect.code_tasks import generate_tasks, split_tasks_v5
+    from nyxzos.collect.code_tasks import (augment_training_tasks, generate_tasks, load_extra_code_tasks,
+                                           split_tasks_v5)
     from nyxzos.tokenizer import train_bpe
 
     out = prepare_output_dir(out, "hephaistos_smoke", overwrite)
     t0 = time.perf_counter()
     tasks = generate_tasks(n_tasks, seed=21)
     train_t, val_value, val_template, val_family, kaynak = split_tasks_v5(tasks)
+    external_report = None
+    if extra_code_data is not None:
+        extra_tasks, external_report = load_extra_code_tasks(extra_code_data, eval_hash_files=eval_hash_files,
+                                                              eval_files=eval_files)
+        train_t.extend(extra_tasks)
+    train_t, augmentation = augment_training_tasks(train_t, ident_rename=ident_rename,
+                                                   docstring_shuffle=docstring_shuffle,
+                                                   multi_solution=multi_solution, seed=seed)
     if val_limit:
         val_value = val_value[:val_limit]
         val_template = val_template[:val_limit]
@@ -1923,19 +1944,22 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     dev = pick_device(device)
     tcfg = TrainConfig(seq_len=seq_len, micro_batch=batch, total_steps=steps, peak_lr=lr, warmup_frac=0.05,
                        decay_frac=0.2, eval_every=0, ckpt_every=steps, keep_last=1, device=dev,
-                       log_every=max(1, steps // 20), seed=seed)
+                       log_every=max(1, steps // 20), seed=seed, max_minutes=max_minutes)
     rdir = out / "hephaistos"
     rdir.mkdir(parents=True)
     tok.save(rdir / "tokenizer")
     stream = CodeTaskStream(tok, train_t, batch, seq_len, seed=seed)
+    train_started = time.perf_counter()
     summ = train(mcfg, tcfg, stream, rdir, tokenizer_hash=tok.hash)
+    train_seconds = time.perf_counter() - train_started
     preds: list = []
+    train_solutions = {t["solution"].strip() for t in train_t}
     ev_value = evaluate_code_expert(rdir, val_value, dev, max_new_tokens=max_new_tokens, preds=preds,
-                                    set_name="deger_ayrik")
+                                    set_name="deger_ayrik", training_solutions=train_solutions)
     ev_template = evaluate_code_expert(rdir, val_template, dev, max_new_tokens=max_new_tokens, preds=preds,
-                                       set_name="sablon_ayrik")
+                                       set_name="sablon_ayrik", training_solutions=train_solutions)
     ev_family = evaluate_code_expert(rdir, val_family, dev, max_new_tokens=max_new_tokens, preds=preds,
-                                     set_name="aile_ayrik")
+                                     set_name="aile_ayrik", training_solutions=train_solutions)
     # Legacy summary keys remain first-class prediction set names as well as aliases.
     # Copy rows after evaluation so the model is not run twice for the same heldout set.
     for alias, canonical in (("aile_ici", "sablon_ayrik"), ("aile_disi", "aile_ayrik")):
@@ -1945,10 +1969,14 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     train_family_ids = sorted({t["family_id"] for t in train_t})
     oran = len(set(texts)) / max(len(train_t), 1)
     ozet = {"recipe": "hephaistos_smoke", "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı (yalnız lider koşar)",
-            "device": dev, "params": n_params, "vocab": tok.vocab_size, "steps": steps, "seq_len": seq_len,
+            "device": dev, "params": n_params, "vocab": tok.vocab_size, "steps": steps,
+            "steps_completed": summ.get("step", steps), "seq_len": seq_len,
             "train": {"n": len(train_t), "families": train_family_ids, "family_ids": train_family_ids,
+                      "family_count": len(train_family_ids),
+                      "instruction_template_count": len({t.get("instruction_template_id") for t in train_t}),
                       "benzersiz_egitim_metni": len(set(texts)), "benzersiz_oran": oran,
-                      "uzun_atilan": stream.dropped[0]},
+                      "uzun_atilan": stream.dropped[0], "augmentations": augmentation,
+                      "extra_code_data": external_report},
             "val": {"deger_ayrik": {"n": len(val_value), "families": sorted({t["family_id"] for t in val_value}),
                                      "sablonlar": sorted({t.get("instruction_template_id") for t in val_value}),
                                      "cozumu_egitimde_gorulen": sum(t["solution"] in train_solutions for t in val_value),
@@ -1967,7 +1995,8 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
                                  "kaynak": kaynak["sablon_ayrik"]},
                     "aile_disi": {"n": len(val_family), "families": sorted({t["family_id"] for t in val_family}),
                                   "kaynak": kaynak["aile_ayrik"]}},
-            "train_loss_son": summ["train_loss"], "kod": {"deger_ayrik": ev_value,
+            "train_loss_son": summ["train_loss"], "train_saniye": train_seconds,
+            "time_budget_minutes": max_minutes, "kod": {"deger_ayrik": ev_value,
                 "sablon_ayrik": ev_template, "aile_ayrik": ev_family,
                 "aile_ici": ev_template, "aile_disi": ev_family},
             "preds": "preds.jsonl",
@@ -2153,6 +2182,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--steps-format", default="none", choices=("none", "short", "full"),
                     help="atlas_smoke: synth_physics ara adım biçimi")
     ap.add_argument("--n-tasks", type=int, default=3000, help="hephaistos_smoke: code_tasks görev sayısı")
+    ap.add_argument("--extra-code-data", type=Path, default=None,
+                    help="hephaistos_smoke: liderin vereceği lisans/kaynak alanlı yerel JSONL; indirme yok")
+    ap.add_argument("--eval-hash-file", action="append", type=Path, default=[],
+                    help="hephaistos_smoke: HumanEval/MBPP TEST bölümleri veya eval kümelerinin SHA-256 listesi")
+    ap.add_argument("--eval-file", action="append", type=Path, default=[],
+                    help="hephaistos_smoke: yerel değerlendirme JSON/JSONL/TXT; soru/çözüm/TEST metni hash'lenir")
+    ap.add_argument("--ident-rename", action="store_true", help="hephaistos_smoke: eğitim kodu yerel adlarını artır")
+    ap.add_argument("--docstring-shuffle", action="store_true", help="hephaistos_smoke: TR/EN talimat paraphrase artırımı")
+    ap.add_argument("--multi-solution", action="store_true", help="hephaistos_smoke: testten geçen eşdeğer çözüm artırımı")
+    ap.add_argument("--max-minutes", type=float, default=28.0, help="hephaistos_smoke: güvenli eğitim oturum tavanı")
     ap.add_argument("--heldout-topics", default=None,
                     help="atlas_smoke: konu dışı val türleri, virgüllü (varsayılan 2 belirlenimci tür; none = yok)")
     ap.add_argument("--topics", default=None,
@@ -2183,8 +2222,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.recipe == "hephaistos_smoke":
         r = hephaistos_smoke(a.out, steps=a.steps or 1500, batch=a.batch if a.batch != 64 else 32,
-                             n_tasks=a.n_tasks, device=a.device, val_limit=a.val_limit, overwrite=a.overwrite)
-        print(json.dumps({k: {"pass_at_1_pct": v["pass_at_1_pct"], "wilson_95_pct": v["wilson_95_pct"], "n": v["total"]}
+                             n_tasks=a.n_tasks, device=a.device, val_limit=a.val_limit, overwrite=a.overwrite,
+                             extra_code_data=a.extra_code_data, eval_hash_files=tuple(a.eval_hash_file),
+                             eval_files=tuple(a.eval_file), ident_rename=a.ident_rename,
+                             docstring_shuffle=a.docstring_shuffle, multi_solution=a.multi_solution,
+                             max_minutes=a.max_minutes)
+        print(json.dumps({k: {"pass_at_1_pct": v["pass_at_1_pct"], "wilson_95_pct": v["wilson_95_pct"],
+                              "syntax_error_rate": v["syntax_error_rate"], "timeout_rate": v["timeout_rate"],
+                              "wrong_result_rate": v["wrong_result_rate"],
+                              "solution_copy_rate": v["solution_copy_rate"], "n": v["total"]}
                           for k, v in r["kod"].items()} | {"params": r["params"], "uyari": r.get("uyari"),
                                                            "ozet": str(a.out / "ozet.json")}, ensure_ascii=False))
         return 0

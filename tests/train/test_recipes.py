@@ -363,11 +363,43 @@ def test_hephaistos_smoke_short(tmp_path, capsys):
         assert len(sub) == k["total"] and sum(r["ok"] for r in sub) == k["passed"]
     for key in ("question", "expected", "output", "pred", "ok", "reason", "family_id", "kind", "tests"):
         assert key in rows[0]
+    for name in ("deger_ayrik", "sablon_ayrik", "aile_ayrik"):
+        result = oz["kod"][name]
+        assert result["total"] > 0
+        assert result["pass_at_1"] == result["passed"] / result["total"]
+        for metric in ("syntax_error_rate", "timeout_rate", "wrong_result_rate", "solution_copy_rate"):
+            assert 0 <= result[metric] <= 1
+    assert oz["train_saniye"] >= 0 and oz["time_budget_minutes"] == 28
     from nyxzos.collect.code_tasks import generate_tasks
 
     tasks = generate_tasks(60, seed=21)
     tr, va = split_code_by_family(tasks, 0.2, seed=21)
     assert va and tr and not ({t["family_id"] for t in tr} & {t["family_id"] for t in va})
+
+
+def test_hephaistos_cli_forwards_local_data_and_anti_memorization_options(monkeypatch, tmp_path, capsys):
+    import nyxzos.train.recipes as recipes
+
+    captured = {}
+
+    def fake_recipe(out, **kwargs):
+        captured.update(kwargs)
+        empty = {"pass_at_1_pct": 0, "wilson_95_pct": [0, 0], "syntax_error_rate": 0,
+                 "timeout_rate": 0, "wrong_result_rate": 0, "solution_copy_rate": 0, "total": 0}
+        return {"kod": {key: empty for key in ("deger_ayrik", "sablon_ayrik", "aile_ayrik",
+                                                 "aile_ici", "aile_disi")}, "params": 10}
+
+    monkeypatch.setattr(recipes, "hephaistos_smoke", fake_recipe)
+    extra = tmp_path / "licensed.jsonl"
+    hashes = tmp_path / "eval.sha256"
+    eval_file = tmp_path / "eval.jsonl"
+    assert recipes.main(["hephaistos_smoke", "--out", str(tmp_path / "out"), "--extra-code-data", str(extra),
+                         "--eval-hash-file", str(hashes), "--eval-file", str(eval_file), "--ident-rename",
+                         "--docstring-shuffle", "--multi-solution", "--max-minutes", "28"]) == 0
+    assert captured == {"steps": 1500, "batch": 32, "n_tasks": 3000, "device": "auto", "val_limit": None,
+                        "overwrite": False, "extra_code_data": extra, "eval_hash_files": (hashes,),
+                        "eval_files": (eval_file,), "ident_rename": True, "docstring_shuffle": True,
+                        "multi_solution": True, "max_minutes": 28}
 
 
 def test_split_code_variants_holds_out_unseen_variants_and_keeps_every_family():

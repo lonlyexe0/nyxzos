@@ -1,7 +1,8 @@
 import json
 
 from nyxzos.collect.code_tasks import (
-    _STRUCTURAL_VARIANTS, _family_specs, _make_task, diversity_report, split_tasks_v5,
+    _STRUCTURAL_VARIANTS, _family_specs, _make_task, augment_training_tasks, diversity_report,
+    load_extra_code_tasks, split_tasks_v5,
     generate_tasks, verify_task, write_jsonl,
 )
 
@@ -123,3 +124,45 @@ def test_infinite_loop_is_stopped_by_timeout():
     task={"solution":"def solve(x):\n    while True:\n        pass", "tests":"assert solve(1) == 1"}
     ok,reason=verify_task(task,timeout=0.15)
     assert not ok and reason=="timeout"
+
+
+def test_extra_code_loader_requires_permissive_license_and_filters_eval_test_hashes(tmp_path):
+    test_block = "def check(candidate):\n    assert candidate(2) == 3"
+    eval_path = tmp_path / "mbpp_test.jsonl"
+    eval_path.write_text(json.dumps({"task_id": 8, "test_list": [test_block]} ) + "\n", encoding="utf-8")
+    extra = tmp_path / "extra.jsonl"
+    rows = [
+        {"talimat": "Bir sayıya bir ekle.", "çözüm": "def solve(number):\n    return number + 1",
+         "testler": "assert solve(2) == 3\nassert solve(4) == 5", "lisans": "MIT", "kaynak": "local source"},
+        {"talimat": "Aynı gizli test bloğunu kullan.", "çözüm": "def solve(number):\n    return number + 1",
+         "testler": test_block, "lisans": "Apache-2.0", "kaynak": "local source"},
+    ]
+    extra.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+    tasks, report = load_extra_code_tasks(extra, eval_files=[eval_path])
+    assert len(tasks) == 1 and tasks[0]["license"] == "MIT"
+    assert report["accepted"] == 1 and report["leakage_rejected"] == 1
+    assert report["audit_leakage"]["passed"] is True
+
+
+def test_extra_code_loader_rejects_non_permissive_or_missing_attribution(tmp_path):
+    extra = tmp_path / "bad.jsonl"
+    extra.write_text(json.dumps({"talimat": "x", "çözüm": "def solve(x):\n    return x",
+        "testler": "assert solve(1) == 1", "lisans": "unknown", "kaynak": ""}, ensure_ascii=False),
+        encoding="utf-8")
+    import pytest
+    with pytest.raises(ValueError, match="lisans açık izin listesinde değil"):
+        load_extra_code_tasks(extra)
+
+
+def test_training_augmentation_renames_identifiers_shuffles_instructions_and_checks_second_solution():
+    task = {"id": "one", "instruction": "Listedeki sayıların toplamını döndür.",
+            "instruction_language": "tr", "solution": "def solve(values):\n    return sum(values)",
+            "tests": "assert solve([1, 2]) == 3\nassert solve([]) == 0\nassert solve([-1, 1]) == 0",
+            "family_id": "list_sum", "split": "train", "origin": "programatik"}
+    augmented, report = augment_training_tasks([task], ident_rename=True, docstring_shuffle=True,
+                                               multi_solution=True, seed=4)
+    assert report == {"ident_rename": 1, "docstring_shuffle": 1, "multi_solution": 1,
+                      "multi_solution_unavailable": 0, "examples_added": 3}
+    assert len({row["solution"] for row in augmented}) >= 2
+    assert len({row["instruction"] for row in augmented}) >= 2
+    assert all(verify_task(row, timeout=2)[0] for row in augmented)

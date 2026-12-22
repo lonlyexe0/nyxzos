@@ -8,6 +8,7 @@ import io
 import json
 import keyword
 import random
+import re
 import tokenize
 from pathlib import Path
 
@@ -54,6 +55,226 @@ _DOCSTRINGS = {
         "Process text and number examples according to the rule.", "Return the result without side effects.",
     ),
 }
+
+_OPEN_CODE_LICENSES = {"mit", "mit license", "apache-2.0", "bsd-2-clause", "bsd-3-clause", "isc",
+                       "cc0-1.0", "cc-by-4.0"}
+
+
+def _recursive_texts(value, key=""):
+    """Read question/solution and hidden TEST fields from local JSON evaluation files."""
+    if isinstance(value, str):
+        if value.strip() and any(part in key.casefold() for part in
+                                 ("test", "prompt", "question", "instruction", "solution", "answer", "task", "text")):
+            yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from _recursive_texts(item, key)
+    elif isinstance(value, dict):
+        for name, item in value.items():
+            yield from _recursive_texts(item, str(name))
+
+
+def _read_eval_texts(path: Path) -> list[str]:
+    if path.suffix.casefold() in {".json", ".jsonl", ".ndjson"}:
+        rows = []
+        lines = path.read_text(encoding="utf-8").splitlines() if path.suffix.casefold() != ".json" else [path.read_text(encoding="utf-8")]
+        for line_no, line in enumerate(lines, 1):
+            if not line.strip():
+                continue
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Eval dosyası JSON değil: {path}:{line_no}") from exc
+        return [text for row in rows for text in _recursive_texts(row)]
+    return [path.read_text(encoding="utf-8", errors="replace")]
+
+
+def _normalized_digests(text: str) -> set[str]:
+    from nyxzos.data.leakage import normalize_for_leakage_tr, normalize_for_leakage_unicode
+
+    return {hashlib.sha256(value.encode("utf-8")).hexdigest()
+            for value in {normalize_for_leakage_tr(text), normalize_for_leakage_unicode(text)} if value}
+
+
+def _rename_solution_names(source: str, seed: int) -> str:
+    """Rename local identifiers while preserving function/API names and attribute members."""
+    tree = ast.parse(source)
+    names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    names.update(node.arg for node in ast.walk(tree) if isinstance(node, ast.arg))
+    reserved = names | set(_SAFE_BUILTINS) | set(keyword.kwlist) | {"solve", "self", "ValueError"}
+    rng = random.Random(seed)
+    replacements = {}
+    for name in sorted(names - {"solve", "self"}):
+        if name in _SAFE_BUILTINS or keyword.iskeyword(name):
+            continue
+        candidate = f"v_{rng.randrange(1_000_000):06d}"
+        while candidate in reserved:
+            candidate = f"v_{rng.randrange(1_000_000):06d}"
+        reserved.add(candidate)
+        replacements[name] = candidate
+    tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+    output, previous = [], None
+    for token in tokens:
+        if token.type == tokenize.NAME and previous != "." and token.string in replacements:
+            token = token._replace(string=replacements[token.string])
+        output.append(token)
+        if token.type not in {tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT,
+                              tokenize.COMMENT, tokenize.ENDMARKER}:
+            previous = token.string
+    return tokenize.untokenize(output)
+
+
+def _solution_alias_variant(source: str) -> str | None:
+    """Create a distinct equivalent implementation for functions with one final return expression."""
+    tree = ast.parse(source)
+    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "solve"]
+    returns = [node for node in ast.walk(functions[0])] if functions else []
+    return_nodes = [node for node in returns if isinstance(node, ast.Return)]
+    fn = functions[0] if functions else None
+    if fn is None or len(return_nodes) != 1 or not fn.body or not isinstance(fn.body[-1], ast.Return):
+        return None
+    target = fn.body[-1]
+    expression = ast.get_source_segment(source, target.value) if target.value is not None else "None"
+    if not expression:
+        return None
+    lines = source.splitlines()
+    indent = " " * target.col_offset
+    lines[target.lineno - 1:target.end_lineno] = [f"{indent}_answer_value = {expression}",
+                                                  f"{indent}return _answer_value"]
+    changed = "\n".join(lines) + ("\n" if source.endswith("\n") else "")
+    return changed if changed != source else None
+
+
+def augment_training_tasks(tasks: list[dict], *, ident_rename: bool = False, docstring_shuffle: bool = False,
+                           multi_solution: bool = False, seed: int = 1234, timeout: float = 2.0
+                           ) -> tuple[list[dict], dict]:
+    """Add deterministic, train-only identifier/instruction/solution variants; validate new code in pyrun."""
+    rng = random.Random(seed)
+    generated = []
+    report = {"ident_rename": 0, "docstring_shuffle": 0, "multi_solution": 0, "multi_solution_unavailable": 0}
+    tr_phrases = ("Python'da şu davranışı sağlayan bir solve fonksiyonu yaz: {text}",
+                  "İstenen gereksinimi kodla karşıla: {text}",
+                  "solve fonksiyonunun görevi: {text} Uygulamayı yaz.",
+                  "Aşağıdaki işi yapan Python çözümü üret: {text}")
+    en_phrases = ("Write a Python solve function for this behavior: {text}",
+                  "Implement the following requirement in solve: {text}",
+                  "Create a solution for this task: {text}",
+                  "Provide Python code that satisfies: {text}")
+    for index, task in enumerate(tasks):
+        language = str(task.get("instruction_language", task.get("language", "tr"))).lower()
+        phrases = en_phrases if language.startswith("en") else tr_phrases
+        if ident_rename:
+            renamed = _rename_solution_names(task["solution"], seed * 1_000_003 + index)
+            if renamed != task["solution"]:
+                variant = task | {"id": f"{task.get('id', index)}:ident", "solution": renamed,
+                                 "augmentation": "ident_rename"}
+                ok, reason = verify_task(variant, timeout=timeout)
+                if not ok:
+                    raise ValueError(f"identifier augmentation pyrun doğrulamasından geçmedi: {reason}")
+                generated.append(variant)
+                report["ident_rename"] += 1
+        if docstring_shuffle:
+            phrase = phrases[rng.randrange(len(phrases))]
+            generated.append(task | {"id": f"{task.get('id', index)}:instruction", "instruction": phrase.format(
+                text=task["instruction"]), "augmentation": "docstring_shuffle"})
+            report["docstring_shuffle"] += 1
+        if multi_solution:
+            alternative = _solution_alias_variant(task["solution"])
+            if alternative is None or alternative == task["solution"]:
+                report["multi_solution_unavailable"] += 1
+            else:
+                variant = task | {"id": f"{task.get('id', index)}:solution2", "solution": alternative,
+                                 "augmentation": "multi_solution"}
+                ok, reason = verify_task(variant, timeout=timeout)
+                if not ok:
+                    raise ValueError(f"multi-solution pyrun doğrulamasından geçmedi: {reason}")
+                generated.append(variant)
+                report["multi_solution"] += 1
+    report["examples_added"] = len(generated)
+    return tasks + generated, report
+
+
+def load_extra_code_tasks(path: str | Path, *, eval_hash_files=(), eval_files=(), timeout: float = 2.0
+                          ) -> tuple[list[dict], dict]:
+    """Load explicitly supplied, permissively licensed JSONL tasks and remove local eval/hash matches.
+
+    Required external keys: talimat, çözüm, testler, lisans, kaynak. No network or benchmark download occurs.
+    Optional family_id groups related records; otherwise each record gets a distinct external family.
+    """
+    from nyxzos.data.audit_leakage import _hashes_from_file, audit_leakage
+
+    source_path = Path(path)
+    if not source_path.is_file():
+        raise FileNotFoundError(f"Ek kod verisi bulunamadı: {source_path}")
+    root = Path(__file__).resolve().parents[3]
+    default_hashes = root / "tests/fixtures/eval_v5/hashes.txt"
+    hash_paths = [default_hashes, *(Path(item) for item in eval_hash_files)]
+    hashes = set().union(*(_hashes_from_file(item) for item in hash_paths))
+    eval_paths = [Path(item) for item in eval_files]
+    for eval_path in eval_paths:
+        if not eval_path.is_file():
+            raise FileNotFoundError(f"Ek değerlendirme dosyası yok: {eval_path}")
+        for text in _read_eval_texts(eval_path):
+            hashes.update(_normalized_digests(text))
+
+    accepted, rejected_leak = [], 0
+    for line_no, raw in enumerate(source_path.read_text(encoding="utf-8").splitlines(), 1):
+        if not raw.strip():
+            continue
+        try:
+            item = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Ek kod JSONL bozuk: {source_path}:{line_no}") from exc
+        if not isinstance(item, dict):
+            raise ValueError(f"Ek kod satırı nesne olmalı: {source_path}:{line_no}")
+        instruction = item.get("talimat", item.get("instruction"))
+        solution = item.get("çözüm", item.get("solution"))
+        tests = item.get("testler", item.get("tests"))
+        license_name = str(item.get("lisans", item.get("license", ""))).strip()
+        origin = str(item.get("kaynak", item.get("source", ""))).strip()
+        license_key = re.sub(r"\s+", " ", license_name.casefold())
+        if license_key not in _OPEN_CODE_LICENSES:
+            raise ValueError(f"Ek kod satırı {line_no}: lisans açık izin listesinde değil ({license_name or 'eksik'})")
+        if not all(isinstance(v, str) and v.strip() for v in (instruction, solution, tests, origin)):
+            raise ValueError(f"Ek kod satırı {line_no}: talimat/çözüm/testler/lisans/kaynak gerekli")
+        task_id = str(item.get("id") or f"{source_path.stem}:{line_no}")
+        family = str(item.get("family_id") or task_id)
+        task = {"id": f"external:{task_id}", "instruction": instruction, "solution": solution, "tests": tests,
+                "family_id": f"external:{family}", "family_split": "train", "split": "train",
+                "variant_id": task_id, "variant_holdout": False, "template_holdout": False,
+                "value_holdout": False, "instruction_template_id": f"external:{family}",
+                "instruction_language": item.get("language", "tr"), "origin": "external_licensed",
+                "license": license_name, "source": origin}
+        digests = set().union(*(_normalized_digests(text) for text in (instruction, solution, tests)))
+        if digests & hashes:
+            rejected_leak += 1
+            continue
+        valid, detail = verify_task(task, timeout=timeout)
+        if not valid:
+            raise ValueError(f"Ek kod satırı {line_no}: çözüm/test pyrun doğrulamasından geçmedi: {detail}")
+        accepted.append(task)
+
+    # Connect the same local artifacts to the repository's audit-leakage report path.
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="nyxzos-code-leakage-") as temp:
+        eval_hash_path = Path(temp) / "eval_sections.sha256"
+        eval_hash_path.write_text("".join(value + "\n" for value in sorted(hashes)), encoding="utf-8")
+        artifact = Path(temp) / "extra_code.jsonl"
+        artifact.write_text("".join(json.dumps({"question": row["instruction"], "solution": row["solution"],
+                                                 "text": row["tests"]}, ensure_ascii=False) + "\n"
+                                  for row in accepted), encoding="utf-8")
+        audit = audit_leakage([*hash_paths, eval_hash_path],
+                              {"synth_math": None, "synth_physics": None, "code_tasks": artifact, "sft_mix": None},
+                              eval_files=())
+        if not audit["passed"]:
+            raise ValueError(f"Ek kod verisi audit-leakage denetiminden geçmedi: {audit['matches']} eşleşme")
+        audit = {**audit, "producers": {key: {**value,
+                                               "paths": ["<geçici yerel ek-kod dosyası>" for _ in value["paths"]]}
+                                      for key, value in audit["producers"].items()}}
+    report = {"path": str(source_path), "accepted": len(accepted), "leakage_rejected": rejected_leak,
+              "licenses": sorted({row["license"] for row in accepted}), "audit_leakage": audit}
+    return accepted, report
 _EXPLANATIONS = {
     "tr": (
         "Örnekleri de hesaba kat.", "Sınır durumlarını unutma.", "Çıktı türünü koru.",
