@@ -368,7 +368,15 @@ def main(argv: list[str] | None = None) -> int:
     if kind == "text" and data_path.is_dir():
         raise SystemExit("--data-kind text bir .txt dosyası ister")
 
-    parent_gen = resolve_generation(args.init_from) if args.init_from else None
+    init_value = args.init_from or (doc.get("init_from") if doc else None)  # --config: init_from: ${...}
+    parent_gen = resolve_generation(init_value) if init_value else None
+    if parent_gen is not None:
+        from nyxzos.train.loop import guard_parent_run
+
+        try:
+            guard_parent_run(out_path, parent_gen)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
     parent_run = parent_gen.parent if parent_gen is not None else None
     mcfg = model_cfg
     if mcfg is None and parent_gen is not None:

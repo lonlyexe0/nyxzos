@@ -816,7 +816,8 @@ def role_imitation_rate(model, tok, convs: list[list[dict]], device: str, max_ne
     """Asistan üretiminde rol taklidi: üretilen kimliklerde <user>/<system> veya metinde
     'Kullanıcı:'/'User:'/'Sistem:' kalıbı (ilk <end_turn>/<eos>'a kadar). İstem = sohbet şablonu:
     <bos> (<user> c <end_turn> <assistant> c <end_turn>)* <user> son_soru <end_turn> <assistant>."""
-    from nyxzos.common.interfaces import ASSISTANT_ID, END_TURN_ID, SYSTEM_ID, USER_ID
+    from nyxzos.common.interfaces import END_TURN_ID, SYSTEM_ID, USER_ID
+    from nyxzos.data.sft import fit_chat_prompt
     from nyxzos.model import generate
 
     gen = torch.Generator().manual_seed(seed)
@@ -824,12 +825,7 @@ def role_imitation_rate(model, tok, convs: list[list[dict]], device: str, max_ne
     model.eval()
     for conv in convs:
         last_user = max(i for i, m in enumerate(conv) if m["role"] == "user")
-        ids = [BOS_ID]
-        for m in conv[:last_user + 1]:
-            rid = {"user": USER_ID, "assistant": ASSISTANT_ID, "system": SYSTEM_ID}[m["role"]]
-            ids += [rid] + tok.encode(m["content"]) + [END_TURN_ID]
-        ids.append(ASSISTANT_ID)
-        ids = ids[-model.cfg.max_seq_len + max_new:]
+        ids, _ = fit_chat_prompt(conv[:last_user + 1], tok, model.cfg.max_seq_len - max_new)  # eğitim şablonu
         x = torch.tensor([ids], device=device)
         out = generate(model, x, max_new, temperature=0.7, top_k=40, eos_id=END_TURN_ID, generator=gen)
         new = out[0, len(ids):].tolist()
