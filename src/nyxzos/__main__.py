@@ -20,7 +20,7 @@ COMMAND_MODULES = {
     "collect": "nyxzos.collect.__main__",
     "world": "nyxzos.world.gen",
     "tokenizer": "nyxzos.tokenizer.train",
-    "data": "nyxzos.data.prepare",
+    "data": "nyxzos.data.cli",
     "data-report": "nyxzos.data.report",
     "data-quality": "nyxzos.data.quality_report",
     "import-run": "nyxzos.importer",
