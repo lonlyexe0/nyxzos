@@ -2095,15 +2095,19 @@ CODE_REQUIRED_TOKENS = tuple(dict.fromkeys([" " * (4 * k) for k in range(1, 5)] 
 CODE_BPE_VOCAB = 2048  # zorunlu tokenlar ~241 birleşim; 512'lik genel BPE'de sıklık birleşimlerine yer kalmazdı
 
 
-def code_tokenizer(kind: str, texts: list[str], vocab: int, out_dir: Path):
-    """'bpe' (eski: yalnız sıklık) | 'code-bpe' (CODE_REQUIRED_TOKENS zorunlu + sıklık). Girinti/boşluk
-    gidiş-dönüş birebir olmalı (aksi açık hata)."""
+def code_tokenizer(kind: str, texts: list[str], vocab: int, out_dir: Path, merge_texts: list[str] | None = None):
+    """'bpe' (eski: yalnız sıklık, tüm metin) | 'code-bpe' (CODE_REQUIRED_TOKENS zorunlu + sıklık birleşimleri
+    YALNIZ kod metninden: merge_texts). E38b kök nedeni: sıklık birleşimleri Türkçe talimat metninden de öğrenilince
+    (V 1619) eğitimde görülmeyen talimat şablonlarının token'larının %53–59'u eğitimde HİÇ görülmemiş (yalnız ara
+    birleşim olarak var olan, gömmesi eğitilmemiş) parçalara düşüyordu (bpe512'de ~%1) → sözdizimi çöküşü. Kod
+    metninden öğrenince görülmemiş oran %0–0,6, kod sıkıştırması aynı. Gidiş-dönüş birebir olmalı (aksi hata)."""
     from nyxzos.tokenizer import train_bpe
 
     if kind not in ("bpe", "code-bpe"):
         raise ValueError("hephaistos --tok bpe | code-bpe")
     tok = (train_bpe(texts, vocab, out_dir) if kind == "bpe" else
-           train_bpe(texts, vocab, out_dir, required_tokens=CODE_REQUIRED_TOKENS))
+           train_bpe(merge_texts if merge_texts is not None else texts, vocab, out_dir,
+                     required_tokens=CODE_REQUIRED_TOKENS))
     if kind == "code-bpe":
         bad = [t for t in CODE_REQUIRED_TOKENS if len(tok.encode(t)) != 1]
         if bad:
@@ -2263,7 +2267,8 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
                                        ("aile_ayrik", val_family))}
     texts = [code_prompt(t["instruction"]) + code_target(t, code_plan) for t in train_t]
     vocab = max(bpe_vocab, CODE_BPE_VOCAB) if tok_kind == "code-bpe" else bpe_vocab
-    tok = code_tokenizer(tok_kind, texts, vocab, out / "bpe_tok")
+    tok = code_tokenizer(tok_kind, texts, vocab, out / "bpe_tok",
+                         merge_texts=[code_target(t, code_plan) for t in train_t])
     bad = sum(tok.decode(tok.encode(x)) != x for x in set(texts))
     if bad:
         raise RuntimeError(f"BPE {bad} metinde girinti/boşluğu koruyamadı")
@@ -2272,6 +2277,16 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     n_params = param_count(mcfg)
     if n_params > 20_000_000:
         raise ValueError(f"hephaistos_smoke ≤20M parametre: {n_params}")
+    # Tokenizer kapsaması (yalnız ölçüm; eğitimi etkilemez): sınama istemlerinin token'larından eğitim metninde HİÇ
+    # görülmeyenlerin oranı — yüksekse o token'ların gömmesi eğitilmemiştir (E38b tanısı).
+    seen_ids = collections.Counter(i for x in texts for i in tok.encode(x))
+
+    def unseen_pct(items):
+        ids = [i for t in items for i in tok.encode(code_prompt(t["instruction"]))]
+        return 100 * sum(seen_ids[i] == 0 for i in ids) / len(ids) if ids else None
+
+    kapsama = {"deger_ayrik": unseen_pct(val_value), "sablon_ayrik": unseen_pct(val_template),
+               "aile_ayrik": unseen_pct(val_family)}
     dev = pick_device(device)
     tcfg = TrainConfig(seq_len=seq_len, micro_batch=batch, total_steps=steps, peak_lr=lr, warmup_frac=0.05,
                        decay_frac=0.2, eval_every=0, ckpt_every=steps, keep_last=1, device=dev,
@@ -2316,6 +2331,7 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     oran = len(set(texts)) / max(len(train_t), 1)
     ozet = {"recipe": "hephaistos_smoke", "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı (yalnız lider koşar)",
             "device": dev, "params": n_params, "vocab": tok.vocab_size, "steps": steps, "tokenizer": tok_kind,
+            "tokenizer_gorulmemis_istem_token_pct": kapsama,
             "expert_iter": ei_report,
             "steps_completed": summ.get("step", steps), "seq_len": seq_len,
             "train": {"n": len(train_t), "families": train_family_ids, "family_ids": train_family_ids,

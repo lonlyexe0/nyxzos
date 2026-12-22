@@ -294,7 +294,8 @@ def _make_brain(run: str | Path, abstain: dict | None = None, device: str = "aut
         # which adds role IDs and uses the same turn-ending rules as inference.
         fn = make_dil_expert_callable(loaded, max_new_tokens=256, temperature=0.7,
                                       repetition_penalty=1.15, no_repeat_ngram_size=4,
-                                      top_p=0.9, seed=0, return_scores=gate is not None)
+                                      top_p=0.9, seed=0, return_scores=gate is not None,
+                                      reseed_each_call=True)  # taban yolla aynı: soru sırasından bağımsız
     else:
         fn = make_expert_callable(loaded, max_new_tokens=256, temperature=0.7, repetition_penalty=1.15,
                                   no_repeat_ngram_size=4, top_p=0.9, seed=0, reseed_each_call=True,

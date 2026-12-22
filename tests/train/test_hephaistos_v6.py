@@ -133,3 +133,27 @@ def test_hephaistos_cli_dry_plan_is_torch_free_work_only(capsys):
     report = __import__("json").loads(capsys.readouterr().out)
     assert report["tokenizer"] == "code-bpe" and report["seq_len"] == 384
     assert report["expert_iter_rounds"] == 2 and report["estimated_train_seconds"] == 1.4
+
+
+def test_code_bpe_merges_from_code_only_keep_unseen_prompts_covered(tmp_path):
+    """E38b kök nedeni: sıklık birleşimleri talimat metninden öğrenilince görülmemiş şablon istemleri eğitimde hiç
+    görülmemiş (gömmesi eğitilmemiş) token'lara düşüyordu. Kod-yalnız birleşimle kapsama korunur."""
+    import collections
+
+    from nyxzos.collect.code_tasks import generate_tasks, split_tasks_v5
+
+    train_t, _, val_template, val_family, _ = split_tasks_v5(generate_tasks(300, seed=21))
+    texts = [R.code_prompt(t["instruction"]) + R.code_target(t) for t in train_t]
+    codes = [R.code_target(t) for t in train_t]
+    held = [R.code_prompt(t["instruction"]) for t in val_template + val_family]
+
+    def unseen(tok):
+        seen = collections.Counter(i for x in texts for i in tok.encode(x))
+        ids = [i for q in held for i in tok.encode(q)]
+        return 100 * sum(seen[i] == 0 for i in ids) / len(ids)
+
+    new = R.code_tokenizer("code-bpe", texts, R.CODE_BPE_VOCAB, tmp_path / "n", merge_texts=codes)
+    old = R.code_tokenizer("code-bpe", texts, R.CODE_BPE_VOCAB, tmp_path / "o")  # eski: talimat metninden de
+    assert all(new.decode(new.encode(x)) == x for x in texts)
+    assert unseen(new) < 5 and unseen(new) < unseen(old)
+    assert all(len(new.encode(p)) == 1 for p in ("    ", "return", " in"))

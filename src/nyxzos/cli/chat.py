@@ -200,6 +200,17 @@ def name_familiarity(model, tokenizer, name: str, device, prefix: str = "Bugün"
     return float(rows.gather(1, tgt[:, None]).sum()) / len(name)
 
 
+def _dil_messages(prompt: str) -> list[dict]:
+    """Düz dil istemi → mesajlar: ilk satır "<system>…" ise sistem mesajı, kalanı kullanıcı mesajı."""
+    sys_text: str | None = None
+    user_text = prompt
+    if prompt.startswith("<system>"):
+        first_line, sep, rest = prompt.partition("\n")
+        sys_text = first_line[len("<system>"):].strip()
+        user_text = rest if sep else ""
+    return _messages([], user_text, sys_text)
+
+
 def encode_dil_expert_prompt(tokenizer: Tokenizer, prompt: str, max_seq_len: int) -> list[int]:
     """`Brain` dil uzmanı istemi: ilk satır "<system>…" ise sistem mesajı, kalanı kullanıcı mesajı;
     data.sft.fit_chat_prompt ile kodlanır (SFT eğitim şablonuyla aynı)."""
@@ -254,12 +265,15 @@ def make_dil_expert_callable(
     seed: int | None = None,
     return_scores: bool = False,
     sft: bool | None = None,
+    reseed_each_call: bool = False,
 ) -> Callable[[str], str]:
     """`Brain` dil uzmanı için rol kimliklerini (`SYSTEM`/`USER`/`END_TURN`/`ASSISTANT`) kullanan sarmalayıcı.
     return_scores=True → dönüş ScoredText (str alt sınıfı, `.scores` = token_scores; belirsizlik tespiti için).
     sft None → run meta'sından (chat_mode). SFT: data.sft.format_chat şablonu (sistem + Brain'in verdiği son K tur),
     ilk <end_turn>/<eos>/rol kimliğinde üretim durur, metin düzeyinde rol taklidi kesilir. Taban (ön eğitim) modelde
-    mevcut yol BİREBİR (aynı istem kodlaması, <end_turn>'e kadar üretim, sonra kesim). `_call.chat_mode` = mod."""
+    mevcut yol BİREBİR (aynı istem kodlaması, <end_turn>'e kadar üretim, sonra kesim). `_call.chat_mode` = mod.
+    reseed_each_call=True (seed verilmişse): her çağrı aynı tohumdan (değerlendirme: aynı istem → aynı cevap,
+    soru sırasından bağımsız; make_expert_callable ile aynı sözleşme)."""
     mode = chat_mode(getattr(loaded, "state", None))
     if sft is not None:
         mode = {**mode, "sft": bool(sft), "kaynak": "arguman"}
@@ -270,6 +284,9 @@ def make_dil_expert_callable(
     default_top_p = float(top_p)
     default_min_new_tokens = int(min_new_tokens)
     gen = make_generator(seed, loaded.device)
+
+    def call_gen():
+        return make_generator(seed, loaded.device) if reseed_each_call and seed is not None else gen
 
     def _call(prompt: str, max_new_tokens: int | None = None, max_new: int | None = None,
               temperature: float | None = None, top_k: int | None = None,
@@ -290,16 +307,23 @@ def make_dil_expert_callable(
         no_repeat = no_repeat_ngram_size if no_repeat_ngram_size is not None else default_no_repeat_ngram_size
         nucleus = top_p if top_p is not None else default_top_p
         minimum = min_new_tokens if min_new_tokens is not None else default_min_new_tokens
-        if messages:
-            room = max(4, loaded.model_config.max_seq_len - n)
-            prompt_ids = fit_chat_prompt(messages, loaded.tokenizer, room)[0]
-        else:
-            prompt_ids = encode_dil_expert_prompt(loaded.tokenizer, prompt, loaded.model_config.max_seq_len)
+        T = loaded.model_config.max_seq_len
+        if messages or mode["sft"]:
+            # Üretim payı ayrılır ama kullanıcının son mesajı ASLA bunun için silinmez: oda en az
+            # min(son kullanıcı mesajının istemi, T/2); gerekirse üretim üst sınırı kısalır. (Eski: room = T − n →
+            # max_new ≈ T iken istem [BOS, <user>, <end_turn>, <assistant>]'a iniyordu — kullanıcı metni yok.)
+            msgs = list(messages) if messages else _dil_messages(prompt)
+            user_only = format_chat([msgs[-1]], loaded.tokenizer, add_generation_prompt=True)[0]
+            room = max(4, T - n, min(len(user_only), T // 2))
+            prompt_ids = fit_chat_prompt(msgs, loaded.tokenizer, room)[0]
+            n = max(1, min(n, T - len(prompt_ids)))
+        else:  # taban, mesajsız istem: eski yol birebir
+            prompt_ids = encode_dil_expert_prompt(loaded.tokenizer, prompt, T)
         idx = torch.tensor([prompt_ids], dtype=torch.long, device=loaded.device)
         gen_options = _generation_options(rep, no_repeat, nucleus, minimum)
         if mode["sft"]:
             new_ids = _generate_until_stop(loaded.model, idx, n, STOP_IDS, temperature=temp, top_k=k,
-                                           generator=gen, **gen_options)
+                                           generator=call_gen(), **gen_options)
         else:
             out = nyx_model.generate(
                 loaded.model,
@@ -308,7 +332,7 @@ def make_dil_expert_callable(
                 temperature=temp,
                 top_k=k,
                 eos_id=END_TURN_ID,
-                generator=gen,
+                generator=call_gen(),
                 **gen_options,
             )
             new_ids = out[0, idx.size(1) :].tolist()
