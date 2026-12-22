@@ -114,7 +114,7 @@ def operand_pair(p: dict) -> tuple[int, int]:
 
 MAT_KINDS = ("add", "sub", "mul", "div", "mixed", "carry_add", "borrow_sub", "signed_add", "signed_sub",
              "signed_mul", "div_rem", "frac_add", "frac_sub", "frac_mul", "frac_simplify", "decimal",
-             "paren", "algebra", "unit_conv", "geometry", "word2", "word2_tr", "percent")
+             "paren", "algebra", "unit_conv", "geometry", "word2", "word2_tr", "percent", "word_multi_tr")
 # Urania genel matematik karışık müfredatı (--kinds genel): bölme/kalan, kesir, ondalık, yüzde, işlem önceliği
 # (mixed + paren), ax+b=c (algebra), Türkçe sözel 2 adım (word2_tr) + temel dört işlem.
 GENERAL_MAT_KINDS = ("add", "sub", "mul", "div_rem", "frac_add", "frac_sub", "frac_mul", "decimal", "percent",
@@ -126,11 +126,13 @@ _COMMUTATIVE = {"add", "mul"}
 # eğitim ölçeğinde (natural_max_digits) benzersiz problemlerden TEK set "<tür>_d0" (uzunluk genellemesi değil,
 # görülmemiş problem). Kimlik = sorudaki tüm sayısal belirteçler (işaret/ondalık/kesir dahil).
 NATURAL_HELDOUT_KINDS = frozenset({"div_rem", "frac_add", "frac_sub", "frac_mul", "frac_simplify", "decimal",
-                                   "algebra", "unit_conv", "geometry", "word2", "word2_tr", "percent"})
+                                   "algebra", "unit_conv", "geometry", "word2", "word2_tr", "percent",
+                                   "word_multi_tr"})
 # Şablon 4'ü ayrı şablon-ayrık değerlendirme setine ayrılan türler (eğitimde yalnız 0..3)
 TEMPLATE_HELDOUT_KINDS = frozenset({"carry_add", "borrow_sub", "signed_add", "signed_sub", "signed_mul", "div_rem",
                                     "frac_add", "frac_sub", "frac_mul", "frac_simplify", "decimal", "paren",
-                                    "algebra", "unit_conv", "geometry", "word2_tr", "word2", "percent"})
+                                    "algebra", "unit_conv", "geometry", "word2_tr", "word2", "percent",
+                                    "word_multi_tr"})
 _NUM_TOKEN_RE = re.compile(r"-?\d+(?:[.,/]\d+)?")
 
 
@@ -280,6 +282,11 @@ def _math_template_id(problem: dict) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def template_heldout_id(kind: str) -> int:
+    """Şablon-ayrık küme kimliği; eski türlerin 4 kimliği korunur."""
+    return 8 if kind == "word_multi_tr" else 4
+
+
 def heldout_sets_by_kind(kinds=("add",), digits=(2, 3, 4, 5), n: int = 500, seed: int = 2,
                          pad_width: int | None = None, natural_max_digits: int = 3) -> dict[str, list[dict]]:
     """{set adı: n soru} işlem türü × basamak. add → heldout_sets ile birebir ("d4"); diğerleri "sub_d4" …
@@ -291,6 +298,11 @@ def heldout_sets_by_kind(kinds=("add",), digits=(2, 3, 4, 5), n: int = 500, seed
         if kind == "add":
             for d, items in heldout_sets(digits, n, seed, pad_width).items():
                 out[heldout_set_name("add", d)] = items
+            continue
+        if kind == "word_multi_tr":
+            from nyxzos.data.synth_math import word_multi_heldout_sets
+
+            out.update(word_multi_heldout_sets(n=n, seed=seed, max_digits=natural_max_digits))
             continue
         natural = kind in NATURAL_HELDOUT_KINDS
         for d in ((0,) if natural else digits):
@@ -318,7 +330,8 @@ def heldout_sets_by_kind(kinds=("add",), digits=(2, 3, 4, 5), n: int = 500, seed
                         continue
                     valid += 1
                     template_id = _math_template_id(p)
-                    target, target_seen = ((template_got, template_seen) if has_template_holdout and template_id == 4
+                    target, target_seen = ((template_got, template_seen)
+                                           if has_template_holdout and template_id == template_heldout_id(kind)
                                            else (got, seen))
                     if len(target) >= n:
                         continue
@@ -902,7 +915,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
               reverse_operands: bool = False, nope: bool = False, kinds="add", answer_pad: bool = False,
               pad_random: int = 0, position_coupling: int | None = None,
               max_minutes: float | None = None, ckpt_avg: int | None = None, ema: float | None = None,
-              length_balanced: bool = False, mul_scratchpad: str = "none", aracli: bool = True) -> dict:
+              length_balanced: bool = False, mul_scratchpad: str = "none", aracli: bool = True,
+              steps_format: str = "none") -> dict:
     """... (V5.2 varyans azaltma) ckpt_avg K: eğitimin son ~%20'sinde eşit aralıklı K nesil saklanır, ağırlık
     ortalaması <out>/<tok>_ckptavg run'ına yazılıp AYNI setlerle ayrıca değerlendirilir. ema d: eğitim boyunca EMA
     gölgesi (<out>/<tok>_ema) ayrıca değerlendirilir. length_balanced: son müfredat aşaması her işlenen uzunluğundan
@@ -915,7 +929,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
     önce olduğu için işlenen sayılır (operand_lsb) ve ters yazımda soldan i. rakam = 10^i → kısmi çarpım satırları
     basamak değerine göre hizalanır. aracli: her ayrık set ayrıca SİSTEM (Brain + arith aracı) ile puanlanır
     (model başarısı sayılmaz); runs[tok]["ozet_ayrik"] değer-ayrık (ana) ve şablon-ayrık birleşik özet."""
-    from nyxzos.data.synth_math import MUL_SCRATCHPAD_MODES
+    from nyxzos.data.synth_math import MUL_SCRATCHPAD_MODES, build_math_steps
 
     kinds = parse_kinds(kinds)
     if mul_scratchpad not in MUL_SCRATCHPAD_MODES:
@@ -928,6 +942,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
     if mul_scratchpad != "none" and (answer_pad or pad_random or pad_width):
         raise ValueError("--mul-scratchpad dolgu seçenekleriyle (--answer-pad/--pad-random/--pad-width) birlikte "
                          "kullanılmaz (ara satırlar kendi sabit genişliğini taşır)")
+    if steps_format not in {"none", "short", "full"}:
+        raise ValueError("steps_format none|short|full olmalı")
     seq_len_explicit = seq_len is not None
     if ckpt_avg is not None and ckpt_avg < 2:
         raise ValueError("--ckpt-avg K ≥ 2 olmalı")
@@ -971,6 +987,14 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
     stages = curriculum_problems(n_per_stage, val, seed=curriculum_seed(seed), max_digits=max_digits,
                                  banned_pairs=banned_pairs, pad_width=pad_width, kinds=kinds,
                                  banned_templates=banned_templates)
+    if steps_format != "none" and "word_multi_tr" in kinds:
+        stages = [[p | {"steps_lines": build_math_steps(p, steps_format=steps_format)}
+                   if p.get("kind") == "word_multi_tr" else p for p in stage] for stage in stages]
+        if not seq_len_explicit:
+            required = max((len((f"Soru: {p['question']}\n" + "\n".join(p.get("steps_lines", [])) +
+                                f"\nCevap: {p['answer']}").encode("utf-8")) + 2
+                            for stage in stages for p in stage if p.get("kind") == "word_multi_tr"), default=seq_len)
+            seq_len = min(512, max(seq_len, -(-required // 32) * 32))
     assert not ({p["family_id"] for p in val} & {p["family_id"] for st in stages for p in st})
     assert not (banned_pairs & {problem_key(p) for st in stages for p in st})
     length_dist = None
@@ -1034,7 +1058,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
                 seq_len = need
         scratch["seq_len"] = seq_len
     res: dict[str, Any] = {
-        "recipe": "mat_smoke", "kinds": list(kinds), "mul_scratchpad": scratch, "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı", "device": dev,
+        "recipe": "mat_smoke", "kinds": list(kinds), "steps_format": steps_format,
+        "mul_scratchpad": scratch, "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı", "device": dev,
         "arac_kullanildi": False, "steps": steps, "batch": batch, "seq_len": seq_len, "lr": lr,
         "n_per_stage": n_per_stage,
         "val": {"n": len(val), "families": sorted({p["family_id"] for p in val}), "kaynak": "v0.4 ile birebir",
@@ -1046,10 +1071,10 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
                            "cift_ayrik": True,
                            "ana_metrik": not name.endswith("_sablon"),
                            "sablon_ayrik": name.endswith("_sablon"),
-                           "sablon_id": (4 if name.endswith("_sablon") else None),
-                           "kaynak": ("şablon 4 eğitim filtresinden çıkarıldı; dört eğitim şablonundan farklı işlenenler"
+                           "sablon_id": (_math_template_id(items[0]) if name.endswith("_sablon") and items else None),
+                           "kaynak": ("eğitim filtresinden ayrılan şablon; bağımsız değerlerden oluşan küme"
                                       if name.endswith("_sablon") else
-                                      "eğitimdeki dört şablonun tamamında farklı işlenenler; ana değer-ayrık metrik")}
+                                      "eğitimde görülen şablonlarda farklı değerler; ana değer-ayrık metrik")}
                     for name, items in sorted(heldout.items(), key=lambda kv: _set_sort_key(kv[0]))},
         "seed": seed, "max_digits": max_digits, "gosterim": "ters (E-EGT-71)" if reverse_answer else "normal",
         "pad_width": pad_width, "reverse_operands": reverse_operands, "nope": nope,
@@ -1108,7 +1133,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         (rdir / "gosterim.json").write_text(json.dumps(  # run başına tam veri/gösterim meta verisi (eval-only)
             {"reverse_answer": reverse_answer, "reverse_operands": reverse_operands, "max_digits": max_digits,
              "pad_width": pad_width, "kinds": list(kinds), "answer_pad": answer_pad, "pad_random": pad_random,
-             "template_heldout_ids": {k: [4] for k in kinds if k in TEMPLATE_HELDOUT_KINDS},
+             "template_heldout_ids": {k: [template_heldout_id(k)] for k in kinds if k in TEMPLATE_HELDOUT_KINDS},
              "mul_scratchpad": mul_scratchpad,
              "abacus": abacus, "nope": nope, "seed": seed, "position_coupling": pc_info}) + "\n", encoding="utf-8")
         t1 = time.perf_counter()
@@ -1244,7 +1269,7 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
         heldout = {name: items for name, items in heldout.items()
                    if not name.endswith("_sablon") or
                    (set_name_parts(name)[0] in template_heldout_ids and
-                    4 in template_heldout_ids[set_name_parts(name)[0]])}
+                    template_heldout_id(set_name_parts(name)[0]) in template_heldout_ids[set_name_parts(name)[0]])}
     rev_ops = bool(from_meta("reverse_operands", None, False))
     val = [p | {"question_raw": p["question"]} for p in val]
     heldout = {d: [p | {"question_raw": p["question"]} for p in v] for d, v in heldout.items()}
@@ -2180,7 +2205,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="mat_smoke: eğitim YOK — mevcut run'ı (veya byte/bpe içeren çıktı dizinini) ayrık setlerde "
                          "değerlendir; max_digits/gösterim run'dan okunur (argüman verilirse o geçer)")
     ap.add_argument("--steps-format", default="none", choices=("none", "short", "full"),
-                    help="atlas_smoke: synth_physics ara adım biçimi")
+                    help="atlas_smoke ara adımları; mat_smoke word_multi_tr için çözüm açıklaması")
     ap.add_argument("--n-tasks", type=int, default=3000, help="hephaistos_smoke: code_tasks görev sayısı")
     ap.add_argument("--extra-code-data", type=Path, default=None,
                     help="hephaistos_smoke: liderin vereceği lisans/kaynak alanlı yerel JSONL; indirme yok")
@@ -2264,7 +2289,8 @@ def main(argv: list[str] | None = None) -> int:
                     pad_width=a.pad_width, abacus=a.abacus, abacus_positions=a.abacus_positions,
                     reverse_operands=a.reverse_operands, nope=a.nope, kinds=a.kinds, answer_pad=a.answer_pad,
                     pad_random=a.pad_random, position_coupling=a.position_coupling, ckpt_avg=a.ckpt_avg, ema=a.ema,
-                    length_balanced=a.length_balanced, mul_scratchpad=a.mul_scratchpad, aracli=not a.no_aracli)
+                    length_balanced=a.length_balanced, mul_scratchpad=a.mul_scratchpad, aracli=not a.no_aracli,
+                    steps_format=a.steps_format)
     print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"],
                           **{d: r["accuracy_pct"] for d, r in v["ayrik"].items()}} for k, v in res["runs"].items()}
                      | {"baseline_majority": res["baseline_majority"]["accuracy_pct"], "v04": 8.8,

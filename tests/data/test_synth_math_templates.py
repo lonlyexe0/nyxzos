@@ -61,11 +61,17 @@ def _expected(row):
     raise AssertionError(kind)
 
 
-def test_every_v5_kind_has_five_deterministic_turkish_templates_and_correct_answers():
+def test_every_v5_kind_has_expected_turkish_templates_and_correct_answers():
     for kind in V5_KINDS:
         rows = generate_problems(2500, seed=117, kinds=(kind,), max_digits=3)
-        assert {row.get("template_id") for row in rows} == {0, 1, 2, 3, 4}, kind
-        assert all(row["answer"] == _expected(row) for row in rows), kind
+        expected_templates = set(range(9)) if kind == "word_multi_tr" else {0, 1, 2, 3, 4}
+        assert {row.get("template_id") for row in rows} == expected_templates, kind
+        if kind == "word_multi_tr":
+            from nyxzos.data.synth_math import verify_word_multi_sympy
+
+            assert all(verify_word_multi_sympy(row) for row in rows), kind
+        else:
+            assert all(row["answer"] == _expected(row) for row in rows), kind
         assert all(not re.search(r"\b(?:What is|Find|Calculate|There are)\b", row["question"])
                    for row in rows), kind
         prefix = "word2:tr:" if kind == "word2_tr" else kind + ":"
