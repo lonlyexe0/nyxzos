@@ -1,5 +1,6 @@
 # Urania genel matematik tarifi. Bu dosya yükleme/eğitim başlatmaz.
 # NASIL DENENİR: python -m nyxzos.train.recipes mat_smoke --config configs/urania_genel.yaml
+# NASIL DENENİR (tohumlu bütçe): python scripts/run_exp.py --id E40 --seeds 1234,2,3 --probe-steps 20 --budget-min 28 -- python -m nyxzos.train.recipes mat_smoke --config configs/urania_genel.yaml --tok bpe
 # Zaman bütçesi [TAHMİN]: 1.000 ms/adım varsayımıyla 1.500 adım ≈ 25 dk; max_minutes sert tavanı 28 dk.
 recipe: mat_smoke
 out: runs/urania_genel
