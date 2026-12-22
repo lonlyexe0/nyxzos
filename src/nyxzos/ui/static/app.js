@@ -633,6 +633,9 @@
       async getRuns() { return { runs: [] }; },
       async getRunSeries(_name) { return { series: {}, eta: "bilinmiyor", cost_estimate: "bilinmiyor" }; },
       async getExperts() { return { experts: [] }; },
+      async getHumanEval() { return { sessions: [], session: null, next: null, summary: { status: "değerlendirme yok" } }; },
+      async importHumanEval() { throw new Error("Mock kipinde değerlendirme içe aktarma kapalı."); },
+      async saveHumanEvalReview() { throw new Error("Mock kipinde değerlendirme kaydı kapalı."); },
       async donateChat(id, payload) {
         const messages = state.messages[id] || [];
         return { status: "ok", human_turns: messages.filter((item) => item.role === "user").length,
@@ -810,6 +813,21 @@
       getExperts() {
         return jsonFetch("/api/experts");
       },
+      getHumanEval(sessionId) {
+        const query = sessionId ? "?session_id=" + encodeURIComponent(sessionId) : "";
+        return jsonFetch("/api/human-eval" + query);
+      },
+      importHumanEval(sourceName, content, modelA) {
+        return jsonFetch("/api/human-eval/import", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ source_name: sourceName, content: content, model_a: modelA || "" }),
+        });
+      },
+      saveHumanEvalReview(sessionId, itemId, review) {
+        return jsonFetch("/api/human-eval/" + encodeURIComponent(sessionId) + "/items/" + encodeURIComponent(itemId), {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(review),
+        });
+      },
       donateChat(id, payload) {
         return jsonFetch("/api/chats/" + encodeURIComponent(id) + "/donate", {
           method: "POST",
@@ -871,6 +889,10 @@
     researchSelectedId: null,
     researchDetail: null,
     runs: [], experts: [], runSeries: null, selectedRun: null,
+    humanEval: { sessions: [], session: null, next: null, summary: { status: "değerlendirme yok" } },
+    humanEvalSessionId: null,
+    humanEvalDraft: { fluency_a: "", accuracy_a: "", fluency_b: "", accuracy_b: "", preference: "", note: "" },
+    humanEvalModelName: "",
     activePanel: null, // null | 'stats' | 'settings' | 'memory' | 'curiosity' | 'research' | 'education' | 'help'
     renamingChatId: null,
     renameDraft: "",
@@ -928,7 +950,7 @@
       : "  nyx :: " + appState.bannerNote;
     const statusCls = appState.bannerErr ? "err" : "m";
 
-    const btnLabels = ["[ İstatistik ]", "[ Ayarlar ]", "[ Mnemosyne ]", "[ Pandora ]", "[ Araştırma ]", "[ Eğitim ]", "[ ? ]"];
+    const btnLabels = ["[ İstatistik ]", "[ Ayarlar ]", "[ Mnemosyne ]", "[ Pandora ]", "[ Araştırma ]", "[ Eğitim ]", "[ Değerlendirme ]", "[ ? ]"];
     const chatActionLabels = appState.currentChatId ? ["[ Bagisla ]", "[ Disa aktar ]"] : [];
     const btnBlockLen = [...btnLabels, ...chatActionLabels].join("  ").length;
     const compactHeader = W < btnBlockLen + 12;
@@ -942,10 +964,11 @@
     const bPa = B(btnLabels[3], "panel:curiosity", ' aria-expanded="' + String(appState.activePanel === "curiosity") + '"');
     const bRe = B(btnLabels[4], "panel:research", ' aria-expanded="' + String(appState.activePanel === "research") + '"');
     const bEd = B(btnLabels[5], "panel:education", ' aria-expanded="' + String(appState.activePanel === "education") + '"');
-    const bHp = B(btnLabels[6], "panel:help", ' aria-expanded="' + String(appState.activePanel === "help") + '"');
+    const bHe = B(btnLabels[6], "panel:human-eval", ' aria-expanded="' + String(appState.activePanel === "human-eval") + '"');
+    const bHp = B(btnLabels[7], "panel:help", ' aria-expanded="' + String(appState.activePanel === "help") + '"');
     const bDo = appState.currentChatId ? B("[ Bagisla ]", "panel:donate", ' aria-label="Secili sohbeti bagisla"') : "";
     const bEx = appState.currentChatId ? B("[ Disa aktar ]", "panel:export", ' aria-label="Secili sohbeti disa aktar"') : "";
-    const baseMenuHtml = [bSt, bAy, bMe, bPa, bRe, bEd, bHp].join("  ");
+    const baseMenuHtml = [bSt, bAy, bMe, bPa, bRe, bEd, bHe, bHp].join("  ");
     const actionMenuHtml = [bDo, bEx].filter(Boolean).join("  ");
     const menuHtml = [baseMenuHtml, actionMenuHtml].filter(Boolean).join("  ");
     if (compactHeader) {
@@ -1517,6 +1540,96 @@
       if (appState.panelError) {
         for (const line of wrapText(appState.panelError, inner)) rows.push(renderPanelRow('<span class="err">' + esc(line) + "</span>", visLen(line), W));
       }
+    } else if (appState.activePanel === "human-eval") {
+      const title = "INSAN DEGERLENDIRMESI (/api/human-eval)";
+      const headBtns = B("[ Yenile ]", "human-eval:refresh") + "  " + B("[ Kapat ]", "panel:close");
+      const headGap = Math.max(1, inner - visLen(title) - visLen("[ Yenile ]  [ Kapat ]"));
+      rows.push(renderPanelRow('<span class="n">' + esc(title) + "</span>" + " ".repeat(headGap) + headBtns,
+        visLen(title) + headGap + visLen("[ Yenile ]  [ Kapat ]"), W));
+      rows.push(F("+" + "-".repeat(W - 2) + "+"));
+      rows.push(renderPanelRow(F("human_review.csv veya model karsilastirma JSON yukle"),
+        visLen("human_review.csv veya model karsilastirma JSON yukle"), W));
+      rows.push(renderPanelRow('<label class="sr-only" for="human-eval-file">Değerlendirme CSV veya JSON dosyası</label>' +
+        '<input id="human-eval-file" class="ascii-input panel-search" type="file" aria-label="Değerlendirme CSV veya JSON dosyası">',
+        Math.min(inner, 44), W));
+      rows.push(renderPanelRow(F("Tek model CSV etiketi (istege bagli): ") +
+        '<input id="human-eval-model-name" class="ascii-input panel-search" type="text" aria-label="Model etiketi" ' +
+        'value="' + esc(appState.humanEvalModelName) + '" placeholder="model adi">', Math.min(inner, 34), W));
+      rows.push(renderPanelRow(B("[ Dosyayi yukle ]", "human-eval:import"), visLen("[ Dosyayi yukle ]"), W));
+
+      const review = appState.humanEval || {};
+      const sessions = Array.isArray(review.sessions) ? review.sessions : [];
+      if (!sessions.length) {
+        rows.push(renderPanelRow('<span class="m">değerlendirme yok</span>', visLen("değerlendirme yok"), W));
+      } else {
+        rows.push(renderPanelRow(F("OTURUMLAR"), 8, W));
+        for (const session of sessions) {
+          const label = (session.id || "").slice(0, 8) + "  " + session.reviewed + "/" + session.total +
+            (session.complete ? " tamam" : " suruyor");
+          rows.push(renderPanelRow(B(label, "human-eval:select", ' data-id="' + esc(session.id) + '"'), visLen(label), W));
+        }
+        const selected = review.session;
+        const sample = review.next;
+        if (selected && sample) {
+          const progress = "ORNEK " + (selected.reviewed + 1) + "/" + selected.total + " · A/B sirasi gizli";
+          rows.push(F("+" + "-".repeat(W - 2) + "+"));
+          rows.push(renderPanelRow('<span class="n">' + esc(progress) + "</span>", visLen(progress), W));
+          for (const line of wrapText("ISTEM: " + sample.prompt, inner)) {
+            rows.push(renderPanelRow(esc(line), visLen(line), W));
+          }
+          const showAnswer = (label, text) => {
+            rows.push(renderPanelRow(F(label), visLen(label), W));
+            for (const line of wrapText(String(text || ""), inner - 2)) {
+              rows.push(renderPanelRow("  " + esc(line), Math.min(inner, visLen(line) + 2), W));
+            }
+          };
+          showAnswer("CEVAP A", sample.answer_a);
+          if (selected.mode === "pair") showAnswer("CEVAP B", sample.answer_b);
+          const field = (id, label, value) => {
+            const row = label + ' <input id="' + id + '" class="ascii-input panel-search" type="number" ' +
+              'aria-label="' + label + ' puanı 1–5" value="' + esc(value || "") + '" style="width:5ch">';
+            rows.push(renderPanelRow(F(label) + row.slice(label.length), visLen(label) + 7, W));
+          };
+          field("human-score-fluency-a", "Akicilik A", appState.humanEvalDraft.fluency_a);
+          field("human-score-accuracy-a", "Dogruluk A", appState.humanEvalDraft.accuracy_a);
+          if (selected.mode === "pair") {
+            field("human-score-fluency-b", "Akicilik B", appState.humanEvalDraft.fluency_b);
+            field("human-score-accuracy-b", "Dogruluk B", appState.humanEvalDraft.accuracy_b);
+            const preference = appState.humanEvalDraft.preference;
+            rows.push(renderPanelRow(F("TERCIH ") +
+              B("[ A ]", "human-eval:preference", ' data-id="a" aria-pressed="' + String(preference === "a") + '"') + " " +
+              B("[ B ]", "human-eval:preference", ' data-id="b" aria-pressed="' + String(preference === "b") + '"') + " " +
+              B("[ Esit ]", "human-eval:preference", ' data-id="tie" aria-pressed="' + String(preference === "tie") + '"'), 24, W));
+          }
+          rows.push(renderPanelRow(F("Not: ") +
+            '<input id="human-eval-note" class="ascii-input panel-search" type="text" aria-label="Değerlendirme notu" ' +
+            'value="' + esc(appState.humanEvalDraft.note || "") + '" placeholder="istege bagli">', Math.min(inner, 30), W));
+          rows.push(renderPanelRow(B("[ Degerlendirmeyi kaydet ]", "human-eval:save"),
+            visLen("[ Degerlendirmeyi kaydet ]"), W));
+        } else if (review.summary && review.summary.status === "complete") {
+          const summary = review.summary;
+          rows.push(F("+" + "-".repeat(W - 2) + "+"));
+          rows.push(renderPanelRow(F("OZET · gercek insan puanlari"), 29, W));
+          for (const [model, values] of Object.entries(summary.per_model || {})) {
+            const line = model + " · N=" + values.n + " · akicilik " + Number(values.mean_fluency).toFixed(2) +
+              " · dogruluk " + Number(values.mean_accuracy).toFixed(2);
+            for (const part of wrapText(line, inner)) rows.push(renderPanelRow(esc(part), visLen(part), W));
+          }
+          if (summary.preference) {
+            const preference = summary.preference;
+            rows.push(renderPanelRow("Tercih: esitsiz " + preference.decisive_n + " · esit " + preference.ties,
+              visLen("Tercih: esitsiz " + preference.decisive_n + " · esit " + preference.ties), W));
+            for (const [model, interval] of Object.entries(preference.by_model || {})) {
+              const ci = interval.wilson_95 ? "[" + interval.wilson_95.map((x) => Number(x).toFixed(3)).join(", ") + "]" : "veri yok";
+              const line = model + " tercih Wilson %95 " + ci + " (" + interval.wins + "/" + interval.decisive_n + ")";
+              for (const part of wrapText(line, inner)) rows.push(renderPanelRow(esc(part), visLen(part), W));
+            }
+          }
+        }
+      }
+      if (appState.panelError) {
+        for (const line of wrapText(appState.panelError, inner)) rows.push(renderPanelRow('<span class="err">' + esc(line) + "</span>", visLen(line), W));
+      }
     } else if (appState.activePanel === "help") {
       const title = "YARDIM";
       const closeBtn = B("[ Kapat ]", "panel:close");
@@ -1989,6 +2102,30 @@
     renderPanel();
   }
 
+  function resetHumanEvalDraft() {
+    appState.humanEvalDraft = { fluency_a: "", accuracy_a: "", fluency_b: "", accuracy_b: "", preference: "", note: "" };
+  }
+
+  function captureHumanEvalDraft() {
+    for (const [key, id] of [["fluency_a", "human-score-fluency-a"], ["accuracy_a", "human-score-accuracy-a"],
+      ["fluency_b", "human-score-fluency-b"], ["accuracy_b", "human-score-accuracy-b"], ["note", "human-eval-note"]]) {
+      const input = document.getElementById(id);
+      if (input) appState.humanEvalDraft[key] = input.value;
+    }
+  }
+
+  async function refreshHumanEval(sessionId) {
+    try {
+      const result = await api.getHumanEval(sessionId || appState.humanEvalSessionId);
+      appState.humanEval = result;
+      appState.humanEvalSessionId = result.session ? result.session.id : null;
+      appState.panelError = null;
+    } catch (err) {
+      appState.panelError = "degerlendirme yuklenemedi: " + err.message;
+    }
+    renderPanel();
+  }
+
   async function loadMessages(chatId) {
     if (!chatId) {
       appState.messages = [];
@@ -2261,6 +2398,11 @@
       appState.panelError = null;
       if (appState.activePanel === "education") await refreshEducation();
       renderAll();
+    } else if (action === "panel:human-eval") {
+      appState.activePanel = appState.activePanel === "human-eval" ? null : "human-eval";
+      appState.panelError = null;
+      if (appState.activePanel === "human-eval") await refreshHumanEval();
+      renderAll();
     } else if (action === "panel:help") {
       appState.activePanel = appState.activePanel === "help" ? null : "help";
       renderAll();
@@ -2349,6 +2491,63 @@
         appState.panelError = "run serisi yuklenemedi: " + err.message;
       }
       renderPanel();
+    } else if (action === "human-eval:refresh") {
+      await refreshHumanEval();
+    } else if (action === "human-eval:select" && id) {
+      appState.humanEvalSessionId = id;
+      resetHumanEvalDraft();
+      await refreshHumanEval(id);
+    } else if (action === "human-eval:preference" && id) {
+      captureHumanEvalDraft();
+      appState.humanEvalDraft.preference = id;
+      renderPanel();
+    } else if (action === "human-eval:import") {
+      const fileInput = document.getElementById("human-eval-file");
+      const modelInput = document.getElementById("human-eval-model-name");
+      const file = fileInput && fileInput.files ? fileInput.files[0] : null;
+      if (!file) {
+        appState.panelError = "Once CSV veya JSON degerlendirme dosyasi secin.";
+        renderPanel();
+        return;
+      }
+      try {
+        const result = await api.importHumanEval(file.name, await file.text(), modelInput ? modelInput.value.trim() : "");
+        appState.humanEvalSessionId = result.session_id;
+        resetHumanEvalDraft();
+        await refreshHumanEval(result.session_id);
+      } catch (err) {
+        appState.panelError = "dosya yuklenemedi: " + err.message;
+        renderPanel();
+      }
+    } else if (action === "human-eval:save") {
+      captureHumanEvalDraft();
+      const session = appState.humanEval && appState.humanEval.session;
+      const sample = appState.humanEval && appState.humanEval.next;
+      if (!session || !sample) return;
+      const draft = appState.humanEvalDraft;
+      const parseScore = (value) => /^\s*[1-5]\s*$/.test(String(value)) ? Number(value) : null;
+      const review = { fluency_a: parseScore(draft.fluency_a), accuracy_a: parseScore(draft.accuracy_a), note: draft.note || "" };
+      if (session.mode === "pair") {
+        review.fluency_b = parseScore(draft.fluency_b);
+        review.accuracy_b = parseScore(draft.accuracy_b);
+        review.preference = draft.preference;
+      }
+      if ([review.fluency_a, review.accuracy_a, review.fluency_b, review.accuracy_b].some((value) => value === null) ||
+        (session.mode === "pair" && !["a", "b", "tie"].includes(review.preference))) {
+        appState.panelError = "Her gorunen cevap icin akicilik ve dogruluk 1–5, karsilastirmada tercih gerekli.";
+        renderPanel();
+        return;
+      }
+      try {
+        appState.humanEval = await api.saveHumanEvalReview(session.id, sample.item_id, review);
+        appState.humanEvalSessionId = session.id;
+        resetHumanEvalDraft();
+        appState.panelError = null;
+        renderPanel();
+      } catch (err) {
+        appState.panelError = "puan kaydedilemedi: " + err.message;
+        renderPanel();
+      }
     } else if (action === "set:tool_mode") {
       appState.settings.tool_mode = appState.settings.tool_mode === "arac" ? "aracsiz" : "arac";
       appState.panelNotice = null;
@@ -2540,6 +2739,12 @@
     }
     if (ev.target && ev.target.id === "donation-alias") appState.donationAlias = ev.target.value;
     if (ev.target && ev.target.id === "donation-topic") appState.donationTopic = ev.target.value;
+    if (ev.target && ev.target.id === "human-eval-model-name") appState.humanEvalModelName = ev.target.value;
+    if (ev.target && ev.target.id === "human-score-fluency-a") appState.humanEvalDraft.fluency_a = ev.target.value;
+    if (ev.target && ev.target.id === "human-score-accuracy-a") appState.humanEvalDraft.accuracy_a = ev.target.value;
+    if (ev.target && ev.target.id === "human-score-fluency-b") appState.humanEvalDraft.fluency_b = ev.target.value;
+    if (ev.target && ev.target.id === "human-score-accuracy-b") appState.humanEvalDraft.accuracy_b = ev.target.value;
+    if (ev.target && ev.target.id === "human-eval-note") appState.humanEvalDraft.note = ev.target.value;
     if (ev.target && ev.target.id === "memory-query") appState.memoryQuery = ev.target.value;
     if (ev.target && ev.target.id === "memory-kind") appState.memoryKind = ev.target.value;
     if (ev.target && ev.target.id === "memory-edit-text") appState.memoryEditText = ev.target.value;

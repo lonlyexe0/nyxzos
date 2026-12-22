@@ -30,6 +30,9 @@ HTTP API (JSON, UTF-8):
                                            "experts":[{"key","name","status":"hazir"|"henuz_egitilmedi"}],"by_expert":{"Urania":{"feedback":{"up","down","total","positive_rate"}}}}
   GET    /api/memory?q=&limit=          → Mnemosyne kayıtları (arama) · DELETE /api/memory/<id> → unut
   GET    /api/curiosity                 → Pandora kuyruğu (konu, puan, durum, park edilenler, son günlük kayıtları)
+  GET    /api/human-eval[?session_id=]  → kör örnek kuyruğu ve tamamlanınca gerçek insan puan özeti/Wilson tercih aralığı
+  POST   /api/human-eval/import         → {"source_name","format":"csv"|"json","content","model_a"?}; human_review.csv veya iki-run karşılaştırma JSON'u
+  POST   /api/human-eval/<oturum>/items/<id> → {"fluency_a","accuracy_a","fluency_b"?,"accuracy_b"?,"preference":"a"|"b"|"tie"?,"note"}; 1–5 doğrulaması
   GET    /api/chats/<id>/export?format=md|json → indirilebilir dosya (Content-Disposition); md'de [Uzman] başlıkları + durum etiketleri
   POST   /api/chats/<id>/donate {"consent":true,"author","topic"} → izinli sohbet bağışı (yalnız kullanıcı turları insan; model cevapları origin=model; PII maskeli); consent yoksa 400
   GET    /api/settings · PUT /api/settings {"tool_mode":"arac"|"aracsiz","temperature","max_new","memory":bool,"curiosity":bool}

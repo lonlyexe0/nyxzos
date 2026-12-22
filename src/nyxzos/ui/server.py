@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import json
 import inspect
+import csv
+import io
 import mimetypes
 import os
+import random
 import re
 import threading
 import time
@@ -15,6 +18,113 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from nyxzos.common.names import AVAILABLE, DISPLAY_NAMES, NOT_YET
 from nyxzos.ui.store import Store
+
+
+def _human_eval_import(payload):
+    source_name = str(payload.get("source_name") or "evaluation file").strip()[:200]
+    content = payload.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("Yüklenecek CSV veya JSON içeriği gerekli")
+    if len(content) > 900_000:
+        raise ValueError("Değerlendirme dosyası 900 KB sınırını aşıyor")
+    format_name = str(payload.get("format") or Path(source_name).suffix.lstrip(".")).lower()
+    rows = []
+    mode = "single"
+    if format_name == "csv":
+        reader = csv.DictReader(io.StringIO(content.lstrip("\ufeff")))
+        fields = {str(name).strip().lower() for name in (reader.fieldnames or [])}
+        if not fields:
+            raise ValueError("CSV başlık satırı gerekli")
+        prompt_key = next((key for key in ("istem", "prompt", "question") if key in fields), None)
+        answer_key = next((key for key in ("cevap", "answer", "response") if key in fields), None)
+        if not prompt_key or not answer_key:
+            raise ValueError("CSV sütunları istem/prompt ve cevap/answer içermeli")
+        # Normalize BOM/outer whitespace once while retaining original header spellings.
+        reader = csv.DictReader(io.StringIO(content.lstrip("\ufeff")))
+        header_map = {str(name).strip().lower(): name for name in (reader.fieldnames or [])}
+        for index, record in enumerate(reader, 1):
+            prompt = record.get(header_map[prompt_key], "")
+            answer = record.get(header_map[answer_key], "")
+            rows.append({"id": record.get(header_map.get("id", ""), "") or f"{index:06d}",
+                         "prompt": prompt, "answer_a": answer})
+        model = str(payload.get("model_a") or Path(source_name).stem or "Model").strip()[:120]
+        for row in rows:
+            row["model_a"] = model
+    else:
+        try:
+            report = json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"JSON karşılaştırma dosyası okunamadı: {exc}") from exc
+        if isinstance(report, dict) and report.get("comparison") is True:
+            runs = report.get("runs")
+            if not isinstance(runs, list) or len(runs) < 2:
+                raise ValueError("comparison JSON en az iki run içermeli")
+            selected = []
+            for run in runs[:2]:
+                generation = run.get("generation") or {}
+                samples = generation.get("samples") or {}
+                samples = samples.get("0.0") or next(iter(samples.values()), []) if isinstance(samples, dict) else []
+                name = Path(str(run.get("run") or f"model_{len(selected) + 1}")).name or f"model_{len(selected) + 1}"
+                if not isinstance(samples, list):
+                    raise ValueError("comparison JSON generation.samples liste olmalı")
+                selected.append((name, samples))
+            model_a, first = selected[0]
+            model_b, second = selected[1]
+            if len(first) != len(second) or not first:
+                raise ValueError("iki run aynı sayıda boş olmayan örnek içermeli")
+            for index, (a, b) in enumerate(zip(first, second), 1):
+                if a.get("prompt") != b.get("prompt"):
+                    raise ValueError(f"karşılaştırma istemleri {index}. örnekte eşleşmiyor")
+                rows.append({"id": f"{index:06d}", "prompt": a.get("prompt"),
+                             "answer_a": a.get("answer"), "answer_b": b.get("answer"),
+                             "model_a": model_a, "model_b": model_b})
+            mode = "pair"
+        else:
+            source_rows = report if isinstance(report, list) else (
+                report.get("items", report.get("results", report.get("samples", [])))
+                if isinstance(report, dict) else [])
+            if not isinstance(source_rows, list):
+                raise ValueError("JSON dosyası items/results listesi veya comparison çıktısı olmalı")
+            for index, row in enumerate(source_rows, 1):
+                if not isinstance(row, dict):
+                    continue
+                prompt = row.get("prompt", row.get("istem"))
+                answer_a = row.get("answer_a", row.get("cevap_a"))
+                answer_b = row.get("answer_b", row.get("cevap_b"))
+                if answer_a is not None and answer_b is not None:
+                    mode = "pair"
+                    rows.append({"id": str(row.get("id") or f"{index:06d}"), "prompt": prompt,
+                                 "answer_a": answer_a, "answer_b": answer_b,
+                                 "model_a": str(row.get("model_a") or payload.get("model_a") or "Model A"),
+                                 "model_b": str(row.get("model_b") or payload.get("model_b") or "Model B")})
+                else:
+                    answer = row.get("answer", row.get("cevap"))
+                    rows.append({"id": str(row.get("id") or f"{index:06d}"), "prompt": prompt,
+                                 "answer_a": answer,
+                                 "model_a": str(row.get("model_a") or payload.get("model_a") or
+                                                Path(source_name).stem or "Model")})
+    if not rows:
+        raise ValueError("Dosyada değerlendirilecek örnek yok")
+    if len(rows) > 5000:
+        raise ValueError("Bir oturum en fazla 5.000 örnek içerebilir")
+    seen = set()
+    for row in rows:
+        row["id"] = str(row.get("id") or "").strip()
+        row["prompt"] = str(row.get("prompt") or "").strip()
+        row["answer_a"] = str(row.get("answer_a") or "").strip()
+        row["answer_b"] = str(row.get("answer_b") or "").strip()
+        if not row["id"] or row["id"] in seen or not row["prompt"] or not row["answer_a"]:
+            raise ValueError("Her örnekte benzersiz id, istem ve cevap gerekli")
+        seen.add(row["id"])
+        if mode == "pair":
+            row["model_a"] = str(row.get("model_a") or "").strip()
+            row["model_b"] = str(row.get("model_b") or "").strip()
+            if not row["answer_b"] or not row["model_a"] or not row["model_b"] or row["model_a"] == row["model_b"]:
+                raise ValueError("Karşılaştırmada iki farklı model adı ve iki cevap gerekli")
+            if random.SystemRandom().getrandbits(1):
+                row["answer_a"], row["answer_b"] = row["answer_b"], row["answer_a"]
+                row["model_a"], row["model_b"] = row["model_b"], row["model_a"]
+    return source_name or "evaluation file", rows, mode
 
 
 class PayloadTooLarge(ValueError):
@@ -74,6 +184,24 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                     research_path = Path(db_path).with_name("research.sqlite")
                 shared_research = ResearchJournal(research_path)
             return shared_research
+
+    def human_eval_payload(session_id=None):
+        sessions = store.list_human_eval_sessions()
+        public_sessions = [{key: row[key] for key in ("id", "mode", "created_at", "total", "reviewed", "complete")}
+                           for row in sessions]
+        selected = next((row for row in sessions if row["id"] == session_id), None) if session_id else (
+            sessions[0] if sessions else None)
+        if selected is None:
+            if session_id:
+                return None
+            return {"sessions": [], "session": None, "next": None,
+                    "summary": {"status": "değerlendirme yok"}}
+        summary = store.human_eval_summary(selected["id"])
+        if not selected["complete"]:
+            summary = {"status": "in_progress", "total": selected["total"], "reviewed": selected["reviewed"]}
+        return {"sessions": public_sessions,
+                "session": {key: selected[key] for key in ("id", "mode", "total", "reviewed", "complete")},
+                "next": store.human_eval_next(selected["id"]), "summary": summary}
 
     def configured_brain():
         nonlocal shared_memory, shared_curiosity
@@ -475,6 +603,10 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 return self._static("index.html")
             if path.startswith("/static/"):
                 return self._static(path[len("/static/"):])
+            if path == "/api/human-eval":
+                query = parse_qs(parsed.query, keep_blank_values=True)
+                payload = human_eval_payload(query.get("session_id", [""])[0] or None)
+                return self._json(200, payload) if payload is not None else self._json(404, {"error": "Değerlendirme oturumu bulunamadı"})
             if path == "/api/memory":
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
                 q = query.get("q", [""])[0]
@@ -619,11 +751,40 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             try: data=self._body()
             except PayloadTooLarge as e: return self._json(413,{"error":str(e)})
             except ValueError as e: return self._json(400,{"error":str(e)})
+            if path == "/api/human-eval/import":
+                try:
+                    source_name, items, mode = _human_eval_import(data)
+                    session_id = store.create_human_eval(source_name, items, mode=mode)
+                    return self._json(201, {"session_id": session_id, "mode": mode, "total": len(items)})
+                except (ValueError, csv.Error) as exc:
+                    return self._json(400, {"error": str(exc)})
+                except Exception as exc:
+                    return self._json(500, {"error": f"Değerlendirme dosyası yüklenemedi: {exc}"})
+            parts=path.strip("/").split("/")
+            if len(parts) == 5 and parts[:2] == ["api", "human-eval"] and parts[3] == "items":
+                session_id, item_id = unquote(parts[2]), unquote(parts[4])
+                mode = store.human_eval_mode(session_id)
+                if mode is None:
+                    return self._json(404, {"error": "Değerlendirme oturumu bulunamadı"})
+                fluency_a, accuracy_a = data.get("fluency_a"), data.get("accuracy_a")
+                fluency_b, accuracy_b = data.get("fluency_b"), data.get("accuracy_b")
+                preference, note = data.get("preference"), data.get("note", "")
+                required = [fluency_a, accuracy_a] + ([fluency_b, accuracy_b] if mode == "pair" else [])
+                if any(not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 5 for value in required):
+                    return self._json(400, {"error": "Akıcılık ve doğruluk puanları 1–5 tamsayı olmalı"})
+                if mode == "pair" and preference not in {"a", "b", "tie"}:
+                    return self._json(400, {"error": "Tercih A, B veya eşit olmalı"})
+                if not isinstance(note, str) or len(note) > 2000:
+                    return self._json(400, {"error": "Not metin ve en fazla 2.000 karakter olmalı"})
+                if not store.save_human_eval_review(session_id, item_id, fluency_a=fluency_a, accuracy_a=accuracy_a,
+                                                    fluency_b=fluency_b, accuracy_b=accuracy_b,
+                                                    preference=preference, note=note.strip()):
+                    return self._json(404, {"error": "Değerlendirme örneği bulunamadı"})
+                return self._json(200, human_eval_payload(session_id))
             if path=="/api/chats":
                 if "title" in data and not isinstance(data["title"],str): return self._json(400,{"error":"title metin olmalı"})
                 if len(data.get("title", "Yeni sohbet")) > 200: return self._json(400,{"error":"title en fazla 200 karakter olabilir"})
                 return self._json(201,store.create_chat(data.get("title","Yeni sohbet")))
-            parts=path.strip("/").split("/")
             if len(parts)==4 and parts[0]=="api" and parts[1]=="chats" and parts[3]=="messages":
                 cid=parts[2]
                 if not store.get_chat(cid): return self._json(404,{"error":"Sohbet bulunamadı"})

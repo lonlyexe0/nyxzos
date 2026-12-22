@@ -128,6 +128,20 @@ def test_app_js_api_routes_and_sse_events_match_ui_contract():
 
     assert re.search(r'jsonFetch\("/api/memory\?"\s*\+\s*params\.toString\(\)\)', js)
     assert re.search(r'jsonFetch\("/api/memory/"\s*\+\s*encodeURIComponent\(id\),\s*\{\s*method:\s*"DELETE"\s*\}\)', js)
+
+
+def test_human_evaluation_panel_imports_reviews_blindly_and_shows_real_summary():
+    js = APP_JS.read_text(encoding="utf-8")
+    contract = UI_INIT.read_text(encoding="utf-8")
+    server = (ROOT / "src" / "nyxzos" / "ui" / "server.py").read_text(encoding="utf-8")
+    for token in ("/api/human-eval", "/api/human-eval/import", "human_review.csv", "comparison JSON"):
+        assert token in contract or token in js or token in server
+    for token in ("panel:human-eval", "human-eval:import", "human-eval:save", "human-eval:preference",
+                  "human-score-fluency-a", "human-score-accuracy-a", "human-score-fluency-b",
+                  "human-score-accuracy-b", "değerlendirme yok", "wilson_95"):
+        assert token in js or token in server
+    assert "random.SystemRandom().getrandbits(1)" in server
+    assert "no fake" not in js.lower()
     assert re.search(r'jsonFetch\("/api/curiosity"\)', js)
 
 
