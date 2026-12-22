@@ -80,3 +80,14 @@ def test_parquet_stream_reads_source_column_and_excludes_memory_rows(tmp_path):
     stream = ParquetStream(source, ByteTokenizer(), 1, 8)
     assert stream._next_document()
     assert stream.document_tokens[:-1] == ByteTokenizer().encode(public)
+
+
+def test_old_parquet_stream_state_without_source_fields_resumes(tmp_path):
+    source = tmp_path / "legacy.parquet"
+    pq.write_table(pa.table({"text": [_good_text("legacy")]}), source)
+    stream = ParquetStream(source, ByteTokenizer(), 1, 8)
+    state = stream.state_dict()
+    state.pop("source_column")
+    state.pop("has_source")
+    resumed = ParquetStream(source, ByteTokenizer(), 1, 8, state=state)
+    assert resumed.state_dict()["filter_version"] == state["filter_version"]

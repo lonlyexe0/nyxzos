@@ -84,8 +84,7 @@ class ParquetDocumentFilter:
         self.leakage = LeakageFilter(benchmark_texts, ngram_size=self.config.ngram_size,
                                      exact_hashes=exact_hashes)
         bench_digests = sorted(hashlib.sha256(text.encode("utf-8")).hexdigest() for text in benchmark_texts)
-        identity = {"schema": FILTER_SCHEMA, "config": asdict(self.config), "memory_sources_blocked": True,
-                    "benchmark_sha256": bench_digests,
+        identity = {"schema": FILTER_SCHEMA, "config": asdict(self.config), "benchmark_sha256": bench_digests,
                     "exact_hashes": sorted(self.leakage.exact_hashes)}
         digest = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False,
                                            separators=(",", ":")).encode("utf-8")).hexdigest()

@@ -10,8 +10,7 @@ from pathlib import Path
 import pytest
 
 from nyxzos.data.leakage import GSM8K_CANARY_GUID
-from nyxzos.data.prepare_sft import prepare_sft_dataset
-from nyxzos.data.sft import SftStream, load_sft_pilot, validate_conversation
+from nyxzos.data.sft_schema import load_sft_pilot, validate_conversation
 from nyxzos.data.sft_mix import build_sft_mix, is_forbidden_llm_origin
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -99,7 +98,7 @@ def test_sft_mix_ratios_origins_family_split_and_determinism(tmp_path: Path):
         assert r["origin"] == r["meta"]["origin"]
         assert r["origin"] in {"programatik", "human"}
         assert r["split"] == r["meta"]["split"] in {"train", "val"}
-        if r["source"] == "collect_donations":
+        if r.get("ingest_source") == "collect_donations":
             assert r["meta"]["review"]["status"] == "approved"
             assert r["meta"]["license"] == "CC BY 4.0"
 
@@ -193,6 +192,8 @@ def test_sft_mix_strictly_rejects_llm_origin_unapproved_and_canary(tmp_path: Pat
 
 
 def test_sft_mix_cli_and_prepare_sft_handoff(tmp_path: Path):
+    from nyxzos.data.prepare_sft import prepare_sft_dataset
+    from nyxzos.data.sft import SftStream
     out_mix = tmp_path / "runs" / "sft_mix.jsonl"
     train_out = tmp_path / "runs" / "train.jsonl"
     val_out = tmp_path / "runs" / "val.jsonl"
@@ -307,7 +308,7 @@ def test_sft_mix_pilot_schema_categories_approval_and_audit_report(tmp_path: Pat
     assert "kisi@example.com" not in json.dumps(record, ensure_ascii=False)
     assert report["category_counts"]["hata-duzeltme"]["examples"] == 1
     assert report["category_counts"]["hata-duzeltme"]["tokens"] > 0
-    assert report["source_license_counts"]["collect_donations|CC BY 4.0"] == 1
+    assert report["source_license_counts"]["reviewed-set|CC BY 4.0"] == 1
     assert report["rejected"]["llm_origin"] == 1
 
 
@@ -343,3 +344,24 @@ def test_sft_mix_memory_export_requires_explicit_switch_and_human_consent(tmp_pa
     assert report["total_records"] == 1
     assert row["insan_onayi"] is True
     assert row["meta"]["source"] == "memory_export"
+
+
+def test_sft_mix_checks_each_turn_against_eval_prompt_hashes(tmp_path: Path):
+    from nyxzos.data.leakage import normalize_for_leakage_tr
+
+    leaked = "Bu soru değerlendirme kümesine yalnız burada aittir."
+    source = tmp_path / "conversations.jsonl"
+    source.write_text("\n".join(json.dumps({
+        "messages": [{"role": "user", "content": text}, {"role": "assistant", "content": "Genel yanıt."}],
+        "origin": "human", "human_onayi": True, "meta": {"review": {"status": "approved"}},
+    }, ensure_ascii=False) for text in (leaked, "Başka bağımsız bir sohbet sorusu nedir?")) + "\n", encoding="utf-8")
+    hash_file = tmp_path / "hashes.txt"
+    import hashlib
+    digest = hashlib.sha256(normalize_for_leakage_tr(leaked).encode("utf-8")).hexdigest()
+    hash_file.write_text(digest + "\n", encoding="utf-8")
+    report = build_sft_mix(tmp_path / "out.jsonl", total=2, synth_ratio=0, fixture_ratio=0,
+                           donations_ratio=1, donations_paths=[source], val_ratio=0,
+                           eval_hashes_path=hash_file)
+    assert report["rejected"]["eval_leakage:exact_benchmark_sha256"] == 1
+    output = [json.loads(line) for line in (tmp_path / "out.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(output) == 1 and leaked not in json.dumps(output, ensure_ascii=False)

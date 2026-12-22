@@ -26,7 +26,7 @@ from typing import Any, Sequence
 from nyxzos.data.clean import clean_text
 from nyxzos.data.dedup import StreamingDedupIndex
 from nyxzos.data.leakage import GSM8K_CANARY_GUID, LeakageFilter
-from nyxzos.data.sft import load_sft_pilot, validate_conversation, validate_pilot_record
+from nyxzos.data.sft_schema import load_sft_pilot, validate_conversation, validate_pilot_record
 from nyxzos.data.sft_synth import generate_conversations
 
 FORBIDDEN_LLM_ORIGIN_TOKENS = frozenset(
@@ -261,7 +261,9 @@ def _load_jsonl_source(
 
                 meta_out = dict(meta_raw)
                 meta_out["origin"] = origin
-                meta_out["source"] = source_name
+                declared_source = str(meta_raw.get("source", meta_raw.get("kaynak", obj.get("source", source_name))))
+                meta_out["source"] = declared_source
+                meta_out["ingest_source"] = source_name
                 meta_out["family_id"] = family_id
                 meta_out.setdefault("source_file", str(p.name))
                 meta_out.setdefault("source_line", line_no)
@@ -273,9 +275,10 @@ def _load_jsonl_source(
                         "messages": cleaned_msgs,
                         "origin": origin,
                         "source": source_name,
+                        "declared_source": declared_source,
                         "license": str(meta_raw.get("license", meta_raw.get("lisans", "bilinmiyor"))),
                         "mix_category": mix_category,
-                        "human_approved": _approved_model_origin(obj) or origin not in {"model", "teacher", "llm"},
+                        "human_approved": _approved_model_origin(obj),
                         "family_id": family_id,
                         "meta": meta_out,
                         "_hash": mhash,
@@ -508,8 +511,10 @@ def build_sft_mix(
                 seed=synth_seed,
                 min_turns=min_turns,
                 max_turns=max_turns,
-                val_ratio=val_ratio,
-                test_ratio=test_ratio,
+                # Split yalnız bu modülün son kapısında, son tekilleştirmeden
+                # sonra bir kez atanır; üreticinin ara split'i kullanılmaz.
+                val_ratio=0.0,
+                test_ratio=0.0,
             )
             synth_seed += 9973
             attempts += 1
@@ -537,9 +542,10 @@ def build_sft_mix(
                         "messages": msgs,
                         "origin": origin,
                         "source": "sft_synth",
+                        "declared_source": "sft_synth",
                         "license": "NYXZOS programatik",
                         "mix_category": mix_category,
-                        "human_approved": True,
+                        "human_approved": False,
                         "family_id": fid,
                         "meta": meta_out,
                         "_hash": mhash,
@@ -556,8 +562,9 @@ def build_sft_mix(
     leakage = LeakageFilter(exact_hashes=_load_eval_hashes(eval_hashes_path))
     leakage_kept: list[dict[str, Any]] = []
     for row in combined:
-        joined = "\n".join(str(message["content"]) for message in row["messages"])
-        match = leakage.check(joined)
+        texts = [str(message["content"]) for message in row["messages"]]
+        matches = [leakage.check(text) for text in texts]
+        match = next((item for item in matches if item.blocked), leakage.check("\n".join(texts)))
         if match.blocked:
             rejected["eval_leakage:" + str(match.reason)] += 1
             continue
@@ -617,16 +624,17 @@ def build_sft_mix(
         clean_row = {
             "id": f"sft-{row['_hash'][:24]}",
             "messages": row["messages"],
-            "kaynak": str(row["source"]),
+            "kaynak": str(row.get("declared_source", row["source"])),
             "lisans": str(row.get("license", "bilinmiyor")),
             "yazar_turu": ("programatik" if row["origin"] == "programatik" else
-                           "model-taslak" if is_forbidden_llm_origin(row["origin"]) else "insan"),
+                           "model-taslak" if _record_has_forbidden_llm_origin(row) else "insan"),
             "kisisel_veri_temizlendi": True,
             "kategori": _CATEGORY_TO_PILOT.get(row["mix_category"], row["mix_category"]),
             "mix_kategori": row["mix_category"],
             "insan_onayi": bool(row.get("human_approved", False)),
             "origin": row["origin"],
-            "source": row["source"],
+            "source": str(row.get("declared_source", row["source"])),
+            "ingest_source": row["source"],
             "family_id": row["family_id"],
             "split": sp,
             "meta": meta_out,
@@ -668,7 +676,7 @@ def build_sft_mix(
 
     # 5. Denetim raporu
     n_total = len(final_records)
-    source_counts = Counter(r["source"] for r in final_records)
+    source_counts = Counter(r.get("ingest_source", r["source"]) for r in final_records)
     origin_counts = Counter(r["origin"] for r in final_records)
     category_counts: dict[str, dict[str, int]] = {}
     source_license_counts: Counter[str] = Counter()

@@ -41,7 +41,7 @@ def _generate(category: str, count: int, rng: random.Random) -> list[dict[str, A
             vowel = next((c for c in reversed(noun.lower()) if c in "aıoueiöü"), "e")
             d = "t" if last in "çfhkpsşt" else "d"
             front_back = "a" if vowel in "aıou" else "e"
-            case = ("bulunma", "yönelme", "ayrılma", "çoğul", "tamlayan-genitif")[i // len(nouns)]
+            case = ("bulunma", "yönelme", "ayrılma", "çoğul", "tamlayan-genitif")[(i // len(nouns)) % 5]
             if case == "bulunma": suffix = d + front_back
             elif case == "yönelme":
                 if noun[-1].lower() in "aıoueiöü":
@@ -84,8 +84,9 @@ def _generate(category: str, count: int, rng: random.Random) -> list[dict[str, A
             elif op == "−": value = a - b
             elif op == "×": value = a * b
             else:
-                value = a * b
-                a, b = value, a
+                divisor = a
+                dividend = a * b
+                a, b, value = dividend, divisor, b
             prompt = f"Problem {i + 1}: İşlemin sonucunu yaz: {a} {op} {b} = ?"
             rows.append(_record(category, i, prompt, str(value), expected=str(value)))
         elif category == "mantik":

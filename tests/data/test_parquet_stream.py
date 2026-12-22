@@ -177,3 +177,17 @@ def test_data_report_counts_unique_documents_and_encoded_tokens(tmp_path):
     assert report["unique_documents"] == 2
     assert report["duplicates"] == 2
     assert report["tokens"] > 2
+
+
+def test_data_report_excludes_memory_source_column(tmp_path):
+    from nyxzos.data.parquet_filter import ParquetDocumentFilter
+    from nyxzos.data.report import scan_source
+
+    path = tmp_path / "memory-source.parquet"
+    good = "Açık kaynak genel metin içeriği için yeterince uzun sözcükler vardır." * 5
+    private = "Kullanıcının özel kişisel hafıza kaydı ve tercih bilgisi." * 5
+    pq.write_table(pa.table({"text": [private, good], "source": ["memory_export", "public_web"]}), path)
+    report = scan_source("fixture", [path], ByteTokenizer(), ParquetDocumentFilter({}))
+    assert report["rows"] == 2
+    assert report["unique_documents"] == 1
+    assert report["quality_or_type_rejected"] == 1

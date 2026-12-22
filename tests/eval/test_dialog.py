@@ -79,3 +79,5 @@ def test_programmatic_turkish_suffix_examples_cover_harmony_and_softening():
     prompts = {row["prompt"]: row["expected_answer"] for row in items}
     for prompt, answer in expected.items():
         assert prompts[prompt] == answer
+
+

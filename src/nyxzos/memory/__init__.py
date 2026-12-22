@@ -8,6 +8,23 @@
     m.stats() -> dict
     m.close()                                    # idempotent kapatma; `with MemoryStore(...) as m:` desteklenir
 """
-from nyxzos.memory.embed import Embedder  # noqa: F401
-from nyxzos.memory.store import MemoryStore, uuid7  # noqa: F401
-from nyxzos.memory.vector import VectorIndex  # noqa: F401
+from __future__ import annotations
+
+from typing import Any
+
+__all__ = ["MemoryStore", "Embedder", "VectorIndex", "uuid7"]
+
+
+def __getattr__(name: str) -> Any:
+    # SQLite/FTS5 bellek kullanımı torch gerektirmez. Embedder'ı yalnız istendiğinde
+    # yükle ki hafıza ve Pandora testleri/CLI torch olmadan çalışabilsin.
+    if name in {"MemoryStore", "uuid7"}:
+        from nyxzos.memory.store import MemoryStore, uuid7
+        return {"MemoryStore": MemoryStore, "uuid7": uuid7}[name]
+    if name == "VectorIndex":
+        from nyxzos.memory.vector import VectorIndex
+        return VectorIndex
+    if name in {"Embedder", "EmbedderProtocol"}:
+        from nyxzos.memory.embed import Embedder, EmbedderProtocol
+        return {"Embedder": Embedder, "EmbedderProtocol": EmbedderProtocol}[name]
+    raise AttributeError(name)

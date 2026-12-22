@@ -424,6 +424,8 @@ def _store_memory_finding(
     params = sig.parameters
     has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
     kwargs: dict[str, Any] = {"kind": "research", "source": research_id}
+    if has_var_kw or "namespace" in params:
+        kwargs["namespace"] = "research"
     if has_var_kw or "meta" in params:
         kwargs["meta"] = meta
     return str(add_fn(text, **kwargs))

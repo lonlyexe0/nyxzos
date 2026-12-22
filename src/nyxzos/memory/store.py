@@ -38,9 +38,6 @@ _BM25_B = 0.75
 _BM25_IDF_EPS = 0.01
 _MAX_QUERY_TERMS = 64
 _BUSY_TIMEOUT_MS = 10_000
-_MEMORY_KINDS = frozenset({"kisa_sureli", "uzun_sureli_bilgi", "kullanici_tercihi", "olay",
-                          "arastirma_sonucu", "basarisiz_deney", "ogrenilmis_beceri", "celiskili_bilgi",
-                          "note", "semantic", "procedural", "episodic"})
 _VERIFICATION_STATUSES = frozenset({"dogrulandi", "dogrulanmadi", "celiskili", "yanlis"})
 _NAMESPACES = frozenset({"user", "research"})
 
@@ -408,7 +405,7 @@ class MemoryStore:
         subject_key: str | None = None,
     ) -> str:
         """Şemalı user/research bellek kaydı ekler; doğrulanmayan kayıt varsayılan düşük güvenlidir."""
-        if kind not in _MEMORY_KINDS or namespace not in _NAMESPACES:
+        if not isinstance(kind, str) or not kind.strip() or namespace not in _NAMESPACES:
             raise ValueError("Bellek türü veya namespace geçersiz")
         if verification_status not in _VERIFICATION_STATUSES:
             raise ValueError("verification_status geçersiz")
@@ -428,10 +425,13 @@ class MemoryStore:
             # varsa iki tarafı da çatışmalı işaretle; namespace sınırı korunur.
             conflicts: list[str] = []
             if subj:
-                candidates = self.search(text, k=8, namespace=namespace)
+                candidates = self.search(str(subj), k=8, namespace=namespace)
+                new_terms = set(_extract_query_terms(text))
                 for candidate in candidates:
+                    old_terms = set(_extract_query_terms(str(candidate.get("text", ""))))
+                    similarity = len(new_terms & old_terms) / max(1, len(new_terms | old_terms))
                     if (candidate.get("subject_key") != subj or candidate.get("id") == rid
-                            or float(candidate.get("score", 0.0)) < 0.15):
+                            or similarity < 0.35):
                         continue
                     if candidate.get("verification_status") != verification_status and \
                             candidate.get("verification_status") in {"dogrulandi", "yanlis", "dogrulanmadi"} and \
@@ -761,7 +761,7 @@ class MemoryStore:
                    "verification_status", "retention_until", "retention_policy", "subject_key"}
         if not changes or set(changes) - allowed:
             raise ValueError("Düzenlenebilir olmayan veya boş alan")
-        if "kind" in changes and changes["kind"] not in _MEMORY_KINDS:
+        if "kind" in changes and (not isinstance(changes["kind"], str) or not changes["kind"].strip()):
             raise ValueError("Bellek türü geçersiz")
         if "namespace" in changes and changes["namespace"] not in _NAMESPACES:
             raise ValueError("namespace user veya research olmalı")

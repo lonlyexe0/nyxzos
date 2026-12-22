@@ -21,9 +21,8 @@ from nyxzos.common.interfaces import (
     USER_ID,
     Tokenizer,
 )
-
-VALID_ROLES = frozenset({"system", "user", "assistant"})
-
+from nyxzos.data.sft_schema import (PILOT_AUTHOR_KINDS, PILOT_CATEGORIES, PILOT_REQUIRED,
+                                    load_sft_pilot, validate_conversation, validate_pilot_record, VALID_ROLES)
 
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
@@ -45,47 +44,6 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
 def _atomic_write_json(path: Path, obj: dict[str, Any]) -> None:
     payload = (json.dumps(obj, indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
     _atomic_write_bytes(path, payload)
-
-
-def validate_conversation(messages: Sequence[dict[str, Any]]) -> None:
-    """Konuşmanın `system? (user assistant)+` rol sırasına uyduğunu doğrular."""
-    if not messages:
-        raise ValueError("Boş konuşma geçersiz")
-
-    idx = 0
-    if not isinstance(messages[0], dict):
-        raise ValueError("Mesaj dict olmalı (tur 0)")
-    first_role = messages[0].get("role")
-    if first_role not in VALID_ROLES:
-        raise ValueError(f"Geçersiz rol: {first_role!r} (izinli: {sorted(VALID_ROLES)})")
-    if not isinstance(messages[0].get("content"), str):
-        raise ValueError("İçerik str olmalı (tur 0)")
-    if first_role == "system":
-        idx = 1
-
-    rest = messages[idx:]
-    if len(rest) < 2 or (len(rest) % 2) != 0:
-        raise ValueError(
-            "Konuşma sırası 'system? (user assistant)+' biçiminde olmalı (en az bir user+assistant çifti ve assistant ile bitiş)"
-        )
-
-    for offset, msg in enumerate(rest):
-        turn_idx = idx + offset
-        if not isinstance(msg, dict):
-            raise ValueError(f"Mesaj dict olmalı (tur {turn_idx})")
-        role = msg.get("role")
-        content = msg.get("content")
-        if role not in VALID_ROLES:
-            raise ValueError(f"Geçersiz rol: {role!r} (tur {turn_idx})")
-        if not isinstance(content, str):
-            raise ValueError(f"İçerik str olmalı (tur {turn_idx}, rol={role!r})")
-        if role == "system":
-            raise ValueError("system mesajı yalnız konuşmanın ilk turunda olabilir")
-        expected_role = "user" if (offset % 2 == 0) else "assistant"
-        if role != expected_role:
-            raise ValueError(
-                f"Geçersiz rol sırası (tur {turn_idx}): beklenen {expected_role!r}, bulunan {role!r}"
-            )
 
 
 ROLE_IDS = {"system": SYSTEM_ID, "user": USER_ID, "assistant": ASSISTANT_ID}
@@ -630,50 +588,3 @@ class SftStream:
         self._order = self._perm()
 
 
-# ------------------------------------------------------------------ pilot SFT veri şeması (data/sft_pilot/*.jsonl)
-PILOT_AUTHOR_KINDS = frozenset({"insan", "ogretmen", "model-taslak", "programatik"})
-PILOT_CATEGORIES = frozenset({
-    "gundelik", "soru-cevap", "bilmiyorum", "cok-turlu", "aciklama-isteme",
-    "mantik", "matematik-aciklama", "talimat", "hata-duzeltme",
-    "baglam-hatirlama", "deyim",
-})
-PILOT_REQUIRED = ("id", "messages", "kaynak", "lisans", "yazar_turu", "kisisel_veri_temizlendi", "kategori")
-
-
-def validate_pilot_record(rec: dict[str, Any]) -> None:
-    """Pilot SFT kaydı: {"id", "messages" (system? (user assistant)+), "kaynak", "lisans",
-    "yazar_turu" ∈ {insan, ogretmen, model-taslak}, "kisisel_veri_temizlendi": true, "kategori",
-    "insan_onayi"?: bool}. Kişisel veri bayrağı True olmayan kayıt eğitime giremez."""
-    missing = [k for k in PILOT_REQUIRED if k not in rec]
-    if missing:
-        raise ValueError(f"pilot kaydında eksik alanlar: {missing}")
-    validate_conversation(rec["messages"])
-    if rec["yazar_turu"] not in PILOT_AUTHOR_KINDS:
-        raise ValueError(f"yazar_turu {rec['yazar_turu']!r} ∉ {sorted(PILOT_AUTHOR_KINDS)}")
-    if rec["kategori"] not in PILOT_CATEGORIES:
-        raise ValueError(f"kategori {rec['kategori']!r} ∉ {sorted(PILOT_CATEGORIES)}")
-    if rec["kisisel_veri_temizlendi"] is not True:
-        raise ValueError(f"{rec['id']}: kişisel veri temizliği onaylanmadı")
-    for k in ("kaynak", "lisans"):
-        if not isinstance(rec[k], str) or not rec[k].strip():
-            raise ValueError(f"{rec['id']}: {k} boş olamaz")
-
-
-def load_sft_pilot(paths: Iterable[str | Path]) -> list[dict[str, Any]]:
-    """Pilot JSONL dosyalarını okuyup her kaydı doğrular; yinelenen id → ValueError."""
-    out: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for p in paths:
-        for n, line in enumerate(Path(p).read_text(encoding="utf-8").splitlines(), 1):
-            if not line.strip():
-                continue
-            rec = json.loads(line)
-            try:
-                validate_pilot_record(rec)
-            except ValueError as e:
-                raise ValueError(f"{p}:{n}: {e}") from e
-            if rec["id"] in seen:
-                raise ValueError(f"{p}:{n}: yinelenen id {rec['id']}")
-            seen.add(rec["id"])
-            out.append(rec)
-    return out

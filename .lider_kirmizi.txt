@@ -1,0 +1,30 @@
+E           ValueError: Bellek türü veya namespace geçersiz
+E           ValueError: Bellek türü veya namespace geçersiz
+E       AssertionError: assert 'collect_donations' == 'memory_export'
+E         
+E         - memory_export
+E         + collect_donations
+E           AssertionError: assert 'dogrulandi' == 'celiskili'
+E             
+E             - celiskili
+E             + dogrulandi
+E           ValueError: Bellek türü veya namespace geçersiz
+E           ValueError: Bellek türü veya namespace geçersiz
+E           ValueError: Bellek türü veya namespace geçersiz
+E           ValueError: Bellek türü veya namespace geçersiz
+E           ValueError: Bellek türü veya namespace geçersiz
+E           ValueError: Bellek türü veya namespace geçersiz
+E           ValueError: Bellek türü veya namespace geçersiz
+E           ValueError: Bellek türü veya namespace geçersiz
+E           ValueError: Bellek türü veya namespace geçersiz
+FAILED tests/curiosity/test_research.py::test_cli_module_with_real_memory_store_and_journal
+FAILED tests/curiosity/test_world_link.py::test_end_to_end_gaia_surprise_to_pandora_research_and_memory
+FAILED tests/data/test_sft_mix.py::test_sft_mix_memory_export_requires_explicit_switch_and_human_consent
+FAILED tests/memory/test_memory_v2.py::test_namespaces_conflict_tracking_edit_and_delete
+FAILED tests/orchestrator/test_audit.py::test_memory_flag_in_envelope_and_tool_fallback_reason
+FAILED tests/orchestrator/test_names.py::test_mnemosyne_memory_search - Value...
+FAILED tests/orchestrator/test_orchestrator.py::test_memory_injected_into_dil_prompt_with_ids_in_trace
+FAILED tests/orchestrator/test_orchestrator.py::test_memory_no_hits_and_deleted_records
+FAILED tests/orchestrator/test_orchestrator.py::test_memory_not_used_for_math
+FAILED tests/orchestrator/test_streaming.py::test_mnemosyne_stream_uses_caller_thread_memory
+FAILED tests/orchestrator/test_streaming.py::test_final_meta_matches_done_all_paths[T�rkiye'nin başkenti neresi?-kw1]

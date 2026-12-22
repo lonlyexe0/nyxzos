@@ -10,9 +10,7 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import yaml
 
-from nyxzos.common.interfaces import load_tokenizer
 from nyxzos.data.parquet_filter import ParquetDocumentFilter
-from nyxzos.train.__main__ import configured_parquet_sources
 
 
 def _expand(value):
@@ -31,22 +29,26 @@ def _expand(value):
     return value
 
 
-def scan_source(name, paths, tokenizer, document_filter, text_column="text", id_column="document_id"):
+def scan_source(name, paths, tokenizer, document_filter, text_column="text", id_column="document_id",
+                source_column="source"):
     seen_hashes: set[str] = set()
     seen_ids: set[str] = set()
     rows = unique = tokens = duplicate = rejected = leaked = 0
     for path in paths:
         parquet = pq.ParquetFile(path)
         columns = [text_column] + ([id_column] if id_column in parquet.schema_arrow.names else [])
+        if source_column in parquet.schema_arrow.names:
+            columns.append(source_column)
         for batch in parquet.iter_batches(batch_size=256, columns=columns):
             texts = batch.column(text_column).to_pylist()
             ids = batch.column(id_column).to_pylist() if id_column in columns else [None] * len(texts)
-            for raw, raw_id in zip(texts, ids):
+            sources = batch.column(source_column).to_pylist() if source_column in columns else [None] * len(texts)
+            for raw, raw_id, source in zip(texts, ids, sources):
                 rows += 1
                 if not isinstance(raw, str):
                     rejected += 1
                     continue
-                prepared = document_filter.prepare(raw)
+                prepared = document_filter.prepare(raw, source=source)
                 if prepared is None:
                     rejected += 1
                     continue
@@ -69,6 +71,8 @@ def scan_source(name, paths, tokenizer, document_filter, text_column="text", id_
 
 
 def build_report(config_path: str | Path) -> dict:
+    from nyxzos.common.interfaces import load_tokenizer
+    from nyxzos.train.__main__ import configured_parquet_sources
     config_path = Path(config_path)
     config = _expand(yaml.safe_load(config_path.read_text(encoding="utf-8")) or {})
     if not isinstance(config, dict):
@@ -94,7 +98,8 @@ def build_report(config_path: str | Path) -> dict:
     document_filter = ParquetDocumentFilter(filters, benchmarks)
     reports = [scan_source(spec["name"], spec["paths"], tokenizer, document_filter,
                            text_column=settings.get("text_column", "text"),
-                           id_column=settings.get("id_column", "document_id")) for spec in train_sources]
+                           id_column=settings.get("id_column", "document_id"),
+                           source_column=settings.get("source_column", "source")) for spec in train_sources]
     total_tokens = sum(report["tokens"] for report in reports)
     total_documents = sum(report["unique_documents"] for report in reports)
     mixture = [{"name": spec["name"], "ratio": spec["ratio"]} for spec in train_sources]
