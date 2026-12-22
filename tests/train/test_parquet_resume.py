@@ -84,7 +84,7 @@ def test_train_config_routes_parquet_filters_and_benchmarks(tmp_path, monkeypatc
     benchmark.write_text("benchmark fixture", encoding="utf-8")
     config = tmp_path / "train.yaml"
     config.write_text(
-        """model:\n  vocab_size: 265\n  d_model: 16\n  n_layers: 1\n  n_heads: 2\n  d_ff: 32\n  max_seq_len: 8\ntraining:\n  seq_len: 8\n  micro_batch: 1\n  total_steps: 1\n  device: cpu\ndata:\n  path: {data}\n  format: parquet\n  filters:\n    min_chars: 500\n    min_words: 65\n    min_alpha_word_ratio: 0.75\n  benchmark_paths:\n    - {benchmark}\ntokenizer: {tokenizer}\nout: {out}\n""".format(data=data_dir, benchmark=benchmark, tokenizer=tokenizer_dir, out=tmp_path / "run"),
+        """model:\n  vocab_size: 265\n  d_model: 16\n  n_layers: 1\n  n_heads: 2\n  d_ff: 32\n  max_seq_len: 8\ntraining:\n  seq_len: 8\n  micro_batch: 1\n  total_steps: 1\n  device: cpu\ndata:\n  path: {data}\n  format: parquet\n  filters:\n    min_chars: 0\n    min_words: 0\n    min_alpha_word_ratio: 0\n  benchmark_paths:\n    - {benchmark}\ntokenizer: {tokenizer}\nout: {out}\n""".format(data=data_dir, benchmark=benchmark, tokenizer=tokenizer_dir, out=tmp_path / "run"),
         encoding="utf-8",
     )
     captured = {}
@@ -92,16 +92,22 @@ def test_train_config_routes_parquet_filters_and_benchmarks(tmp_path, monkeypatc
     class StubStream:
         def __init__(self, sources, tokenizer, batch_size, seq_len, **kwargs):
             captured.update(sources=sources, filters=kwargs["filter_config"], benchmarks=kwargs["benchmark_paths"])
+            from nyxzos.data.parquet_filter import ParquetDocumentFilter
+            filt = ParquetDocumentFilter(kwargs["filter_config"], kwargs["benchmark_paths"])
+            captured["eval_v5_prompt_filtered"] = filt.leakage.check("18 + 7 kaç eder?").blocked
+            captured["control_kept"] = not filt.leakage.check("Kontrol metni bu alistirma icin farklidir.").blocked
 
     monkeypatch.setattr(parquet_module, "ParquetStream", StubStream)
     monkeypatch.setattr(cli, "_find_tokenizer", lambda *args: ByteTokenizer())
     monkeypatch.setattr(cli, "_save_tokenizer_safely", lambda *args, **kwargs: "byte-v1")
     monkeypatch.setattr(cli, "train", lambda *args, **kwargs: {"step": 1})
 
-    assert cli.main(["--config", str(config)]) == 0
+    eval_hashes = Path(__file__).resolve().parents[1] / "fixtures" / "eval_v5" / "hashes.txt"
+    assert cli.main(["--config", str(config), "--benchmark-file", str(eval_hashes)]) == 0
     assert captured["sources"] == [data_dir / "part.parquet"]
-    assert captured["filters"] == {"min_chars": 500, "min_words": 65, "min_alpha_word_ratio": 0.75}
-    assert captured["benchmarks"] == [benchmark]
+    assert captured["filters"] == {"min_chars": 0, "min_words": 0, "min_alpha_word_ratio": 0}
+    assert captured["benchmarks"] == [benchmark, eval_hashes]
+    assert captured["eval_v5_prompt_filtered"] and captured["control_kept"]
     assert '"data_kind": "parquet"' in capsys.readouterr().out
 
 

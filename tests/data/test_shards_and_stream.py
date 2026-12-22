@@ -109,6 +109,26 @@ def test_shard_stream_resume_epoch_boundary_and_integrity(tmp_path: Path):
         ShardStream(tmp_path / "shards", batch_size=2, seq_len=16, split="train")
 
 
+def test_shard_stream_resume_rejects_changed_index_and_truncated_shard(tmp_path: Path):
+    root = tmp_path / "integrity"
+    write_shards(["sağlam veri " * 12 for _ in range(8)], ByteTokenizer(), root,
+                 shard_tokens=96, split="train")
+    stream = ShardStream(root, batch_size=1, seq_len=8, split="train")
+    state = stream.state_dict()
+    index_path = root / "index.json"
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    index["audit_note"] = "index değişti"
+    index_path.write_text(json.dumps(index, ensure_ascii=False), encoding="utf-8")
+    changed_index_stream = ShardStream(root, batch_size=1, seq_len=8, split="train")
+    with pytest.raises(ValueError, match="index.json hash"):
+        changed_index_stream.load_state_dict(state)
+
+    shard_path = root / index["splits"]["train"]["shards"][0]["file"]
+    shard_path.write_bytes(shard_path.read_bytes()[:-1])
+    with pytest.raises(ValueError, match="boyut uyuşmazlık"):
+        ShardStream(root, batch_size=1, seq_len=8, split="train")
+
+
 def test_shard_stream_rank_partitions_are_disjoint_and_resume_rank_local(tmp_path: Path):
     tok = ByteTokenizer()
     write_shards([f"doc {i} " + ("x" * 80) for i in range(30)], tok, tmp_path / "ranked",
