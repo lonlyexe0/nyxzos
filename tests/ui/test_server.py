@@ -686,6 +686,8 @@ def test_memory_namespace_filters_and_patch_edit(tmp_path):
         assert status == 200 and json.loads(body)["text"].startswith("Çayı")
         assert request(base + "/api/memory/missing", "PATCH", {"text": "yok"})[0] == 404
         assert request(base + f"/api/memory/{user_id}", "PATCH", {"confidence": 2})[0] == 400
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
 
 def _write_run_fixture(root, name="kalliope"):
@@ -759,6 +761,8 @@ def test_chat_rename_patch_remains_available_alongside_memory_patch(tmp_path):
         chat_id = json.loads(request(base + "/api/chats", "POST", {})[2])["id"]
         status, _, body = request(base + f"/api/chats/{chat_id}", "PATCH", {"title": "Yeni ad"})
         assert status == 200 and json.loads(body)["title"] == "Yeni ad"
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
 
 def test_runs_endpoints_reject_traversal_and_show_empty_state(tmp_path):
