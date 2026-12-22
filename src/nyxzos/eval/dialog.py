@@ -44,7 +44,8 @@ def load_dialog_items(data_dir: str | Path, max_per_cat: int | None = None) -> l
                 except json.JSONDecodeError as exc:
                     raise ValueError(f"{path}:{line_no}: geçersiz JSONL: {exc}") from exc
                 required = {"id", "category", "prompt", "answer", "source"}
-                if required - row.keys() or row.get("category") != category or row.get("source") != "el-yazımı":
+                if (required - row.keys() or row.get("category") != category or
+                        row.get("source") not in {"el-yazımı", "programatik"}):
                     raise ValueError(f"{path}:{line_no}: alan/kategori/source geçersiz")
                 if not isinstance(row["prompt"], str) or not row["prompt"].strip() or not isinstance(row["answer"], str):
                     raise ValueError(f"{path}:{line_no}: prompt/answer metin olmalı")
@@ -89,6 +90,7 @@ def _metrics(results: list[dict[str, Any]]) -> dict[str, Any]:
     repeated_answer = looped = role_confusion = question_repeat = nonsense = 0
     ems: list[float] = []
     f1s: list[float] = []
+    unknown_correct = unknown_total = 0
     for row, answer in zip(results, answers):
         words = _words(answer)
         row_grams = {}
@@ -118,6 +120,11 @@ def _metrics(results: list[dict[str, Any]]) -> dict[str, Any]:
         if isinstance(expected, str):
             ems.append(float(_norm(answer) == _norm(expected)))
             f1s.append(_f1(answer, expected))
+        if row.get("expected_class") == "bilmiyorum":
+            unknown_total += 1
+            norm_answer = _norm(answer)
+            unknown_correct += int(any(phrase in norm_answer for phrase in
+                                       ("bilmiyorum", "bilemiyorum", "söyleyemem", "doğrulayamam")))
     distinct = {}
     repeated_ngram_ratio = {}
     for n, values in grams.items():
@@ -137,6 +144,8 @@ def _metrics(results: list[dict[str, Any]]) -> dict[str, Any]:
         "em": sum(ems) / len(ems) if ems else None,
         "f1": sum(f1s) / len(f1s) if f1s else None,
         "em_f1_n": len(ems),
+        "unknown_class_accuracy": unknown_correct / unknown_total if unknown_total else None,
+        "unknown_class_n": unknown_total,
         "heuristic_notes": {
             "loop": "2-gram >=4 kez veya 4-gram >=3 kez aynı cevap içinde",
             "role_confusion": "çıktı satırı Kullanıcı:/Asistan:/User:/Assistant: ile başlıyor",
@@ -167,6 +176,9 @@ def _file_hashes(data_dir: Path) -> dict[str, str]:
     for category in CATEGORIES:
         path = data_dir / f"{category}.jsonl"
         out[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    hash_file = data_dir / "hashes.txt"
+    if hash_file.is_file():
+        out[hash_file.name] = hashlib.sha256(hash_file.read_bytes()).hexdigest()
     return out
 
 

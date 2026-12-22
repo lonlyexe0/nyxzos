@@ -24,6 +24,16 @@ def test_version_flag(capsys):
     assert "NYXZOS " in capsys.readouterr().out
 
 
+def test_data_report_command_is_registered_and_forwards_config(monkeypatch):
+    module_name = COMMAND_MODULES["data-report"]
+    fake = ModuleType(module_name)
+    seen = []
+    fake.main = lambda argv: seen.append(argv) or 0
+    monkeypatch.setitem(sys.modules, module_name, fake)
+    assert main(["data-report", "--config", "config.yaml"]) == 0
+    assert seen == [["--config", "config.yaml"]]
+
+
 def test_unknown_subcommand_is_an_argparse_error(capsys):
     with pytest.raises(SystemExit) as exc:
         main(["not-a-command", "--some-arg"])

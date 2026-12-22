@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -91,17 +92,59 @@ def restore_parquet_resume_settings(resume_state: dict, filter_config, benchmark
                                     *, filter_configured: bool, benchmarks_configured: bool):
     """Eski resume çağrısında checkpoint'in filtre/sınav kaynağı ayarlarını geri yükle."""
     saved_stream = (resume_state.get("data_state") or {}).get("train") or {}
-    if saved_stream.get("kind") != "parquet":
+    if saved_stream.get("kind") == "weighted_parquet":
+        first_stream = (saved_stream.get("streams") or [{}])[0]
+    else:
+        first_stream = saved_stream
+    if first_stream.get("kind") != "parquet":
         return filter_config, benchmark_paths
     metadata = resume_state.get("meta") or {}
     if not filter_configured:
-        filter_config = saved_stream.get("filter_params", metadata.get("data_filters", {}))
+        filter_config = first_stream.get("filter_params", metadata.get("data_filters", {}))
     if not benchmarks_configured:
-        saved_benchmarks = saved_stream.get("benchmark_paths")
+        saved_benchmarks = first_stream.get("benchmark_paths")
         if saved_benchmarks is None:
             saved_benchmarks = metadata.get("benchmark_paths", [])
         benchmark_paths = [Path(value) for value in saved_benchmarks]
     return filter_config, benchmark_paths
+
+
+def configured_parquet_sources(data_path: Path, source_specs) -> tuple[list[dict], list[dict]]:
+    """Config kaynaklarını train/validation Parquet dosyalarına çözer."""
+    if source_specs is None:
+        train_paths, val_paths = parquet_split_paths(data_path)
+        name = data_path.name or "parquet"
+        return ([{"name": name, "ratio": 1.0, "paths": train_paths}] if train_paths else [],
+                [{"name": name, "ratio": 1.0, "paths": val_paths}] if val_paths else [])
+    if not isinstance(source_specs, list) or not source_specs:
+        raise SystemExit("data.sources liste ve boş olmayan kaynaklar içermeli")
+    train_sources, val_sources = [], []
+    names = set()
+    for i, spec in enumerate(source_specs):
+        if not isinstance(spec, dict) or not (isinstance(spec.get("path"), str) or isinstance(spec.get("paths"), list)):
+            raise SystemExit(f"data.sources[{i}] name/path|paths/ratio alanlı sözlük olmalı")
+        name = str(spec.get("name", "")).strip()
+        ratio = spec.get("ratio", spec.get("weight"))
+        if (not name or name in names or not isinstance(ratio, (int, float)) or isinstance(ratio, bool) or
+                not math.isfinite(ratio) or ratio <= 0):
+            raise SystemExit(f"data.sources[{i}] benzersiz name ve pozitif ratio gerekli")
+        names.add(name)
+        if isinstance(spec.get("paths"), list):
+            train_paths = [Path(value).expanduser() for value in spec["paths"]]
+            val_paths = [Path(value).expanduser() for value in spec.get("val_paths", [])]
+            train_paths = [value if value.is_absolute() else data_path / value for value in train_paths]
+            val_paths = [value if value.is_absolute() else data_path / value for value in val_paths]
+        else:
+            source_path = Path(spec["path"]).expanduser()
+            if not source_path.is_absolute():
+                source_path = data_path / source_path
+            train_paths, val_paths = parquet_split_paths(source_path)
+        if not train_paths:
+            raise SystemExit(f"Parquet kaynak '{name}' için train dosyası bulunamadı: {source_path}")
+        train_sources.append({"name": name, "ratio": float(ratio), "paths": train_paths})
+        if val_paths:
+            val_sources.append({"name": name, "ratio": float(ratio), "paths": val_paths})
+    return train_sources, val_sources
 
 
 def _find_tokenizer(data: Path, tok_dir: Path | None, parent_run: Path | None):
@@ -261,6 +304,7 @@ def main(argv: list[str] | None = None) -> int:
     data_settings = raw_data_settings if isinstance(raw_data_settings, dict) else {}
     configured_data_value = data_settings.get("path") if isinstance(raw_data_settings, dict) else raw_data_settings
     configured_data_kind = data_settings.get("format", doc.get("data_kind", "auto"))
+    source_specs = data_settings.get("sources", doc.get("data_sources"))
     filter_config = data_settings.get("filters", doc.get("data_filters", {}))
     benchmark_paths = data_settings.get("benchmark_paths", doc.get("benchmark_paths", []))
     if isinstance(benchmark_paths, (str, Path)):
@@ -284,6 +328,17 @@ def main(argv: list[str] | None = None) -> int:
             resume_state, filter_config, benchmark_paths,
             filter_configured=filter_configured, benchmarks_configured=benchmarks_configured,
         )
+        saved_train_stream = (resume_state.get("data_state") or {}).get("train") or {}
+        if source_specs is None and saved_train_stream.get("kind") == "weighted_parquet":
+            source_specs = (resume_state.get("meta") or {}).get("data_sources")
+            if source_specs is None:
+                source_specs = [
+                    {"name": name, "ratio": ratio,
+                     "paths": [source["path"] for source in stream_state.get("sources", [])]}
+                    for name, ratio, stream_state in zip(
+                        saved_train_stream.get("names", []), saved_train_stream.get("weights", []),
+                        saved_train_stream.get("streams", []))
+                ]
 
     if resume_state is not None:
         model_raw = resume_state.get("model_config")
@@ -398,20 +453,28 @@ def main(argv: list[str] | None = None) -> int:
     elif kind == "parquet":
         if not isinstance(filter_config, dict):
             raise SystemExit("data_filters YAML alanı sözlük olmalı")
-        parquet_paths, val_paths = parquet_split_paths(data_path)
-        if not parquet_paths:
-            raise SystemExit(f"Parquet dosyası bulunamadı: {data_path}")
         tok = _find_tokenizer(data_path if data_path.is_dir() else data_path.parent,
                               tok_path, parent_run or (args.resume_run if args.resume_run else None))
-        from nyxzos.data.parquet_stream import ParquetStream
+        from nyxzos.data.parquet_stream import ParquetStream, WeightedParquetStream
 
-        stream = ParquetStream(
-            parquet_paths, tok, train_cfg.micro_batch, train_cfg.seq_len, seed=train_cfg.seed,
-            filter_config=filter_config, benchmark_paths=benchmark_paths,
-        )
-        val = (ParquetStream(val_paths, tok, train_cfg.micro_batch, train_cfg.seq_len, seed=train_cfg.seed + 1,
-                             filter_config=filter_config, benchmark_paths=benchmark_paths)
-               if val_paths else None)
+        if source_specs is not None:
+            train_sources, val_sources = configured_parquet_sources(data_path, source_specs)
+            stream = WeightedParquetStream(train_sources, tok, train_cfg.micro_batch, train_cfg.seq_len,
+                                           seed=train_cfg.seed, filter_config=filter_config,
+                                           benchmark_paths=benchmark_paths)
+            val = (WeightedParquetStream(val_sources, tok, train_cfg.micro_batch, train_cfg.seq_len,
+                                         seed=train_cfg.seed + 1, filter_config=filter_config,
+                                         benchmark_paths=benchmark_paths) if val_sources else None)
+        else:
+            parquet_paths, val_paths = parquet_split_paths(data_path)
+            if not parquet_paths:
+                raise SystemExit(f"Parquet dosyası bulunamadı: {data_path}")
+            stream = ParquetStream(parquet_paths, tok, train_cfg.micro_batch, train_cfg.seq_len,
+                                   seed=train_cfg.seed, filter_config=filter_config,
+                                   benchmark_paths=benchmark_paths)
+            val = (ParquetStream(val_paths, tok, train_cfg.micro_batch, train_cfg.seq_len, seed=train_cfg.seed + 1,
+                                 filter_config=filter_config, benchmark_paths=benchmark_paths)
+                   if val_paths else None)
     else:
         setup_started = time.perf_counter()
         tok = _find_tokenizer(data_path, tok_path, parent_run or (args.resume_run if args.resume_run else None))
@@ -446,6 +509,7 @@ def main(argv: list[str] | None = None) -> int:
         "dataset_path": str(data_path.resolve()),
         "data_kind": kind,
         "data_filters": filter_config if kind == "parquet" else None,
+        "data_sources": source_specs if kind == "parquet" else None,
         "benchmark_paths": [str(Path(item).expanduser().resolve()) for item in benchmark_paths],
         "git_commit": dataset_meta.get("git_commit") or os.environ.get("NYXZOS_GIT_COMMIT"),
     }

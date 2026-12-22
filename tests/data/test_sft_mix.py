@@ -11,7 +11,7 @@ import pytest
 
 from nyxzos.data.leakage import GSM8K_CANARY_GUID
 from nyxzos.data.prepare_sft import prepare_sft_dataset
-from nyxzos.data.sft import SftStream, validate_conversation
+from nyxzos.data.sft import SftStream, load_sft_pilot, validate_conversation
 from nyxzos.data.sft_mix import build_sft_mix, is_forbidden_llm_origin
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -261,3 +261,51 @@ def test_sft_mix_validation_errors(tmp_path: Path):
         build_sft_mix(tmp_path / "a.jsonl", synth_ratio=0.0, fixture_ratio=0.0, donations_ratio=0.0)
     with pytest.raises(FileNotFoundError):
         build_sft_mix(tmp_path / "a.jsonl", donations_paths=[tmp_path / "yok.jsonl"])
+
+
+def test_sft_mix_pilot_schema_categories_approval_and_audit_report(tmp_path: Path):
+    source = tmp_path / "teacher.jsonl"
+    rows = [
+        {
+            "messages": [
+                {"role": "user", "content": "E-posta adresim kisi@example.com. Bunu nasıl temizlersin?"},
+                {"role": "assistant", "content": "Adres <EMAIL> olarak maskelenir."},
+            ],
+            "origin": "teacher",
+            "human_onayi": True,
+            "mix_kategori": "hata-duzeltme",
+            "meta": {"source": "reviewed-set", "license": "CC BY 4.0", "family_id": "teacher-1"},
+        },
+        {
+            "messages": [
+                {"role": "user", "content": "Onaysız öğretmen kaydı nedir?"},
+                {"role": "assistant", "content": "Bu kayıt dışarıda kalmalı."},
+            ],
+            "origin": "model",
+            "mix_kategori": "mantik",
+            "meta": {"family_id": "teacher-2"},
+        },
+    ]
+    source.write_text("\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n", encoding="utf-8")
+    output = tmp_path / "mixed.jsonl"
+    report = build_sft_mix(
+        output,
+        total=1,
+        synth_ratio=0,
+        fixture_ratio=0,
+        donations_ratio=1,
+        donations_paths=[source],
+        val_ratio=0,
+    )
+    loaded = load_sft_pilot([output])
+    assert len(loaded) == 1
+    record = loaded[0]
+    assert record["yazar_turu"] == "model-taslak"
+    assert record["insan_onayi"] is True
+    assert record["mix_kategori"] == "hata-duzeltme"
+    assert record["lisans"] == "CC BY 4.0"
+    assert "kisi@example.com" not in json.dumps(record, ensure_ascii=False)
+    assert report["category_counts"]["hata-duzeltme"]["examples"] == 1
+    assert report["category_counts"]["hata-duzeltme"]["tokens"] > 0
+    assert report["source_license_counts"]["collect_donations|CC BY 4.0"] == 1
+    assert report["rejected"]["llm_origin"] == 1

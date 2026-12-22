@@ -59,10 +59,26 @@ class ParquetDocumentFilter:
 
         if isinstance(benchmark_paths, (str, Path)):
             benchmark_paths = (benchmark_paths,)
-        benchmark_texts = load_benchmark_texts(tuple(benchmark_paths))
-        self.leakage = LeakageFilter(benchmark_texts, ngram_size=self.config.ngram_size)
+        benchmark_paths = tuple(Path(path) for path in benchmark_paths)
+        hash_paths = [path for path in benchmark_paths if path.name == "hashes.txt"]
+        text_paths = [path for path in benchmark_paths if path not in hash_paths]
+        exact_hashes = []
+        for path in hash_paths:
+            if not path.is_file():
+                raise FileNotFoundError(f"Benchmark hash dosyası bulunamadı: {path}")
+            for line in path.read_text(encoding="utf-8").splitlines():
+                value = line.strip()
+                if not value or value.startswith("#"):
+                    continue
+                if len(value) != 64 or any(char not in "0123456789abcdefABCDEF" for char in value):
+                    raise ValueError(f"Benchmark SHA-256 satırı geçersiz: {path}")
+                exact_hashes.append(value)
+        benchmark_texts = load_benchmark_texts(text_paths) if text_paths else []
+        self.leakage = LeakageFilter(benchmark_texts, ngram_size=self.config.ngram_size,
+                                     exact_hashes=exact_hashes)
         bench_digests = sorted(hashlib.sha256(text.encode("utf-8")).hexdigest() for text in benchmark_texts)
-        identity = {"schema": FILTER_SCHEMA, "config": asdict(self.config), "benchmark_sha256": bench_digests}
+        identity = {"schema": FILTER_SCHEMA, "config": asdict(self.config), "benchmark_sha256": bench_digests,
+                    "exact_hashes": sorted(self.leakage.exact_hashes)}
         digest = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False,
                                            separators=(",", ":")).encode("utf-8")).hexdigest()
         self.version = f"{FILTER_SCHEMA}:{digest}"

@@ -631,8 +631,12 @@ class SftStream:
 
 
 # ------------------------------------------------------------------ pilot SFT veri şeması (data/sft_pilot/*.jsonl)
-PILOT_AUTHOR_KINDS = frozenset({"insan", "ogretmen", "model-taslak"})
-PILOT_CATEGORIES = frozenset({"gundelik", "soru-cevap", "bilmiyorum", "cok-turlu", "aciklama-isteme"})
+PILOT_AUTHOR_KINDS = frozenset({"insan", "ogretmen", "model-taslak", "programatik"})
+PILOT_CATEGORIES = frozenset({
+    "gundelik", "soru-cevap", "bilmiyorum", "cok-turlu", "aciklama-isteme",
+    "mantik", "matematik-aciklama", "talimat", "hata-duzeltme",
+    "baglam-hatirlama", "deyim",
+})
 PILOT_REQUIRED = ("id", "messages", "kaynak", "lisans", "yazar_turu", "kisisel_veri_temizlendi", "kategori")
 
 

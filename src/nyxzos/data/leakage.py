@@ -140,10 +140,13 @@ class LeakageFilter:
         *,
         ngram_size: int = 13,
         canaries: Iterable[str] = (GSM8K_CANARY_GUID,),
+        exact_hashes: Iterable[str] = (),
     ) -> None:
         if ngram_size < 1:
             raise ValueError("ngram_size >= 1 olmalı")
         self.ngram_size = ngram_size
+        self.exact_hashes = frozenset(value.strip().lower() for value in exact_hashes
+                                      if re.fullmatch(r"[0-9a-fA-F]{64}", value.strip()))
         self.canaries = tuple(c.strip().lower() for c in canaries if c and c.strip())
         # Yalnız ASCII olup i/k/s/boşluk içermeyen (ör. hex GUID) canary'ler için NFC/casefold eşdeğerdir
         self._fast_ascii_canaries = all(
@@ -199,6 +202,12 @@ class LeakageFilter:
         hit_canary = self.has_canary(text)
         if hit_canary is not None:
             return LeakageMatch(blocked=True, reason="canary_guid", matched_canary=hit_canary)
+
+        if self.exact_hashes:
+            for norm in _scan_keys(text):
+                digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()
+                if digest in self.exact_hashes:
+                    return LeakageMatch(blocked=True, reason="exact_benchmark_sha256")
 
         if not self._short_exact and not self._ngram_index:
             return LeakageMatch(blocked=False)

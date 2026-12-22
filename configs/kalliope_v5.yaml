@@ -25,6 +25,16 @@ training:
   max_minutes: 55
   milestone_every: 25000
 data: ${NYXZOS_DATA_DIR}
+# Weighted Parquet mixture is optional; replace `data` above with this mapping and
+# set directory names to the mounted dataset layout (ratios are normalized):
+# data:
+#   path: ${NYXZOS_DATA_DIR}
+#   format: parquet
+#   sources:
+#     - {name: tr_genel, path: tr_genel, ratio: 0.70}
+#     - {name: tr_egitim_bilim, path: tr_egitim_bilim, ratio: 0.15}
+#     - {name: en_genel, path: en_genel, ratio: 0.10}
+#     - {name: mat_mantik, path: mat_mantik, ratio: 0.05}
 data_kind: auto
 data_filters:
   min_chars: 500

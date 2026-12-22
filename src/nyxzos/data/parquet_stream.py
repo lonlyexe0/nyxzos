@@ -7,8 +7,10 @@ satırlarını dolaşmaz; yalnız imlecin bulunduğu row group okunur.
 from __future__ import annotations
 
 import hashlib
+import math
 import random
 import time
+import warnings
 from bisect import bisect_right
 from collections import deque
 from pathlib import Path
@@ -19,6 +21,20 @@ import torch
 
 from nyxzos.common.interfaces import EOS_ID
 from nyxzos.data.parquet_filter import ParquetDocumentFilter, ParquetFilterConfig
+
+
+class _ResolvedPathCounts(dict[str, int]):
+    """Canonical path keys with lookup compatibility for symlink aliases (e.g. /var vs /private/var)."""
+
+    def __getitem__(self, key: str) -> int:
+        try:
+            return super().__getitem__(key)
+        except KeyError:
+            canonical = str(Path(key).expanduser().resolve())
+            for stored, value in self.items():
+                if str(Path(stored).expanduser().resolve()) == canonical:
+                    return value
+            raise
 
 
 def _file_identity(path: Path) -> dict[str, Any]:
@@ -118,6 +134,7 @@ class ParquetStream:
         self.consumed_batches = 0
         self.consumed_tokens = 0
         self.source_consumption = {str(path): 0 for path in self.paths}
+        self.accepted_documents_by_source = {str(path): 0 for path in self.paths}
         self.resume_seconds = 0.0
         if state is not None:
             start = time.perf_counter()
@@ -191,6 +208,7 @@ class ParquetStream:
             self.document_id = doc_id
             self.document_tokens = list(self.tokenizer.encode(cleaned)) + [EOS_ID]
             self.document_token_pos = 0
+            self.accepted_documents_by_source[str(self.paths[self.file_index])] += 1
             if self.document_tokens:
                 return True
 
@@ -240,6 +258,7 @@ class ParquetStream:
             "tokenizer_hash": self.tokenizer_hash,
             "batch_size": self.B, "seq_len": self.T, "consumed_batches": self.consumed_batches,
             "consumed_tokens": self.consumed_tokens, "source_consumption": dict(self.source_consumption),
+            "accepted_documents_by_source": dict(self.accepted_documents_by_source),
             "resume_seconds": self.resume_seconds,
         }
 
@@ -291,5 +310,122 @@ class ParquetStream:
             raise ValueError("Resume içerik dedup durumu kapasiteyi aşıyor")
         self.consumed_batches = int(state.get("consumed_batches", 0))
         self.consumed_tokens = int(state.get("consumed_tokens", 0))
-        self.source_consumption = dict(state.get("source_consumption", {}))
+        # Older checkpoints may contain a pre-resolved symlink spelling. Canonicalize
+        # counters against the current, content-verified source identities on restore.
+        def restore_path_counts(raw: dict[str, Any], defaults: dict[str, int]) -> dict[str, int]:
+            restored = dict(defaults)
+            by_canonical = {str(Path(key).expanduser().resolve()): int(value)
+                            for key, value in raw.items()}
+            for canonical in restored:
+                restored[canonical] = by_canonical.get(str(Path(canonical).resolve()), 0)
+            return restored
+
+        self.source_consumption = restore_path_counts(state.get("source_consumption", {}), self.source_consumption)
+        self.accepted_documents_by_source = restore_path_counts(
+            state.get("accepted_documents_by_source", {}), self.accepted_documents_by_source)
         self.resume_seconds = time.perf_counter() - resume_started
+
+
+class WeightedParquetStream:
+    """Adlandırılmış Parquet kaynaklarından deterministik, oranlı batch karışımı."""
+
+    def __init__(self, sources: list[dict[str, Any]], tokenizer: Any, batch_size: int, seq_len: int, *,
+                 seed: int = 0, filter_config=None, benchmark_paths=(), state=None):
+        if not sources:
+            raise ValueError("weighted Parquet akışı en az bir kaynak ister")
+        self.names: list[str] = []
+        self.weights: list[float] = []
+        self.streams: list[ParquetStream] = []
+        for spec in sources:
+            name = str(spec.get("name", "")).strip()
+            weight = float(spec.get("ratio", spec.get("weight", 0)))
+            paths = spec.get("paths")
+            if not name or name in self.names or not paths or not math.isfinite(weight) or weight <= 0:
+                raise ValueError("kaynak adı benzersiz, paths dolu ve ratio pozitif olmalı")
+            self.names.append(name)
+            self.weights.append(weight)
+            self.streams.append(ParquetStream(paths, tokenizer, batch_size, seq_len, seed=seed,
+                                              filter_config=filter_config, benchmark_paths=benchmark_paths))
+        total = sum(self.weights)
+        self.normalized_weights = [value / total for value in self.weights]
+        self.credits = [0.0] * len(self.names)
+        self.source_batch_counts = {name: 0 for name in self.names}
+        self.source_epochs = {name: 0 for name in self.names}
+        self.warned_sources: set[str] = set()
+        self.warnings: list[str] = []
+        self.resume_seconds = 0.0
+        if state is not None:
+            started = time.perf_counter()
+            self.load_state_dict(state)
+            self.resume_seconds = time.perf_counter() - started
+
+    def _choose(self) -> int:
+        for i, weight in enumerate(self.normalized_weights):
+            self.credits[i] += weight
+        selected = max(range(len(self.names)), key=lambda i: (self.credits[i], -i))
+        self.credits[selected] -= 1.0
+        return selected
+
+    def next_batch(self):
+        index = self._choose()
+        name, stream = self.names[index], self.streams[index]
+        before_epoch = stream.epoch
+        try:
+            batch = stream.next_batch()
+        except StopIteration as exc:
+            raise RuntimeError(f"Parquet kaynağı '{name}' filtrelerden sonra train edilebilir belge içermiyor") from exc
+        self.source_batch_counts[name] += 1
+        if stream.epoch > before_epoch:
+            self.source_epochs[name] = stream.epoch
+            if name not in self.warned_sources:
+                message = (f"Parquet kaynağı '{name}' tükendi; epoch {stream.epoch} ile belgeler yeniden kullanılmaya başladı")
+                warnings.warn(message, RuntimeWarning, stacklevel=2)
+                self.warnings.append(message)
+                self.warned_sources.add(name)
+        return batch
+
+    @property
+    def source_consumption(self) -> dict[str, int]:
+        result: dict[str, int] = {}
+        for name, stream in zip(self.names, self.streams):
+            # Source-level report retains resolved file identity, while accepting
+            # equivalent local aliases in callers' lookups.
+            result[name] = sum(stream.source_consumption.values())
+            for path, count in stream.source_consumption.items():
+                result[path] = count
+        return _ResolvedPathCounts(result)
+
+    @property
+    def accepted_documents_by_source(self) -> dict[str, int]:
+        return {name: sum(stream.accepted_documents_by_source.values()) for name, stream in zip(self.names, self.streams)}
+
+    def state_dict(self) -> dict[str, Any]:
+        return {
+            "kind": "weighted_parquet", "names": list(self.names), "weights": list(self.weights),
+            "credits": list(self.credits), "streams": [stream.state_dict() for stream in self.streams],
+            "source_batch_counts": dict(self.source_batch_counts), "source_epochs": dict(self.source_epochs),
+            "warned_sources": sorted(self.warned_sources), "warnings": list(self.warnings),
+            "resume_seconds": self.resume_seconds,
+        }
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        started = time.perf_counter()
+        if state.get("kind") != "weighted_parquet" or state.get("names") != self.names:
+            raise ValueError("Resume ağırlıklı Parquet kaynak listesi uyuşmuyor")
+        saved_weights = [float(v) for v in state.get("weights", [])]
+        if saved_weights != self.weights:
+            raise ValueError("Resume ağırlıklı Parquet oranları uyuşmuyor")
+        saved_streams = state.get("streams", [])
+        if len(saved_streams) != len(self.streams):
+            raise ValueError("Resume Parquet kaynak sayısı uyuşmuyor")
+        for stream, stream_state in zip(self.streams, saved_streams):
+            stream.load_state_dict(stream_state)
+        credits = [float(value) for value in state.get("credits", [])]
+        if len(credits) != len(self.names):
+            raise ValueError("Resume Parquet karışım zamanlayıcısı bozuk")
+        self.credits = credits
+        self.source_batch_counts = {name: int(state.get("source_batch_counts", {}).get(name, 0)) for name in self.names}
+        self.source_epochs = {name: int(state.get("source_epochs", {}).get(name, 0)) for name in self.names}
+        self.warned_sources = set(state.get("warned_sources", []))
+        self.warnings = list(state.get("warnings", []))
+        self.resume_seconds = time.perf_counter() - started
