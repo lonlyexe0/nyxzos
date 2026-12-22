@@ -131,7 +131,7 @@ class PayloadTooLarge(ValueError):
     """Request body exceeded the UI server's bounded JSON payload size."""
 
 
-def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=None, runs_root=None):
+def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=None, runs_root=None, runs_dirs=None):
     initial_settings = {"router": "rules"} | (getattr(brain_factory, "ui_settings", None) or {})
     store = Store(db_path, initial_settings=initial_settings)
     memory_path=getattr(brain_factory,"memory_db_path",None)
@@ -144,10 +144,12 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
     expert_status_lock = threading.Lock()
     expert_status_cache = None
     expert_details_cache = None
-    runs_root = Path(runs_root or getattr(brain_factory, "runs_root", None) or
-                     os.environ.get("NYXZOS_RUNS_DIR") or
-                     (Path(db_path).parent if Path(db_path).parent.name == "runs" else Path(db_path).parent / "runs"))
-    runs_root = runs_root.expanduser().resolve()
+    default_runs_root = Path(runs_root or getattr(brain_factory, "runs_root", None) or
+                             os.environ.get("NYXZOS_RUNS_DIR") or
+                             (Path(db_path).parent if Path(db_path).parent.name == "runs" else Path(db_path).parent / "runs"))
+    runs_roots = list(dict.fromkeys(Path(root).expanduser().resolve()
+                                    for root in [default_runs_root, *(runs_dirs or ())]))
+    runs_root = runs_roots[0]
     shared_memory = getattr(brain_factory, "memory_store", None)
     shared_curiosity = getattr(brain_factory, "curiosity_queue", None)
     shared_research = getattr(brain_factory, "research_journal", None)
@@ -249,16 +251,26 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
+    def _root_for_run(run_dir):
+        return next((root for root in runs_roots if run_dir.is_relative_to(root)), None)
+
     def _safe_run(name):
         raw = str(name or "")
+        root = runs_root
+        match = re.match(r"^@([0-9]+)/(.+)$", raw)
+        if match:
+            index = int(match.group(1))
+            if index >= len(runs_roots): return None
+            root, raw = runs_roots[index], match.group(2)
         parts = raw.replace("\\", "/").split("/")
         if not raw or raw.startswith("/") or any(part in {"", ".", ".."} for part in parts):
             return None
-        candidate = (runs_root / Path(*parts)).resolve()
-        return candidate if candidate.is_relative_to(runs_root) and candidate.is_dir() else None
+        candidate = (root / Path(*parts)).resolve()
+        return candidate if candidate.is_relative_to(root) and candidate.is_dir() else None
 
     def _run_info(run_dir):
-        rel = run_dir.relative_to(runs_root).as_posix()
+        root = _root_for_run(run_dir) or runs_root
+        rel = run_dir.relative_to(root).as_posix()
         latest = None
         state = {}
         generation = None
@@ -283,6 +295,27 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
         params = _params_from_run(run_dir)
         step = state.get("step")
         tokens = state.get("tokens_seen")
+        depot_state = {}
+        depot_records = []
+        try:
+            depot_state = json.loads((run_dir / "STATE.json").read_text(encoding="utf-8"))
+            if isinstance(depot_state, dict) and isinstance(depot_state.get("records"), list):
+                depot_records = [r for r in depot_state["records"] if isinstance(r, dict)]
+        except (OSError, ValueError):
+            depot_state = {}
+        if not depot_records:
+            for meta_file in run_dir.glob("ckpt-*.tar.meta.json"):
+                try:
+                    payload = json.loads(meta_file.read_text(encoding="utf-8"))
+                    if not isinstance(payload, dict): continue
+                    item = payload.get("meta") if isinstance(payload.get("meta"), dict) else payload
+                    depot_records.append(item | {"created": payload.get("created", item.get("created")),
+                                                  "name": meta_file.name[:-10]})
+                except (OSError, ValueError):
+                    continue
+        latest_depot = max(depot_records, key=lambda r: (int(r.get("step", -1) or -1),
+                                                         str(r.get("created") or ""))) if depot_records else {}
+        if step is None and latest_depot: step = latest_depot.get("step")
         if step is None or tokens is None:
             try:
                 logs = [json.loads(line) for line in (run_dir / "log.jsonl").read_text(encoding="utf-8").splitlines()
@@ -293,6 +326,8 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             except (OSError, ValueError):
                 pass
         checkpoint_time = None
+        if depot_records:
+            checkpoint_time = max((str(r.get("created")) for r in depot_records if r.get("created")), default=None)
         try:
             checkpoint_time = datetime.fromtimestamp((generation or run_dir).stat().st_mtime,
                                                      timezone.utc).isoformat()
@@ -300,14 +335,22 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             pass
         imported = run_dir / "import.json"
         source = "içe aktarılmış" if imported.is_file() else (
-            "demo" if run_dir.name.casefold() == "demo" else ("eğitilmiş" if state else "veri yok"))
-        upload = {}
+            "demo" if run_dir.name.casefold() == "demo" else
+            ("eğitilmiş" if state or depot_records else "veri yok"))
+        upload = {"records": depot_records} if depot_records else {}
+        if depot_state:
+            upload["state"] = depot_state
+            upload["step"] = latest_depot.get("step")
+            upload["slot"] = latest_depot.get("slot")
+            upload["last_upload"] = latest_depot.get("created")
+            upload["verified"] = latest_depot.get("verified_at") or latest_depot.get("verified")
+            upload["milestones"] = [r for r in depot_records if r.get("kind") == "milestone"]
         for status_name in ("upload_status.json", "status.json"):
             status_path = run_dir / status_name
             if status_path.is_file():
                 try:
                     candidate = json.loads(status_path.read_text(encoding="utf-8"))
-                    if isinstance(candidate, dict): upload = candidate
+                    if isinstance(candidate, dict): upload = upload | candidate
                 except (OSError, ValueError):
                     upload = {"status": "okunamadı"}
                 break
@@ -318,19 +361,27 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 "model_config": model_cfg, "training_config": state.get("train_config") or meta.get("training_config") or {}}
 
     def _list_runs():
-        if not runs_root.is_dir(): return []
         found = {}
-        try:
-            for latest in runs_root.rglob("LATEST"):
-                run_dir = latest.parent.resolve()
-                if run_dir.is_relative_to(runs_root) and run_dir.is_dir():
-                    found[run_dir.relative_to(runs_root).as_posix()] = _run_info(run_dir)
-        except OSError:
-            return []
+        for root_index, root in enumerate(runs_roots):
+            if not root.is_dir(): continue
+            try:
+                candidates = {p.parent.resolve() for pattern in ("LATEST", "STATE.json") for p in root.rglob(pattern)}
+                for run_dir in candidates:
+                    # Checkpoint generations carry their own state.json, but are not runs.
+                    if run_dir.parent != root and (run_dir.parent / "LATEST").is_file(): continue
+                    if not run_dir.is_relative_to(root) or not run_dir.is_dir(): continue
+                    rel = run_dir.relative_to(root).as_posix()
+                    name = rel if root_index == 0 else f"@{root_index}/{rel}"
+                    item = _run_info(run_dir)
+                    item["name"] = name
+                    item["source_root"] = root.name
+                    found[name] = item
+            except OSError:
+                continue
         return [found[key] for key in sorted(found)]
 
     def _run_series(run_dir, keys, limit):
-        allowed = {"loss", "val_loss", "lr", "grad_norm", "tok_s", "peak_mem_mb", "profil"}
+        allowed = {"step", "elapsed_s", "loss", "val_loss", "lr", "grad_norm", "tok_s", "peak_mem_mb", "profil"}
         requested = [key for key in keys if key in allowed]
         records = []
         try:
@@ -340,6 +391,35 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                     if isinstance(row, dict): records.append(row)
         except (OSError, ValueError):
             records = []
+        if not records:
+            for log_path in sorted(run_dir.glob("v5-*.log")):
+                try:
+                    lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                except OSError:
+                    continue
+                for line in lines:
+                    row = {}
+                    try:
+                        candidate = json.loads(line)
+                        if isinstance(candidate, dict): row = candidate
+                    except ValueError:
+                        stamp = re.search(r"\b(20\d{2}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\b", line)
+                        if stamp:
+                            try: row["timestamp"] = datetime.fromisoformat(stamp.group(1).replace("Z", "+00:00")).timestamp()
+                            except ValueError: pass
+                        for key in ("step", "loss", "val_loss"):
+                            match = re.search(rf"(?:^|[{{,\s])['\"]?{key}['\"]?\s*[:=]\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)", line)
+                            if match: row[key] = int(float(match.group(1))) if key == "step" else float(match.group(1))
+                    if isinstance(row.get("step"), (int, float)) and any(k in row for k in ("loss", "val_loss")):
+                        row["event"] = "colab_log"
+                        records.append(row)
+        if not records:
+            info = _run_info(run_dir)
+            for item in info.get("upload", {}).get("records", []):
+                if not isinstance(item.get("step"), (int, float)): continue
+                try: timestamp = datetime.fromisoformat(str(item.get("created")).replace("Z", "+00:00")).timestamp()
+                except (TypeError, ValueError): timestamp = None
+                records.append({"step": item["step"], "timestamp": timestamp, "event": "upload_record"})
         series = {}
         profile_rows = []
         for key in requested:
@@ -355,7 +435,9 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                     profile_rows.append({"step": row.get("step"), "values": nested})
                     continue
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
-                    points.append({"step": row.get("step"), "value": value})
+                    point = {"step": row.get("step"), "value": value}
+                    if isinstance(row.get("timestamp"), (int, float)): point["timestamp"] = row["timestamp"]
+                    points.append(point)
             series[key] = points if len(points) <= limit else [
                 points[round(i * (len(points) - 1) / (limit - 1))] for i in range(limit)
             ] if limit > 1 else [points[-1]]
@@ -367,6 +449,7 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
         info = _run_info(run_dir)
         train_cfg = info.get("training_config") or {}
         target_steps = train_cfg.get("total_steps")
+        speed_steps_s = None
         eta_seconds = None
         if isinstance(target_steps, (int, float)) and records:
             prof = [r for r in records if r.get("event") == "profil" and
@@ -375,7 +458,18 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 elapsed = prof[-1]["end_to_end_wall_s"] - prof[0]["end_to_end_wall_s"]
                 step_delta = prof[-1]["step"] - prof[0]["step"]
                 if elapsed > 0 and step_delta > 0:
+                    speed_steps_s = step_delta / elapsed
                     eta_seconds = max(0, int((target_steps - prof[-1]["step"]) * elapsed / step_delta))
+        if speed_steps_s is None:
+            dated = [r for r in records if isinstance(r.get("step"), (int, float)) and
+                     isinstance(r.get("timestamp"), (int, float))]
+            if len(dated) >= 2:
+                elapsed = dated[-1]["timestamp"] - dated[0]["timestamp"]
+                delta = dated[-1]["step"] - dated[0]["step"]
+                if elapsed > 0 and delta > 0:
+                    speed_steps_s = delta / elapsed
+                    if isinstance(target_steps, (int, float)):
+                        eta_seconds = max(0, int((target_steps - dated[-1]["step"]) / speed_steps_s))
         eta_at = datetime.now(timezone.utc).timestamp() + eta_seconds if eta_seconds is not None else None
         eta_text = datetime.fromtimestamp(eta_at, timezone.utc).isoformat() if eta_at is not None else "bilinmiyor"
         profile_name = info.get("meta", {}).get("hardware_profile") or info.get("meta", {}).get("hw_profile")
@@ -388,6 +482,7 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
         except ValueError:
             pass
         return {"run": info["name"], "series": series, "eta": eta_text, "eta_seconds": eta_seconds,
+                "steps_per_second": speed_steps_s,
                 "cost_estimate": cost}
 
     def _expert_snapshot():

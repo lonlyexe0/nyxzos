@@ -832,3 +832,56 @@ def test_runs_endpoints_reject_traversal_and_show_empty_state(tmp_path):
         assert all(item["architecture"] == {} and item["eval_results"] == [] for item in experts)
     finally:
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_remote_upload_depot_and_colab_log_are_read_from_extra_root(tmp_path):
+    local = tmp_path / "runs"
+    remote = tmp_path / "synced"
+    run = remote / "v5"
+    run.mkdir(parents=True)
+    records = [
+        {"name": "ckpt-00000010-a.tar", "step": 10, "kind": "slot", "slot": "A",
+         "created": "2026-01-01T00:00:00+00:00", "verified_at": "2026-01-01T00:00:03+00:00"},
+        {"name": "ckpt-00000020-b.tar", "step": 20, "kind": "milestone", "slot": "B",
+         "created": "2026-01-01T00:00:10+00:00", "verified_at": "2026-01-01T00:00:13+00:00", "tags": ["pre_sft"]},
+    ]
+    (run / "STATE.json").write_text(json.dumps({"format": 1, "records": records}), encoding="utf-8")
+    (run / "v5-session.log").write_text(
+        "step=10 loss=2.5 val_loss=2.8\nstep=20 loss=1.5 val_loss=1.9\n", encoding="utf-8")
+    app = create_app(tmp_path / "ui.db", FakeBrain, tmp_path, port=0,
+                     runs_root=local, runs_dirs=[remote])
+    thread = threading.Thread(target=app.serve_forever, daemon=True); thread.start()
+    base = f"http://127.0.0.1:{app.server_port}"
+    try:
+        listing = json.loads(request(base + "/api/runs")[2])["runs"]
+        assert len(listing) == 1
+        item = listing[0]
+        assert item["name"] == "@1/v5" and item["source_root"] == "synced"
+        assert item["step"] == 20 and item["upload"]["slot"] == "B"
+        assert item["upload"]["last_upload"] == records[-1]["created"]
+        assert item["upload"]["verified"] == records[-1]["verified_at"]
+        assert len(item["upload"]["milestones"]) == 1
+        series = json.loads(request(base + "/api/runs/@1/v5/series?keys=step,loss,val_loss&limit=10")[2])
+        assert [point["value"] for point in series["series"]["loss"]] == [2.5, 1.5]
+        assert series["series"]["val_loss"][-1]["value"] == 1.9
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_upload_metadata_provides_step_time_curve_when_log_is_missing(tmp_path):
+    runs = tmp_path / "runs"
+    run = runs / "depo"; run.mkdir(parents=True)
+    entries = [{"step": 10, "kind": "slot", "slot": "A", "created": "2026-01-01T00:00:00+00:00"},
+               {"step": 30, "kind": "slot", "slot": "B", "created": "2026-01-01T00:00:20+00:00"}]
+    (run / "STATE.json").write_text(json.dumps({"records": entries}), encoding="utf-8")
+    app = create_app(tmp_path / "ui.db", FakeBrain, tmp_path, port=0, runs_root=runs)
+    thread = threading.Thread(target=app.serve_forever, daemon=True); thread.start()
+    base = f"http://127.0.0.1:{app.server_port}"
+    try:
+        result = json.loads(request(base + "/api/runs/depo/series?keys=step&limit=10")[2])
+        assert [p["value"] for p in result["series"]["step"]] == [10, 30]
+        assert [p["timestamp"] for p in result["series"]["step"]] == [
+            1767225600.0, 1767225620.0]
+        assert result["steps_per_second"] == 1.0
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
