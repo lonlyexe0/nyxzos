@@ -125,7 +125,7 @@ def test_shard_stream_resume_rejects_changed_index_and_truncated_shard(tmp_path:
 
     shard_path = root / index["splits"]["train"]["shards"][0]["file"]
     shard_path.write_bytes(shard_path.read_bytes()[:-1])
-    with pytest.raises(ValueError, match="boyut uyuşmazlık"):
+    with pytest.raises(ValueError, match="boyut uyuşmazl"):
         ShardStream(root, batch_size=1, seq_len=8, split="train")
 
 
