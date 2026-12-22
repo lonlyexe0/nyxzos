@@ -298,7 +298,8 @@ def _run_t0t1(ctx: StepContext) -> dict:
     if ctx.dry_run:
         data = ctx.fixture_dir / "tiny_corpus.txt"
         model = ctx.step_out / "dry_model.yaml"
-        _write_yaml(model, {"vocab_size": 256, "d_model": 32, "n_layers": 1, "n_heads": 2,
+        # ByteTokenizer reserves 265 IDs (0..264); 256 causes train.main to reject the fixture.
+        _write_yaml(model, {"vocab_size": 265, "d_model": 32, "n_layers": 1, "n_heads": 2,
                             "d_ff": 64, "max_seq_len": 64})
     else:
         data = shards
@@ -378,7 +379,8 @@ def _run_t1(ctx: StepContext) -> dict:
     if ctx.dry_run:
         # Küçük fixture'lı CPU yolu; sonraki ayrı çağrı aynı out dizininden checkpoint resume eder.
         model = ctx.step_out / "dry_model.yaml"
-        _write_yaml(model, {"vocab_size": 256, "d_model": 32, "n_layers": 1, "n_heads": 2,
+        # ByteTokenizer reserves 265 IDs (0..264); 256 causes train.main to reject the fixture.
+        _write_yaml(model, {"vocab_size": 265, "d_model": 32, "n_layers": 1, "n_heads": 2,
                             "d_ff": 64, "max_seq_len": 64})
         data = ctx.fixture_dir / "tiny_corpus.txt"
         rc = _call_train(ctx, data=data, run=run, model=model, steps=2, eval_suite={

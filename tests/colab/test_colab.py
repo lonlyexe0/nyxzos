@@ -95,6 +95,35 @@ def test_t1_dry_run_reuses_same_run_for_second_session(tmp_path, monkeypatch):
     assert calls[0]["run"].is_dir()
 
 
+def test_t1_dry_fixture_model_vocab_matches_byte_tokenizer(tmp_path, monkeypatch):
+    import yaml
+
+    seen = []
+    monkeypatch.setattr(colab, "_call_train", lambda _ctx, **kwargs: seen.append(kwargs) or 0)
+    ctx = colab.StepContext(tmp_path, tmp_path / "t1", True, False, colab.FIXTURES)
+    colab._run_t1(ctx)
+    model = yaml.safe_load(seen[0]["model"].read_text(encoding="utf-8"))
+    # ByteTokenizer contract: 9 reserved IDs + 256 byte IDs.
+    assert model["vocab_size"] == 9 + 256
+
+
+def test_t1_real_cli_dry_run_with_byte_tokenizer_fixture(tmp_path):
+    # The real path imports torch; sandbox protection turns this into an explicit environment skip.
+    try:
+        import torch  # noqa: F401
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+
+    out = tmp_path / "colab-out"
+    assert colab.main(["t1", "--dry-run", "--out", str(out)]) == 0
+    marker = json.loads((out / "t1.done").read_text(encoding="utf-8"))
+    run = out / "t1" / "kalliope_v5_t1"
+    generation = (run / (run / "LATEST").read_text(encoding="utf-8").strip())
+    state = json.loads((generation / "state.json").read_text(encoding="utf-8"))
+    assert marker["status"] == "done" and marker["result"]["train_returncode"] == 0
+    assert state["model_config"]["vocab_size"] == 265
+
+
 def test_t1_forwards_config_eval_leakage_and_upload_and_resolves_parent(tmp_path, monkeypatch):
     calls = []
     parent_gen = tmp_path / "parent" / "gen-00027500"
