@@ -8,7 +8,7 @@ import pytest
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from nyxzos.data.audit_leakage import REQUIRED_PRODUCERS, audit_leakage
+from nyxzos.data.audit_leakage import ALL_PRODUCERS, REQUIRED_PRODUCERS, audit_leakage, main
 from nyxzos.data.leakage import normalize_for_leakage_tr
 
 
@@ -31,11 +31,12 @@ def _producer_files(root, *, leak_name=None, leak_text=""):
 
 def test_audit_leakage_checks_every_training_producer_and_flags_normalized_match(tmp_path):
     benchmark = _hashes(tmp_path / "eval.hashes", "İstanbul'da özgün değerlendirme sorusu")
-    files = _producer_files(tmp_path, leak_name="replay_pool", leak_text="İstanbul'da özgün değerlendirme sorusu")
+    files = _producer_files(tmp_path, leak_name="synth_math", leak_text="İstanbul'da özgün değerlendirme sorusu")
     report = audit_leakage([benchmark], files)
     assert report["passed"] is False and report["matches"] == 1
-    assert set(report["producers"]) == REQUIRED_PRODUCERS
-    assert all(item["texts_checked"] == 1 for item in report["producers"].values())
+    assert set(report["producers"]) == ALL_PRODUCERS
+    assert all(report["producers"][name]["texts_checked"] == 1 for name in REQUIRED_PRODUCERS)
+    assert report["producers"]["replay_pool"]["status"] == "yok"
 
 
 def test_audit_leakage_clean_producers_pass_and_missing_producer_is_an_error(tmp_path):
@@ -43,7 +44,7 @@ def test_audit_leakage_clean_producers_pass_and_missing_producer_is_an_error(tmp
     files = _producer_files(tmp_path)
     assert audit_leakage([benchmark], files)["passed"] is True
     with pytest.raises(ValueError, match="eksik"):
-        audit_leakage([benchmark], {key: value for key, value in files.items() if key != "replay_pool"})
+        audit_leakage([benchmark], {key: value for key, value in files.items() if key != "sft_mix"})
 
 
 def test_audit_leakage_can_hash_external_eval_files_without_copying_them(tmp_path):
@@ -95,3 +96,11 @@ def test_audit_leakage_covers_real_local_producer_outputs(tmp_path):
     report = audit_leakage([eval_hashes], files)
     assert report["passed"] is True
     assert report["producers"]["replay_pool"]["texts_checked"] == 1
+
+
+def test_default_audit_samples_all_generators_and_prints_summary(capsys):
+    assert main(["--sample", "4", "--seed", "19"]) == 0
+    output = capsys.readouterr().out
+    for producer in sorted(ALL_PRODUCERS):
+        assert producer in output
+    assert "Toplam: 0 sızıntı eşleşmesi" in output

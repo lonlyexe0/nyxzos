@@ -13,7 +13,6 @@ Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania
 ## İstekler (ortak sözleşme değişikliği)
 
 - [VERİ] Brain sohbet isteminde `persona.summary()` sonucunu tek noktada sisteme eklesin; konuşma tercihleri persona API'sinden okunabilsin.
-- [VERİ → lider] `python -m nyxzos audit-leakage` komutu için `src/nyxzos/__main__.py` COMMAND_MODULES'a `audit-leakage: nyxzos.data.audit_leakage` yönlendirmesi ekle; veri modülü hazır.
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
 - [mimari → veri] routing_set (n=1000, seed 0) aile bölmesi kapsam dışı (unknown_tr→dev, unknown_en→test) ve fizik ailelerini EĞİTİM bölümüne hiç koymuyor (train = yalnız chat/math_expr/math_word, kurallar %100); bu yüzden test hataları (out_of_scope→chat 62: 'kesin geleceği tahmin et / bilinmeyeni kesin açıkla' türü; physics→math_word 35) yalnız eğitim bölümüne bakarak düzeltilemiyor. Öneri: her niyetin (kapsam dışı alt türleri dahil: imkânsız kesinlik/kehanet, eylem, güncel, tavsiye) eğitimde de bir TR/EN ailesi olsun; test aileleri ayrık kalsın.
 - [mimari → egitim] `train/recipes._batched_greedy_replies` KV önbelleğiyle (use_cache=True varsayılan; pencere kayınca/önek konumları değişince yeniden kurulur; çıktı birebir aynı, Urania 128 soru 0,60 → 0,12 sn CPU).
