@@ -405,7 +405,7 @@ def test_hephaistos_cli_forwards_local_data_and_anti_memorization_options(monkey
                         "eval_files": (eval_file,), "ident_rename": True, "docstring_shuffle": True,
                         "multi_solution": True, "max_minutes": 28, "seq_len": 384, "tok_kind": "code-bpe",
                         "expert_iter": 2, "ei_k": 4, "ei_tasks": 256, "ei_steps": 20, "ei_temperature": 0.8,
-                        "max_new_tokens": 160}
+                        "max_new_tokens": 160, "code_plan": "none"}
 
 
 def test_split_code_variants_holds_out_unseen_variants_and_keeps_every_family():

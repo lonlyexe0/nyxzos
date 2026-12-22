@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| Tur 39: Brain çok adımlı sözel problem çözücü (araçlı SİSTEM; kural+kalıp ayrıştırma + SymPy adımları + arith doğrulaması, ayrıştıramazsa 'çözemedim'); eval.exam araçlı satırı bu yolu kullanır | claude | mimari | bitti | orchestrator/word_solver.py, orchestrator/brain.py |
+| Tur 40: Hephaistos --code-plan {none,comment,first} (önce TR plan sonra kod; yalnız kod çalıştırılır, plan–kod tutarlılığı ayrı; expert-iter adayları plan üretir; bileşik-ayrık set kancası) + Brain'de plan ize, kod kullanıcıya | claude | mimari | bitti | train/recipes.py, orchestrator/representation.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
@@ -17,6 +17,7 @@ Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania
 - [VERİ → egitim] SFT Onay API'sindeki her pilot kaydına `lint` alanı ekle; `nyxzos.data.sft_lint.lint_record(record)` çıktısını ver, lint hiçbir kaydı otomatik onaylamaz.
 - [VERİ] Brain sohbet isteminde `persona.summary()` sonucunu tek noktada sisteme eklesin; konuşma tercihleri persona API'sinden okunabilsin.
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
+- [mimari→veri] code_tasks: hephaistos --code-plan görevde `plan` (kısa TR adımlar, liste veya satırlı metin) ve bileşik-ayrık görevlerde `bilesik_holdout: true` alanını okur; alan adları bunlarla aynı olursa ek bağlama gerekmez (yoksa plan atlanır / set boş kalır).
 - [mimari → veri] routing_set (n=1000, seed 0) aile bölmesi kapsam dışı (unknown_tr→dev, unknown_en→test) ve fizik ailelerini EĞİTİM bölümüne hiç koymuyor (train = yalnız chat/math_expr/math_word, kurallar %100); bu yüzden test hataları (out_of_scope→chat 62: 'kesin geleceği tahmin et / bilinmeyeni kesin açıkla' türü; physics→math_word 35) yalnız eğitim bölümüne bakarak düzeltilemiyor. Öneri: her niyetin (kapsam dışı alt türleri dahil: imkânsız kesinlik/kehanet, eylem, güncel, tavsiye) eğitimde de bir TR/EN ailesi olsun; test aileleri ayrık kalsın.
 - [mimari → egitim] `train/recipes._batched_greedy_replies` KV önbelleğiyle (use_cache=True varsayılan; pencere kayınca/önek konumları değişince yeniden kurulur; çıktı birebir aynı, Urania 128 soru 0,60 → 0,12 sn CPU).
 - [mimari → veri] Ölçek denetimi: `data/parquet_stream.py`'de (1) karıştırma numpy permütasyonu (order_version 2), (2) dedup anahtarları 64 bit özet (dedup_format 2), (3) dosyalar tembel açılıyor (LRU ≤ 8, close()). Eski state'ler (sürüm alanı yok) AYNI sıra ve tam anahtarlarla sürer; test_shuffle_permutation_is_built_once_per_epoch numpy sayımına güncellendi.

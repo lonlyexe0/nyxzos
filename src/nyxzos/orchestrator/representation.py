@@ -29,10 +29,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 KEYS = ("reverse_answer", "reverse_operands", "pad_width", "answer_pad", "abacus", "nope", "position_coupling",
-        "mul_scratchpad", "scratchpads")
+        "mul_scratchpad", "scratchpads", "code_plan")
 _DEFAULTS: dict[str, Any] = {"reverse_answer": False, "reverse_operands": False, "pad_width": None,
                              "answer_pad": False, "abacus": None, "nope": False,
-                             "position_coupling": None, "mul_scratchpad": "none", "scratchpads": {}}
+                             "position_coupling": None, "mul_scratchpad": "none", "scratchpads": {},
+                             "code_plan": "none"}
 _NUM = re.compile(r"\d+")
 _SORU = re.compile(r"(Soru:\s*)(.*?)(\n|$)", re.S)
 
@@ -116,7 +117,37 @@ def loaded_position_fn(loaded):
 
 def needs_wrap(rep: dict) -> bool:
     return bool(rep.get("reverse_answer") or rep.get("reverse_operands") or rep.get("pad_width")
-                or rep.get("answer_pad") or uses_scratchpad(rep))
+                or rep.get("answer_pad") or uses_scratchpad(rep) or code_plan_mode(rep) != "none")
+
+
+CODE_PLAN_MODES = ("none", "comment", "first")
+_FENCE = re.compile(r"```[ \t]*([A-Za-z0-9_+-]*)[ \t]*\n(.*?)```", re.S)
+
+
+def code_plan_mode(rep: dict) -> str:
+    mode = str(rep.get("code_plan") or "none")
+    return mode if mode in CODE_PLAN_MODES else "none"
+
+
+def split_plan_code(text: str, mode: str) -> tuple[list[str], str | None]:
+    """Planlı kod çıktısı → (plan satırları, yalnız kod). comment: kod bloğunun başındaki '#' satırları plan;
+    first: bloktan önceki 'Plan:' altındaki '- ' satırları plan. Kod bloğu yoksa (…, None)."""
+    m = next((x for x in _FENCE.finditer(text or "") if x.group(1).lower() in ("python", "py", "python3", "")), None)
+    if m is None:
+        return [], None
+    body = m.group(2).strip("\n")
+    plan: list[str] = []
+    if mode == "comment":
+        lines = body.split("\n")
+        i = 0
+        while i < len(lines) and lines[i].lstrip().startswith("#"):
+            plan.append(lines[i].lstrip()[1:].strip())
+            i += 1
+        body = "\n".join(lines[i:])
+    elif mode == "first":
+        head = (text or "")[:m.start()]
+        plan = [ln.strip()[1:].strip() for ln in head.splitlines() if ln.strip().startswith(("-", "*"))]
+    return [p for p in plan if p], body
 
 
 def uses_scratchpad(rep: dict) -> bool:
@@ -292,6 +323,14 @@ def wrap_expert(fn: Callable, rep: dict) -> Callable:
     from nyxzos.orchestrator.streaming import filter_kwargs
 
     def wrapped(prompt: str, **kw):
+        if code_plan_mode(rep) != "none":  # planlı Hephaistos: plan ize, yalnız kod kullanıcıya
+            raw = str(fn(prompt, **filter_kwargs(fn, kw)))
+            plan, code = split_plan_code(raw, code_plan_mode(rep))
+            if code is None:
+                return raw
+            out = StepText(f"```python\n{code}\n```")
+            out.steps, out.raw = [f"plan: {p}" for p in plan], raw
+            return out
         if uses_scratchpad(rep) and scratchpad_kind(prompt, rep) is not None:
             p = adapt_prompt(prompt, rep)
             p = re.sub(r"\n?Cevap:\s*$", "\n", p) if p.rstrip().endswith("Cevap:") else p
