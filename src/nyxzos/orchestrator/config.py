@@ -167,8 +167,8 @@ def load_brain_config(path: str | Path) -> dict[str, Any]:
             raise BrainConfigError("reply_filter true/false, 'tam' veya 'acik' olmalı")
     sc = cfg.get("sft_chat")
     if sc is not None:
-        if not isinstance(sc, dict) or set(sc) - {"social", "reply_filter", "history_turns"}:
-            raise BrainConfigError("sft_chat: {social, reply_filter, history_turns} sözlüğü olmalı")
+        if not isinstance(sc, dict) or set(sc) - {"social", "reply_filter", "history_turns", "system"}:
+            raise BrainConfigError("sft_chat: {social, reply_filter, history_turns, system} sözlüğü olmalı")
         if not isinstance(sc.get("reply_filter", False), bool) and sc.get("reply_filter") not in ("tam", "acik"):
             raise BrainConfigError("sft_chat.reply_filter true/false, 'tam' veya 'acik' olmalı")
         ht = sc.get("history_turns", 0)

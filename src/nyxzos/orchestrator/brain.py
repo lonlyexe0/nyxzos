@@ -36,7 +36,10 @@ MAX_HISTORY_TURNS = 6  # en yeni K (kullanıcı, asistan) çifti; ayrıca dil uz
 # URL/e-posta, rol taklidi) — SFT modelin kısa/serbest cevapları alakasızlık/tekrar sezgisiyle bastırılmaz.
 FILTER_MODES = ("tam", "acik")
 OPEN_FILTER_REASONS = frozenset({"url_eposta", "sablon_metin", "yil_basligi", "rol_taklidi"})
-SFT_CHAT_DEFAULTS = {"social": False, "reply_filter": "acik", "history_turns": MAX_HISTORY_TURNS}
+# system: SFT verisi (veri sft_gen / sft_synth / OASST) sistem mesajı İÇERMİYOR → çıkarımda da varsayılan yok
+# (eğitim/çıkarım şablon eşliği; tests/orchestrator/test_sft_template_parity.py). Hafıza/persona bilgisi o zaman
+# kural katmanında kalır (geri çağırma, kısa cevap). Sistem mesajlı SFT verisi gelirse sft_chat: {system: true}.
+SFT_CHAT_DEFAULTS = {"social": False, "reply_filter": "acik", "history_turns": MAX_HISTORY_TURNS, "system": False}
 
 
 def _label(hit: dict) -> str:
@@ -279,11 +282,13 @@ class Brain:
         # social/reply_filter argümanları aynen.
         self.dil_mode = self._expert_attr("dil", "chat_mode") or {"sft": False}
         self.history_turns = MAX_HISTORY_TURNS
+        self.sft_system = True  # taban modelde sistem mesajı eski yol (değişmedi)
         if self.dil_mode.get("sft"):
             sc = SFT_CHAT_DEFAULTS | dict(sft_chat or {})
             if set(sc) - set(SFT_CHAT_DEFAULTS):
                 raise ValueError(f"sft_chat: bilinmeyen alanlar {sorted(set(sc) - set(SFT_CHAT_DEFAULTS))}")
             social, reply_filter, self.history_turns = sc["social"], sc["reply_filter"], int(sc["history_turns"])
+            self.sft_system = bool(sc["system"])
         if isinstance(reply_filter, str):
             if reply_filter not in FILTER_MODES:
                 raise ValueError(f"reply_filter bool veya {FILTER_MODES} olmalı")
@@ -1267,6 +1272,9 @@ class Brain:
                 res["persona_error"] = f"{type(e).__name__}: {e}"
         hist = normalize_history(history, self.history_turns)
         system = " | ".join(p for p in system_parts if p)
+        if system and not self.sft_system:
+            res["sistem_mesaji"] = "atlandi (SFT verisinde sistem mesajı yok)"
+            system = ""
         messages = ([{"role": "system", "content": system}] if system else []) + hist + \
             [{"role": "user", "content": text}]
         res["history_turns"] = len(hist) // 2
