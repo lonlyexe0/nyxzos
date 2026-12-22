@@ -103,6 +103,8 @@ class ParquetStream:
         dedup_capacity: int | None = None,
         filter_config: ParquetFilterConfig | dict[str, Any] | None = None,
         benchmark_paths: list[str | Path] | tuple[str | Path, ...] = (),
+        classifier: str | None = None,
+        virtual_source: str | None = None,
         state: dict[str, Any] | None = None,
         rank: int = 0,
         world_size: int = 1,
@@ -146,6 +148,17 @@ class ParquetStream:
         benchmark_paths = list(benchmark_paths)
         self.document_filter = ParquetDocumentFilter(filter_config, benchmark_paths)
         self.filter_version = self.document_filter.version
+        if (classifier is None) != (virtual_source is None):
+            raise ValueError("Sanal kaynak için classifier ve virtual_source birlikte verilmeli")
+        if classifier is not None:
+            from nyxzos.data.virtual_sources import QUALITY_TOPIC_CLASSIFIER, VIRTUAL_SOURCE_LABELS
+            if classifier != QUALITY_TOPIC_CLASSIFIER:
+                raise ValueError(f"Bilinmeyen sanal kaynak sınıflandırıcısı: {classifier}")
+            if virtual_source not in VIRTUAL_SOURCE_LABELS:
+                raise ValueError(f"Sanal kaynak etiketi geçersiz: {virtual_source}")
+        self.classifier = classifier
+        self.virtual_source = virtual_source
+        self.classifier_version = classifier or "none"
         self.benchmark_paths = [str(Path(path).expanduser().resolve()) for path in benchmark_paths]
         configured_capacity = self.document_filter.config.dedup_capacity
         self.dedup_capacity = configured_capacity if dedup_capacity is None else int(dedup_capacity)
@@ -280,6 +293,10 @@ class ParquetStream:
             if prepared is None:
                 continue
             cleaned, content_hash = prepared
+            if self.classifier is not None:
+                from nyxzos.data.virtual_sources import classify_virtual_source
+                if classify_virtual_source(cleaned, classifier=self.classifier) != self.virtual_source:
+                    continue
             deduplicate = self.document_filter.config.deduplicate and self.dedup_capacity > 0
             id_key = self._dedup_key(doc_id) if doc_id is not None else None
             content_key = content_hash[:16] if self.dedup_format >= 2 else content_hash
@@ -351,6 +368,8 @@ class ParquetStream:
             "order_version": self.order_version, "dedup_format": self.dedup_format,
             "filter_version": self.filter_version,
             "filter_params": self.document_filter.config.__dict__.copy(),
+            "classifier": self.classifier, "virtual_source": self.virtual_source,
+            "classifier_version": self.classifier_version,
             "benchmark_paths": list(self.benchmark_paths),
             "tokenizer_hash": self.tokenizer_hash,
             "batch_size": self.B, "seq_len": self.T, "consumed_batches": self.consumed_batches,
@@ -382,6 +401,9 @@ class ParquetStream:
             if not getattr(self, "allow_filter_upgrade", False):
                 raise ValueError("Resume filtre sürümü uyuşmuyor")
             self.filter_upgraded_from = state.get("filter_version")
+        if (state.get("classifier") != self.classifier or state.get("virtual_source") != self.virtual_source or
+                state.get("classifier_version", "none") != self.classifier_version):
+            raise ValueError("Resume sanal kaynak sınıflandırıcısı/etiketi uyuşmuyor")
         if int(state.get("rank", 0)) != self.rank or int(state.get("world_size", 1)) != self.world_size:
             raise ValueError("Resume Parquet rank/world_size uyuşmazlığı")
         if int(state.get("batch_size", -1)) != self.B or int(state.get("seq_len", -1)) != self.T:
@@ -453,21 +475,28 @@ class WeightedParquetStream:
         if self.world_size < 1 or not 0 <= self.rank < self.world_size:
             raise ValueError("rank/world_size geçersiz")
         self.replay_sources: list[bool] = []
+        self.classifiers: list[str | None] = []
+        self.virtual_sources: list[str | None] = []
         self.streams: list[ParquetStream] = []
         for spec in sources:
             name = str(spec.get("name", "")).strip()
             weight = float(spec.get("ratio", spec.get("weight", 0)))
             paths = spec.get("paths")
             replay = bool(spec.get("replay", False))
+            classifier = spec.get("classifier")
+            virtual_source = spec.get("label", spec.get("virtual_source"))
             if not name or name in self.names or not paths or not math.isfinite(weight) or weight <= 0:
                 raise ValueError("kaynak adı benzersiz, paths dolu ve ratio pozitif olmalı")
             self.names.append(name)
             self.weights.append(weight)
             self.replay_sources.append(replay)
+            self.classifiers.append(str(classifier) if classifier is not None else None)
+            self.virtual_sources.append(str(virtual_source) if virtual_source is not None else None)
             self.streams.append(ParquetStream(paths, tokenizer, batch_size, seq_len, seed=seed,
                                               shuffle=replay, filter_config=filter_config,
                                               benchmark_paths=benchmark_paths, rank=self.rank,
-                                              world_size=self.world_size))
+                                              world_size=self.world_size, classifier=classifier,
+                                              virtual_source=virtual_source))
         total = sum(self.weights)
         self.normalized_weights = [value / total for value in self.weights]
         self.credits = [0.0] * len(self.names)
@@ -526,6 +555,7 @@ class WeightedParquetStream:
             "kind": "weighted_parquet", "names": list(self.names), "weights": list(self.weights),
             "rank": self.rank, "world_size": self.world_size,
             "replay_sources": list(self.replay_sources),
+            "classifiers": list(self.classifiers), "virtual_sources": list(self.virtual_sources),
             "credits": list(self.credits), "streams": [stream.state_dict() for stream in self.streams],
             "source_batch_counts": dict(self.source_batch_counts), "source_epochs": dict(self.source_epochs),
             "warned_sources": sorted(self.warned_sources), "warnings": list(self.warnings),
@@ -543,6 +573,9 @@ class WeightedParquetStream:
             raise ValueError("Resume ağırlıklı Parquet oranları uyuşmuyor")
         if list(state.get("replay_sources", [False] * len(self.names))) != self.replay_sources:
             raise ValueError("Resume replay kaynak ayarları uyuşmuyor")
+        if (list(state.get("classifiers", [None] * len(self.names))) != self.classifiers or
+                list(state.get("virtual_sources", [None] * len(self.names))) != self.virtual_sources):
+            raise ValueError("Resume sanal kaynak sınıflandırıcıları/etiketleri uyuşmuyor")
         saved_streams = state.get("streams", [])
         if len(saved_streams) != len(self.streams):
             raise ValueError("Resume Parquet kaynak sayısı uyuşmuyor")

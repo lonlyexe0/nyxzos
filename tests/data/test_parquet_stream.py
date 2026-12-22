@@ -197,6 +197,38 @@ def test_weighted_mix_is_deterministic_resumable_and_reports_per_source_consumpt
     assert resumed.source_batch_counts == full.source_batch_counts
 
 
+def test_weighted_virtual_sources_keep_ratios_and_resume_same_batches(tmp_path):
+    path = tmp_path / "same-corpus.parquet"
+    education = [f"Öğrenciler bilim araştırma deney okul dersi belge numarası {i} için yeterli metin." for i in range(12)]
+    general = [f"Bugün şehirde yürüyüş yapan insanlar parkta sohbet etti numara {i} genel metni." for i in range(12)]
+    pq.write_table(pa.table({"text": education + general,
+                             "document_id": [f"e-{i}" for i in range(12)] + [f"g-{i}" for i in range(12)]}), path,
+                   row_group_size=4)
+    specs = [
+        {"name": "tr_egitim_bilim", "ratio": 0.7, "paths": [path],
+         "classifier": "quality-topic-v1", "label": "tr_egitim_bilim"},
+        {"name": "tr_genel", "ratio": 0.3, "paths": [path],
+         "classifier": "quality-topic-v1", "label": "tr_genel"},
+    ]
+    complete = WeightedParquetStream(specs, ByteTokenizer(), 1, 8, seed=17)
+    expected = [_batch(complete) for _ in range(20)]
+    assert complete.source_batch_counts == {"tr_egitim_bilim": 14, "tr_genel": 6}
+    assert all(s.classifier_version == "quality-topic-v1" for s in complete.streams)
+
+    interrupted = WeightedParquetStream(specs, ByteTokenizer(), 1, 8, seed=17)
+    prefix = [_batch(interrupted) for _ in range(7)]
+    saved = interrupted.state_dict()
+    resumed = WeightedParquetStream(specs, ByteTokenizer(), 1, 8, state=saved)
+    suffix = [_batch(resumed) for _ in range(13)]
+    assert prefix + suffix == expected
+    assert resumed.source_batch_counts == complete.source_batch_counts
+
+    stale = json.loads(json.dumps(saved))
+    stale["streams"][0]["classifier_version"] = "quality-topic-v0"
+    with pytest.raises(ValueError, match="sınıflandırıcısı/etiketi uyuşmuyor"):
+        WeightedParquetStream(specs, ByteTokenizer(), 1, 8, state=stale)
+
+
 def test_weighted_mix_partitions_each_source_and_restores_rank(tmp_path):
     path = _mix_file(tmp_path / "ranked-mix.parquet", "mix", n=12)
     spec = [{"name": "mix", "ratio": 1.0, "paths": [path]}]
