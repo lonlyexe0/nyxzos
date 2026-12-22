@@ -76,6 +76,12 @@ def guard_parent_run(out_dir, init_from) -> None:
                          f"(out={out})")
 
 
+def is_v4_legacy_data_state(train_state) -> bool:
+    """V4 pilot Prefetch durumu: {source, batches, digest} ve "kind" yok."""
+    return (isinstance(train_state, dict) and "kind" not in train_state
+            and {"source", "batches", "digest"} <= set(train_state))
+
+
 def resolve_generation(path) -> Path:
     """gen-* dizini (COMPLETE'li) veya run dizini → doğrulanmış nesil."""
     p = Path(path)
@@ -236,7 +242,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
           rand_pos_mode: str | None = None, abacus_digit_ids=None, abacus_positions: int = 128,
           abacus_rand_offset: int | None = None, nope: bool = False,
           run_meta: dict[str, Any] | None = None, on_checkpoint=None,
-          growth_trial_hook=None, setup_metrics: dict[str, float] | None = None) -> dict:
+          growth_trial_hook=None, setup_metrics: dict[str, float] | None = None,
+          legacy_data_state: str | None = None) -> dict:
     """init_from: ince ayar için ebeveyn run dizini veya gen-* nesli. Yalnız `out_dir`'de devam
     edilecek checkpoint YOKSA kullanılır: ağırlıklar (ve mimari) ebeveynden, optimizer/adım/veri
     imleci sıfırdan; state.json'a "parent" kaydı ve ebeveynin growth_history'si yazılır.
@@ -347,6 +354,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     last_loss: float | None = None
     last_val: float | None = None
     val_state0 = val_stream.state_dict() if val_stream is not None else None
+    legacy_resume: dict[str, Any] | None = None
     if ckpt is not None:
         resume_started = time.perf_counter()
         st = load_checkpoint(ckpt, model, optimizer, map_location=device)
@@ -376,7 +384,20 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         prior_wall_seconds = max(0.0, float(st.get("wall_seconds_seen", 0.0)))
         profiler.started -= prior_wall_seconds
         data_state = st.get("data_state") or {}
-        if "train" in data_state:
+        if is_v4_legacy_data_state(data_state.get("train")):
+            # V4 Prefetch imleci ({source, batches, digest}; kind yok) V5 akışına SESSİZCE yüklenmez.
+            if legacy_data_state is None:
+                raise ValueError("V4 eski veri durumu (source/batches/digest, kind yok): bu checkpoint'e "
+                                 "`python -m nyxzos v4-continue` ile devam edin (train(legacy_data_state='v4-reset'))")
+            if legacy_data_state != "v4-reset":
+                raise ValueError(f"legacy_data_state yalnız None veya 'v4-reset' olabilir: {legacy_data_state!r}")
+            legacy = data_state["train"]
+            old_tc = st.get("train_config") or {}
+            per_batch = int(old_tc.get("micro_batch", train_cfg.micro_batch)) * int(old_tc.get("seq_len", train_cfg.seq_len))
+            legacy_resume = {"from": "v4-legacy", "v4_source": legacy["source"], "v4_batches": int(legacy["batches"]),
+                             "v4_digest": legacy.get("digest"), "v4_tokens": int(legacy["batches"]) * per_batch,
+                             "v4_step": step}
+        elif "train" in data_state:
             stream.load_state_dict(data_state["train"])
         if val_stream is not None and data_state.get("val0") is not None:
             val_state0 = data_state["val0"]
@@ -406,6 +427,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     for key in ("git_commit", "python_version", "torch_version", "tokenizers_version"):
         meta[key] = current_runtime[key]
     meta.update({k: v for k, v in supplied_meta.items() if v is not None})
+    if legacy_resume is not None:  # v4-reset: kaynak bilgisi + çağıranın planı (start_after_file, sayılar)
+        meta["data_resume"] = {**(supplied_meta.get("data_resume") or {}), **legacy_resume}
     meta.update(schema_version=1, tokenizer_hash=tokenizer_hash,
                 model_config=to_dict(model_cfg), training_config=to_dict(train_cfg))
 
