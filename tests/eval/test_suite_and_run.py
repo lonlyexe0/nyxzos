@@ -86,6 +86,43 @@ def test_tool_sourced_answer_is_marked_and_excluded_from_model_accuracy():
     assert result["model_accuracy_pct"] == 0
     assert result["system_correct"] == result["system_total"] == 1
     assert result["system_accuracy_pct"] == 100
+    assert result["wrong"] + result["uncertain"] + result["correct"] == result["total"]
+    assert result["model_correct"] + result["model_wrong"] + result["model_uncertain"] == result["model_total"]
+
+
+def test_tool_validation_is_reported_as_used_without_excluding_expert_answer():
+    result = run_math_eval(
+        lambda _q: {"answer": "Cevap: 7", "tool": {"name": "arith", "value": "7"}},
+        [{"question": "3 + 4", "answer": "7"}],
+        tool_mode="arac",
+    )
+    assert result["arac_kullanildi"] is True
+    assert result["tool_use_count"] == 1 and result["tool_answer_count"] == 0
+    assert result["correct"] == result["total"] == 1
+    assert result["model_correct"] == result["model_total"] == 1
+
+
+def test_eval_run_brain_adapter_preserves_tool_use_metadata(monkeypatch):
+    import nyxzos.eval.run as eval_run_module
+    import nyxzos.orchestrator as orchestrator
+    import nyxzos.orchestrator.representation as representation
+
+    class ToolBrain:
+        def __init__(self, experts, tool_mode="aracsiz", verifier=None):
+            self.tool_mode = tool_mode
+
+        def answer(self, _question, tool_mode=None):
+            return {"answer": "Cevap: 7", "tool": {"name": "arith", "value": "7"},
+                    "answer_source": "expert"}
+
+    monkeypatch.setattr(orchestrator, "Brain", ToolBrain)
+    monkeypatch.setattr(eval_run_module, "load_run", lambda *args, **kwargs: object())
+    monkeypatch.setattr(eval_run_module, "make_expert_callable", lambda *args, **kwargs: lambda _text: "ok")
+    monkeypatch.setattr(representation, "read_representation", lambda _path: {})
+    monkeypatch.setattr(representation, "wrap_expert", lambda fn, _meta: fn)
+    answer_fn = eval_run_module._build_brain_answer_fn("dil", "mat", "arac")
+    answer = answer_fn("3+4")
+    assert answer["tool_used"] is True and answer["tool"]["name"] == "arith"
 
 
 @pytest.mark.parametrize(

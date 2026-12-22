@@ -1,40 +1,18 @@
-                        ("--device", args.device)):
-        if value is not None:
-            forwarded += [flag, value]
-    return train_main(forwarded)
+- [P1] Bölme sorularının tamamında cevap anahtarı yanlış — `src/nyxzos/eval/dialog_gen.py:87`  
+- [P1] Eski Parquet checkpoint'lerinden devam etmek bozuluyor — `src/nyxzos/data/parquet_filter.py:80`  
+- [P1] Fizik zincirinde doğru cevaplar birim hatası alıyor — `src/nyxzos/eval/chain.py:107`  
+- [P1] Öğretmen verisi insan üretimi olarak etiketlenebiliyor — `src/nyxzos/data/sft_mix.py:600`  
+- [P1] SFT değerlendirme sızıntısı filtresi gerçek eşleşmeleri kaçırıyor — `src/nyxzos/data/sft_mix.py:537`  
+- [P1] Urania özel seed ile eğitildiğinde eval-only ayrık sınavı değişiyor — `src/nyxzos/train/recipes.py:736`  
+- [P2] Araç kullanımı eksik raporlanıyor — `src/nyxzos/eval/run.py:105`  
+- [P2] Cümle tamamlama referansları anlamsız eşleşmeler üretiyor — `src/nyxzos/eval/dialog_gen.py:73`  
+- [P2] Dil bilgisi cevap anahtarında hatalı ünsüz yumuşaması var — `src/nyxzos/eval/dialog_gen.py:51`  
+- [P2] Eval üreticisi 100 üzerindeki kategori boyutlarında çöküyor — `src/nyxzos/eval/dialog_gen.py:44`  
+- [P2] Fizik soru üreticisi büyük `--n` değerlerinde sonsuz döngüye giriyor — `src/nyxzos/eval/chain.py:24`  
+- [P2] Parquet veri raporu eğitimdeki tekilleştirme ayarlarını yok sayıyor — `src/nyxzos/data/report.py:55`  
+- [P2] Seed karşılaştırması farklı sınavları aynı deney gibi birleştiriyor — `src/nyxzos/eval/seeds.py:56`  
+- [P2] Sentetik SFT kategori kotaları çalışmıyor — `src/nyxzos/data/sft_mix.py:512`  
+- [P2] Sistem başarı ve hata sayaçları farklı paydalardan geliyor — `src/nyxzos/eval/suite.py:113`  
+- [P2] Tekrarlanan sınavlar birleşik Wilson aralığını gereğinden daraltabiliyor — `src/nyxzos/eval/seeds.py:71`  
 
-
-if __name__ == "__main__":
-    raise SystemExit(main())
-
-codex
-The upload integration can cause unintended remote writes during dry runs and leak session locks on initialization failures. The profiling and OOM recovery paths also have correctness issues affecting existing checkpoints and Parquet validation streams.
-
-Full review comments:
-
-- [P1] Prevent Colab dry runs from uploading checkpoints — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:389-397
-  When `NYXZOS_UPLOAD_DIR` is set, `colab._call_train()` deliberately omits upload arguments during `--dry-run`, but `train()` independently reads the same environment variable and starts an uploader anyway. This can publish fixture checkpoints under real run names such as `dil_v0_t0`, acquire production session locks, and write to an unverified Drive mount. Ensure dry-run execution explicitly disables environment-based uploads, including direct `train()` calls from Colab handlers.
-
-- [P2] Exclude untimed historical tokens from resumed throughput — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:353-354
-  Checkpoints created before this patch have `tokens_seen` but no `wall_seconds_seen`. Resuming one restores all historical tokens while initializing elapsed time to zero, so `PhaseProfiler.snapshot()` divides the entire run's token count by only the new session's duration. This substantially inflates throughput and understates the credit cost reported by `nyxzos profile`. Track a token baseline when historical timing is unavailable and persist the corresponding timed-token count across subsequent resumes.
-
-- [P2] Release the automatic uploader on initialization failures — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:393-398
-  The environment-created uploader starts its worker and heartbeat threads before argument validation, log initialization, and the initial validation pass, but its cleanup is inside a `finally` that begins only at the training loop. If any earlier operation raises, including an OOM during initial validation, the uploader continues renewing its remote session lock while the process remains alive, preventing a retry from acquiring the run. Enclose all operations after uploader startup in the cleanup scope or defer startup until initialization succeeds.
-
-- [P2] Update validation stream state after OOM batch resizing — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:499-505
-  The fallback changes `val_stream.B` without updating `val_state0`, which `_evaluate()` reloads before every validation and which is also saved in checkpoints. With a `ParquetStream` validation stream, `load_state_dict()` explicitly rejects a saved `batch_size` different from `self.B`, so the first validation after an otherwise successful fallback fails with a batch-size mismatch. Rebuild a compatible initial validation state when resizing the stream while preserving its original cursor.
-The upload integration can cause unintended remote writes during dry runs and leak session locks on initialization failures. The profiling and OOM recovery paths also have correctness issues affecting existing checkpoints and Parquet validation streams.
-
-Full review comments:
-
-- [P1] Prevent Colab dry runs from uploading checkpoints — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:389-397
-  When `NYXZOS_UPLOAD_DIR` is set, `colab._call_train()` deliberately omits upload arguments during `--dry-run`, but `train()` independently reads the same environment variable and starts an uploader anyway. This can publish fixture checkpoints under real run names such as `dil_v0_t0`, acquire production session locks, and write to an unverified Drive mount. Ensure dry-run execution explicitly disables environment-based uploads, including direct `train()` calls from Colab handlers.
-
-- [P2] Exclude untimed historical tokens from resumed throughput — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:353-354
-  Checkpoints created before this patch have `tokens_seen` but no `wall_seconds_seen`. Resuming one restores all historical tokens while initializing elapsed time to zero, so `PhaseProfiler.snapshot()` divides the entire run's token count by only the new session's duration. This substantially inflates throughput and understates the credit cost reported by `nyxzos profile`. Track a token baseline when historical timing is unavailable and persist the corresponding timed-token count across subsequent resumes.
-
-- [P2] Release the automatic uploader on initialization failures — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:393-398
-  The environment-created uploader starts its worker and heartbeat threads before argument validation, log initialization, and the initial validation pass, but its cleanup is inside a `finally` that begins only at the training loop. If any earlier operation raises, including an OOM during initial validation, the uploader continues renewing its remote session lock while the process remains alive, preventing a retry from acquiring the run. Enclose all operations after uploader startup in the cleanup scope or defer startup until initialization succeeds.
-
-- [P2] Update validation stream state after OOM batch resizing — /Users/lonly/Developer/nyxzos-ekip/egitim/src/nyxzos/train/loop.py:499-505
-  The fallback changes `val_stream.B` without updating `val_state0`, which `_evaluate()` reloads before every validation and which is also saved in checkpoints. With a `ParquetStream` validation stream, `load_state_dict()` explicitly rejects a saved `batch_size` different from `self.B`, so the first validation after an otherwise successful fallback fails with a batch-size mismatch. Rebuild a compatible initial validation state when resizing the stream while preserving its original cursor.
+[exited with code 0]

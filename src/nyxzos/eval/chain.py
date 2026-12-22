@@ -17,11 +17,18 @@ def generate_chain_set(n: int = 200, seed: int = 0) -> list[dict[str, Any]]:
     """Fizik formülü ve sayısal cevabı olan, tohumlanmış Türkçe/İngilizce sorular üret."""
     if n < 200:
         raise ValueError("uzman zinciri değerlendirmesi en az 200 soru gerektirir")
+    max_unique = 5 * 2 * min(29 * 39, 471 * 24, 29 * 20, 29 * 2 * 25, 29 * 29)
+    if n > max_unique:
+        raise ValueError(f"istenen {n} soru, benzersiz soru sınırı {max_unique} değerini aşıyor")
     rng = random.Random(seed)
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     for i in range(n):
+        attempts = 0
         while True:  # benzersiz soru (aynı tohum → aynı küme)
+            attempts += 1
+            if attempts > 100_000:
+                raise ValueError(f"{i + 1}. soruda benzersiz soru sınırına ulaşıldı")
             kind = ("free_fall", "velocity", "force", "potential_energy", "kinetic_energy")[i % 5]
             english = (i // 5) % 2 == 1
             mass = rng.randint(2, 30)
@@ -88,7 +95,7 @@ def evaluate_items(brain: Any, items: list[dict[str, Any]], tool_mode: str) -> d
     old_mode = getattr(brain, "tool_mode", None)
     if old_mode is not None:
         brain.tool_mode = tool_mode
-    system_correct = model_correct = model_total = tool_answers = 0
+    system_correct = model_correct = model_total = tool_answers = tool_uses = 0
     calls: Counter[str] = Counter()
     paths: Counter[str] = Counter()
     records: list[dict[str, Any]] = []
@@ -104,11 +111,17 @@ def evaluate_items(brain: Any, items: list[dict[str, Any]], tool_mode: str) -> d
             calls.update(called)
             path = "→".join(called) if called else "(uzman çağrısı yok)"
             paths[path] += 1
-            score = verify(str(result.get("answer", "")), row["expected"], unit=row["unit"])
+            answer_text = str(result.get("answer", ""))
+            if result.get("value") is not None and result.get("unit"):
+                # Brain'in sayısal değer/birim alanları, bazı uzman cevap şablonlarında son metinden ayrıdır.
+                answer_text = f"Cevap: {result['value']} {result['unit']}"
+            score = verify(answer_text, row["expected"], unit=row["unit"])
             correct = score.get("ok") is True
             system_correct += int(correct)
             used_tool = result.get("answer_source") == "tool"
+            tool_used = used_tool or result.get("tool") is not None
             tool_answers += int(used_tool)
+            tool_uses += int(tool_used)
             if not used_tool:
                 model_total += 1
                 model_correct += int(correct)
@@ -123,8 +136,8 @@ def evaluate_items(brain: Any, items: list[dict[str, Any]], tool_mode: str) -> d
 
     system_stats = rate_with_wilson(system_correct, len(items))
     model_stats = rate_with_wilson(model_correct, model_total)
-    return {"tool_mode": tool_mode, "arac_kullanildi": tool_answers > 0, "total": len(items),
-            "tool_answer_count": tool_answers,
+    return {"tool_mode": tool_mode, "arac_kullanildi": tool_uses > 0, "total": len(items),
+            "tool_use_count": tool_uses, "tool_answer_count": tool_answers,
             "system": {"correct": system_correct, "total": len(items), "accuracy_pct": system_stats["pct"],
                        "wilson_95_pct": system_stats["wilson_95_pct"]},
             "model": {"correct": model_correct, "total": model_total, "accuracy_pct": model_stats["pct"],

@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import json
 import random
 import re
@@ -276,6 +277,16 @@ def heldout_sets_by_kind(kinds=("add",), digits=(2, 3, 4, 5), n: int = 500, seed
 def default_heldout_digits(max_digits: int) -> tuple[int, ...]:
     """2..5 (E1/E6 ile karşılaştırılabilir) + eğitim dışı uzunluk: müfredat üst sınırı +1, +2."""
     return tuple(sorted({2, 3, 4, 5, max_digits + 1, max_digits + 2}))
+
+
+def _math_exam_id(val: list[dict], heldout: dict) -> str:
+    """Sınav kimliği yalnız sınav maddelerinden türetilir; eğitim seed'inden bağımsızdır."""
+    sets = {str(name): [{key: item.get(key) for key in ("question", "answer", "unit", "family_id", "kind")}
+                        for item in items] for name, items in sorted(heldout.items(), key=lambda pair: str(pair[0]))}
+    payload = {"val": [{key: item.get(key) for key in ("question", "answer", "unit", "family_id", "kind")}
+                       for item in val], "heldout": sets}
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def stage_digits_and_fracs(max_digits: int) -> tuple[list[int], list[float]]:
@@ -565,9 +576,9 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         val = val[:val_limit]
     if val_limit:
         heldout_n = min(heldout_n, val_limit)  # test/duman: ayrık setler de küçülür
-    # Keep the historical heldout seed (2) at the default recipe seed (1234).
+    # Exam generation is independent from training randomness and stays fixed across train seeds.
     seed_delta = seed - 1234
-    heldout = heldout_sets_by_kind(kinds, heldout_digits, heldout_n, seed=2 + seed_delta, pad_width=pad_width)
+    heldout = heldout_sets_by_kind(kinds, heldout_digits, heldout_n, seed=2, pad_width=pad_width)
     banned_pairs = {problem_key(p) for items in heldout.values() for p in items}
     banned_pairs |= {operand_pair(p) for items in heldout.values() for p in items if p.get("kind", "add") == "add"}
     # Keep the historical curriculum seed (100) at the default recipe seed (1234).
@@ -629,6 +640,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         "v04_referans": V04_REF, "baseline_majority": majority_baseline(val, stages), "preds": "preds.jsonl",
         "runs": {},
     }
+    res["evaluation_id"] = _math_exam_id(val, heldout)
     for kind in tok_kinds:
         rdir = out / kind
         if kind == "byte":
@@ -741,6 +753,7 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
     dev = pick_device(device)
     eval_seed = from_meta("seed", None, None)
     res: dict[str, Any] = {"recipe": "mat_eval_only", "seed": eval_seed, "arac_kullanildi": False,
+                           "evaluation_id": _math_exam_id(val, heldout),
                            "label": "[ÖLÇÜLDÜ] — mevcut run'ın değerlendirmesi (eğitim yok)",
                            "kaynak_run": str(run), "device": dev, "max_digits": md, "pad_width": pw,
                            "reverse_operands": rev_ops, "kinds": list(kinds),
