@@ -477,14 +477,18 @@ def generation_step(path) -> int:
     return int(name[len(CKPT_PREFIX):])
 
 
-def generation_info(path) -> dict[str, Any]:
+def generation_info(path, *, verify: bool = True) -> dict[str, Any]:
     """Doğrulanmış neslin özeti: step, dosya boyutları, toplam bayt, optimizer var mı (state'te meta +
-    dosyada en az bir tensör), kilometre taşı etiketleri. Geçersiz nesil → ValueError."""
+    dosyada en az bir tensör), kilometre taşı etiketleri. Geçersiz nesil → ValueError.
+    verify=False: tam SHA-256 doğrulaması atlanır, yalnız COMPLETE + manifest varlığı (eğitim iş parçacığındaki
+    yükleme kancası için; tam doğrulama arka plandaki pack_generation'da yapılır)."""
     from safetensors import safe_open
 
     path = Path(path)
-    if not verify_generation(path):
+    if verify and not verify_generation(path):
         raise ValueError(f"geçersiz veya bozuk checkpoint: {path}")
+    if not verify and not ((path / CKPT_COMPLETE).is_file() and (path / CKPT_MANIFEST).is_file()):
+        raise ValueError(f"tamamlanmamış checkpoint: {path}")
     state = json.loads((path / CKPT_STATE).read_text(encoding="utf-8"))
     with safe_open(str(path / CKPT_OPTIM), framework="pt", device="cpu") as fh:
         n_opt = len(list(fh.keys()))

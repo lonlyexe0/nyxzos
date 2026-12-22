@@ -649,7 +649,9 @@ class CheckpointUploader:
             return False
         path = Path(path)
         try:
-            info = generation_info(path)
+            # Ölçek denetimi: tam SHA doğrulaması eğitim iş parçacığını bloklıyordu (1,2 GB nesilde 0,47 sn M5 NVMe;
+            # nesil save_checkpoint'te zaten hash'lendi). Tam doğrulama arka planda pack_generation'da (hazırlık dizini).
+            info = generation_info(path, verify=False)
         except (ValueError, OSError) as e:
             self._error(f"geçersiz nesil {path.name}: {e}")
             self._bump("atlanan")
