@@ -37,6 +37,13 @@ def conservative_two_rate_n(*, delta: float = 0.05, p: float = 0.5,
     return math.ceil(2.0 * p * (1.0 - p) * (z_alpha + z_power) ** 2 / delta ** 2)
 
 
+def ensure_same_tokenizer(parent_hash: str | None, sweep_hash: str | None) -> None:
+    if parent_hash and sweep_hash and parent_hash != sweep_hash:
+        raise ValueError("SFT tarama tabanı ile veri tokenizer'ı farklı; tokenizer ağırlıkları dönüştürülemez. "
+                         "Aynı tokenizer ile eğitilmiş 20M-altı bir Mac tabanı seçin veya gerçek 27,5k BPE ebeveyni "
+                         "için A100 `colab sft_sweep` adımını kullanın.")
+
+
 def _csv_numbers(raw: str, *, cast, label: str) -> list:
     try:
         values = [cast(item.strip()) for item in raw.split(",") if item.strip()]
@@ -107,9 +114,31 @@ def _summary_from_run(run: Path) -> dict[str, Any]:
             "train_loss": state.get("train_loss"), "state": state, "generation": str(generation)}
 
 
+def write_dry_plan(*, config_path: Path, out_dir: Path, lrs: list[float], steps: list[int],
+                   max_params: int = 20_000_000) -> dict[str, Any]:
+    """Write an honest, torch-free plan with no parent load and no training metrics."""
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    from nyxzos.common.config import ModelConfig, param_count
+
+    model = config.get("model") or {}
+    params = param_count(ModelConfig(**model))
+    if params > max_params:
+        raise ValueError(f"dry-run model {params:,} parametre; sınır {max_params:,}")
+    report = {"schema_version": 1, "status": "dry_run_plan", "training_started": False,
+              "model_params": params, "max_params": max_params,
+              "runs": [{"lr": lr, "steps": n, "status": "planned"} for lr in lrs for n in steps],
+              "data_epoch_plan": data_epoch_plan(config, steps=steps),
+              "note": "dry-run yalnız minik model planını doğrular; ölçüm sonucu üretmez"}
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "sft_sweep.json").write_text(json.dumps(report, ensure_ascii=True, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
 def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list[float],
               steps: list[int], val_text: Path, dialog_data: Path, max_per_category: int = 5,
-              device: str = "auto", max_params: int = 20_000_000, max_minutes: float = 28.0) -> dict[str, Any]:
+              device: str = "auto", max_params: int = 20_000_000, max_minutes: float = 28.0,
+              data_override: Path | None = None, tokenizer_override: Path | None = None,
+              colab_mode: bool = False) -> dict[str, Any]:
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     if not isinstance(config, dict) or not isinstance(config.get("model"), dict):
         raise ValueError("config model sözlüğü içermeli")
@@ -125,12 +154,23 @@ def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list
         parent_gen = baseline_run / latest_path.read_text(encoding="utf-8").strip()
         state_path = parent_gen / "state.json"
         if state_path.is_file():
-            parent_model = json.loads(state_path.read_text(encoding="utf-8")).get("model_config")
+            parent_state = json.loads(state_path.read_text(encoding="utf-8"))
+            parent_model = parent_state.get("model_config")
+            if colab_mode and int(parent_state.get("step", 0)) < 27_500:
+                raise ValueError("Colab taraması yalnız 27,5k+ ebeveyn checkpoint'ten başlar; NYXZOS_SFT_PARENT'i doğrulayın")
+    if colab_mode and parent_model is None:
+        raise ValueError("Colab taraması için state.json model_config içeren gerçek ebeveyn run gerekli")
     model_raw = parent_model if isinstance(parent_model, dict) else config["model"]
     params = param_count(ModelConfig(**model_raw))
     if params > max_params:
-        raise ValueError(f"SFT taraması {max_params:,} parametreyle sınırlı; model {params:,}")
+        hint = (" A100 taraması için --colab ve gerçek 27,5k ebeveyn kullanın."
+                if not colab_mode else " Colab A100 sınırı 120M parametre.")
+        raise ValueError(f"SFT taraması {max_params:,} parametreyle sınırlı; model {params:,}.{hint}")
     config["model"] = dict(model_raw)
+    if data_override is not None:
+        config["data"] = str(data_override)
+    if tokenizer_override is not None:
+        config["tokenizer"] = str(tokenizer_override)
     if not val_text.is_file():
         raise FileNotFoundError(f"ön eğitim validation metni bulunamadı: {val_text}")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -139,6 +179,17 @@ def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list
     # Tek taban NLL; her kolun NLL farkı unutma göstergesidir.
     from nyxzos.eval.lm import _language_metrics, load_eval_run
     baseline_loaded = load_eval_run(baseline_run, device=device)
+    requested_tok = tokenizer_override
+    if requested_tok is None and config.get("tokenizer"):
+        try:
+            requested_tok = Path(_expand_env(config["tokenizer"]))
+        except ValueError as exc:
+            raise ValueError(f"SFT tokenizer yolu çözülmedi: {exc}") from exc
+    if requested_tok is not None and (requested_tok / "tokenizer.json").is_file():
+        from nyxzos.common.interfaces import load_tokenizer
+
+        sweep_tok = load_tokenizer(requested_tok)
+        ensure_same_tokenizer(str(getattr(baseline_loaded.tokenizer, "hash", "")), str(sweep_tok.hash))
     baseline_nll = _language_metrics(baseline_loaded, val_text.read_text(encoding="utf-8"))["mean_nll_nats_per_token"]
     del baseline_loaded
     from nyxzos.eval.dialog import main as dialog_main
@@ -187,6 +238,7 @@ def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list
             finally:
                 branch_config.unlink(missing_ok=True)
             training = _summary_from_run(run_dir)
+            completed = isinstance(training["step"], int) and training["step"] >= step_count
             if time.monotonic() >= deadline:
                 rows.append({"lr": lr, "steps": step_count, "run": str(run_dir), "status": "trained_eval_budget_exhausted",
                              "train": {"sft_val_loss": training["sft_val_loss"], "train_loss": training["train_loss"],
@@ -206,7 +258,8 @@ def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list
             overall = dialog.get("cevap_turleri", {}).get("genel", {}).get("yalniz_model") or {}
             rows.append({"lr": lr, "steps": step_count, "run": str(run_dir), "train": {
                 "sft_val_loss": training["sft_val_loss"], "train_loss": training["train_loss"],
-                "step": training["step"]}, "pretraining_val": {"baseline_nll": baseline_nll,
+                "step": training["step"]}, "status": "complete" if completed else "early_stopped",
+                "pretraining_val": {"baseline_nll": baseline_nll,
                 "after_nll": after_nll, "delta_nll": after_nll - baseline_nll}, "dialog_template": {
                 "only_model_n": overall.get("n"), "em": overall.get("em"), "f1": overall.get("f1"),
                 "role_confusion_ratio": overall.get("role_confusion_ratio"),
@@ -214,10 +267,12 @@ def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list
         if incomplete:
             break
 
-    eligible = [row for row in rows if isinstance(row["train"]["sft_val_loss"], (int, float))]
+    eligible = [row for row in rows if row.get("status") == "complete" and
+                isinstance(row["train"]["sft_val_loss"], (int, float))]
     recommended = min(eligible, key=lambda row: row["train"]["sft_val_loss"]) if eligible else None
     report = {"schema_version": 1, "baseline_run": str(baseline_run), "model_params": params,
               "max_params": max_params, "val_text": str(val_text), "dialog_data": str(dialog_data),
+              "colab_mode": colab_mode,
               "budget_minutes": max_minutes, "budget_exhausted": incomplete,
               "data_epoch_plan": data_epoch_plan(config, steps=steps), "runs": rows,
               "recommendation": (None if recommended is None else {"lr": recommended["lr"],
@@ -234,30 +289,48 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--baseline", type=Path, default=None, help="küçük ön-eğitim run; config init_from kullanılabilir")
     parser.add_argument("--out", type=Path, default=Path("runs/sft_sweep"))
     parser.add_argument("--lrs", default="1e-5,3e-5,1e-4")
-    parser.add_argument("--steps", default="50,200,500")
+    parser.add_argument("--steps", default=None, help="kol başına adım; Mac varsayılanı 50,200,500, Colab 200")
     parser.add_argument("--val-text", type=Path, default=None)
     parser.add_argument("--dialog-data", type=Path, default=Path("tests/fixtures/eval_v5"))
     parser.add_argument("--max-per-category", type=int, default=5)
     parser.add_argument("--device", default="auto")
-    parser.add_argument("--max-params", type=int, default=20_000_000)
-    parser.add_argument("--max-minutes", type=float, default=28.0)
+    parser.add_argument("--max-params", type=int, default=None)
+    parser.add_argument("--max-minutes", type=float, default=None)
+    parser.add_argument("--colab", action="store_true", help="A100: 27,5k+ parent, CUDA, up to 120M parameters, 45 min")
     args = parser.parse_args(argv)
     try:
         lrs = _csv_numbers(args.lrs, cast=float, label="--lrs")
-        steps = _csv_numbers(args.steps, cast=int, label="--steps")
+        steps = _csv_numbers(args.steps or ("200" if args.colab else "50,200,500"), cast=int, label="--steps")
         if any(not math.isfinite(lr) or lr <= 0 for lr in lrs) or any(step < 1 for step in steps):
             raise ValueError("LR ve adım değerleri pozitif olmalı")
-        if not math.isfinite(args.max_minutes) or args.max_minutes <= 0:
+        max_minutes = args.max_minutes if args.max_minutes is not None else (45.0 if args.colab else 28.0)
+        if not math.isfinite(max_minutes) or max_minutes <= 0:
             raise ValueError("--max-minutes pozitif olmalı")
         config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
-        baseline = args.baseline or Path(_expand_env(config.get("init_from")))
+        try:
+            baseline = args.baseline or Path(_expand_env(config.get("init_from")))
+        except ValueError as exc:
+            parser.error("Mac'te tarama için uyumlu 20M-altı bir taban run gerekli; mevcut 103M Kalliope'yi burada "
+                         "eğitmeyin. Küçük tokenizer/model uyumlu checkpoint verin veya A100'de `colab sft_sweep` "
+                         f"adımını kullanın. ({exc})")
         val_text_env = os.environ.get("NYXZOS_PRETRAIN_VAL_TEXT")
         val_text = args.val_text or (Path(val_text_env) if val_text_env else None)
         if val_text is None:
             raise ValueError("--val-text veya NYXZOS_PRETRAIN_VAL_TEXT gerekli")
+        data_override = None
+        tokenizer_override = None
+        max_params = args.max_params if args.max_params is not None else (120_000_000 if args.colab else 20_000_000)
+        device = args.device
+        if args.colab:
+            device = "cuda"
+            data_value = _expand_env(config.get("data"))
+            data_override = Path(data_value) if isinstance(data_value, str) else None
+            tok_value = _expand_env(config.get("tokenizer"))
+            tokenizer_override = Path(tok_value) if isinstance(tok_value, str) else None
         report = run_sweep(config_path=args.config, baseline_run=baseline, out_dir=args.out, lrs=lrs, steps=steps,
                            val_text=val_text, dialog_data=args.dialog_data, max_per_category=args.max_per_category,
-                           device=args.device, max_params=args.max_params, max_minutes=args.max_minutes)
+                           device=device, max_params=max_params, max_minutes=max_minutes,
+                           data_override=data_override, tokenizer_override=tokenizer_override, colab_mode=args.colab)
     except (ValueError, OSError, RuntimeError, TypeError) as exc:
         parser.error(str(exc))
     print(json.dumps({"out": str(args.out / "sft_sweep.json"), "runs": len(report["runs"]),

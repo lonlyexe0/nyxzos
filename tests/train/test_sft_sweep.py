@@ -33,6 +33,22 @@ def test_epoch_estimate_uses_record_count_and_global_batch(tmp_path):
     assert plan["steps_per_epoch_estimate"] == 94 and plan["epoch_step_limit_estimate"] == 282
 
 
+def test_mac_sweep_refuses_103m_parent_with_a100_next_step(tmp_path):
+    config = tmp_path / "sft.yaml"
+    config.write_text("""model:\n  vocab_size: 24576\n  d_model: 768\n  n_layers: 12\n  n_heads: 12\n  d_ff: 2048\n""", encoding="utf-8")
+    parent = tmp_path / "base"; parent.mkdir()
+    val = tmp_path / "val.txt"; val.write_text("val", encoding="utf-8")
+    with pytest.raises(ValueError, match="A100 taraması için --colab"):
+        run_sweep(config_path=config, baseline_run=parent, out_dir=tmp_path / "out", lrs=[1e-5], steps=[2],
+                  val_text=val, dialog_data=tmp_path / "eval")
+
+
+def test_tokenizer_mismatch_gives_explicit_no_conversion_guidance():
+    with pytest.raises(ValueError, match="tokenizer ağırlıkları dönüştürülemez"):
+        _SWEEP.ensure_same_tokenizer("byte-v1", "bpe-v5")
+    _SWEEP.ensure_same_tokenizer("byte-v1", "byte-v1")
+
+
 def test_sweep_uses_template_dialog_and_reports_pretraining_forgetting(tmp_path, monkeypatch):
     import nyxzos.eval.dialog as dialog
 
