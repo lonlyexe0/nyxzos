@@ -115,6 +115,12 @@ MAT_KINDS = ("add", "sub", "mul", "div", "mixed", "carry_add", "borrow_sub", "si
 LEGACY_MAT_KINDS = MAT_KINDS[:5]
 _KIND_SEED = {kind: index for index, kind in enumerate(MAT_KINDS)}  # add=0 → eski ayrık setler birebir
 _COMMUTATIVE = {"add", "mul"}
+# Basamak uzunluğu denetimi anlamsız türler (kesir, ondalık, kalan, denklem, birim, geometri, sözel): ayrık set
+# eğitim ölçeğinde (natural_max_digits) benzersiz problemlerden TEK set "<tür>_d0" (uzunluk genellemesi değil,
+# görülmemiş problem). Kimlik = sorudaki tüm sayısal belirteçler (işaret/ondalık/kesir dahil).
+NATURAL_HELDOUT_KINDS = frozenset({"div_rem", "frac_add", "frac_sub", "frac_mul", "frac_simplify", "decimal",
+                                   "algebra", "unit_conv", "geometry", "word2", "word2_tr"})
+_NUM_TOKEN_RE = re.compile(r"-?\d+(?:[.,/]\d+)?")
 
 
 def parse_kinds(spec) -> tuple[str, ...]:
@@ -140,6 +146,8 @@ def parse_kinds(spec) -> tuple[str, ...]:
 def problem_key(p: dict):
     """Ayrık set dışlama kimliği: (tür, işlenenler); toplama/çarpmada sırasız. Toplamada operand_pair ile aynı."""
     kind = p.get("kind", "add")
+    if kind in NATURAL_HELDOUT_KINDS:
+        return kind, tuple(_NUM_TOKEN_RE.findall(p["question"]))
     nums = tuple(int(x) for x in _INT_RE.findall(p["question"])[:3 if kind == "mixed" else 2])
     return kind, (tuple(sorted(nums)) if kind in _COMMUTATIVE else nums)
 
@@ -161,6 +169,30 @@ def gen_math(n: int, seed: int, max_digits: int, pad_width: int | None = None, k
             raise ValueError("synth_math.generate_problems pad_width desteklemiyor (guvenlik eklemesi bekleniyor)")
         kw["pad_width"] = pad_width
     return generate_problems(n, seed=seed, kinds=tuple(kinds), max_digits=max_digits, **kw)
+
+
+def curriculum_seed(seed: int) -> int:
+    """Müfredat tohumu: varsayılan 1234 → 100 (tarihsel, birebir); seed ≥ 1234 → 100 + fark. seed < 1234 için eski
+    "100 + fark" NEGATİF olurdu ve Python random negatif tohumun mutlak değerini kullanır → ör. seed 2 (−1132) ile
+    seed 2266 (+1132) AYNI müfredatı üretirdi. Negatif farklar ayrı, çakışmasız aralığa taşınır."""
+    delta = int(seed) - 1234
+    return 100 + delta if delta >= 0 else 50_000_000 - delta
+
+
+def resolve_mat_seq_len(seq_len: int | None, kinds, max_digits: int, pad_width: int | None = None) -> int:
+    """Açık seq_len → aynen. Yoksa: yalnız eski/basamaklı türler → 64 (eski davranış birebir); uzun şablonlu
+    yeni türler (NATURAL_HELDOUT_KINDS) → örneklenen problemlerin en uzun 'Soru: …\nCevap: …' bayt uzunluğu
+    (bayt ≥ BPE token; her iki tokenizer için üst sınır) + pay, 32'nin katına yuvarlanır, en çok 512."""
+    if seq_len is not None:
+        return int(seq_len)
+    long_kinds = [k for k in kinds if k in NATURAL_HELDOUT_KINDS]
+    if not long_kinds:
+        return 64
+    need = 0
+    for k in long_kinds:
+        for p in gen_math(300, 7, max_digits, pad_width, (k,)):
+            need = max(need, len(f"Soru: {p['question']}\nCevap: {p['answer']}".encode("utf-8")) + 2)
+    return int(min(512, max(64, -(-need // 32) * 32)))
 
 
 def gen_add(n: int, seed: int, max_digits: int, pad_width: int | None = None) -> list[dict]:
@@ -227,7 +259,7 @@ def set_name_parts(name: str) -> tuple[str, int]:
 
 
 def heldout_sets_by_kind(kinds=("add",), digits=(2, 3, 4, 5), n: int = 500, seed: int = 2,
-                         pad_width: int | None = None) -> dict[str, list[dict]]:
+                         pad_width: int | None = None, natural_max_digits: int = 3) -> dict[str, list[dict]]:
     """{set adı: n soru} işlem türü × basamak. add → heldout_sets ile birebir ("d4"); diğerleri "sub_d4" …
     d basamak: sub/mixed tüm işlenenler, div bölünen, mul a=d × b=min(d,2) basamak (çarpma kendi üreticimizle,
     synth_math şablonlarıyla). İşlenen kümesi (problem_key) benzersiz; belirlenimci. Uzay n'den küçükse
@@ -238,12 +270,15 @@ def heldout_sets_by_kind(kinds=("add",), digits=(2, 3, 4, 5), n: int = 500, seed
             for d, items in heldout_sets(digits, n, seed, pad_width).items():
                 out[heldout_set_name("add", d)] = items
             continue
-        for d in digits:
+        natural = kind in NATURAL_HELDOUT_KINDS
+        for d in ((0,) if natural else digits):
             got, seen, k, stale = [], set(), 0, 0
             while len(got) < n:
                 before = len(got)
                 base = seed * 1000 + d * 100 + k + _KIND_SEED[kind] * 100_000
-                if kind == "mul":
+                if natural:
+                    cands = gen_math(max(400, 4 * n), base, natural_max_digits, pad_width, (kind,))
+                elif kind == "mul":
                     rng = random.Random(base)
                     db = min(d, 2)
                     cands = [_mul_problem(rng.randint(10 ** (d - 1), 10 ** d - 1),
@@ -255,7 +290,7 @@ def heldout_sets_by_kind(kinds=("add",), digits=(2, 3, 4, 5), n: int = 500, seed
                 valid = 0
                 for p in cands:
                     key = problem_key(p)
-                    if not _heldout_ok(p, d):
+                    if not natural and not _heldout_ok(p, d):
                         continue
                     valid += 1
                     if key in seen:
@@ -397,7 +432,8 @@ class CurriculumProblemStream:
         self.dropped = [len(a) - len(b) for a, b in zip(enc, self.enc)]
         for i, st in enumerate(self.enc):
             if not st:
-                raise ValueError(f"müfredat aşaması {i}: hiçbir problem seq_len={seq_len}'e sığmıyor")
+                raise ValueError(f"müfredat aşaması {i}: hiçbir problem seq_len={seq_len}'e sığmıyor "
+                                 "(uzun sözel türler için --seq-len artırın, ör. 160)")
         self.boundaries = boundaries  # aşama i, batch < boundaries[i] iken
         self.B, self.T, self.seed = batch_size, seq_len, seed
         self.n = 0
@@ -557,7 +593,7 @@ def majority_baseline(val: list[dict], train_stages: list[list[dict]]) -> dict:
 
 
 # ------------------------------------------------------------------ tarif
-def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 64, seq_len: int = 64,
+def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 64, seq_len: int | None = None,
               n_per_stage: int = 20000, device: str = "auto", lr: float = 2e-3, seed: int = 1234,
               stage_fracs=None, bpe_vocab: int = 512, val_limit: int | None = None,
               overwrite: bool = False, max_digits: int = 3, reverse_answer: bool = False,
@@ -566,6 +602,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
               reverse_operands: bool = False, nope: bool = False, kinds="add", answer_pad: bool = False,
               pad_random: int = 0) -> dict:
     kinds = parse_kinds(kinds)
+    seq_len = resolve_mat_seq_len(seq_len, kinds, max_digits, pad_width)
     if pad_random < 0:
         raise ValueError("pad_random ≥ 0")
     if (answer_pad or pad_random) and pad_width:
@@ -581,12 +618,12 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
     if val_limit:
         heldout_n = min(heldout_n, val_limit)  # test/duman: ayrık setler de küçülür
     # Exam generation is independent from training randomness and stays fixed across train seeds.
-    seed_delta = seed - 1234
-    heldout = heldout_sets_by_kind(kinds, heldout_digits, heldout_n, seed=2, pad_width=pad_width)
+    heldout = heldout_sets_by_kind(kinds, heldout_digits, heldout_n, seed=2, pad_width=pad_width,
+                                   natural_max_digits=max_digits)
     banned_pairs = {problem_key(p) for items in heldout.values() for p in items}
     banned_pairs |= {operand_pair(p) for items in heldout.values() for p in items if p.get("kind", "add") == "add"}
     # Keep the historical curriculum seed (100) at the default recipe seed (1234).
-    stages = curriculum_problems(n_per_stage, val, seed=100 + seed_delta, max_digits=max_digits, banned_pairs=banned_pairs,
+    stages = curriculum_problems(n_per_stage, val, seed=curriculum_seed(seed), max_digits=max_digits, banned_pairs=banned_pairs,
                                  pad_width=pad_width, kinds=kinds)
     assert not ({p["family_id"] for p in val} & {p["family_id"] for st in stages for p in st})
     assert not (banned_pairs & {problem_key(p) for st in stages for p in st})
@@ -749,7 +786,7 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
     hd = tuple(heldout_digits) if heldout_digits else default_heldout_digits(md)
     pw = from_meta("pad_width", pad_width, None)
     kinds = parse_kinds(from_meta("kinds", kinds, ["add"]))
-    heldout = heldout_sets_by_kind(kinds, hd, heldout_n, pad_width=pw)
+    heldout = heldout_sets_by_kind(kinds, hd, heldout_n, pad_width=pw, natural_max_digits=md)
     rev_ops = bool(from_meta("reverse_operands", None, False))
     if rev_ops:
         val = [p | {"question": reverse_number_runs(p["question"])} for p in val]
@@ -1399,7 +1436,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ep-steps", type=int, default=40, help="gaia_smoke: bölüm başına adım")
     ap.add_argument("--arch", default="mlp", choices=("mlp", "transformer"), help="gaia_smoke")
     ap.add_argument("--batch", type=int, default=64)
-    ap.add_argument("--seq-len", type=int, default=64)
+    ap.add_argument("--seq-len", type=int, default=None,
+                    help="varsayılan 64 (mat_smoke'ta eski türler); yeni Urania türlerinde en uzun probleme göre")
     ap.add_argument("--n-per-stage", type=int, default=20000)
     ap.add_argument("--device", default="auto")
     ap.add_argument("--seed", type=int, default=1234, help="mat_smoke: model, curriculum, batch ve dolgu tohum tabanı")

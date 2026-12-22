@@ -187,7 +187,8 @@ def _fresh_v4_copy(fx, tmp_path, name):
     import shutil
 
     dst = tmp_path / name
-    shutil.copytree(fx["run"] / "gen-00000040", dst / "gen-00000040")
+    gen = sorted(fx["run"].glob("gen-*"))[0]  # V4 içe aktarım nesli (fixture adımı)
+    shutil.copytree(gen, dst / gen.name)
     shutil.copytree(fx["run"] / "tokenizer", dst / "tokenizer")
     return dst
 
@@ -319,3 +320,62 @@ def test_dry_plan_estimate_lines(tmp_path, capsys, monkeypatch):
     assert "tahmini kredi: 62.4 (TEST_KREDI=10/saat)" in out
     assert estimate_lines(100, None, {"name": "x", "hourly_credits_env": "YOK_ENV"}, None)[0].startswith(
         "tahmini süre: bilinmiyor")
+
+
+# ------------------------------------------------------------------ tur 8 inceleme düzeltmeleri
+def test_growth_requires_val_shards(tmp_path):
+    fx = _fixture(tmp_path, step=600, eval_every=2)
+    args = [a for a in _args(fx, "--stop-after", "1", "--growth") if a not in ("--val-shards", str(fx["val"]))]
+    with pytest.raises(SystemExit, match="--val-shards"):
+        main(args)
+
+
+def test_growth_policy_and_probe_cursor_survive_new_vm(tmp_path, monkeypatch):
+    import nyxzos.growth.trial as tr
+
+    monkeypatch.setattr(tr, "is_plateau", lambda recent, policy: True)
+    fx = _fixture(tmp_path, step=600, eval_every=2, growth_policy={"recent": [4.0] * 4, "retry": 0})
+    v4_only = _fresh_v4_copy(fx, tmp_path, "vm2")
+    store = tmp_path / "depo"
+    up = ["--upload-dir", str(store), "--upload-run", "r"]
+    assert main(_args(fx, "--stop-after", "4", "--growth", "--growth-trial-steps", "2", *up)) == 0
+    st1 = json.loads((latest_checkpoint(fx["run"]) / "state.json").read_text())
+    assert st1["growth_policy"]["retry"] == 602 + 2000  # güncel politika checkpoint state'inde
+    assert st1["growth_probe"]["kind"] == "parquet" and st1["growth_probe"]["consumed_batches"] > 0
+    # yeni VM: yalnız V4 kopyası + depo → politika ve sonda imleci state'ten gelir (growth_policy.json yok)
+    args = ["--run", str(v4_only), "--data-dir", str(fx["data"]), "--val-shards", str(fx["val"]), "--device", "cpu",
+            "--benchmark-file", str(fx["bench"]), "--tok", str(fx["run"] / "tokenizer"), "--growth",
+            "--growth-trial-steps", "2", "--stop-after", "2", *up]
+    assert main(args) == 0
+    st2 = json.loads((latest_checkpoint(v4_only) / "state.json").read_text())
+    assert st2["step"] == 606 and st2["growth_policy"]["retry"] == 2602  # retry korunarak yeni deneme yok
+    trials = v4_only / "growth_trials.jsonl"
+    assert not trials.exists() or "growth_trial" not in trials.read_text()
+    assert st2["growth_probe"]["consumed_batches"] == st1["growth_probe"]["consumed_batches"]  # baştan değil
+
+
+def test_eval_suite_write_error_warns_and_measures_role_before_cut(tmp_path, monkeypatch):
+    import nyxzos.model as nyx_model
+    from nyxzos.common.interfaces import USER_ID
+    from nyxzos.model import Transformer
+    from nyxzos.train.eval_suite import EvalSuiteHook, fixed_subset, run_eval_suite
+
+    torch.manual_seed(0)
+    model = Transformer(MCFG)
+
+    def fake_generate(model, idx, max_new, **kw):  # cevap + rol taklidi (<user> kimliği)
+        tail = TOK.encode("Tamam.") + [USER_ID] + TOK.encode("devam")
+        return torch.cat([idx, torch.tensor([tail])], 1)
+
+    monkeypatch.setattr(nyx_model, "generate", fake_generate)
+    rows = fixed_subset(EVAL_DIR, 1, 1234)
+    rep = run_eval_suite(model, TOK, rows, step=10, val_loss=2.0, max_new=8)
+    assert rep["overall"]["role_imitation_raw_ratio"] == 1.0  # kesimden ÖNCE ölçüldü
+    assert all(r["answer"] == "Tamam." and r["role_imitation_raw"] for r in rep["results"])  # kesilmiş cevap
+    out = tmp_path / "run"
+    out.mkdir()
+    (out / "eval_suite").write_text("dosya: dizin değil")  # mkdir/yazma OSError
+    hook = EvalSuiteHook(EVAL_DIR, TOK, every=10, per_category=1, max_new=8)
+    with pytest.warns(UserWarning, match="yazılamadı"):
+        assert hook({"step": 10, "model": model, "val_loss": 2.0, "out_dir": out}) is None
+    assert len(hook.reports) == 1  # ölçüm kaybolmadı, eğitim sürer

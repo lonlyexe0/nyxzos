@@ -76,6 +76,10 @@ def guard_parent_run(out_dir, init_from) -> None:
                          f"(out={out})")
 
 
+_CORE_STATE_KEYS = frozenset({"step", "model_config", "train_config", "data_state", "rng", "tokenizer_hash",
+                              "tokens_seen", "optimizer", "meta", "growth_history", "schema_version"})
+
+
 def is_v4_legacy_data_state(train_state) -> bool:
     """V4 pilot Prefetch durumu: {source, batches, digest} ve "kind" yok."""
     return (isinstance(train_state, dict) and "kind" not in train_state
@@ -243,7 +247,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
           abacus_rand_offset: int | None = None, nope: bool = False,
           run_meta: dict[str, Any] | None = None, on_checkpoint=None,
           growth_trial_hook=None, setup_metrics: dict[str, float] | None = None,
-          legacy_data_state: str | None = None) -> dict:
+          legacy_data_state: str | None = None, extra_state=None) -> dict:
     """init_from: ince ayar için ebeveyn run dizini veya gen-* nesli. Yalnız `out_dir`'de devam
     edilecek checkpoint YOKSA kullanılır: ağırlıklar (ve mimari) ebeveynden, optimizer/adım/veri
     imleci sıfırdan; state.json'a "parent" kaydı ve ebeveynin growth_history'si yazılır.
@@ -448,6 +452,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         log_fh.flush()
 
     def checkpoint() -> Path:
+        extra = dict(extra_state() or {}) if callable(extra_state) else {}  # ör. büyüme politikası, sonda imleci
         state = {
             **preserved_state_fields,
             "step": step,
@@ -473,6 +478,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                               "torch_compile": train_cfg.torch_compile},
             "params": model_param_counts(model),
         }
+        state.update({k: v for k, v in extra.items() if k not in _CORE_STATE_KEYS})
         with profiler.measure("checkpoint_write"):
             saved_path = save_checkpoint(out, model, optimizer, state)
         if on_checkpoint is not None:
