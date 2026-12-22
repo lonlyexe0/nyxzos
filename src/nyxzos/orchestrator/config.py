@@ -179,12 +179,17 @@ def build_brain(path: str | Path, brain_cls):
         expert_gen = gen | spec.get("generation", {})
         # dil (Kalliope): sohbet şablonu (rol kimlikleri, eğitim = çıkarım); diğerleri 'Soru: …' düz istem
         maker = make_dil_expert_callable if name == "dil" else make_expert_callable
+        rep = read_representation(spec["run"], spec.get("gosterim"))  # run gösterimi (ters/dolgu) → istem/çıktı
+        pc_kw = {}
+        if rep.get("position_coupling") and name != "dil":  # Position Coupling ile eğitilmiş uzman: aynı konumlar
+            from nyxzos.train.recipes import position_coupling_fns
+
+            pc_kw = {"position_fn": position_coupling_fns(loaded.tokenizer, rep["position_coupling"])[1]}
         fn = maker(loaded, max_new_tokens=expert_gen["max_new_tokens"],
                                   temperature=expert_gen["temperature"], top_k=expert_gen["top_k"],
                                   repetition_penalty=expert_gen["repetition_penalty"],
                                   no_repeat_ngram_size=expert_gen["no_repeat_ngram_size"], top_p=expert_gen["top_p"],
-                                  min_new_tokens=expert_gen["min_new_tokens"], seed=seed)
-        rep = read_representation(spec["run"], spec.get("gosterim"))  # run gösterimi (ters/dolgu) → istem/çıktı
+                                  min_new_tokens=expert_gen["min_new_tokens"], seed=seed, **pc_kw)
         reps[name] = rep
         experts[name] = wrap_expert(fn, rep)
     memory = None
