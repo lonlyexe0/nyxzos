@@ -49,9 +49,13 @@ def test_cli_fits_router_from_training_split_when_config_has_no_model(tmp_path: 
         _cleanup_orchestrator_imports(installed)
     report = json.loads(out.read_text(encoding="utf-8"))
     assert report["n_requested"] == 1000
+    assert report["set_version"] == "routing_v2_template_family"
     assert report["ogrenilmis_kaynak"] == "train_dev"
     assert report["oneri"] in {"kurallar", "ogrenilmis"}
     assert report["config_experts"] == ["dil", "mat"]
+    assert report["aile_ayrik"]["split_kind"] == "family-disjoint"
+    assert report["aile_ayrik"]["set_version"] == report["set_version"]
+    assert set(report["aile_ayrik"]["train_families"]).isdisjoint(report["aile_ayrik"]["test_families"])
     assert "oneri" in capsys.readouterr().out
 
 
@@ -75,3 +79,5 @@ def test_cli_loads_configured_learned_router_without_refitting(tmp_path: Path):
     report = json.loads(out.read_text(encoding="utf-8"))
     assert report["ogrenilmis_kaynak"] == "config_model"
     assert report["model_meta"]["fixture"] is True
+    assert report["set_version"] == "routing_v2_template_family"
+    assert "aile_ayrik" in report

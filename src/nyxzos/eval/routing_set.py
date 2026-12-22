@@ -9,6 +9,10 @@ from pathlib import Path
 from typing import Any
 
 
+SET_VERSION = "routing_v2_template_family"
+_FAMILY_TEST = frozenset({"chat_en", "math_expr_en", "math_word_en", "physics_en", "code_en",
+                          "address_mat_tr", "not_yet_code_en", "unknown_en"})
+
 # Her aile aynı yönlendirme kalıbının yalnızca sözcük/değer varyantlarını içerir.
 _FAMILIES = (
     ("chat_tr", "chat", ["dil"], "tr", ["{topic} hakkında kısa bilgi verir misin?", "Bana {topic} konusunu anlat."]),
@@ -35,17 +39,13 @@ _CODE_EN = ("sort a list", "count dictionary values", "reverse a string", "filte
 
 
 def generate_routing_set(n: int = 1200, seed: int = 0) -> list[dict[str, Any]]:
-    """JSONL uyumlu satırlar üret; her şablon ailesi tek split'te kalır."""
+    """Her ailede şablon-ayrık train/test ve ayrıca aile-ayrık test etiketleri üret."""
     if n < 1000:
         raise ValueError("routing değerlendirme kümesi en az 1000 örnek olmalı")
     rng = random.Random(seed)
-    # Kilitli test her intent sınıfını içerir; varyantlar aynı ailede kalır.
-    test_families = {"chat_en", "math_expr_en", "math_word_en", "physics_tr", "code_en",
-                     "address_mat_tr", "address_dil_en", "not_yet_physics_tr",
-                     "not_yet_code_en", "unknown_en"}
-    dev_families = {"physics_en", "code_tr", "unknown_tr"}
-    assignment = {row[0]: ("test" if row[0] in test_families else
-                           "dev" if row[0] in dev_families else "train") for row in _FAMILIES}
+    family_names = {row[0] for row in _FAMILIES}
+    if not _FAMILY_TEST <= family_names or _FAMILY_TEST == family_names:
+        raise RuntimeError("aile-ayrık routing bölümü aile envanteriyle tutarsız")
     rows = []
     for i in range(n):
         family, intent, experts, language, templates = _FAMILIES[i % len(_FAMILIES)]
@@ -53,7 +53,9 @@ def generate_routing_set(n: int = 1200, seed: int = 0) -> list[dict[str, Any]]:
         pool = (_CODE_TR if language == "tr" else _CODE_EN) if intent == "code" else (
             _TOPICS_TR if language == "tr" else _TOPICS_EN)
         topic = rng.choice(pool)
-        template = templates[rng.randrange(len(templates))]
+        # Her familyada şablonlar dengeli biçimde train ve template-test'e dağılır.
+        template_index = (i // len(_FAMILIES)) % len(templates)
+        template = templates[template_index]
         text = template.format(a=a, b=b, topic=topic)
         # Kontrollü yüzey çeşitliliği; etiket semantiği değişmez.
         if i % 7 == 0:
@@ -66,7 +68,10 @@ def generate_routing_set(n: int = 1200, seed: int = 0) -> list[dict[str, Any]]:
         expected_experts = [intent.split(":", 1)[1]] if intent.startswith("not_yet:") else list(experts)
         rows.append({"id": f"route-{i + 1:05d}", "text": text, "experts": expected_experts,
                      "intent": intent, "language": language, "family_id": family,
-                     "split": assignment[family], "available_experts": available})
+                     "template_id": f"{family}:t{template_index}",
+                     "split": "train" if template_index == 0 else "test",
+                     "family_split": "family_test" if family in _FAMILY_TEST else "family_train",
+                     "set_version": SET_VERSION, "available_experts": available})
     return rows
 
 
@@ -79,9 +84,11 @@ def write_routing_set(path: str | Path, n: int = 1200, seed: int = 0) -> dict[st
     for row in rows:
         split_families.setdefault(row["split"], set()).add(row["family_id"])
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    return {"path": str(path), "n": len(rows), "sha256": digest,
-            "split_counts": {name: sum(r["split"] == name for r in rows) for name in ("train", "dev", "test")},
-            "family_counts": {name: len(items) for name, items in split_families.items()}}
+    return {"path": str(path), "set_version": SET_VERSION, "n": len(rows), "sha256": digest,
+            "split_counts": {name: sum(r["split"] == name for r in rows) for name in ("train", "test")},
+            "family_counts": {name: len(items) for name, items in split_families.items()},
+            "family_split_counts": {name: sum(r["family_split"] == name for r in rows)
+                                    for name in ("family_train", "family_test")}}
 
 
 def main(argv: list[str] | None = None) -> int:
