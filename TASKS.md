@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| Tur 33: SFT dil uzmanı bağlama (meta data_kind=sft → format_chat şablonu + <end_turn>/rol kimliğinde durma; Brain sft_chat: sosyal kapalı, süzgeç acik, son K tur) | claude | mimari | bitti | cli/chat.py, orchestrator/brain.py, orchestrator/config.py, configs/brain_v5.yaml (yorum) |
+| Tur 34: V6 Gaia residual (analitik öncül + öğrenilmiş düzeltme) + ensemble belirsizliği; gaia_smoke --residual/--ensemble/--world-predict; eval.world_predict çoklu model karşılaştırması | claude | mimari | bitti | world_model/core.py, world_model/loop.py, eval/world_predict.py, eval/world_eval.py (küçük), train/recipes.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |

@@ -60,6 +60,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 
 from nyxzos.common.config import ModelConfig, TrainConfig, param_count
@@ -1798,10 +1799,23 @@ def gaia_episode_preds(pred, episodes, horizons) -> list[dict]:
     return rows
 
 
+def _spearman(a, b) -> float | None:
+    """Sıra korelasyonu (bağlar ortalama sıra yerine kararlı argsort; küçük duman için yeterli)."""
+    if len(a) < 3:
+        return None
+    ra, rb = np.argsort(np.argsort(a)), np.argsort(np.argsort(b))
+    sa, sb = ra.std(), rb.std()
+    return float(((ra - ra.mean()) * (rb - rb.mean())).mean() / (sa * sb)) if sa and sb else None
+
+
 def gaia_smoke(out: Path, steps: int = 200, episodes: int = 60, ep_steps: int = 40, arch: str = "mlp",
-               horizons=(1, 5, 20), seed: int = 42, overwrite: bool = False) -> dict:
+               horizons=(1, 5, 20), seed: int = 42, overwrite: bool = False, residual: bool = False,
+               ensemble: int = 1, world_predict: int | None = None) -> dict:
     """Tek komut: nyxzos.world.gen → world_model train (steps = epoch) → eval.world_eval (sabit-hız ve
-    değişim-yok taban çizgileriyle 1/5/20 adım RMSE oranları; val bölümü, yoksa tümü). Çıktı: <out>/ozet.json."""
+    değişim-yok taban çizgileriyle 1/5/20 adım RMSE oranları; val bölümü, yoksa tümü). Çıktı: <out>/ozet.json.
+    V6: residual (analitik öncül + düzeltme; ozet'e yalnız-öncül rollout'u da yazılır), ensemble N (üyeler arası
+    std = belirsizlik; val geçişlerinde belirsizlik ↔ hata ilişkisi), world_predict=n → eval.world_predict
+    karşılaştırması (analitik referans + bu Gaia; görülen/görülmemiş koşul) <out>/world_predict.json."""
     from nyxzos.eval.world_eval import evaluate_world_model, load_predictor, load_world_episodes
     from nyxzos.world.gen import main as gen_main
     from nyxzos.world_model import load_transitions, train_world_model
@@ -1819,7 +1833,8 @@ def gaia_smoke(out: Path, steps: int = 200, episodes: int = 60, ep_steps: int = 
     tr = [t for t in allt if t.get("split", "train") == "train"]
     va = [t for t in allt if t.get("split") == "val"]
     log: list = []
-    wm = train_world_model(tr or allt, va, arch=arch, epochs=steps, seed=seed, out_dir=out / "gaia", log=log)
+    wm = train_world_model(tr or allt, va, arch=arch, epochs=steps, seed=seed, out_dir=out / "gaia", log=log,
+                           residual=residual, ensemble=ensemble)
     eps = load_world_episodes(data, split="val") or load_world_episodes(data)
     hz = [h for h in horizons if h <= ep_steps] or [1]
     pred, label = load_predictor(out / "gaia")
@@ -1832,7 +1847,28 @@ def gaia_smoke(out: Path, steps: int = 200, episodes: int = 60, ep_steps: int = 
             "train_loss": {"ilk": log[0]["loss"] if log else None, "son": log[-1]["loss"] if log else None},
             "horizons": hz, "preds": "preds.jsonl (bölüm × ufuk)", "rollout": ev.get("rollout", {}).get("overall", ev.get("rollout")),
             "surprise": ev.get("surprise", {}).get("summary", ev.get("surprise")),
-            "toplam_saniye": time.perf_counter() - t0}
+            "residual": bool(residual), "ensemble": int(ensemble)}
+    if residual:
+        from nyxzos.world_model import AnalyticStepPredictor
+
+        prior = evaluate_world_model(AnalyticStepPredictor(), eps, model_name="analitik_oncul", horizons=hz, seed=seed)
+        ozet["analitik_oncul_rollout"] = prior.get("rollout", {}).get("overall", prior.get("rollout"))
+    if ensemble > 1:
+        ref = va or tr or allt
+        err, unc = wm.errors(ref), wm.uncertainty(ref)
+        hi = unc > np.median(unc)
+        ozet["belirsizlik"] = {"n": len(unc), "ortalama": float(unc.mean()),
+                               "hata_yuksek_belirsizlik": float(err[hi].mean()) if hi.any() else None,
+                               "hata_dusuk_belirsizlik": float(err[~hi].mean()) if (~hi).any() else None,
+                               "spearman_hata": _spearman(err, unc)}
+    if world_predict:
+        from nyxzos.eval.world_predict import compare_world_predict
+
+        wp = compare_world_predict(["analitik", str(out / "gaia")], n=int(world_predict), seed=seed)
+        (out / "world_predict.json").write_text(json.dumps(wp, ensure_ascii=False, indent=1, default=str),
+                                                encoding="utf-8")
+        ozet["world_predict"] = wp["by_condition"]
+    ozet["toplam_saniye"] = time.perf_counter() - t0
     (out / "eval_world.json").write_text(json.dumps(ev, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     (out / "ozet.json").write_text(json.dumps(ozet, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     return ozet
@@ -1853,6 +1889,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--episodes", type=int, default=60, help="gaia_smoke: bölüm sayısı")
     ap.add_argument("--ep-steps", type=int, default=40, help="gaia_smoke: bölüm başına adım")
     ap.add_argument("--arch", default="mlp", choices=("mlp", "transformer"), help="gaia_smoke")
+    ap.add_argument("--residual", action="store_true", help="gaia_smoke: analitik öncül + öğrenilmiş düzeltme")
+    ap.add_argument("--ensemble", type=int, default=1, help="gaia_smoke: üye sayısı (belirsizlik = üye std)")
+    ap.add_argument("--world-predict", type=int, default=None, metavar="N",
+                    help="gaia_smoke: eval.world_predict karşılaştırması (N ≥ 300 sahne; analitik + bu Gaia)")
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--seq-len", type=int, default=None,
                     help="varsayılan 64 (mat_smoke'ta eski türler); yeni Urania türlerinde en uzun probleme göre")
@@ -1940,7 +1980,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.recipe == "gaia_smoke":
         r = gaia_smoke(a.out, steps=a.steps or 200, episodes=a.episodes, ep_steps=a.ep_steps, arch=a.arch,
-                       overwrite=a.overwrite)
+                       overwrite=a.overwrite, residual=a.residual, ensemble=a.ensemble,
+                       world_predict=a.world_predict)
         print(json.dumps({"horizons": r["horizons"], "ozet": str(a.out / "ozet.json")}, ensure_ascii=False))
         return 0
     if a.recipe == "dil_sft_smoke":

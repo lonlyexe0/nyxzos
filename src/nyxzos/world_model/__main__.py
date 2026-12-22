@@ -20,6 +20,8 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--epochs", type=int, default=200)
     t.add_argument("--lr", type=float, default=3e-3)
     t.add_argument("--seed", type=int, default=0)
+    t.add_argument("--residual", action="store_true", help="analitik öncül + öğrenilmiş düzeltme")
+    t.add_argument("--ensemble", type=int, default=1, help="üye sayısı (belirsizlik = üyeler arası std)")
     r = sub.add_parser("rollout")
     r.add_argument("--model", required=True)
     r.add_argument("--data", required=True)
@@ -36,7 +38,8 @@ def main(argv: list[str] | None = None) -> int:
         tr = [x for x in allt if x.get("split", "train") == "train"]
         val = [x for x in allt if x.get("split") == "val"]
         log: list = []
-        wm = train_world_model(tr, val, arch=a.arch, epochs=a.epochs, lr=a.lr, seed=a.seed, out_dir=a.out, log=log)
+        wm = train_world_model(tr, val, arch=a.arch, epochs=a.epochs, lr=a.lr, seed=a.seed, out_dir=a.out, log=log,
+                               residual=a.residual, ensemble=a.ensemble)
         print(json.dumps({"kaydedildi": a.out, "n_train": len(tr), "n_val": len(val), "k": wm.cfg.k,
                           "ilk_kayip": log[0]["loss"] if log else None, "son_kayip": log[-1]["loss"] if log else None,
                           "err_mu": wm.err_mu, "err_sigma": wm.err_sigma}, ensure_ascii=False))

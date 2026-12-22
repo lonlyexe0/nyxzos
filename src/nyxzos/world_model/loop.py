@@ -158,7 +158,7 @@ class GaiaPredictor:
                 sample_dt: float = 0.05) -> Prediction:
         from nyxzos.world_model.core import DYN, encode_state
 
-        state = obs_to_world_state(obs)
+        state = {**obs_to_world_state(obs), "dt": self.train_dt}  # residual öncülü Gaia adımıyla çalışır
         k = self.wm.cfg.k
         ids = [o["id"] for o in state["objects"]]
         i = ids.index(target)
@@ -166,10 +166,13 @@ class GaiaPredictor:
         fx, fy = (float(force[0]), float(force[1])) if verb != "drop" else (0.0, 0.0)
         n_push = max(1, round(duration / self.train_dt))
         n_total = max(n_push, math.ceil(horizon / self.train_dt - 1e-9))  # ufku tam kapsa (round(12,5)=12 eksik kalırdı)
-        traj = []
+        traj, unc = [], 0.0
         for s in range(n_total):
             act = {"type": "push", "obj": target, "fx": fx, "fy": fy} if s < n_push else {"type": "wait"}
             vec = self.wm.step(vec, act, state)
+            std = getattr(self.wm, "last_std", None)
+            if std is not None:  # ensemble: hedef konum Δ std'si, adımlar boyunca birikir (bağımsız varsayımı, √Σσ²)
+                unc += float(std[i, 0] ** 2 + std[i, 1] ** 2)
             traj.append(((s + 1) * self.train_dt, vec[i, DYN].copy()))
         traj = [(0.0, encode_state(state, k)[i, DYN].copy())] + traj
         times, pos, vel = [], [], []
@@ -184,6 +187,8 @@ class GaiaPredictor:
         hy = _obj(obs, target)["size"][1] / 2
         fell = tb is not None and any(p[1] + hy < tb["top"] for p in pos)
         detail: dict[str, Any] = {"adim": n_total, "train_dt": self.train_dt}
+        if getattr(self.wm.cfg, "ensemble", 1) > 1:
+            detail["belirsizlik_m"] = math.sqrt(unc)  # 'beklenmeyen olay' sezgisi: yüksekse tahmine güvenme
         if fell:  # iniş: düştükten sonra zemine (y ≈ yarı yükseklik) ilk değdiği örnek
             k_fall = next(n for n, p in enumerate(pos) if p[1] + hy < tb["top"])
             land = next((n for n in range(k_fall, len(pos)) if pos[n][1] <= hy + 0.01), None)
