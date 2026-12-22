@@ -21,6 +21,7 @@ COMMAND_MODULES = {
     "world": "nyxzos.world.gen",
     "tokenizer": "nyxzos.tokenizer.train",
     "data": "nyxzos.data.cli",
+    "audit-leakage": "nyxzos.data.audit_leakage",
     "data-report": "nyxzos.data.report",
     "data-quality": "nyxzos.data.quality_report",
     "import-run": "nyxzos.importer",
