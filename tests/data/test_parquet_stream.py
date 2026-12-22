@@ -41,6 +41,22 @@ def test_parquet_stream_resume_matches_uninterrupted_without_repeats(tmp_path):
     assert "seen_ids" in resumed.state_dict()
 
 
+def test_parquet_stream_rank_partition_and_rank_specific_resume(tmp_path):
+    path = _source(tmp_path / "ranked.parquet", [f"belge {i} " + ("x" * 60) for i in range(12)])
+    streams = [ParquetStream(path, ByteTokenizer(), 1, 8, seed=31, rank=r, world_size=2)
+               for r in range(2)]
+    rows0, rows1 = set(streams[0]._row_order), set(streams[1]._row_order)
+    assert rows0.isdisjoint(rows1)
+    assert rows0 | rows1 == set(range(12))
+    streams[1].next_batch()
+    state = json.loads(json.dumps(streams[1].state_dict()))
+    expected = streams[1].next_batch()
+    resumed = ParquetStream(path, ByteTokenizer(), 1, 8, seed=0, rank=1, world_size=2, state=state)
+    assert _batch(resumed) == (expected[0].tolist(), expected[1].tolist())
+    with pytest.raises(ValueError, match="rank/world_size"):
+        ParquetStream(path, ByteTokenizer(), 1, 8, rank=0, world_size=2, state=state)
+
+
 def test_parquet_stream_rejects_changed_source(tmp_path):
     path = _source(tmp_path / "tiny.parquet")
     stream = ParquetStream(path, ByteTokenizer(), 1, 6)
@@ -152,6 +168,20 @@ def test_weighted_mix_is_deterministic_resumable_and_reports_per_source_consumpt
     suffix = [_batch(resumed) for _ in range(11)]
     assert prefix + suffix == full_batches
     assert resumed.source_batch_counts == full.source_batch_counts
+
+
+def test_weighted_mix_partitions_each_source_and_restores_rank(tmp_path):
+    path = _mix_file(tmp_path / "ranked-mix.parquet", "mix", n=12)
+    spec = [{"name": "mix", "ratio": 1.0, "paths": [path]}]
+    streams = [WeightedParquetStream(spec, ByteTokenizer(), 1, 8, seed=5, rank=r, world_size=2)
+               for r in range(2)]
+    rows = [set(stream.streams[0]._row_order) for stream in streams]
+    assert rows[0].isdisjoint(rows[1]) and rows[0] | rows[1] == set(range(12))
+    streams[0].next_batch()
+    state = json.loads(json.dumps(streams[0].state_dict()))
+    expected = _batch(streams[0])
+    resumed = WeightedParquetStream(spec, ByteTokenizer(), 1, 8, seed=0, rank=0, world_size=2, state=state)
+    assert _batch(resumed) == expected
 
 
 def test_weighted_mix_warns_and_tracks_epoch_when_source_repeats(tmp_path):

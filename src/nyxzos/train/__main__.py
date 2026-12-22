@@ -29,7 +29,8 @@ from pathlib import Path
 from nyxzos.common.config import ModelConfig, TrainConfig, load_yaml, model_config_from_yaml, train_config_from_yaml
 from nyxzos.common.interfaces import CKPT_STATE, EOS_ID, ByteTokenizer, ListTokenStream, iter_texts, load_tokenizer
 from nyxzos.train.checkpoint import latest_checkpoint, upgrade_checkpoint_state
-from nyxzos.train.loop import model_config_from_dict, resolve_generation, train
+from nyxzos.train.loop import (distributed_env, init_distributed, model_config_from_dict,
+                               resolve_generation, train)
 
 
 def _text_streams(path: Path, batch: int, seq_len: int, seed: int):
@@ -182,7 +183,10 @@ def resolve_dataset_identity(dataset_meta: dict, index: dict, prior_meta: dict, 
     return str(dataset_id), str(dataset_version) if dataset_version is not None else None
 
 
-def _dir_streams(kind: str, path: Path, tok, batch: int, seq_len: int, seed: int):
+def _dir_streams(kind: str, path: Path, tok, batch: int, seq_len: int, seed: int, *,
+                 rank: int = 0, world_size: int = 1):
+    if world_size > 1 and kind == "sft":
+        raise NotImplementedError("SftStream rank bölüştürmesi bu sürümde yok; shard/parquet kullanın")
     try:
         if kind == "sft":
             from nyxzos.data import SftStream as Stream
@@ -204,11 +208,12 @@ def _dir_streams(kind: str, path: Path, tok, batch: int, seq_len: int, seed: int
         raise SystemExit(f"shard tokenizer hash'i tokenizer içeriğiyle uyuşmuyor: {shard_hash!r}")
     stream_hash = shard_hash
     try:
-        train_s = Stream(path, batch, seq_len, split="train", seed=seed, tokenizer_hash=stream_hash)
+        kwargs = {"rank": rank, "world_size": world_size} if kind != "sft" else {}
+        train_s = Stream(path, batch, seq_len, split="train", seed=seed, tokenizer_hash=stream_hash, **kwargs)
     except NotImplementedError as e:
         raise SystemExit(f"{Stream.__name__} henüz uygulanmadı (data görevi): {e}") from e
     # Yalnız gerçekten olmayan val bölümü isteğe bağlıdır; bütünlük (SHA-256) hataları yükselir.
-    val_s = Stream(path, batch, seq_len, split="val", seed=seed + 1, tokenizer_hash=stream_hash) \
+    val_s = Stream(path, batch, seq_len, split="val", seed=seed + 1, tokenizer_hash=stream_hash, **kwargs) \
         if _has_split(path, "val") else None
     return train_s, val_s
 
@@ -286,6 +291,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="offset: batch başına sabit kaydırma (RoPE göreli → ~etkisiz) · sorted: satır başına "
                          "sıralı rastgele konumlar")
     args = ap.parse_args(argv)
+    rank, world_size, local_rank = distributed_env()
 
     def expand(value):
         if isinstance(value, str):
@@ -415,6 +421,12 @@ def main(argv: list[str] | None = None) -> int:
         train_cfg = replace(train_cfg, total_steps=args.steps)
     if args.device is not None:
         train_cfg = replace(train_cfg, device=args.device)
+    distributed_created = init_distributed(train_cfg.device)
+    if distributed_created:
+        import atexit
+        import torch.distributed as dist
+
+        atexit.register(lambda: dist.destroy_process_group() if dist.is_initialized() else None)
 
     if not data_path.exists():
         raise SystemExit(f"veri bulunamadı: {data_path}")
@@ -452,6 +464,8 @@ def main(argv: list[str] | None = None) -> int:
 
     tokenization_seconds = tokenizer_load_seconds = stream_prepare_seconds = 0.0
     if kind == "text":
+        if world_size > 1:
+            raise NotImplementedError("text ListTokenStream rank bölüştürmesi yok; shard/parquet kullanın")
         setup_started = time.perf_counter()
         tok, stream, val = _text_streams(data_path, train_cfg.micro_batch, train_cfg.seq_len, train_cfg.seed)
         tokenization_seconds = time.perf_counter() - setup_started
@@ -466,26 +480,29 @@ def main(argv: list[str] | None = None) -> int:
             train_sources, val_sources = configured_parquet_sources(data_path, source_specs)
             stream = WeightedParquetStream(train_sources, tok, train_cfg.micro_batch, train_cfg.seq_len,
                                            seed=train_cfg.seed, filter_config=filter_config,
-                                           benchmark_paths=benchmark_paths)
+                                           benchmark_paths=benchmark_paths, rank=rank, world_size=world_size)
             val = (WeightedParquetStream(val_sources, tok, train_cfg.micro_batch, train_cfg.seq_len,
                                          seed=train_cfg.seed + 1, filter_config=filter_config,
-                                         benchmark_paths=benchmark_paths) if val_sources else None)
+                                         benchmark_paths=benchmark_paths, rank=rank, world_size=world_size)
+                   if val_sources else None)
         else:
             parquet_paths, val_paths = parquet_split_paths(data_path)
             if not parquet_paths:
                 raise SystemExit(f"Parquet dosyası bulunamadı: {data_path}")
             stream = ParquetStream(parquet_paths, tok, train_cfg.micro_batch, train_cfg.seq_len,
                                    seed=train_cfg.seed, filter_config=filter_config,
-                                   benchmark_paths=benchmark_paths)
+                                   benchmark_paths=benchmark_paths, rank=rank, world_size=world_size)
             val = (ParquetStream(val_paths, tok, train_cfg.micro_batch, train_cfg.seq_len, seed=train_cfg.seed + 1,
-                                 filter_config=filter_config, benchmark_paths=benchmark_paths)
+                                 filter_config=filter_config, benchmark_paths=benchmark_paths,
+                                 rank=rank, world_size=world_size)
                    if val_paths else None)
     else:
         setup_started = time.perf_counter()
         tok = _find_tokenizer(data_path, tok_path, parent_run or (args.resume_run if args.resume_run else None))
         tokenizer_load_seconds = time.perf_counter() - setup_started
         setup_started = time.perf_counter()
-        stream, val = _dir_streams(kind, data_path, tok, train_cfg.micro_batch, train_cfg.seq_len, train_cfg.seed)
+        stream, val = _dir_streams(kind, data_path, tok, train_cfg.micro_batch, train_cfg.seq_len,
+                                   train_cfg.seed, rank=rank, world_size=world_size)
         stream_prepare_seconds = time.perf_counter() - setup_started
     if mcfg.vocab_size == 0:  # yaml'da vocab_size: 0 → tokenizer'dan al
         mcfg = replace(mcfg, vocab_size=tok.vocab_size)
@@ -497,9 +514,20 @@ def main(argv: list[str] | None = None) -> int:
     if parent_gen is not None:
         parent_state = json.loads((parent_gen / CKPT_STATE).read_text(encoding="utf-8"))
         parent_tokenizer_hash = parent_state.get("tokenizer_hash")
-    checkpoint_tokenizer_hash = _save_tokenizer_safely(
-        tok, out_path, resume=not args.no_resume or args.resume_run is not None,
-        compatible_hash=parent_tokenizer_hash)
+    if world_size > 1:
+        import torch.distributed as dist
+
+        values = [None]
+        if rank == 0:
+            values[0] = _save_tokenizer_safely(
+                tok, out_path, resume=not args.no_resume or args.resume_run is not None,
+                compatible_hash=parent_tokenizer_hash)
+        dist.broadcast_object_list(values, src=0)
+        checkpoint_tokenizer_hash = values[0]
+    else:
+        checkpoint_tokenizer_hash = _save_tokenizer_safely(
+            tok, out_path, resume=not args.no_resume or args.resume_run is not None,
+            compatible_hash=parent_tokenizer_hash)
     dataset_meta = doc if doc else {}
     index_path = data_path / "index.json" if data_path.is_dir() else None
     index = json.loads(index_path.read_text(encoding="utf-8")) if index_path and index_path.is_file() else {}
@@ -526,7 +554,7 @@ def main(argv: list[str] | None = None) -> int:
     setup_metrics = ({"tokenization": tokenization_seconds} if kind == "text" else
                      {"tokenizer_load": tokenizer_load_seconds, "data_prepare": stream_prepare_seconds})
     uploader = None
-    if args.upload_dir is not None:
+    if args.upload_dir is not None and rank == 0:
         from nyxzos.train.upload import CheckpointUploader, LocalDirBackend
 
         uploader = CheckpointUploader(LocalDirBackend(args.upload_dir), args.upload_run or out_path.name,
@@ -543,7 +571,8 @@ def main(argv: list[str] | None = None) -> int:
 
             uploader.close(final=latest_checkpoint(out_path), timeout=600)
     summary["data_kind"] = kind
-    print(json.dumps(summary, ensure_ascii=False))
+    if rank == 0:
+        print(json.dumps(summary, ensure_ascii=False))
     return 0
 
 

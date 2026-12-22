@@ -98,6 +98,8 @@ class ParquetStream:
         filter_config: ParquetFilterConfig | dict[str, Any] | None = None,
         benchmark_paths: list[str | Path] | tuple[str | Path, ...] = (),
         state: dict[str, Any] | None = None,
+        rank: int = 0,
+        world_size: int = 1,
     ) -> None:
         if batch_size < 1 or seq_len < 1 or (dedup_capacity is not None and dedup_capacity < 0):
             raise ValueError("batch_size/seq_len pozitif ve dedup_capacity >= 0 olmalı")
@@ -126,6 +128,9 @@ class ParquetStream:
         self.tokenizer = tokenizer
         self.tokenizer_hash = str(getattr(tokenizer, "hash", ""))
         self.B, self.T = int(batch_size), int(seq_len)
+        self.rank, self.world_size = int(rank), int(world_size)
+        if self.world_size < 1 or not 0 <= self.rank < self.world_size:
+            raise ValueError("rank/world_size geçersiz")
         self.seed, self.shuffle = int(seed), bool(shuffle)
         benchmark_paths = list(benchmark_paths)
         self.document_filter = ParquetDocumentFilter(filter_config, benchmark_paths)
@@ -146,6 +151,10 @@ class ParquetStream:
         self._rows = range(total_rows)  # lazy-sized sequence; no per-document tuple allocation
         if not self._rows:
             raise ValueError("Parquet kaynağında belge yok")
+        self.rows_per_rank = len(self._rows) // self.world_size
+        if self.rows_per_rank < 1:
+            raise ValueError("rank başına en az bir Parquet belgesi olmalı")
+        self.distributed_rows = self.rows_per_rank * self.world_size
         self.epoch = 0
         self._row_order = self._make_row_order() if state is None else []
         self.row_order_pos = 0
@@ -175,10 +184,10 @@ class ParquetStream:
 
     def _make_row_order(self) -> range | list[int]:
         if not self.shuffle:
-            return range(len(self._rows))
+            return list(range(self.rank, self.distributed_rows, self.world_size))
         order = list(range(len(self._rows)))
         random.Random(self.seed + self.epoch).shuffle(order)
-        return order
+        return order[:self.distributed_rows][self.rank::self.world_size]
 
     def _row_at(self, position: int) -> tuple[int, int, int]:
         row_index = self._row_order[position]
@@ -190,9 +199,9 @@ class ParquetStream:
     def _next_document(self) -> bool:
         visited = 0
         while True:
-            if visited >= len(self._rows):
+            if visited >= self.rows_per_rank:
                 return False
-            if self.row_order_pos >= len(self._rows):
+            if self.row_order_pos >= self.rows_per_rank:
                 self.epoch += 1
                 self.row_order_pos = 0
                 self._row_order = self._make_row_order()
@@ -279,6 +288,7 @@ class ParquetStream:
     def state_dict(self) -> dict[str, Any]:
         return {
             "kind": "parquet", "sources": [dict(x) for x in self.identities], "text_column": self.text_column,
+            "rank": self.rank, "world_size": self.world_size,
             "id_column": self.id_column, "source_column": self.source_column, "has_ids": list(self.has_ids),
             "has_source": list(self.has_source),
             "row_group_counts": [list(x) for x in self.row_counts], "row_group": self.row_group, "row": self.row,
@@ -318,6 +328,8 @@ class ParquetStream:
             raise ValueError("Resume Parquet sütunları uyuşmuyor")
         if state.get("filter_version") != self.filter_version:
             raise ValueError("Resume filtre sürümü uyuşmuyor")
+        if int(state.get("rank", 0)) != self.rank or int(state.get("world_size", 1)) != self.world_size:
+            raise ValueError("Resume Parquet rank/world_size uyuşmazlığı")
         if int(state.get("batch_size", -1)) != self.B or int(state.get("seq_len", -1)) != self.T:
             raise ValueError("Resume batch_size/seq_len uyuşmazlığı")
         if int(state.get("dedup_capacity", -1)) != self.dedup_capacity:
@@ -327,7 +339,7 @@ class ParquetStream:
         self.seed, self.shuffle = int(state["seed"]), bool(state["shuffle"])
         self.epoch, self.row_order_pos = int(state["epoch"]), int(state["row_order_pos"])
         self._row_order = self._make_row_order()
-        if not 0 <= self.row_order_pos <= len(self._rows):
+        if not 0 <= self.row_order_pos <= self.rows_per_rank:
             raise ValueError("Resume row imleci aralık dışında")
         self.file_index, self.row_group, self.row = (
             int(state["file_index"]), int(state["row_group"]), int(state["row"])
@@ -374,11 +386,15 @@ class WeightedParquetStream:
     """Adlandırılmış Parquet kaynaklarından deterministik, oranlı batch karışımı."""
 
     def __init__(self, sources: list[dict[str, Any]], tokenizer: Any, batch_size: int, seq_len: int, *,
-                 seed: int = 0, filter_config=None, benchmark_paths=(), state=None):
+                 seed: int = 0, filter_config=None, benchmark_paths=(), state=None,
+                 rank: int = 0, world_size: int = 1):
         if not sources:
             raise ValueError("weighted Parquet akışı en az bir kaynak ister")
         self.names: list[str] = []
         self.weights: list[float] = []
+        self.rank, self.world_size = int(rank), int(world_size)
+        if self.world_size < 1 or not 0 <= self.rank < self.world_size:
+            raise ValueError("rank/world_size geçersiz")
         self.replay_sources: list[bool] = []
         self.streams: list[ParquetStream] = []
         for spec in sources:
@@ -393,7 +409,8 @@ class WeightedParquetStream:
             self.replay_sources.append(replay)
             self.streams.append(ParquetStream(paths, tokenizer, batch_size, seq_len, seed=seed,
                                               shuffle=replay, filter_config=filter_config,
-                                              benchmark_paths=benchmark_paths))
+                                              benchmark_paths=benchmark_paths, rank=self.rank,
+                                              world_size=self.world_size))
         total = sum(self.weights)
         self.normalized_weights = [value / total for value in self.weights]
         self.credits = [0.0] * len(self.names)
@@ -450,6 +467,7 @@ class WeightedParquetStream:
     def state_dict(self) -> dict[str, Any]:
         return {
             "kind": "weighted_parquet", "names": list(self.names), "weights": list(self.weights),
+            "rank": self.rank, "world_size": self.world_size,
             "replay_sources": list(self.replay_sources),
             "credits": list(self.credits), "streams": [stream.state_dict() for stream in self.streams],
             "source_batch_counts": dict(self.source_batch_counts), "source_epochs": dict(self.source_epochs),
@@ -461,6 +479,8 @@ class WeightedParquetStream:
         started = time.perf_counter()
         if state.get("kind") != "weighted_parquet" or state.get("names") != self.names:
             raise ValueError("Resume ağırlıklı Parquet kaynak listesi uyuşmuyor")
+        if int(state.get("rank", 0)) != self.rank or int(state.get("world_size", 1)) != self.world_size:
+            raise ValueError("Resume ağırlıklı Parquet rank/world_size uyuşmazlığı")
         saved_weights = [float(v) for v in state.get("weights", [])]
         if saved_weights != self.weights:
             raise ValueError("Resume ağırlıklı Parquet oranları uyuşmuyor")
