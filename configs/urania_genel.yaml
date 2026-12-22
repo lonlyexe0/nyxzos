@@ -1,0 +1,53 @@
+# Urania genel matematik tarifi. Bu dosya yükleme/eğitim başlatmaz.
+# NASIL DENENİR: python -m nyxzos.train.recipes mat_smoke --config configs/urania_genel.yaml
+# Zaman bütçesi [TAHMİN]: 1.000 ms/adım varsayımıyla 1.500 adım ≈ 25 dk; max_minutes sert tavanı 28 dk.
+recipe: mat_smoke
+out: runs/urania_genel
+training:
+  steps: 1500
+  batch: 64
+  max_minutes: 28
+  n_per_stage: 12000
+  seed: 1234
+  device: auto
+  max_digits: 3
+data:
+  kinds: [add, sub, mul, div_rem, frac_add, percent, paren, algebra, word_multi_tr]
+  type_ratios:
+    add: 0.12
+    sub: 0.10
+    mul: 0.14
+    div_rem: 0.10
+    frac_add: 0.10
+    percent: 0.10
+    paren: 0.10
+    algebra: 0.10
+    word_multi_tr: 0.14
+  scratchpads:
+    mul: partial
+    div_rem: partial
+    frac_add: partial
+    percent: partial
+    paren: partial
+    algebra: partial
+  curriculum:
+    # Aşama grupları; tek işlemden çok adımlı sözel problemlere doğru.
+    # Tür oranları her aşama içinde normalize edilir.
+    stages:
+      - name: tek_islem
+        kinds: [add, sub, mul, div_rem, frac_add]
+      - name: karisik
+        kinds: [add, sub, mul, div_rem, frac_add, percent, paren, algebra]
+      - name: sozel
+        kinds: [word_multi_tr]
+    stage_ratios: [0.35, 0.40, 0.25]
+representation:
+  reverse_answer: true
+  reverse_operands: true
+  position_coupling: 16
+  # Alfasayısal/bileşik cevap kodlayan türlerde düz gösterim; PC yalnız uyumlu türlerde.
+  plain_kinds: [div_rem, frac_add, word_multi_tr]
+  position_coupling_kinds: [add, sub, mul, percent, paren, algebra]
+evaluation:
+  heldout_n: 500
+  split: [value_disjoint, template_disjoint]
