@@ -38,6 +38,7 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -1015,3 +1016,60 @@ def restore_latest(backend: UploadBackend, run: str, dest_root, *, require_optim
             continue
         return {"path": str(gen), "step": step, "name": name, "kind": r.get("kind"), "skipped": skipped}
     return None
+
+
+def latest_archive(backend: UploadBackend, run: str, *, step: int | None = None,
+                   require_optimizer: bool = False) -> dict | None:
+    """Yayımlanmış en yeni (veya adımı `step` olan) arşiv kaydı, depoda sha/boyut DOĞRULANARAK (yarım yükleme
+    atlanır). İndirmez/açmaz — yerel çıkarım bağlaması için (python -m nyxzos import-run --archive …).
+    {"name", "step", "sha256", "size", "kind", "has_optimizer", "skipped"} veya None."""
+    skipped: list[list[str]] = []
+    for r in list_records(backend, run):
+        name = str(r.get("name"))
+        try:
+            sha, size, stp = str(r["sha256"]), int(r["size"]), int(r["step"])
+        except (KeyError, TypeError, ValueError):
+            skipped.append([name, "kayıt/meta eksik veya bozuk"])
+            continue
+        if step is not None and stp != int(step):
+            continue
+        if require_optimizer and not r.get("has_optimizer"):
+            skipped.append([name, "optimizer yok"])
+            continue
+        if not backend.verify(name, sha, size):
+            skipped.append([name, "depoda doğrulanamadı (yarım/bozuk yükleme)"])
+            continue
+        return {"name": name, "step": stp, "sha256": sha, "size": size, "kind": r.get("kind"),
+                "has_optimizer": bool(r.get("has_optimizer")), "skipped": skipped}
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    """python -m nyxzos.train.upload latest --store <depo> --run <ad> [--step N] [--require-optimizer] [--json]
+    → doğrulanmış en yeni arşivin yerel yolu (import-run --archive için). Depo dizini yoksa (bağlanmamış Drive)
+    hata verir; dizin oluşturmaz, kira almaz, yazmaz."""
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="python -m nyxzos.train.upload")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    lt = sub.add_parser("latest", help="doğrulanmış en yeni arşivin yolu")
+    lt.add_argument("--store", type=Path, required=True, help="yerel/bağlı depo kökü (LocalDirBackend)")
+    lt.add_argument("--run", required=True, help="depodaki run adı (ör. soğuma dalı)")
+    lt.add_argument("--step", type=int, default=None)
+    lt.add_argument("--require-optimizer", action="store_true")
+    lt.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    if not a.store.is_dir():
+        print(f"hata: depo dizini yok: {a.store} (Drive bağlı mı?)", file=sys.stderr)
+        return 2
+    rec = latest_archive(LocalDirBackend(a.store), a.run, step=a.step, require_optimizer=a.require_optimizer)
+    if rec is None:
+        print(f"hata: {a.run} altında doğrulanmış arşiv yok", file=sys.stderr)
+        return 1
+    path = a.store / rec["name"]
+    print(json.dumps(rec | {"path": str(path)}, ensure_ascii=False) if a.json else str(path))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
