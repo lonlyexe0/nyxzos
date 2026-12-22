@@ -74,12 +74,32 @@ def test_replay_pool_cli_and_nonempty_output_protection(tmp_path):
     assert manifest["schema_version"] == "nyxzos-replay-pool/1"
     assert len(manifest["pool_id"]) == 64
     assert manifest["actual_tokens"] <= 30
+    parquet_path = out / "replay_pool.parquet"
+    assert manifest["parquet_sha256"] == hashlib.sha256(parquet_path.read_bytes()).hexdigest()
+    assert manifest["parquet_rows"] == pq.read_table(parquet_path).num_rows == manifest["documents"]
     try:
         extract_replay_pool([source], 30, out, filter_config={"min_chars": 1, "min_words": 1})
     except FileExistsError:
         pass
     else:
         raise AssertionError("Var olan replay havuzu ezilmemeli")
+
+
+def test_replay_pool_cli_accepts_byte_tokenizer(tmp_path):
+    source = tmp_path / "train.parquet"
+    _source(source)
+    tok_dir = tmp_path / "byte-tokenizer"
+    tok_dir.mkdir()
+    (tok_dir / "tokenizer.json").write_text(json.dumps({"kind": "byte", "vocab_size": 265}), encoding="utf-8")
+    from nyxzos.data.replay_pool import main
+
+    out = tmp_path / "byte-pool"
+    assert main(["--parquet", str(source), "--tokens", "120", "--out", str(out),
+                 "--tokenizer", str(tok_dir), "--min-chars", "1", "--min-words", "1"]) == 0
+    manifest = json.loads((out / "replay_pool.json").read_text(encoding="utf-8"))
+    assert manifest["tokenizer_hash"] == "byte-v1"
+    assert manifest["token_count_method"] == "tokenizer.encode"
+    assert manifest["actual_tokens"] <= 120
 
 
 def test_replay_pool_writes_parquet_consumable_by_training(tmp_path):
