@@ -39,7 +39,11 @@ from nyxzos.eval.exp_report import (  # noqa: F401
 from nyxzos.eval.forgetting import forgetting_decision  # noqa: F401
 from nyxzos.eval.math_verify import verify  # noqa: F401
 from nyxzos.eval.memory_eval import evaluate_memory_retrieval  # noqa: F401
-from nyxzos.eval.metrics import lm_loss  # noqa: F401
+def lm_loss(*args, **kwargs):
+    """Lazy torch-backed LM metric; world and CPU-only eval commands stay torch-free."""
+    from nyxzos.eval.metrics import lm_loss as _lm_loss
+
+    return _lm_loss(*args, **kwargs)
 from nyxzos.eval.routing_eval import evaluate_router  # noqa: F401
 from nyxzos.eval.suite import run_math_eval, wilson_ci  # noqa: F401
 from nyxzos.eval.units import (  # noqa: F401
