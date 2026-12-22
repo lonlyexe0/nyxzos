@@ -36,7 +36,9 @@ def research_lookup(memory, text: str, k: int = 3) -> list[dict]:
     fn = getattr(memory, "research_lookup", None)
     try:
         if callable(fn):
-            rows = list(fn(text, k=k))
+            res = fn(text, k=k)
+            # memory.research_lookup sözleşmesi: {"records": [...], "conflict": bool, ...}; eski/sahte: liste
+            rows = list(res.get("records") or []) if isinstance(res, dict) else list(res)
         else:
             rows = list(memory.search(text, k=k, namespace="research"))
             if not rows:
