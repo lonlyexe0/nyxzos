@@ -44,6 +44,11 @@ def _collect_reference_corpus_texts() -> list[str]:
         for p in sorted(runs_dir.rglob("*")):
             if not p.is_file() or p.stat().st_size > 20 * 1024 * 1024:
                 continue
+            # değerlendirme ÇIKTILARI istemleri doğal olarak içerir (sızıntı değil): karşılaştırma/eval raporları atlanır
+            rel = p.relative_to(runs_dir).parts
+            if any(part == "karsilastirma" or "eval" in part.lower() for part in rel[:-1]) or \
+                    p.name in ("report.md", "dialog.md", "human_review.csv"):
+                continue
             suf = p.suffix.lower()
             if suf in (".txt", ".md"):
                 refs.extend(iter_texts([p]))
