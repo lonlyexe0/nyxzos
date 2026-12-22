@@ -207,7 +207,7 @@ class Brain:
                  budget_factory: Callable[[], Budget] = Budget, tool_mode: str = "arac", memory=None,
                  curiosity=None, token_counter=None, router: str = "rules", learned_router=None,
                  code_timeout: float = 5.0, chain: bool = True, chain_workers: int = 4,
-                 world_predictor=None, research_journal=None):
+                 world_predictor=None, research_journal=None, uncertainty=None):
         if tool_mode not in TOOL_MODES:
             raise ValueError(f"tool_mode {TOOL_MODES} olmalı")
         if router not in ("rules", "learned"):
@@ -238,6 +238,10 @@ class Brain:
         self.research_journal = research_journal
         self.chain = bool(chain)
         self.chain_workers = int(chain_workers)
+        # Belirsizlik kapısı (V5 P2.1, orchestrator/uncertainty.UncertaintyGate | None): sohbet cevabında soru
+        # kuralları + hafıza karşılığı + uzman token skorları (ScoredText.scores) → eşik üstünde 'bilmiyorum'
+        # + Pandora kuyruğu + (kişisel/belirsiz soruda) açıklama isteği. None → eski davranış birebir.
+        self.uncertainty = uncertainty
 
     def available_experts(self) -> list[str]:
         """Çalışan uzman anahtarları: yüklü uzmanlar (from_config'te geçerli checkpoint'i olanlar) +
@@ -455,6 +459,7 @@ class Brain:
                 prompt, messages, mem_ids = self._chat_messages(text, prompt, mem_ids, history, res)
                 out = self._call(task_id, "dil", prompt, trace, budget, memory_ids=mem_ids,
                                  extra={"messages": messages})
+                scores = getattr(out, "scores", None)
                 if out is not None:
                     from nyxzos.orchestrator.user_memory import strip_question_echo
 
@@ -464,6 +469,8 @@ class Brain:
                     out = cleaned
                 res["answer"] = out if out is not None else "Şu an yanıt üretemedim."
                 res["_speaker"] = "dil" if out is not None else "brain"
+                if out is not None and self.uncertainty is not None:
+                    self._gate(text, str(out), scores, history, res)
             else:
                 self._math(text, dec, task_id, trace, budget, res)
         except BudgetExceeded as e:
@@ -573,6 +580,35 @@ class Brain:
                      for i, h in enumerate(hits, 1)]
             res["answer"] = "Bellekte bulduklarım:\n" + "\n".join(lines)
         res["_speaker"] = "bellek"
+
+    def _gate(self, text: str, out: str, scores, history, res: dict) -> None:
+        """Belirsizlik kapısı: ölçüm res["uncertainty"]'e; eşik üstünde cevap 'bilmiyorum' mesajıyla değişir
+        (asıl üretim res["answer_raw"]), konu Pandora (merak) kuyruğuna önerilir, açıklama isteği res["clarify"]."""
+        ctx = " ".join(str(m.get("content", "")) for m in normalize_history(history, MAX_HISTORY_TURNS))
+        if res.get("user_context"):
+            ctx = f"{ctx} {res['user_context']}"
+        try:
+            a = self.uncertainty.assess(text, out, scores, memory=self.memory, context=ctx)
+        except Exception as e:  # noqa: BLE001 - ölçüm hatası cevabı engellemez
+            res["uncertainty_error"] = f"{type(e).__name__}: {e}"
+            return
+        res["uncertainty"] = {k: v for k, v in a.items() if k != "message"}
+        if not a["abstain"]:
+            return
+        res["answer_raw"], res["answer"], res["abstained"] = out, a["message"], True
+        res["_speaker"] = "brain"
+        if a.get("clarify"):
+            res["clarify"] = a["clarify"]
+        if self.curiosity is not None:
+            try:
+                item_id = self.curiosity.propose(topic=" ".join(text.split())[:120], novelty=0.5,
+                                                 uncertainty=float(a["score"]), value=0.5, cost=0.1,
+                                                 source="brain")
+            except Exception as e:  # noqa: BLE001
+                res["curiosity_error"] = f"{type(e).__name__}: {e}"
+                return
+            res["curiosity"] = {"id": item_id, "reason": "belirsizlik"}
+            res["answer"] = f"{res['answer']} Araştırma kuyruğuna (Pandora) aldım."
 
     def _curiosity_answer(self, res: dict) -> None:
         if self.curiosity is None:

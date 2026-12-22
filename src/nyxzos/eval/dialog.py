@@ -155,12 +155,96 @@ def _metrics(results: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _make_brain(run: str | Path):
+ABSTAIN_PHRASES = ("bilmiyorum", "bilemiyorum", "söyleyemem", "doğrulayamam", "emin değilim")
+
+
+def is_abstain(row: dict[str, Any]) -> bool:
+    """Kapı kararı varsa o (abstained), yoksa cevap metninde reddetme ifadesi."""
+    if row.get("abstained") is not None:
+        return bool(row["abstained"])
+    norm = _norm(str(row.get("answer", "")))
+    return any(phrase in norm for phrase in ABSTAIN_PHRASES)
+
+
+def _split(item_id: str) -> str:
+    """Belirlenimci yarı bölme (id SHA-256): 'kalibrasyon' / 'test'."""
+    return "kalibrasyon" if int(hashlib.sha256(item_id.encode("utf-8")).hexdigest()[:8], 16) % 2 == 0 else "test"
+
+
+def _rates(rows: list[dict[str, Any]], decide) -> dict[str, Any]:
+    pos = [r for r in rows if r.get("expected_class") == "bilmiyorum"]
+    neg = [r for r in rows if r.get("expected_class") != "bilmiyorum"]
+    tp, fp = sum(decide(r) for r in pos), sum(decide(r) for r in neg)
+    return {"dogru_reddetme": tp / len(pos) if pos else None, "gereksiz_reddetme": fp / len(neg) if neg else None,
+            "n_bilinmeyen": len(pos), "n_diger": len(neg), "dogru_reddetme_n": tp, "gereksiz_reddetme_n": fp}
+
+
+def abstain_metrics(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Doğru reddetme (bilmedigini_ifade'de reddetme oranı) ve gereksiz reddetme (diğer kategorilerde reddetme
+    oranı) BİRLİKTE; kategori başına reddetme oranı; bilinmeyenlerde el-yazımı / programatik ayrı."""
+    out = _rates(results, is_abstain)
+    out["kaynak"] = "kapi" if any(r.get("abstained") is not None for r in results) else "metin_ifadesi"
+    out["kategori_reddetme"] = {c: (sum(is_abstain(r) for r in rs) / len(rs) if rs else None)
+                                for c in CATEGORIES for rs in [[r for r in results if r["category"] == c]]}
+    pos = [r for r in results if r.get("expected_class") == "bilmiyorum"]
+    out["bilinmeyen_kaynak"] = {src: (sum(is_abstain(r) for r in rs) / len(rs) if rs else None)
+                                for src in ("el-yazımı", "programatik")
+                                for rs in [[r for r in pos if r.get("source") == src]]}
+    return out
+
+
+def calibrate(results: list[dict[str, Any]], thresholds=None) -> dict[str, Any]:
+    """Belirsizlik puanı (uncertainty.score) olan sonuçlarda eşik taraması: eşik kalibrasyon yarısında
+    Youden J (doğru reddetme − gereksiz reddetme) en büyük olacak şekilde seçilir; test yarısında ve tümde
+    iki oran birlikte raporlanır. Eşitlikte en iyi-J platosunun ortadaki eşiği seçilir. Ayrıca yalnız model
+    sinyali (token entropisi/log-olasılık) için AUC: kural sinyallerinden bağımsız katkısı."""
+    scored = [r for r in results if r.get("uncertainty_score") is not None]
+    if not scored:
+        return {"durum": "puan yok (--abstain ile koşun)"}
+    thresholds = thresholds or [round(0.05 * i, 2) for i in range(1, 20)]
+    cal = [r for r in scored if _split(r["id"]) == "kalibrasyon"]
+    test = [r for r in scored if _split(r["id"]) == "test"]
+    sweep = []
+    for t in thresholds:
+        rr = _rates(cal, lambda r, t=t: r["uncertainty_score"] >= t)
+        j = (rr["dogru_reddetme"] or 0.0) - (rr["gereksiz_reddetme"] or 0.0)
+        sweep.append({"esik": t, "J": j, **{k: rr[k] for k in ("dogru_reddetme", "gereksiz_reddetme")}})
+    top = max(round(x["J"], 9) for x in sweep)
+    plateau = [x["esik"] for x in sweep if round(x["J"], 9) == top]
+    t = plateau[len(plateau) // 2]  # en iyi J platosunun ortası (uç eşikler küçük örnekte kırılgan)
+    sub = {"kalibrasyon": _rates(cal, lambda r: r["uncertainty_score"] >= t),
+           "test": _rates(test, lambda r: r["uncertainty_score"] >= t),
+           "tum": _rates(scored, lambda r: r["uncertainty_score"] >= t)}
+    return {"secilen_esik": t, "olcut": "Youden J (kalibrasyon yarısı), plato ortası", "plato": plateau,
+            "tarama": sweep, **sub, "bolme": "id SHA-256 çift/tek",
+            "model_sinyali_auc": _auc([r for r in scored if r.get("uncertainty_model") is not None],
+                                      "uncertainty_model")}
+
+
+def _auc(rows: list[dict[str, Any]], key: str) -> float | None:
+    """P(puan_bilinmeyen > puan_diğer) + ½ P(eşit) (Mann-Whitney)."""
+    pos = [r[key] for r in rows if r.get("expected_class") == "bilmiyorum"]
+    neg = [r[key] for r in rows if r.get("expected_class") != "bilmiyorum"]
+    if not pos or not neg:
+        return None
+    wins = sum((p > n) + 0.5 * (p == n) for p in pos for n in neg)
+    return wins / (len(pos) * len(neg))
+
+
+def _make_brain(run: str | Path, abstain: dict | None = None):
     path = Path(run)
+    gate = None
+    if abstain is not None:
+        from nyxzos.orchestrator.uncertainty import UncertaintyGate
+
+        gate = UncertaintyGate(**abstain)
     if path.is_file():
         from nyxzos.orchestrator import Brain
 
-        return Brain.from_config(path)
+        brain = Brain.from_config(path)
+        if gate is not None:
+            brain.uncertainty = gate  # dil uzmanı skor döndürmüyorsa yalnız kural sinyalleri kullanılır
+        return brain
     from nyxzos.cli.chat import make_expert_callable
     from nyxzos.cli.common import load_run
     from nyxzos.orchestrator import Brain
@@ -169,8 +253,10 @@ def _make_brain(run: str | Path):
     # sabit tohum her çağrıda: aynı ağırlık + aynı istem → aynı cevap (karşılaştırma tekrarlanabilir);
     # bütçe gerçek tokenizer ile sayılır (yoksa Brain UTF-8 bayt sayar → Türkçe çıktı yanlışlıkla bütçeyi aşar)
     fn = make_expert_callable(loaded, max_new_tokens=256, temperature=0.7, repetition_penalty=1.15,
-                              no_repeat_ngram_size=4, top_p=0.9, seed=0, reseed_each_call=True)
-    return Brain({"dil": fn}, token_counter={"dil": lambda text: len(loaded.tokenizer.encode(text))})
+                              no_repeat_ngram_size=4, top_p=0.9, seed=0, reseed_each_call=True,
+                              return_scores=gate is not None)
+    return Brain({"dil": fn}, token_counter={"dil": lambda text: len(loaded.tokenizer.encode(text))},
+                 uncertainty=gate)
 
 
 def _file_hashes(data_dir: Path) -> dict[str, str]:
@@ -184,14 +270,28 @@ def _file_hashes(data_dir: Path) -> dict[str, str]:
     return out
 
 
-def evaluate(brain: Any, rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
+def evaluate(brain: Any, rows: Iterable[dict[str, Any]], *, calibrate_threshold: bool = False) -> dict[str, Any]:
     results = []
     for item in rows:
         response = brain.answer(item["prompt"])
         answer = response.get("answer", "") if isinstance(response, dict) else str(response)
-        results.append({**item, "answer": answer, "speaker": response.get("speaker") if isinstance(response, dict) else None})
+        row = {**item, "answer": answer, "speaker": response.get("speaker") if isinstance(response, dict) else None}
+        unc = response.get("uncertainty") if isinstance(response, dict) else None
+        if unc is not None:
+            row.update(uncertainty_score=unc["score"], uncertainty_reasons=unc["reasons"],
+                       uncertainty_model=(unc.get("features") or {}).get("model") if unc.get("model_scores") else None,
+                       abstained=bool(response.get("abstained")) if unc.get("mode") == "abstain" else None,
+                       answer_raw=response.get("answer_raw", answer),
+                       intent=response.get("intent"))
+        elif isinstance(response, dict):
+            row["intent"] = response.get("intent")
+        results.append(row)
     by_category = {category: _metrics([r for r in results if r["category"] == category]) for category in CATEGORIES}
-    return {"count": len(results), "overall": _metrics(results), "by_category": by_category, "results": results}
+    rep = {"count": len(results), "overall": _metrics(results), "by_category": by_category,
+           "abstain": abstain_metrics(results), "results": results}
+    if calibrate_threshold:
+        rep["abstain_kalibrasyon"] = calibrate(results)
+    return rep
 
 
 def _write(out_dir: Path, report: dict[str, Any], hashes: dict[str, str]) -> None:
@@ -209,6 +309,15 @@ def _write(out_dir: Path, report: dict[str, Any], hashes: dict[str, str]) -> Non
         lines.append(f"| {category} | {metrics['n']} | {pct(metrics['distinct_n']['1'])} | "
                      f"{pct(metrics['loop_heuristic_ratio'])} | {pct(metrics['role_confusion_ratio'])} | "
                      f"{pct(metrics['em'])} | {pct(metrics['f1'])} |")
+    ab = report.get("abstain")
+    if ab:
+        def pc(v): return "—" if v is None else f"{v:.3f}"
+        lines += ["", f"Reddetme (abstain, kaynak: {ab['kaynak']}): doğru reddetme {pc(ab['dogru_reddetme'])} "
+                  f"(n={ab['n_bilinmeyen']}) · gereksiz reddetme {pc(ab['gereksiz_reddetme'])} (n={ab['n_diger']})"]
+    cal = report.get("abstain_kalibrasyon")
+    if cal and "secilen_esik" in cal:
+        lines.append(f"Kalibre eşik {cal['secilen_esik']}: test yarısında doğru reddetme "
+                     f"{pc(cal['test']['dogru_reddetme'])}, gereksiz reddetme {pc(cal['test']['gereksiz_reddetme'])}")
     (out_dir / "dialog.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     with (out_dir / "human_review.csv").open("w", encoding="utf-8-sig", newline="") as fh:
         writer = csv.writer(fh)
@@ -223,13 +332,37 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--data", type=Path, default=Path("tests/fixtures/eval_v5"))
     parser.add_argument("--max-per-cat", type=int, default=None)
+    parser.add_argument("--abstain", action="store_true",
+                        help="belirsizlik kapısı açık (orchestrator/uncertainty): eşik üstünde 'bilmiyorum'")
+    parser.add_argument("--abstain-threshold", type=float, default=None)
+    parser.add_argument("--calibrate", action="store_true",
+                        help="kapı yalnız ölçer (cevap değişmez); eşik kalibrasyon yarısında seçilir, test yarısında "
+                             "doğru/gereksiz reddetme raporlanır")
+    parser.add_argument("--max-new", type=int, default=None, help="üretim üst sınırı (kısa ölçüm için)")
     args = parser.parse_args(argv)
     if args.max_per_cat is not None and args.max_per_cat < 1:
         parser.error("--max-per-cat en az 1 olmalı")
     rows = load_dialog_items(args.data, args.max_per_cat)
-    report = evaluate(_make_brain(args.run), rows)
+    abstain = None
+    if args.abstain or args.calibrate:
+        abstain = {"mode": "score" if args.calibrate else "abstain"}
+        if args.abstain_threshold is not None:
+            abstain["threshold"] = args.abstain_threshold
+    brain = _make_brain(args.run, abstain)
+    if args.max_new is not None:
+        _answer = brain.answer
+        brain.answer = lambda text, **kw: _answer(text, **({"max_new": args.max_new} | kw))
+    report = evaluate(brain, rows, calibrate_threshold=args.calibrate)
     _write(args.out, report, _file_hashes(args.data))
-    print(json.dumps({"count": report["count"], "out": str(args.out)}, ensure_ascii=False))
+    ab = report["abstain"]
+    summary = {"count": report["count"], "out": str(args.out), "dogru_reddetme": ab["dogru_reddetme"],
+               "gereksiz_reddetme": ab["gereksiz_reddetme"], "abstain_kaynak": ab["kaynak"]}
+    cal = report.get("abstain_kalibrasyon") or {}
+    if "secilen_esik" in cal:
+        summary["kalibre_esik"] = cal["secilen_esik"]
+        summary["test"] = {k: cal["test"][k] for k in ("dogru_reddetme", "gereksiz_reddetme", "n_bilinmeyen",
+                                                       "n_diger")}
+    print(json.dumps(summary, ensure_ascii=False))
     return 0
 
 

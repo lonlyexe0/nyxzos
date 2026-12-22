@@ -135,6 +135,46 @@ class ChatSession:
         return answer
 
 
+class ScoredText(str):
+    """Skorlu uzman çıktısı: str gibi davranır (Brain/uzman sözleşmesi aynı); `.scores` = token_scores sözlüğü."""
+
+    scores: dict
+
+
+def _scored(text: str, scores: dict | None):
+    if scores is None:
+        return text
+    out = ScoredText(text)
+    out.scores = scores
+    return out
+
+
+@torch.no_grad()
+def token_scores(model, prompt_ids: Sequence[int], new_ids: Sequence[int], device, max_seq_len: int,
+                 position_fn=None) -> dict | None:
+    """Üretilen token'ların modelin HAM dağılımı (sıcaklık/top-p uygulanmadan) altındaki skorları, tek bir
+    öğretmen-zorlamalı ileri geçişle: ortalama log-olasılık, en düşük log-olasılık, ortalama entropi (nat).
+    Bağlam max_seq_len'i aşarsa soldan kırpılır. Üretim yoksa None."""
+    new_ids = list(new_ids)
+    if not new_ids:
+        return None
+    seq = (list(prompt_ids) + new_ids)[-max_seq_len:]
+    n = min(len(new_ids), len(seq) - 1)
+    x = torch.tensor([seq[:-1]], dtype=torch.long, device=device)
+    was = model.training
+    model.eval()
+    try:
+        logits, _ = model(x, positions=position_fn(x).to(x.device)) if position_fn is not None else model(x)
+    finally:
+        model.train(was)
+    logp = torch.log_softmax(logits[0, -n:].float(), dim=-1)
+    tgt = torch.tensor(seq[-n:], dtype=torch.long, device=logp.device)
+    chosen = logp.gather(1, tgt[:, None])[:, 0]
+    ent = -(logp.exp() * logp).sum(-1)
+    return {"mean_logprob": float(chosen.mean()), "min_logprob": float(chosen.min()),
+            "mean_entropy": float(ent.mean()), "max_entropy": float(ent.max()), "n_tokens": int(n)}
+
+
 def encode_dil_expert_prompt(tokenizer: Tokenizer, prompt: str, max_seq_len: int) -> list[int]:
     """`Brain` dil uzmanı istemi: ilk satır "<system>…" ise sistem mesajı, kalanı kullanıcı mesajı;
     data.sft.fit_chat_prompt ile kodlanır (SFT eğitim şablonuyla aynı)."""
@@ -158,8 +198,10 @@ def make_dil_expert_callable(
     top_p: float = 1.0,
     min_new_tokens: int = 0,
     seed: int | None = None,
+    return_scores: bool = False,
 ) -> Callable[[str], str]:
-    """`Brain` dil uzmanı için rol kimliklerini (`SYSTEM`/`USER`/`END_TURN`/`ASSISTANT`) kullanan sarmalayıcı."""
+    """`Brain` dil uzmanı için rol kimliklerini (`SYSTEM`/`USER`/`END_TURN`/`ASSISTANT`) kullanan sarmalayıcı.
+    return_scores=True → dönüş ScoredText (str alt sınıfı, `.scores` = token_scores; belirsizlik tespiti için)."""
     eff_top_k = top_k if (top_k is not None and top_k > 0) else None
     default_max_new, default_temperature = max_new_tokens, temperature
     default_repetition_penalty = float(repetition_penalty)
@@ -205,7 +247,11 @@ def make_dil_expert_callable(
             **gen_options,
         )
         new_ids = out[0, idx.size(1) :].tolist()
-        return decode_reply(loaded.tokenizer, new_ids)
+        text = decode_reply(loaded.tokenizer, new_ids)
+        if not return_scores:
+            return text
+        return _scored(text, token_scores(loaded.model, prompt_ids, new_ids, loaded.device,
+                                          loaded.model_config.max_seq_len))
 
     return _call
 
@@ -224,11 +270,13 @@ def make_expert_callable(
     reseed_each_call: bool = False,
     position_fn=None,
     auto_positions: bool = True,
+    return_scores: bool = False,
 ) -> Callable[[str], str]:
     """Yüklenmiş bir run'ı `Brain` uzman arayüzüne (`Callable[[str], str]`) sarar.
     position_fn None ve auto_positions=True → checkpoint'teki konum şeması (train_options.position_coupling,
     ör. Urania E27) çıkarımda ofset 0 ile OTOMATİK uygulanır (orchestrator.representation.loaded_position_fn);
     PC'siz run'da eski yol birebir. Abacus/NoPE checkpoint'ten kurulur; eğitimdeki rastgele ofsetler çıkarımda 0.
+    return_scores=True → dönüş ScoredText (str; `.scores` = token_scores). Varsayılan kapalı: dönüş düz str.
     reseed_each_call=True (seed verilmişse): her çağrı aynı tohumdan başlar → aynı istem, aynı ağırlık = aynı
     cevap (değerlendirme/karşılaştırma); varsayılan kapalı (sohbette ardışık örnekleme sürer)."""
     eff_top_k = top_k if (top_k is not None and top_k > 0) else None
@@ -277,7 +325,11 @@ def make_expert_callable(
             **({"position_fn": position_fn} if position_fn is not None else {}),  # ör. Position Coupling
         )
         new_ids = out[0, idx.size(1) :].tolist()
-        return decode_reply(loaded.tokenizer, new_ids)
+        text = decode_reply(loaded.tokenizer, new_ids)
+        if not return_scores:
+            return text
+        return _scored(text, token_scores(loaded.model, prompt_ids, new_ids, loaded.device,
+                                          loaded.model_config.max_seq_len, position_fn))
 
     _call.position_fn = position_fn  # type: ignore[attr-defined]  # izlenebilirlik (None → düz konumlar)
     return _call
