@@ -287,7 +287,7 @@ def heldout_sets_by_kind(kinds=("add",), digits=(2, 3, 4, 5), n: int = 500, seed
             # V5 türlerinde 0..3 eğitim şablonlarıdır; 4 ayrı şablon-genelleme setidir.
             has_template_holdout = kind in {"carry_add", "borrow_sub", "signed_add", "signed_sub", "signed_mul",
                                             "div_rem", "frac_add", "frac_sub", "frac_mul", "frac_simplify",
-                                            "decimal", "paren", "algebra", "unit_conv", "geometry", "word2_tr"}
+                                            "decimal", "paren", "algebra", "unit_conv", "geometry", "word2_tr", "word2"}
             while len(got) < n or (has_template_holdout and len(template_got) < n):
                 before = (len(got), len(template_got))
                 base = seed * 1000 + d * 100 + k + _KIND_SEED[kind] * 100_000
@@ -315,6 +315,9 @@ def heldout_sets_by_kind(kinds=("add",), digits=(2, 3, 4, 5), n: int = 500, seed
                         continue
                     if (has_template_holdout and template_id is None) or key in all_seen:
                         continue
+                    if has_template_holdout and target is got and \
+                            sum(_math_template_id(q) == template_id for q in got) >= -(-n // 4):
+                        continue  # değer-ayrık küme 4 eğitim şablonuna dengeli dağılsın (şablon eksik kalmasın)
                     target_seen.add(key)
                     all_seen.add(key)
                     target.append(p)
@@ -796,7 +799,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
              "pad_width": pad_width, "kinds": list(kinds), "answer_pad": answer_pad, "pad_random": pad_random,
              "template_heldout_ids": {k: [4] for k in kinds if k in {"carry_add", "borrow_sub", "signed_add",
                  "signed_sub", "signed_mul", "div_rem", "frac_add", "frac_sub", "frac_mul", "frac_simplify",
-                 "decimal", "paren", "algebra", "unit_conv", "geometry", "word2_tr"}},
+                 "decimal", "paren", "algebra", "unit_conv", "geometry", "word2_tr", "word2"}},
              "abacus": abacus, "nope": nope, "seed": seed, "position_coupling": pc_info}) + "\n", encoding="utf-8")
         t1 = time.perf_counter()
         ab_kw = ({"abacus_digit_ids": digit_token_ids(tok), "abacus_positions": abacus_positions,
