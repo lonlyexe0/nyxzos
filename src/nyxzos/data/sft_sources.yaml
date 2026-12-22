@@ -1,0 +1,45 @@
+schema_version: nyxzos-sft-sources/1
+policy:
+  download: false
+  local_files_only: true
+  required_record_fields: [yazar_turu, lisans]
+  reject_author_kinds: [model, llm, teacher, synthetic_model, model-taslak]
+  approval: owner_sampled_batch
+sources:
+  openassistant_oasst1_tr:
+    repository: OpenAssistant/oasst1
+    url: https://huggingface.co/datasets/OpenAssistant/oasst1
+    upstream_paper: https://arxiv.org/abs/2304.07327
+    license: Apache-2.0
+    authoring: human_crowdsourced
+    status: eligible_after_owner_materializes_local_file
+    local_format: parquet_messages
+    size: "161443 messages across 35 languages in the paper; HF viewer export shows 84.4k rows; Turkish row count is not published"
+    quality: "Human crowd-sourced prompt/reply trees with review metadata; Turkish is a small subset, quality varies; filter lang=tr, synthetic=false, deleted=false, PII and eval leakage."
+    limitations: "Message-level rows must be rebuilt into user/assistant paths. Inspect license notices and provenance before any use."
+  tquad_tr:
+    repository: TQuad/turkish-nlp-qa-dataset
+    url: https://github.com/TQuad/turkish-nlp-qa-dataset
+    license: unknown_not_declared
+    authoring: human_annotated_qa_reported
+    status: blocked_until_license_verified
+    local_format: json
+    size: "8308 training QA pairs; 892 development QA pairs"
+    quality: "Domain-specific Turkish and Islamic science history; 681 train paragraphs / 72 dev paragraphs. Suitable for factual QA only after rights and source-text provenance review."
+    limitations: "Repository has train-v0.1.json and dev-v0.1.json but no LICENSE file; do not ingest until rights holder confirms permission."
+  squad_tr:
+    repository: boun-tabi/squad_tr
+    url: https://huggingface.co/datasets/boun-tabi/squad_tr
+    license: CC-BY-NC-ND-4.0
+    authoring: machine_translated
+    status: excluded_not_human_authored
+    size: "61,293 QA pairs; 18,776 paragraphs (dataset record)"
+    quality: "Amazon Translate version of SQuAD2.0; not human-written Turkish dialogue and has non-commercial/no-derivatives terms."
+  turkish_daily_dialogues_5k:
+    repository: 3nesdeniz/turkish-daily-dialogues-5k
+    url: https://huggingface.co/datasets/3nesdeniz/turkish-daily-dialogues-5k
+    license: CC-BY-4.0
+    authoring: ai_assisted_deterministic_synthetic
+    status: excluded_model_assisted_authoring
+    size: "5000 synthetic multi-turn conversations"
+    quality: "Dataset card explicitly describes AI-assisted scenario authoring; excluded by the no-third-party-AI rule despite its permissive license."

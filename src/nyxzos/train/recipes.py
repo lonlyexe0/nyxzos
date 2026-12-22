@@ -2248,7 +2248,13 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
                                                    docstring_shuffle=docstring_shuffle,
                                                    multi_solution=multi_solution, seed=seed)
     # Bileşik-ayrık (veri işaretlerse): birden çok ilkel becerinin birleşimi — tüm kümelerden ayrı tutulur.
-    val_composite = [t for t in (*train_t, *val_value, *val_template, *val_family) if t.get("bilesik_holdout")]
+    marked_composite = [t for t in (*train_t, *val_value, *val_template, *val_family)
+                        if t.get("bilesik_holdout")]
+    known_composite_keys = {t.get("id") or (t.get("family_id"), t.get("instruction"), t.get("solution"))
+                            for t in val_composite}
+    val_composite.extend(t for t in marked_composite
+                         if (t.get("id") or (t.get("family_id"), t.get("instruction"), t.get("solution")))
+                         not in known_composite_keys)
     train_t, val_value, val_template, val_family = ([t for t in xs if not t.get("bilesik_holdout")]
                                                     for xs in (train_t, val_value, val_template, val_family))
     if val_limit:
@@ -2257,8 +2263,9 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
         val_family = val_family[:val_limit]
         val_composite = val_composite[:val_limit]
     assert not ({t["family_id"] for t in train_t} & {t["family_id"] for t in val_family})
-    held_compositions = {t.get("composition_id") for t in val_composite}
-    assert not held_compositions.intersection(t.get("composition_id") for t in train_t)
+    held_compositions = {t.get("composition_id") for t in val_composite if t.get("composition_id")}
+    train_compositions = {t.get("composition_id") for t in train_t if t.get("composition_id")}
+    assert not held_compositions.intersection(train_compositions)
     assert not any(t.get("template_holdout") or t.get("value_holdout") for t in train_t)
     # Üç ayrık sınama: değer (aynı şablon), şablon (aynı aile), aile (hiç görülmemiş).
     train_keys = {(t["instruction"], t["solution"]) for t in train_t}
