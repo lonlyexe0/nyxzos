@@ -634,6 +634,8 @@
       async getRunSeries(_name) { return { series: {}, eta: "bilinmiyor", cost_estimate: "bilinmiyor" }; },
       async getExperts() { return { experts: [] }; },
       async getHumanEval() { return { sessions: [], session: null, next: null, summary: { status: "değerlendirme yok" } }; },
+      async getSftPilot() { return { records: [], summary: { onayli: 0, reddedildi: 0, beklemede: 0, total: 0 }, category_quota: {} }; },
+      async updateSftPilot() { throw new Error("Mock kipinde SFT kaydı kapalı."); },
       async importHumanEval() { throw new Error("Mock kipinde değerlendirme içe aktarma kapalı."); },
       async saveHumanEvalReview() { throw new Error("Mock kipinde değerlendirme kaydı kapalı."); },
       async donateChat(id, payload) {
@@ -828,6 +830,12 @@
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(review),
         });
       },
+      getSftPilot() { return jsonFetch("/api/sft-pilot"); },
+      updateSftPilot(id, changes) {
+        return jsonFetch("/api/sft-pilot/" + encodeURIComponent(id), {
+          method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes),
+        });
+      },
       donateChat(id, payload) {
         return jsonFetch("/api/chats/" + encodeURIComponent(id) + "/donate", {
           method: "POST",
@@ -893,7 +901,10 @@
     humanEvalSessionId: null,
     humanEvalDraft: { fluency_a: "", accuracy_a: "", fluency_b: "", accuracy_b: "", preference: "", note: "" },
     humanEvalModelName: "",
-    activePanel: null, // null | 'stats' | 'settings' | 'memory' | 'curiosity' | 'research' | 'education' | 'help'
+    sftPilot: { records: [], summary: { onayli: 0, reddedildi: 0, beklemede: 0, total: 0 }, category_quota: {} },
+    sftPilotIndex: 0,
+    sftPilotDraft: { onaylayan: "", note: "", messages: {} },
+    activePanel: null, // null | 'stats' | 'settings' | 'memory' | 'curiosity' | 'research' | 'education' | 'human-eval' | 'sft-pilot' | 'help'
     renamingChatId: null,
     renameDraft: "",
     activeSpeaker: "Nyx",
@@ -950,7 +961,7 @@
       : "  nyx :: " + appState.bannerNote;
     const statusCls = appState.bannerErr ? "err" : "m";
 
-    const btnLabels = ["[ İstatistik ]", "[ Ayarlar ]", "[ Mnemosyne ]", "[ Pandora ]", "[ Araştırma ]", "[ Eğitim ]", "[ Değerlendirme ]", "[ ? ]"];
+    const btnLabels = ["[ İstatistik ]", "[ Ayarlar ]", "[ Mnemosyne ]", "[ Pandora ]", "[ Araştırma ]", "[ Eğitim ]", "[ Değerlendirme ]", "[ SFT Onay ]", "[ ? ]"];
     const chatActionLabels = appState.currentChatId ? ["[ Bagisla ]", "[ Disa aktar ]"] : [];
     const btnBlockLen = [...btnLabels, ...chatActionLabels].join("  ").length;
     const compactHeader = W < btnBlockLen + 12;
@@ -965,10 +976,11 @@
     const bRe = B(btnLabels[4], "panel:research", ' aria-expanded="' + String(appState.activePanel === "research") + '"');
     const bEd = B(btnLabels[5], "panel:education", ' aria-expanded="' + String(appState.activePanel === "education") + '"');
     const bHe = B(btnLabels[6], "panel:human-eval", ' aria-expanded="' + String(appState.activePanel === "human-eval") + '"');
-    const bHp = B(btnLabels[7], "panel:help", ' aria-expanded="' + String(appState.activePanel === "help") + '"');
+    const bSf = B(btnLabels[7], "panel:sft-pilot", ' aria-expanded="' + String(appState.activePanel === "sft-pilot") + '"');
+    const bHp = B(btnLabels[8], "panel:help", ' aria-expanded="' + String(appState.activePanel === "help") + '"');
     const bDo = appState.currentChatId ? B("[ Bagisla ]", "panel:donate", ' aria-label="Secili sohbeti bagisla"') : "";
     const bEx = appState.currentChatId ? B("[ Disa aktar ]", "panel:export", ' aria-label="Secili sohbeti disa aktar"') : "";
-    const baseMenuHtml = [bSt, bAy, bMe, bPa, bRe, bEd, bHe, bHp].join("  ");
+    const baseMenuHtml = [bSt, bAy, bMe, bPa, bRe, bEd, bHe, bSf, bHp].join("  ");
     const actionMenuHtml = [bDo, bEx].filter(Boolean).join("  ");
     const menuHtml = [baseMenuHtml, actionMenuHtml].filter(Boolean).join("  ");
     if (compactHeader) {
@@ -1630,6 +1642,65 @@
       if (appState.panelError) {
         for (const line of wrapText(appState.panelError, inner)) rows.push(renderPanelRow('<span class="err">' + esc(line) + "</span>", visLen(line), W));
       }
+    } else if (appState.activePanel === "sft-pilot") {
+      const title = "SFT ONAY (/api/sft-pilot)";
+      const headBtns = B("[ Yenile ]", "sft-pilot:refresh") + "  " + B("[ Kapat ]", "panel:close");
+      const headGap = Math.max(1, inner - visLen(title) - visLen("[ Yenile ]  [ Kapat ]"));
+      rows.push(renderPanelRow('<span class="n">' + esc(title) + "</span>" + " ".repeat(headGap) + headBtns,
+        visLen(title) + headGap + visLen("[ Yenile ]  [ Kapat ]"), W));
+      rows.push(F("+" + "-".repeat(W - 2) + "+"));
+      const pilot = appState.sftPilot || {};
+      const summary = pilot.summary || {};
+      const totals = "onayli " + (summary.onayli || 0) + " | reddedildi " + (summary.reddedildi || 0) +
+        " | beklemede " + (summary.beklemede || 0) + " | toplam " + (summary.total || 0);
+      rows.push(renderPanelRow(esc(totals), visLen(totals), W));
+      const quotas = pilot.category_quota || {};
+      const quotaNames = Object.keys(quotas);
+      rows.push(renderPanelRow(F("KATEGORI KOTASI · hedef tanimsiz; onayli dagilim"), 45, W));
+      if (quotaNames.length) {
+        for (const name of quotaNames) {
+          const item = quotas[name];
+          const line = name + " · onay " + item.onayli + " · red " + item.reddedildi + " · bekle " + item.beklemede +
+            " · pay " + Number(item.onayli_pay_pct || 0).toFixed(1) + "%";
+          for (const part of wrapText(line, inner)) rows.push(renderPanelRow(esc(part), visLen(part), W));
+        }
+      } else rows.push(renderPanelRow('<span class="m">veri yok</span>', 8, W));
+      const records = Array.isArray(pilot.records) ? pilot.records : [];
+      if (!records.length) {
+        rows.push(renderPanelRow('<span class="m">data/sft_pilot/*.jsonl icinde veri yok</span>', 38, W));
+      } else {
+        const index = Math.min(Math.max(0, appState.sftPilotIndex), records.length - 1);
+        const record = records[index];
+        rows.push(F("+" + "-".repeat(W - 2) + "+"));
+        const navigation = B("[ Onceki ]", "sft-pilot:prev") + " " + B("[ Sonraki ]", "sft-pilot:next");
+        const navTitle = "KAYIT " + (index + 1) + "/" + records.length + " · " + record.id + " · " + record.review_status;
+        rows.push(renderPanelRow('<span class="n">' + esc(navTitle) + "</span> " + navigation,
+          Math.min(inner, visLen(navTitle) + 23), W));
+        for (const line of wrapText("kategori=" + record.kategori + " · kaynak=" + record.kaynak +
+          " · kisisel_veri_temizlendi=" + String(record.kisisel_veri_temizlendi), inner)) {
+          rows.push(renderPanelRow(esc(line), visLen(line), W));
+        }
+        const messages = Array.isArray(record.messages) ? record.messages : [];
+        messages.forEach((message, messageIndex) => {
+          const label = String(message.role || "mesaj").toUpperCase() + " " + (messageIndex + 1);
+          rows.push(renderPanelRow(F(label), visLen(label), W));
+          rows.push(renderPanelRow('<input id="sft-message-' + messageIndex + '" class="ascii-input panel-search" type="text" ' +
+            'aria-label="' + esc(label + " metni") + '" value="' + esc(
+              Object.prototype.hasOwnProperty.call(appState.sftPilotDraft.messages, messageIndex)
+                ? appState.sftPilotDraft.messages[messageIndex] : message.content) + '">', Math.min(inner, 54), W));
+          rows.push(renderPanelRow(B("[ Bu mesaji duzenle ]", "sft-pilot:edit", ' data-id="' + messageIndex + '"'),
+            visLen("[ Bu mesaji duzenle ]"), W));
+        });
+        rows.push(renderPanelRow(F("Sahip/editor takma adi: ") + '<input id="sft-reviewer" class="ascii-input panel-search" type="text" ' +
+          'aria-label="Sahip/editor takma adi" value="' + esc(appState.sftPilotDraft.onaylayan) + '">', Math.min(inner, 33), W));
+        rows.push(renderPanelRow(F("Not: ") + '<input id="sft-note" class="ascii-input panel-search" type="text" ' +
+          'aria-label="SFT inceleme notu" value="' + esc(appState.sftPilotDraft.note) + '">', Math.min(inner, 24), W));
+        rows.push(renderPanelRow(B("[ Onayla ]", "sft-pilot:approve") + "  " + B("[ Reddet ]", "sft-pilot:reject") +
+          "  " + B("[ Not ekle ]", "sft-pilot:note"), 35, W));
+      }
+      if (appState.panelError) {
+        for (const line of wrapText(appState.panelError, inner)) rows.push(renderPanelRow('<span class="err">' + esc(line) + "</span>", visLen(line), W));
+      }
     } else if (appState.activePanel === "help") {
       const title = "YARDIM";
       const closeBtn = B("[ Kapat ]", "panel:close");
@@ -2126,6 +2197,67 @@
     renderPanel();
   }
 
+  async function refreshSftPilot(preferredId) {
+    try {
+      const result = await api.getSftPilot();
+      appState.sftPilot = result || { records: [], summary: {}, category_quota: {} };
+      const rows = Array.isArray(appState.sftPilot.records) ? appState.sftPilot.records : [];
+      const wanted = preferredId || (rows[appState.sftPilotIndex] && rows[appState.sftPilotIndex].id);
+      const found = rows.findIndex((row) => row.id === wanted);
+      appState.sftPilotIndex = found >= 0 ? found : Math.max(0, rows.findIndex((row) => row.review_status === "beklemede"));
+      appState.panelError = null;
+    } catch (err) {
+      appState.panelError = "SFT pilot yuklenemedi: " + err.message;
+    }
+    renderPanel();
+  }
+
+  function captureSftPilotDraft() {
+    const reviewer = document.getElementById("sft-reviewer");
+    const note = document.getElementById("sft-note");
+    if (reviewer) appState.sftPilotDraft.onaylayan = reviewer.value;
+    if (note) appState.sftPilotDraft.note = note.value;
+    const record = (appState.sftPilot.records || [])[appState.sftPilotIndex];
+    (record && record.messages || []).forEach((_message, index) => {
+      const input = document.getElementById("sft-message-" + index);
+      if (input) appState.sftPilotDraft.messages[index] = input.value;
+    });
+  }
+
+  async function updateSftPilot(action, messageIndex) {
+    captureSftPilotDraft();
+    const record = (appState.sftPilot.records || [])[appState.sftPilotIndex];
+    if (!record) return;
+    const payload = { action: action, onaylayan: appState.sftPilotDraft.onaylayan || "",
+      note: appState.sftPilotDraft.note || "" };
+    if (action === "edit") {
+      const index = Number(messageIndex);
+      payload.message_index = index;
+      payload.content = appState.sftPilotDraft.messages[index];
+      if (!payload.content || !payload.content.trim()) {
+        appState.panelError = "Mesaj metni bos olamaz."; renderPanel(); return;
+      }
+    }
+    try {
+      const result = await api.updateSftPilot(record.id, payload);
+      appState.sftPilot = result.payload;
+      const rows = appState.sftPilot.records || [];
+      const currentIndex = rows.findIndex((row) => row.id === record.id);
+      if (action === "approve" || action === "reject") {
+        const nextPending = rows.findIndex((row, index) => index > currentIndex && row.review_status === "beklemede");
+        appState.sftPilotIndex = nextPending >= 0 ? nextPending : Math.min(currentIndex + 1, Math.max(0, rows.length - 1));
+        appState.sftPilotDraft = { onaylayan: appState.sftPilotDraft.onaylayan, note: "", messages: {} };
+      } else if (action === "edit") {
+        appState.sftPilotDraft.messages = {};
+        appState.sftPilotDraft.note = "";
+      } else if (action === "note") appState.sftPilotDraft.note = "";
+      appState.panelError = null;
+    } catch (err) {
+      appState.panelError = "SFT kaydi yazilamadi: " + err.message;
+    }
+    renderPanel();
+  }
+
   async function loadMessages(chatId) {
     if (!chatId) {
       appState.messages = [];
@@ -2403,6 +2535,11 @@
       appState.panelError = null;
       if (appState.activePanel === "human-eval") await refreshHumanEval();
       renderAll();
+    } else if (action === "panel:sft-pilot") {
+      appState.activePanel = appState.activePanel === "sft-pilot" ? null : "sft-pilot";
+      appState.panelError = null;
+      if (appState.activePanel === "sft-pilot") await refreshSftPilot();
+      renderAll();
     } else if (action === "panel:help") {
       appState.activePanel = appState.activePanel === "help" ? null : "help";
       renderAll();
@@ -2493,6 +2630,26 @@
       renderPanel();
     } else if (action === "human-eval:refresh") {
       await refreshHumanEval();
+    } else if (action === "sft-pilot:refresh") {
+      await refreshSftPilot();
+    } else if (action === "sft-pilot:prev") {
+      captureSftPilotDraft();
+      appState.sftPilotIndex = Math.max(0, appState.sftPilotIndex - 1);
+      appState.sftPilotDraft.messages = {};
+      renderPanel();
+    } else if (action === "sft-pilot:next") {
+      captureSftPilotDraft();
+      appState.sftPilotIndex = Math.min((appState.sftPilot.records || []).length - 1, appState.sftPilotIndex + 1);
+      appState.sftPilotDraft.messages = {};
+      renderPanel();
+    } else if (action === "sft-pilot:approve") {
+      await updateSftPilot("approve");
+    } else if (action === "sft-pilot:reject") {
+      await updateSftPilot("reject");
+    } else if (action === "sft-pilot:note") {
+      await updateSftPilot("note");
+    } else if (action === "sft-pilot:edit" && id !== null) {
+      await updateSftPilot("edit", id);
     } else if (action === "human-eval:select" && id) {
       appState.humanEvalSessionId = id;
       resetHumanEvalDraft();
@@ -2745,6 +2902,11 @@
     if (ev.target && ev.target.id === "human-score-fluency-b") appState.humanEvalDraft.fluency_b = ev.target.value;
     if (ev.target && ev.target.id === "human-score-accuracy-b") appState.humanEvalDraft.accuracy_b = ev.target.value;
     if (ev.target && ev.target.id === "human-eval-note") appState.humanEvalDraft.note = ev.target.value;
+    if (ev.target && ev.target.id === "sft-reviewer") appState.sftPilotDraft.onaylayan = ev.target.value;
+    if (ev.target && ev.target.id === "sft-note") appState.sftPilotDraft.note = ev.target.value;
+    if (ev.target && ev.target.id && /^sft-message-\d+$/.test(ev.target.id)) {
+      appState.sftPilotDraft.messages[Number(ev.target.id.slice("sft-message-".length))] = ev.target.value;
+    }
     if (ev.target && ev.target.id === "memory-query") appState.memoryQuery = ev.target.value;
     if (ev.target && ev.target.id === "memory-kind") appState.memoryKind = ev.target.value;
     if (ev.target && ev.target.id === "memory-edit-text") appState.memoryEditText = ev.target.value;
