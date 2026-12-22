@@ -223,8 +223,12 @@ def make_expert_callable(
     seed: int | None = None,
     reseed_each_call: bool = False,
     position_fn=None,
+    auto_positions: bool = True,
 ) -> Callable[[str], str]:
     """Yüklenmiş bir run'ı `Brain` uzman arayüzüne (`Callable[[str], str]`) sarar.
+    position_fn None ve auto_positions=True → checkpoint'teki konum şeması (train_options.position_coupling,
+    ör. Urania E27) çıkarımda ofset 0 ile OTOMATİK uygulanır (orchestrator.representation.loaded_position_fn);
+    PC'siz run'da eski yol birebir. Abacus/NoPE checkpoint'ten kurulur; eğitimdeki rastgele ofsetler çıkarımda 0.
     reseed_each_call=True (seed verilmişse): her çağrı aynı tohumdan başlar → aynı istem, aynı ağırlık = aynı
     cevap (değerlendirme/karşılaştırma); varsayılan kapalı (sohbette ardışık örnekleme sürer)."""
     eff_top_k = top_k if (top_k is not None and top_k > 0) else None
@@ -234,6 +238,10 @@ def make_expert_callable(
     default_top_p = float(top_p)
     default_min_new_tokens = int(min_new_tokens)
     gen = make_generator(seed, loaded.device)
+    if position_fn is None and auto_positions:
+        from nyxzos.orchestrator.representation import loaded_position_fn
+
+        position_fn = loaded_position_fn(loaded)
 
     def _call(prompt: str, max_new_tokens: int | None = None, max_new: int | None = None,
               temperature: float | None = None, top_k: int | None = None,
@@ -271,6 +279,7 @@ def make_expert_callable(
         new_ids = out[0, idx.size(1) :].tolist()
         return decode_reply(loaded.tokenizer, new_ids)
 
+    _call.position_fn = position_fn  # type: ignore[attr-defined]  # izlenebilirlik (None → düz konumlar)
     return _call
 
 

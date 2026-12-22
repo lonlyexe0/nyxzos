@@ -181,10 +181,13 @@ def build_brain(path: str | Path, brain_cls):
         maker = make_dil_expert_callable if name == "dil" else make_expert_callable
         rep = read_representation(spec["run"], spec.get("gosterim"))  # run gösterimi (ters/dolgu) → istem/çıktı
         pc_kw = {}
-        if rep.get("position_coupling") and name != "dil":  # Position Coupling ile eğitilmiş uzman: aynı konumlar
-            from nyxzos.train.recipes import position_coupling_fns
+        # Position Coupling: make_expert_callable checkpoint'teki şemayı kendisi uygular; config'teki gosterim
+        # position_coupling geçersiz kılarsa (şema ya da false) o kullanılır.
+        if name != "dil" and rep["kaynak"].get("position_coupling") == "config":
+            from nyxzos.orchestrator.representation import position_fn_for
 
-            pc_kw = {"position_fn": position_coupling_fns(loaded.tokenizer, rep["position_coupling"])[1]}
+            pfn = position_fn_for(loaded.tokenizer, rep["position_coupling"])
+            pc_kw = {"position_fn": pfn} if pfn is not None else {"auto_positions": False}
         fn = maker(loaded, max_new_tokens=expert_gen["max_new_tokens"],
                                   temperature=expert_gen["temperature"], top_k=expert_gen["top_k"],
                                   repetition_penalty=expert_gen["repetition_penalty"],

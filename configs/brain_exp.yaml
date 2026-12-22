@@ -2,6 +2,10 @@
 # Göreli run yolları bu dosyanın bulunduğu configs/ dizinine göre çözülür.
 dil_run: ../runs/demo # Colab Kalliope run'ı hazır olduğunda bununla değiştir.
 mat_run: ../runs/exp6_mat/bpe
+# Urania E27 (Position Coupling K=32 + Abacus64, ters işlenen + ters cevap; araçsız toplama 6 bsm %100, seed 2).
+# Konum şeması checkpoint'ten (train_options.position_coupling), ters gösterim gosterim.json'dan OTOMATİK
+# uygulanır (çıkarımda ofset 0). Varsayılanı lider değiştirir:
+# mat_run: ../runs/exp_pc_s2/bpe
 experts:
   fizik:
     run: ../runs/exp8_atlas/atlas

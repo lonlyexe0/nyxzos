@@ -5,12 +5,16 @@
     fn = wrap_expert(make_expert_callable(...), rep)                         # gösterim yoksa fn aynen döner
 
 Kaynak (alan başına öncelik): config override > <run>/gosterim.json > <run>/results.json > <run>/../results.json
-> varsayılan. Alanlar (train.recipes mat_smoke ile aynı):
+> en son checkpoint'in state.json "train_options"ı (position_coupling, abacus, nope) > varsayılan. Alanlar (train.recipes mat_smoke ile aynı):
   reverse_answer   — model cevap rakamlarını ters yazar → çıktıdaki ilk rakam dizisi geri çevrilir
   reverse_operands — eğitimde sorudaki sayılar ters → istemdeki soru sayıları ters çevrilir
   pad_width        — eğitimde işlenenler sıfırla doldurulmuş → istemde aynı dolgu; cevaptaki baştaki sıfırlar atılır
   answer_pad       — eğitim cevabı sıfırla doldurulmuş → cevaptaki baştaki sıfırlar atılır
-  abacus, nope     — model düzeyinde; checkpoint'ten kendiliğinden kurulur (yalnız bilgi için okunur)
+  abacus, nope     — model düzeyinde; checkpoint'ten kendiliğinden kurulur (yalnız bilgi için okunur). Eğitimdeki
+                     rastgele Abacus ofseti çıkarımda 0 (abacus_offset verilmez).
+  position_coupling — konum kimlikleri (arXiv:2405.20671): çıkarımda eğitimdeki şema ofset 0 ile uygulanır
+                     (position_fn_for; cli.chat.make_expert_callable checkpoint'ten OTOMATİK kurar). Eğitimdeki
+                     rastgele konum ofseti (rand_pos_offset) çıkarımda 0 (bitişik konumlar).
 İstem dönüşümü yalnız "Soru: …" kısmına uygulanır (önce dolgu, sonra ters — eğitimle aynı sıra). Sarılmış
 uzman akış (.stream) sunmaz: ters rakamlar kullanıcıya akmasın diye tek parça üretilir.
 """
@@ -48,6 +52,11 @@ def read_representation(run_dir, override: dict | None = None) -> dict[str, Any]
                 if name.endswith("results.json") and isinstance(d.get("abacus"), dict):
                     d = d | {"abacus": d["abacus"].get("rand_offset")}
                 srcs.append((name, d))
+    to = checkpoint_train_options(run)
+    if to:
+        srcs.append(("state.json", {"position_coupling": to.get("position_coupling"),
+                                    "abacus": to.get("abacus_rand_offset") if to.get("abacus_positions") else None,
+                                    "nope": to.get("nope")}))
     rep: dict[str, Any] = {}
     kaynak: dict[str, str] = {}
     for k in KEYS:
@@ -62,6 +71,41 @@ def read_representation(run_dir, override: dict | None = None) -> dict[str, Any]
             rep[k], kaynak[k] = _DEFAULTS[k], "varsayılan"
     rep["kaynak"] = kaynak
     return rep
+
+
+def checkpoint_train_options(run_dir) -> dict:
+    """<run>/LATEST'in (yoksa en son gen-*) state.json'ındaki "train_options" ({} yoksa/okunamazsa)."""
+    run = Path(run_dir)
+    gens = []
+    latest = run / "LATEST"
+    if latest.is_file():
+        gens.append(run / latest.read_text(encoding="utf-8").strip())
+    gens += sorted(run.glob("gen-*"), reverse=True)
+    for g in gens:
+        f = g / "state.json"
+        if f.is_file():
+            try:
+                return dict(json.loads(f.read_text(encoding="utf-8")).get("train_options") or {})
+            except (OSError, ValueError, TypeError):
+                return {}
+    return {}
+
+
+def position_fn_for(tokenizer, info: dict | None):
+    """Position Coupling şeması ({max_offset, operand_lsb, answer_lsb}) → çıkarım konum fonksiyonu (ofset 0;
+    train.recipes.position_coupling_fns'in değerlendirme yolu, mat_eval_only ile aynı). info boşsa None."""
+    if not info:
+        return None
+    from nyxzos.train.recipes import position_coupling_fns
+
+    return position_coupling_fns(tokenizer, info)[1]
+
+
+def loaded_position_fn(loaded):
+    """Yüklenmiş run'ın checkpoint'indeki (state["train_options"]["position_coupling"]) şemadan konum fonksiyonu;
+    PC'siz run → None (eski yol birebir)."""
+    opts = (getattr(loaded, "state", None) or {}).get("train_options") or {}
+    return position_fn_for(loaded.tokenizer, opts.get("position_coupling"))
 
 
 def needs_wrap(rep: dict) -> bool:

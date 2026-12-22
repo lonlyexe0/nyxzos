@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| P0 val sızıntısı (val-leak, --exclude-val-docs, --val-extra-windows) | claude | mimari | bitti | train/val_leak.py, train/v4_continue.py, train/eval_suite.py |
+| Tur 16: Urania (PC/Abacus/ters) → Brain çağrı yolu, checkpoint metadata’sından otomatik | claude | mimari | bitti | cli/chat.py, orchestrator/representation.py, orchestrator/config.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
