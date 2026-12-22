@@ -31,6 +31,38 @@ from nyxzos.orchestrator.protocol import Message, new_task_id
 from nyxzos.orchestrator.router import route
 
 _CHAIN_DONE = object()
+MAX_HISTORY_TURNS = 6  # en yeni K (kullanıcı, asistan) çifti; ayrıca dil uzmanı token bütçesiyle eskiden kırpar
+
+
+def _label(hit: dict) -> str:
+    """Doğrulanmamış araştırma kaydı kullanıcıya etiketle döner."""
+    if hit.get("namespace") == "research" and hit.get("verification_status") != "dogrulandi":
+        return "[doğrulanmadı] "
+    return ""
+
+
+def normalize_history(history, max_turns: int = MAX_HISTORY_TURNS) -> list[dict]:
+    """[(kullanıcı, asistan), …] veya [{"role", "content"}, …] → tamamlanmış çiftlerden son max_turns (en yeni
+    öncelikli); sistem/eksik turlar atılır."""
+    if not history:
+        return []
+    msgs: list[dict] = []
+    for h in history:
+        if isinstance(h, (tuple, list)) and len(h) == 2:
+            msgs += [{"role": "user", "content": str(h[0])}, {"role": "assistant", "content": str(h[1])}]
+        elif isinstance(h, dict) and h.get("role") in ("user", "assistant") and isinstance(h.get("content"), str):
+            msgs.append({"role": h["role"], "content": h["content"]})
+    pairs, i = [], 0
+    while i + 1 < len(msgs):
+        if msgs[i]["role"] == "user" and msgs[i + 1]["role"] == "assistant":
+            pairs.append((msgs[i], msgs[i + 1]))
+            i += 2
+        else:
+            i += 1
+    out: list[dict] = []
+    for u, a in pairs[-max_turns:] if max_turns > 0 else []:
+        out += [u, a]
+    return out
 
 _DEFAULT = object()
 TOOL_MODES = ("arac", "aracsiz")
@@ -220,7 +252,7 @@ class Brain:
     def answer_stream(self, text: str, *, temperature: float | None = None, max_new: int | None = None,
                       top_k: int | None = None, repetition_penalty: float | None = None,
                       no_repeat_ngram_size: int | None = None, top_p: float | None = None,
-                      min_new_tokens: int | None = None):
+                      min_new_tokens: int | None = None, history=None):
         """Olay iterator'ı (meta → token… → [replace] → final meta → done); done içindeki sözlük
         answer(text, …) ile aynıdır. Ayrıntı: orchestrator/streaming.py."""
         from nyxzos.orchestrator.streaming import answer_stream
@@ -228,7 +260,7 @@ class Brain:
         return answer_stream(self, text, temperature=temperature, max_new=max_new, top_k=top_k,
                              repetition_penalty=repetition_penalty,
                              no_repeat_ngram_size=no_repeat_ngram_size, top_p=top_p,
-                             min_new_tokens=min_new_tokens)
+                             min_new_tokens=min_new_tokens, history=history)
 
     @classmethod
     def from_config(cls, path) -> "Brain":
@@ -239,7 +271,7 @@ class Brain:
 
     # -------------------------------------------------------------- uzman çağrısı
     def _call(self, task_id, expert, prompt, trace, budget, *, kind="main", index=1, reason=None,
-              expected_type="text", memory_ids=None, raw: dict | None = None):
+              expected_type="text", memory_ids=None, raw: dict | None = None, extra: dict | None = None):
         budget.charge_call(expert)
         allowed = budget.tokens_left
         req = Message.request(task_id, expert, prompt, call_kind=kind, call_index=index, reason=reason,
@@ -257,7 +289,7 @@ class Brain:
             gen = dict(getattr(budget, "gen", None) or {})
             if gen.get("max_new") is not None:
                 gen["max_new"] = max(0, min(int(gen["max_new"]), allowed))  # bütçeyle uyumlu
-            out = fn(prompt, **filter_kwargs(fn, {"max_new_tokens": allowed, **gen}))
+            out = fn(prompt, **filter_kwargs(fn, {"max_new_tokens": allowed, **gen, **(extra or {})}))
         except Exception as e:  # noqa: BLE001 - uzman hatası iz'e yazılır, yedek yol devreye girer
             trace.append(Message.response(task_id, expert, "error", error={"code": type(e).__name__, "message": str(e)},
                                           elapsed_ms=int((time.perf_counter() - t0) * 1000)))
@@ -315,11 +347,25 @@ class Brain:
         except Exception as e:  # noqa: BLE001 - bellek hatası cevabı engellemez
             res["memory_error"] = f"{type(e).__name__}: {e}"
             return text, []
+        from nyxzos.orchestrator.user_memory import USER_KINDS
+
+        hits = [h for h in hits if h.get("kind") not in USER_KINDS]  # kullanıcı beyanları ayrı bölümde
+        if any("namespace" not in h for h in hits) and hasattr(self.memory, "list_records"):
+            # tek terimli hızlı arama namespace/doğrulama alanı döndürmüyor: araştırma kayıtlarından tamamla
+            try:
+                research = {r["id"]: r for r in self.memory.list_records(namespace="research", limit=5000)}
+            except Exception:  # noqa: BLE001
+                research = {}
+            for h in hits:
+                if "namespace" not in h and h["id"] in research:
+                    h["namespace"] = "research"
+                    h["verification_status"] = research[h["id"]].get("verification_status")
         res["memory"] = [{"id": h["id"], "source": h.get("source"), "score": h.get("score"),
+                          "namespace": h.get("namespace"), "verification_status": h.get("verification_status"),
                           "text": h.get("text")} for h in hits]
         if not hits:
             return text, []
-        info = " | ".join(" ".join(str(h["text"]).split()) for h in hits)
+        info = " | ".join(_label(h) + " ".join(str(h["text"]).split()) for h in hits)
         return f"<system>Bilgi: {info}\n{text}", [h["id"] for h in hits]
 
     def _verify(self, out: str, expected: str | None):
@@ -346,7 +392,7 @@ class Brain:
     def answer(self, text: str, *, temperature: float | None = None, max_new: int | None = None,
                top_k: int | None = None, repetition_penalty: float | None = None,
                no_repeat_ngram_size: int | None = None, top_p: float | None = None,
-               min_new_tokens: int | None = None, _single: bool = False) -> dict:
+               min_new_tokens: int | None = None, history=None, _single: bool = False) -> dict:
         """temperature / max_new / top_k: istek kapsamlı üretim parametreleri. None → uzmanın kendi
         varsayılanı (eski davranış). Yalnız kabul eden uzmanlara iletilir; max_new ayrıca kalan token
         bütçesiyle sınırlanır."""
@@ -369,6 +415,7 @@ class Brain:
         res = {"answer": "", "route": list(dec.experts), "intent": dec.intent, "reason": dec.reason,
                "verified": None, "trace": trace, "task_id": task_id, "tool_mode": self.tool_mode,
                "addressed": dec.addressed}
+        self._remember_user(text, res, task_id)  # YALNIZ kullanıcı metni; model çıktısı asla
         try:
             if dec.intent == "not_yet":
                 res["answer"] = not_yet_message(dec.target or dec.addressed)
@@ -391,7 +438,16 @@ class Brain:
                     self._run_code(text, out, res)  # Hephaistos araçlı modu: pyrun ile çalıştır/test et
             elif dec.intent == "chat":
                 prompt, mem_ids = self._with_memory(text, res)
-                out = self._call(task_id, "dil", prompt, trace, budget, memory_ids=mem_ids)
+                prompt, messages, mem_ids = self._chat_messages(text, prompt, mem_ids, history, res)
+                out = self._call(task_id, "dil", prompt, trace, budget, memory_ids=mem_ids,
+                                 extra={"messages": messages})
+                if out is not None:
+                    from nyxzos.orchestrator.user_memory import strip_question_echo
+
+                    cleaned = strip_question_echo(out, text)
+                    if cleaned != out:
+                        res["echo_stripped"] = True
+                    out = cleaned
                 res["answer"] = out if out is not None else "Şu an yanıt üretemedim."
                 res["_speaker"] = "dil" if out is not None else "brain"
             else:
@@ -499,7 +555,8 @@ class Brain:
         if not hits:
             res["answer"] = f"Bellekte '{query}' ile ilgili kayıt bulamadım."
         else:
-            lines = [f"{i}) {' '.join(str(h.get('text') or '').split())} [{h['id']}]" for i, h in enumerate(hits, 1)]
+            lines = [f"{i}) {_label(h)}{' '.join(str(h.get('text') or '').split())} [{h['id']}]"
+                     for i, h in enumerate(hits, 1)]
             res["answer"] = "Bellekte bulduklarım:\n" + "\n".join(lines)
         res["_speaker"] = "bellek"
 
@@ -754,3 +811,45 @@ class Brain:
             info["steps"] = runner.log()
             info["elapsed_ms"] = runner._ms()
             runner.close()
+
+
+    # -------------------------------------------------------------- çok turlu sohbet + kullanıcı hafızası (V5.1)
+    def _remember_user(self, text: str, res: dict, task_id: str) -> None:
+        if self.memory is None or not hasattr(self.memory, "list_records"):
+            return
+        from nyxzos.orchestrator.user_memory import extract_user_facts, remember
+
+        facts = extract_user_facts(text)
+        if not facts:
+            return
+        try:
+            res["user_memory"] = remember(self.memory, facts, turn=task_id)
+        except Exception as e:  # noqa: BLE001 - hafıza hatası cevabı engellemez
+            res["memory_error"] = f"{type(e).__name__}: {e}"
+
+    def _chat_messages(self, text, prompt, mem_ids, history, res):
+        """Sohbet istemi: sistem = bellek bilgisi + kullanıcı beyanları; geçmiş = son K tur; data.sft.format_chat
+        biçiminde mesaj listesi (eğitim şablonu). Mesaj kabul etmeyen uzman için düz istem de güncellenir."""
+        system_parts = []
+        if prompt.startswith("<system>"):
+            first, _, _rest = prompt.partition("\n")
+            system_parts.append(first[len("<system>"):].strip())
+        if self.memory is not None and hasattr(self.memory, "list_records"):
+            from nyxzos.orchestrator.user_memory import user_context
+
+            try:
+                ctx, ids = user_context(self.memory, text)
+            except Exception as e:  # noqa: BLE001
+                ctx, ids = "", []
+                res["memory_error"] = f"{type(e).__name__}: {e}"
+            if ctx:
+                system_parts.append(ctx)
+                mem_ids = list(mem_ids or []) + ids
+                res["user_context"] = ctx
+        hist = normalize_history(history, MAX_HISTORY_TURNS)
+        system = " | ".join(p for p in system_parts if p)
+        messages = ([{"role": "system", "content": system}] if system else []) + hist + \
+            [{"role": "user", "content": text}]
+        res["history_turns"] = len(hist) // 2
+        plain = f"<system>{system}\n{text}" if system else text
+        return plain, messages, mem_ids

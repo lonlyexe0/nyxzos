@@ -676,7 +676,10 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 start=time.monotonic()
                 def emit(name,data):
                     self.wfile.write(f"event: {name}\ndata: {json.dumps(data,ensure_ascii=False)}\n\n".encode()); self.wfile.flush()
+                prior=[{"role":m["role"],"content":m["content"]} for m in store.messages(cid)
+                       if m.get("role") in ("user","assistant") and isinstance(m.get("content"),str)]
                 store.add_message(cid,"user",content)
+                settings_history=prior  # bu sohbetin önceki turları → Brain (en yeni K tur; şablonla dil uzmanına)
                 if content.startswith("/"):
                     answer,key=self._memory_command(content)
                     speaker=DISPLAY_NAMES[key]
@@ -692,9 +695,9 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 settings=store.settings(); settings.setdefault("router", "rules")
                 self._apply_settings(brain, settings)
                 if callable(getattr(brain, "answer_stream", None)):
-                    self._stream_brain(cid, content, brain, emit, start, settings)
+                    self._stream_brain(cid, content, brain, emit, start, settings, settings_history)
                     return
-                result=self._invoke(brain.answer, content, settings)
+                result=self._invoke(brain.answer, content, settings, settings_history)
                 answer=str(result.get("answer",""))
                 route=result.get("route",[])
                 key=result.get("speaker_key") or (route[-1] if route else "brain")
@@ -711,10 +714,12 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             except Exception as e:
                 try: emit("error",{"message":str(e)})
                 except Exception: pass
-        def _invoke(self, function, content, settings):
+        def _invoke(self, function, content, settings, history=None):
             """Ayarları yalnız API imzasının kabul ettiği Brain parametrelerine ilet."""
             kwargs={key:settings[key] for key in ("temperature","max_new","tool_mode","memory","curiosity","router",
                                                   "repetition_penalty","no_repeat_ngram_size","top_p","min_new_tokens") if key in settings}
+            if history:
+                kwargs["history"]=history
             try:
                 params=inspect.signature(function).parameters.values()
                 accepts_kwargs=any(p.kind==p.VAR_KEYWORD for p in params)
@@ -759,8 +764,8 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 brain.budget_factory=budget_factory
             # Generation controls are forwarded through Brain.answer / answer_stream.
 
-        def _stream_brain(self, cid, content, brain, emit, start, settings):
-            events = self._invoke(brain.answer_stream, content, settings)
+        def _stream_brain(self, cid, content, brain, emit, start, settings, history=None):
+            events = self._invoke(brain.answer_stream, content, settings, history)
             visible = ""
             initial_meta = False
             final_meta = {}

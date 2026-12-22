@@ -171,8 +171,11 @@ def make_dil_expert_callable(
     def _call(prompt: str, max_new_tokens: int | None = None, max_new: int | None = None,
               temperature: float | None = None, top_k: int | None = None,
               repetition_penalty: float | None = None, no_repeat_ngram_size: int | None = None,
-              top_p: float | None = None, min_new_tokens: int | None = None) -> str:
-        """İstek kapsamlı parametreler; None → yapıcı varsayılanı (make_expert_callable ile aynı kural)."""
+              top_p: float | None = None, min_new_tokens: int | None = None,
+              messages: list[dict] | None = None) -> str:
+        """İstek kapsamlı parametreler; None → yapıcı varsayılanı (make_expert_callable ile aynı kural).
+        messages (Brain sohbet yolu: sistem + geçmiş + kullanıcı) → data.sft.fit_chat_prompt (eğitim şablonu;
+        sığmazsa en eski turlar atılır, üretim payı bırakılır); yoksa düz istem (eski yol)."""
         import nyxzos.model as nyx_model
 
         n = default_max_new if max_new is None else int(max_new)
@@ -184,7 +187,11 @@ def make_dil_expert_callable(
         no_repeat = no_repeat_ngram_size if no_repeat_ngram_size is not None else default_no_repeat_ngram_size
         nucleus = top_p if top_p is not None else default_top_p
         minimum = min_new_tokens if min_new_tokens is not None else default_min_new_tokens
-        prompt_ids = encode_dil_expert_prompt(loaded.tokenizer, prompt, loaded.model_config.max_seq_len)
+        if messages:
+            room = max(4, loaded.model_config.max_seq_len - n)
+            prompt_ids = fit_chat_prompt(messages, loaded.tokenizer, room)[0]
+        else:
+            prompt_ids = encode_dil_expert_prompt(loaded.tokenizer, prompt, loaded.model_config.max_seq_len)
         idx = torch.tensor([prompt_ids], dtype=torch.long, device=loaded.device)
         gen_options = _generation_options(rep, no_repeat, nucleus, minimum)
         out = nyx_model.generate(
@@ -360,7 +367,13 @@ class BrainChatSession:
         self.last_speaker: str | None = None
 
     def reply(self, user_msg: str) -> str:
-        res = self.brain.answer(user_msg)
+        import inspect
+
+        try:  # geçmiş kabul eden Brain'e son turlar (eğitim şablonuyla dil uzmanına gider)
+            takes_history = "history" in inspect.signature(self.brain.answer).parameters
+        except (TypeError, ValueError):
+            takes_history = False
+        res = self.brain.answer(user_msg, history=list(self.history)) if takes_history else self.brain.answer(user_msg)
         self.last_result = res
         answer = str(res.get("answer", "")) if isinstance(res, dict) else str(res)
         raw_speaker = res.get("speaker") if isinstance(res, dict) else None

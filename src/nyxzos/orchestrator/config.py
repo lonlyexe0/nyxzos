@@ -158,7 +158,11 @@ def load_brain_config(path: str | Path) -> dict[str, Any]:
 
 def build_brain(path: str | Path, brain_cls):
     cfg = load_brain_config(path)
-    from nyxzos.cli.chat import make_expert_callable
+    import importlib
+
+    _chat = importlib.import_module("nyxzos.cli.chat")
+    make_expert_callable = _chat.make_expert_callable
+    make_dil_expert_callable = getattr(_chat, "make_dil_expert_callable", make_expert_callable)
     from nyxzos.cli.common import load_run
 
     dev = cfg.get("device") or "auto"
@@ -173,7 +177,9 @@ def build_brain(path: str | Path, brain_cls):
         counters[name] = (lambda text, _t=loaded.tokenizer: len(_t.encode(text)))  # gerçek token sayısı
         seed = None if gen["seed"] is None else gen["seed"] + i
         expert_gen = gen | spec.get("generation", {})
-        fn = make_expert_callable(loaded, max_new_tokens=expert_gen["max_new_tokens"],
+        # dil (Kalliope): sohbet şablonu (rol kimlikleri, eğitim = çıkarım); diğerleri 'Soru: …' düz istem
+        maker = make_dil_expert_callable if name == "dil" else make_expert_callable
+        fn = maker(loaded, max_new_tokens=expert_gen["max_new_tokens"],
                                   temperature=expert_gen["temperature"], top_k=expert_gen["top_k"],
                                   repetition_penalty=expert_gen["repetition_penalty"],
                                   no_repeat_ngram_size=expert_gen["no_repeat_ngram_size"], top_p=expert_gen["top_p"],

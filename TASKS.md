@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| V4 → V5 devam (v4-continue: pilot kimliği, günlükten devam noktası, v4-reset) | claude | mimari | bitti | train/v4_continue.py, train/loop.py |
+| V5.1 çok turlu sohbet + kullanıcı hafızası (geçmiş→şablon, beyan kayıt/çelişki, yankı kesimi) | claude | mimari | bitti | orchestrator/brain.py, user_memory.py, config.py, cli/chat.py, ui/server.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
