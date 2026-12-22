@@ -859,6 +859,66 @@ def _gen_percent(rng: random.Random, max_digits: int) -> dict[str, Any]:
 
 
 MUL_SCRATCHPAD_MODES: tuple[str, ...] = ("none", "partial", "full")
+SCRATCHPAD_KINDS: tuple[str, ...] = ("div_rem", "frac_add", "percent", "paren", "algebra")
+
+
+def kind_scratchpad_lines(problem: dict[str, Any], mode: str) -> list[str]:
+    """İstenen V5 türleri için deterministik ara adımlar; none/partial/full mul ile aynı sözleşmededir."""
+    if mode not in MUL_SCRATCHPAD_MODES:
+        raise ValueError(f"scratchpad {MUL_SCRATCHPAD_MODES} olmalı: {mode!r}")
+    kind = problem.get("kind")
+    if kind not in SCRATCHPAD_KINDS:
+        raise ValueError(f"scratchpad desteklenmeyen tür: {kind!r}")
+    if mode == "none":
+        return []
+    p = problem["params"]
+    if kind == "div_rem":
+        dividend, divisor = int(p["dividend"]), int(p["divisor"])
+        digits, remainder, lines = str(dividend), 0, []
+        for index, char in enumerate(digits):
+            partial = remainder * 10 + int(char)
+            qdigit, remainder = divmod(partial, divisor)
+            if mode == "full":
+                lines.append(f"Bölüm basamağı {index + 1}: {partial} ÷ {divisor} = {qdigit}")
+                lines.append(f"Çıkar: {partial} − {qdigit * divisor} = {remainder}")
+                if index + 1 < len(digits):
+                    lines.append(f"Aşağı indir: sonraki basamak {digits[index + 1]}")
+            else:
+                lines.append(f"Bölüm basamağı {index + 1}: {qdigit}, kalan {remainder}")
+        return lines
+    if kind == "frac_add":
+        a, b, c, d = (int(p[k]) for k in ("a", "b", "c", "d"))
+        from math import gcd
+        lcm = b * d // gcd(b, d)
+        numerator = a * (lcm // b) + c * (lcm // d)
+        common = gcd(abs(numerator), lcm)
+        result = f"{numerator // common}/{lcm // common}" if lcm // common != 1 else str(numerator // common)
+        lines = [f"OKEK({b}, {d}) = {lcm}",
+                 f"Payları eşitle: {a}×{lcm // b} + {c}×{lcm // d} = {numerator}"]
+        if mode == "full":
+            lines.append(f"Sadeleştir: {numerator}/{lcm} → {result}")
+        return lines
+    if kind == "percent":
+        x, percent, sub = int(p["x"]), int(p["p"]), p["sub"]
+        part = x * percent // 100
+        lines = [f"Yüzde payı: {x} × {percent} / 100 = {part}"]
+        if mode == "full" and sub != "pay":
+            op = "+" if sub == "artis" else "−"
+            result = x + part if sub == "artis" else x - part
+            lines.append(f"Son işlem: {x} {op} {part} = {result}")
+        return lines
+    if kind == "paren":
+        a, b, c = (int(p[k]) for k in ("a", "b", "c"))
+        inner = a + b if p["op"] == "add" else a - b
+        line = f"Parantez: {a} {'+' if p['op'] == 'add' else '−'} {b} = {inner}"
+        return [line, f"Çarpma: {inner} × {c} = {inner * c}"] if mode == "full" else [line]
+    a, b, c = (int(p[k]) for k in ("a", "b", "c"))
+    isolated = c - b
+    lines = [f"Terimi karşıya al: {a}x = {c} − ({b}) = {isolated}"]
+    if mode == "full":
+        from fractions import Fraction
+        lines.append(f"Katsayıya böl: x = {isolated} / {a} = {_fmt_fraction(Fraction(isolated, a))}")
+    return lines
 
 
 def mul_scratchpad_lines(a: int, b: int, mode: str, *, reverse_operands: bool = False,
@@ -1202,10 +1262,14 @@ def build_math_steps(
     steps_format: str = "none",
     pad_width: int | None = None,
     reverse_answer: bool | None = None,
+    scratchpads: dict[str, str] | None = None,
 ) -> list[str]:
     """word2 için isteğe bağlı ara işlemler; reverse-answer yalnız hedef cevap satırını kodlar."""
     if steps_format not in ("none", "short", "full"):
         raise ValueError(f"Geçersiz steps_format: {steps_format!r} (geçerli: ('none', 'short', 'full'))")
+    mode = (scratchpads or {}).get(str(problem.get("kind")), "none")
+    if mode != "none":
+        return kind_scratchpad_lines(problem, mode)
     if steps_format == "none":
         return []
     if problem.get("kind") == "word_multi_tr":
@@ -1251,6 +1315,7 @@ def format_problem_text(
     digits_sep: bool = False,
     reverse_answer: bool = False,
     steps_format: str = "none",
+    scratchpads: dict[str, str] | None = None,
 ) -> str:
     """`ASSUMPTIONS.md` §6 biçimi: `Soru: ...\\nCevap: <değer> [birim]`."""
     pw = _validate_pad_width(pad_width)
@@ -1266,7 +1331,7 @@ def format_problem_text(
     unit = problem.get("unit")
     ans_line = f"Cevap: {problem['answer']} {unit}" if unit else f"Cevap: {problem['answer']}"
     lines = [f"Soru: {problem['question']}"]
-    lines.extend(build_math_steps(problem, steps_format=steps_format))
+    lines.extend(build_math_steps(problem, steps_format=steps_format, scratchpads=scratchpads))
     lines.append(ans_line)
     return "\n".join(lines)
 
@@ -1331,16 +1396,20 @@ def split_problems_by_family(
     return splits
 
 
-def _write_output(problems: Sequence[dict[str, Any]], path: Path, fmt: str, *, steps_format: str = "none") -> None:
+def _write_output(problems: Sequence[dict[str, Any]], path: Path, fmt: str, *, steps_format: str = "none",
+                  scratchpads: dict[str, str] | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
     if fmt == "txt":
-        body = "\n\n".join(format_problem_text(p, steps_format=steps_format) for p in problems)
+        body = "\n\n".join(format_problem_text(p, steps_format=steps_format, scratchpads=scratchpads) for p in problems)
         tmp.write_text(body + ("\n" if body else ""), encoding="utf-8")
     elif fmt == "jsonl":
         with tmp.open("w", encoding="utf-8") as fh:
             for p in problems:
-                rec = {**p, "steps_format": steps_format, "steps": build_math_steps(p, steps_format=steps_format), "text": format_problem_text(p, steps_format=steps_format)}
+                rec = {**p, "steps_format": steps_format,
+                       "scratchpad": (scratchpads or {}).get(p.get("kind"), "none"),
+                       "steps": build_math_steps(p, steps_format=steps_format, scratchpads=scratchpads),
+                       "text": format_problem_text(p, steps_format=steps_format, scratchpads=scratchpads)}
                 fh.write(json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n")
     else:
         raise ValueError(f"Desteklenmeyen çıktı biçimi: {fmt!r}")
@@ -1376,12 +1445,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Negatif olmayan tamsayı cevap rakamlarını ters yazar (doldurma varsa önce doldurup sonra ters çevirir)",
     )
     parser.add_argument("--steps-format", choices=("none", "short", "full"), default="none", help="word2 ara adımları: none, short veya full")
+    for kind, option in (("div_rem", "div-rem"), ("frac_add", "frac-add"), ("percent", "percent"),
+                         ("paren", "paren"), ("algebra", "algebra")):
+        parser.add_argument(f"--{option}-scratchpad", choices=MUL_SCRATCHPAD_MODES, default="none")
     parser.add_argument("--out", required=True, help="Ana çıktı yolu (.jsonl veya .txt)")
     parser.add_argument("--format", choices=("auto", "jsonl", "txt"), default="auto", help="Çıktı biçimi")
     parser.add_argument("--txt-out", default=None, help="İsteğe bağlı ek düz metin (.txt) çıktı yolu")
     parser.add_argument("--val-ratio", type=float, default=0.0, help=">0 ise aile bazlı train/val bölmesi yazar")
     parser.add_argument("--test-ratio", type=float, default=0.0, help=">0 ise aile bazlı test bölmesi yazar")
     args = parser.parse_args(argv)
+    scratchpads = {kind: getattr(args, option.replace("-", "_")) for kind, option in
+                   (("div_rem", "div_rem_scratchpad"), ("frac_add", "frac_add_scratchpad"),
+                    ("percent", "percent_scratchpad"), ("paren", "paren_scratchpad"),
+                    ("algebra", "algebra_scratchpad"))}
+    scratchpads = {k: v for k, v in scratchpads.items() if v != "none"}
 
     problems = generate_problems(
         n=args.n,
@@ -1410,23 +1487,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             if not sp_items:
                 continue
             sp_path = out_path.with_name(f"{out_path.stem}.{sp_name}{out_path.suffix}")
-            _write_output(sp_items, sp_path, fmt, steps_format=args.steps_format)
+            _write_output(sp_items, sp_path, fmt, steps_format=args.steps_format, scratchpads=scratchpads)
             written_files[sp_name] = str(sp_path)
             if args.txt_out:
                 tp = Path(args.txt_out)
                 sp_txt = tp.with_name(f"{tp.stem}.{sp_name}{tp.suffix}")
-                _write_output(sp_items, sp_txt, "txt", steps_format=args.steps_format)
+                _write_output(sp_items, sp_txt, "txt", steps_format=args.steps_format, scratchpads=scratchpads)
                 written_files[f"{sp_name}_txt"] = str(sp_txt)
             for item in sp_items:
                 tagged.append({**item, "split": sp_name})
-        _write_output(tagged, out_path, fmt, steps_format=args.steps_format)
+        _write_output(tagged, out_path, fmt, steps_format=args.steps_format, scratchpads=scratchpads)
         written_files["all"] = str(out_path)
         split_counts = {k: len(v) for k, v in splits.items()}
     else:
-        _write_output(problems, out_path, fmt, steps_format=args.steps_format)
+        _write_output(problems, out_path, fmt, steps_format=args.steps_format, scratchpads=scratchpads)
         written_files["all"] = str(out_path)
         if args.txt_out:
-            _write_output(problems, Path(args.txt_out), "txt", steps_format=args.steps_format)
+            _write_output(problems, Path(args.txt_out), "txt", steps_format=args.steps_format, scratchpads=scratchpads)
             written_files["txt"] = str(Path(args.txt_out))
         split_counts = {"train": len(problems), "val": 0, "test": 0}
 
