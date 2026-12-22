@@ -1500,6 +1500,10 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
                                        set_name="sablon_ayrik")
     ev_family = evaluate_code_expert(rdir, val_family, dev, max_new_tokens=max_new_tokens, preds=preds,
                                      set_name="aile_ayrik")
+    # Legacy summary keys remain first-class prediction set names as well as aliases.
+    # Copy rows after evaluation so the model is not run twice for the same heldout set.
+    for alias, canonical in (("aile_ici", "sablon_ayrik"), ("aile_disi", "aile_ayrik")):
+        preds.extend(row | {"set": alias} for row in list(preds) if row.get("set") == canonical)
     write_preds(out / "preds.jsonl", preds)
     train_solutions = {t["solution"] for t in train_t}
     train_family_ids = sorted({t["family_id"] for t in train_t})
