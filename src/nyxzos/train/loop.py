@@ -346,7 +346,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
           legacy_data_state: str | None = None, extra_state=None, position_fn=None,
           position_info: dict | None = None, fresh: bool = False, divergence: str = "raise",
           max_nonfinite_skips: int = 20, val_spike_factor: float | None = 1.5, max_rollbacks: int = 3,
-          fsdp: str | None = None, reshard: bool = False) -> dict:
+          fsdp: str | None = None, reshard: bool = False, ema_decay: float | None = None,
+          ema_dir=None) -> dict:
     """init_from: ince ayar için ebeveyn run dizini veya gen-* nesli. Yalnız `out_dir`'de devam
     edilecek checkpoint YOKSA kullanılır: ağırlıklar (ve mimari) ebeveynden, optimizer/adım/veri
     imleci sıfırdan; state.json'a "parent" kaydı ve ebeveynin growth_history'si yazılır.
@@ -369,6 +370,13 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     # fsdp: None (DDP / tek süreç — eski yollar birebir) | "full" (FULL_SHARD) | "grad_op" (SHARD_GRAD_OP); yalnız
     # TEK MAKİNE çok GPU (torchrun). reshard=True: kayıttaki world_size farklıysa ağırlık/optimizer yeniden
     # parçalanır, rank veri imleçleri SIFIRDAN başlar (eşlenemez; olay günlüğe yazılır).
+    # ema_decay (ör. 0.999): her optimizer adımından sonra gölge ağırlıklar e ← d·e + (1−d)·p; her checkpoint'te
+    # ema_dir'e (varsayılan <out>/ema) aynı adımlı standart nesil olarak yazılır (değerlendirme için ayrı run);
+    # devamda aynı adımlı EMA nesli varsa ondan sürer, yoksa güncel ağırlıktan başlar. Yalnız tek süreç/DDP rank0.
+    if ema_decay is not None and not 0.0 < float(ema_decay) < 1.0:
+        raise ValueError("ema_decay (0, 1) aralığında olmalı")
+    if ema_decay is not None and fsdp is not None:
+        raise ValueError("ema_decay FSDP ile desteklenmiyor (parçalı ağırlık)")
     if fsdp is not None:
         from nyxzos.train.sharded import STRATEGIES
 
@@ -607,6 +615,17 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
 
     if stop_after is not None and stop_after < 0:
         raise ValueError("stop_after negatif olamaz")
+    ema_model = None
+    ema_root = Path(ema_dir) if ema_dir is not None else out / "ema"
+    if ema_decay is not None:
+        import copy as _copy
+
+        ema_model = _copy.deepcopy(model).eval()
+        for q in ema_model.parameters():
+            q.requires_grad_(False)
+        prev = latest_checkpoint(ema_root) if ema_root.is_dir() else None
+        if prev is not None and json.loads((prev / CKPT_STATE).read_text(encoding="utf-8")).get("step") == step:
+            load_checkpoint(prev, ema_model, None)  # devam: aynı adımlı EMA gölgesi
     log_path = out / "log.jsonl"
     if ckpt is not None and rank == 0:
         _archive_stale_log(log_path, step)
@@ -671,6 +690,10 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             return out / f"{CKPT_PREFIX}{step:08d}"
         with profiler.measure("checkpoint_write"):
             saved_path = save_checkpoint(out, model, optimizer, state)
+            if ema_model is not None:
+                save_checkpoint(ema_root, ema_model, None,
+                                {k: v for k, v in state.items() if k != "optimizer"} |
+                                {"ema": {"decay": float(ema_decay), "kaynak_run": str(out)}})
         if on_checkpoint is not None:
             with profiler.measure("upload_enqueue"):
                 on_checkpoint(saved_path, state)
@@ -808,6 +831,10 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                     finite = not _distributed_any(not finite, device)
                 if finite:
                     optimizer.step()
+                    if ema_model is not None:
+                        with torch.no_grad():
+                            for pe, pm in zip(ema_model.parameters(), model.parameters()):
+                                pe.mul_(ema_decay).add_(pm.detach(), alpha=1.0 - ema_decay)
                 optimizer.zero_grad(set_to_none=True)
             if not finite:
                 # Sonlu olmayan kayıp/gradyan: optimizer ADIM ATMAZ (ağırlık ve momentler bozulmaz), adım sayacı ilerlemez.

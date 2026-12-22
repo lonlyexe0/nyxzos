@@ -53,6 +53,7 @@ import hashlib
 import json
 import random
 import re
+import math
 import shutil
 import sys
 import time
@@ -466,6 +467,78 @@ def position_coupling_fns(tok, info: dict, seed: int = 0):
     return train_fn, eval_fn
 
 
+_RUN = re.compile(r"\d+")
+
+
+def problem_length(p: dict) -> int:
+    """Problemin işlenen uzunluğu: sorudaki en uzun rakam dizisi (basamak sayısı)."""
+    runs = _RUN.findall(str(p.get("question", "")))
+    return max((len(r) for r in runs), default=0)
+
+
+def balance_by_length(problems: list[dict], *, seed: int) -> list[dict]:
+    """Her uzunluk grubundan EŞİT sayıda örnek (toplam aynı; küçük gruplar yerine koyarak tekrarlanır), karıştırılmış;
+    (seed) belirlenimci. Ayrık setlerden çıkarılmış problemler yalnız yeniden örneklenir — yeni problem üretilmez."""
+    groups: dict[int, list[dict]] = collections.defaultdict(list)
+    for p in problems:
+        groups[problem_length(p)].append(p)
+    rng = random.Random(seed * 7_919 + 31)
+    per = math.ceil(len(problems) / max(1, len(groups)))
+    out: list[dict] = []
+    for length in sorted(groups):
+        g = groups[length]
+        out += rng.sample(g, per) if len(g) >= per else g + rng.choices(g, k=per - len(g))
+    rng.shuffle(out)
+    return out[:len(problems)]
+
+
+class LengthLossHook:
+    """growth_trial_hook olarak: her doğrulama adımında uzunluk başına (sabit, en çok 64 problem) CEVAP token kaybı;
+    satırlar JSONL'e ve self.rows'a. Position Coupling'de değerlendirme konumları (ofset 0)."""
+
+    def __init__(self, tok, problems: list[dict], seq_len: int, path: Path, device: str, *, per_len: int = 64,
+                 position_fn=None):
+        self.path, self.device, self.position_fn = Path(path), device, position_fn
+        self.rows: list[dict] = []
+        self.batches: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
+        groups: dict[int, list[dict]] = collections.defaultdict(list)
+        for p in problems:
+            if len(groups[problem_length(p)]) < per_len:
+                groups[problem_length(p)].append(p)
+        for length, ps in sorted(groups.items()):
+            xs, ys = [], []
+            for p in ps:
+                ids, mask = encode_problem(tok, p)
+                if len(ids) - 1 > seq_len:
+                    continue
+                x = ids[:-1] + [PAD_ID] * (seq_len - len(ids) + 1)
+                y = [t if m else PAD_ID for t, m in zip(ids[1:], mask[1:])] + [PAD_ID] * (seq_len - len(ids) + 1)
+                xs.append(x)
+                ys.append(y)
+            if xs:
+                self.batches[length] = (torch.tensor(xs), torch.tensor(ys))
+
+    @torch.no_grad()
+    def __call__(self, ctx: dict):
+        model = ctx["model"]
+        was = model.training
+        model.eval()
+        row = {"step": int(ctx["step"])}
+        try:
+            for length, (x, y) in self.batches.items():
+                x, y = x.to(self.device), y.to(self.device)
+                kw = {"positions": self.position_fn(x).to(x.device)} if self.position_fn is not None else {}
+                _, loss = model(x, y, **kw)
+                row[f"d{length}"] = round(float(loss), 5)
+        finally:
+            model.train(was)
+        self.rows.append(row)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+        return None
+
+
 def encode_problem(tok, p: dict) -> tuple[list[int], list[int]]:
     """(ids, mask) — mask=1 yalnız cevap token'ları ve <eos>. p["steps_lines"] doluysa (synth_physics
     --steps-format short|full): istem "Soru: q\n", hedef "<ara adımlar>\nCevap: a [birim]" (adımlar da kayıpta)."""
@@ -680,8 +753,17 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
               pad_width: int | None = None, abacus: int | None = None, abacus_positions: int = 128,
               reverse_operands: bool = False, nope: bool = False, kinds="add", answer_pad: bool = False,
               pad_random: int = 0, position_coupling: int | None = None,
-              max_minutes: float | None = None) -> dict:
+              max_minutes: float | None = None, ckpt_avg: int | None = None, ema: float | None = None,
+              length_balanced: bool = False) -> dict:
+    """... (V5.2 varyans azaltma) ckpt_avg K: eğitimin son ~%20'sinde eşit aralıklı K nesil saklanır, ağırlık
+    ortalaması <out>/<tok>_ckptavg run'ına yazılıp AYNI setlerle ayrıca değerlendirilir. ema d: eğitim boyunca EMA
+    gölgesi (<out>/<tok>_ema) ayrıca değerlendirilir. length_balanced: son müfredat aşaması her işlenen uzunluğundan
+    EŞİT sayıda örnekle yeniden örneklenir (yerine koyarak, belirlenimci) ve eğitimde uzunluk başına cevap kaybı
+    <out>/<tok>/uzunluk_kaybi.jsonl'a yazılır. Ana sonuç ("aracsiz", "ayrik") tek (son) modelindir; varyantlar
+    runs[tok]["varyantlar"] altında."""
     kinds = parse_kinds(kinds)
+    if ckpt_avg is not None and ckpt_avg < 2:
+        raise ValueError("--ckpt-avg K ≥ 2 olmalı")
     pc_info = None
     if position_coupling is not None:
         # Position Coupling (arXiv:2405.20671): aynı basamak anlamı → aynı RoPE konum kimliği; ters cevap şart
@@ -724,6 +806,12 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
                                  banned_templates=banned_templates)
     assert not ({p["family_id"] for p in val} & {p["family_id"] for st in stages for p in st})
     assert not (banned_pairs & {problem_key(p) for st in stages for p in st})
+    length_dist = None
+    if length_balanced:
+        before = collections.Counter(problem_length(p) for p in stages[-1])
+        stages[-1] = balance_by_length(stages[-1], seed=seed)
+        length_dist = {"once": dict(sorted(before.items())),
+                       "sonra": dict(sorted(collections.Counter(problem_length(p) for p in stages[-1]).items()))}
     digits, fracs = stage_digits_and_fracs(max_digits)
     if stage_fracs is not None:
         if len(stage_fracs) != len(digits):
@@ -787,6 +875,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
                              for d, st, b in zip(digits, stages, per_stage)]},
         "v04_referans": V04_REF, "baseline_majority": majority_baseline(val, stages), "preds": "preds.jsonl",
         "runs": {},
+        "varyans": {"ckpt_avg": ckpt_avg, "ema": ema, "length_balanced": bool(length_balanced),
+                    "son_asama_uzunluk": length_dist},
     }
     res["evaluation_id"] = _math_exam_id(val, heldout)
     for kind in tok_kinds:
@@ -806,8 +896,11 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         n_params = param_count(mcfg) + n_abacus  # tavan TOPLAM parametreye (Abacus dahil)
         if n_params > 5_000_000:
             raise ValueError(f"M5 sınırı: {n_params} > 5M (temel {param_count(mcfg)} + abacus {n_abacus})")
+        # son ~%20 içinde K nesil: K−1 eşit aralık (adım sayısı aralığa bölünmezse son nesil (= steps) daha yakın olur)
+        avg_every = max(1, int(steps * 0.2) // (ckpt_avg - 1)) if ckpt_avg else steps
         tcfg = TrainConfig(seq_len=seq_len, micro_batch=batch, total_steps=steps, peak_lr=lr, warmup_frac=0.05,
-                           decay_frac=0.2, eval_every=0, ckpt_every=steps, keep_last=1, device=dev,
+                           decay_frac=0.2, eval_every=max(1, steps // 10) if length_balanced else 0,
+                           ckpt_every=avg_every, keep_last=ckpt_avg or 1, device=dev,
                            log_every=max(1, steps // 20), seed=seed, max_minutes=max_minutes)
         stream = CurriculumProblemStream(tok, train_stages, bounds, batch, seq_len, seed=seed)
         rdir.mkdir(parents=True)
@@ -827,20 +920,59 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
             digit_token_ids(tok)  # rakamlar tek token olmalı (değilse açık hata)
             pc_kw = {"position_fn": position_coupling_fns(tok, pc_info, seed)[0],
                      "position_info": {k: pc_info[k] for k in ("max_offset", "operand_lsb", "answer_lsb")}}
+        hook = None
+        if length_balanced:
+            eval_pfn = position_coupling_fns(tok, pc_info, seed)[1] if pc_info is not None else None
+            hook = LengthLossHook(tok, train_stages[-1], seq_len, rdir / "uzunluk_kaybi.jsonl", dev,
+                                  position_fn=eval_pfn)
         summ = train(mcfg, tcfg, stream, rdir, tokenizer_hash=tok.hash, rand_pos_offset=rand_pos_offset,
-                     rand_pos_mode=rand_pos_mode, nope=nope, **ab_kw, **pc_kw)
+                     rand_pos_mode=rand_pos_mode, nope=nope, growth_trial_hook=hook,
+                     ema_decay=ema, ema_dir=(out / f"{kind}_ema") if ema else None, **ab_kw, **pc_kw)
         train_s = time.perf_counter() - t1
         preds: list = []
         evs = evaluate_mat_sets(rdir, val, heldout, dev, max_digits, reverse_answer, preds=preds,
                                 extra={"run": kind}, position_coupling=pc_info)
         write_preds(out / "preds.jsonl", preds, append=kind != tok_kinds[0])
+        variants: dict[str, Any] = {}
+        extra_dirs = []
+        if ckpt_avg:
+            from nyxzos.train.checkpoint import _generations, average_generations, verify_generation
+
+            gens = [g for g in _generations(rdir) if verify_generation(g)][-ckpt_avg:]
+            avg_dir = out / f"{kind}_ckptavg"
+
+            def factory(cfg=mcfg):
+                from nyxzos.model import Transformer
+
+                m = Transformer(cfg)
+                if abacus is not None:
+                    m.enable_abacus(digit_token_ids(tok), n_positions=abacus_positions)
+                if nope:
+                    m.disable_rope()
+                return m
+
+            average_generations(gens, avg_dir, factory)
+            extra_dirs.append(("ckpt_avg", avg_dir, {"k": len(gens), "nesiller": [g.name for g in gens]}))
+        if ema:
+            extra_dirs.append(("ema", out / f"{kind}_ema", {"decay": ema}))
+        for vname, vdir, info in extra_dirs:
+            shutil.copytree(rdir / "tokenizer", vdir / "tokenizer", dirs_exist_ok=True)
+            shutil.copy(rdir / "gosterim.json", vdir / "gosterim.json")
+            vpreds: list = []
+            vev = evaluate_mat_sets(vdir, val, heldout, dev, max_digits, reverse_answer, preds=vpreds,
+                                    extra={"run": kind, "varyant": vname}, position_coupling=pc_info)
+            write_preds(out / f"preds_{vname}.jsonl", vpreds, append=kind != tok_kinds[0])
+            variants[vname] = {**info, "run_dir": str(vdir), "aracsiz": vev["v04_val"],
+                               "ayrik": {k: v for k, v in vev.items() if k != "v04_val"}}
         res["runs"][kind] = {"params": n_params, "params_base": param_count(mcfg), "params_abacus": n_abacus,
                              "vocab": tok.vocab_size, "steps": steps,
                              "steps_completed": summ.get("step", steps), "train_status": summ.get("status", "completed"),
                              "train_loss_son": summ["train_loss"], "train_saniye": train_s,
                              "uzun_atilan": stream.dropped,
                              "eval_saniye": time.perf_counter() - t1 - train_s, "aracsiz": evs["v04_val"],
-                             "ayrik": {k: v for k, v in evs.items() if k != "v04_val"}}
+                             "ayrik": {k: v for k, v in evs.items() if k != "v04_val"},
+                             "varyantlar": variants,
+                             **({"uzunluk_kaybi": hook.rows} if hook is not None else {})}
     res["toplam_saniye"] = time.perf_counter() - t0
     (out / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     (out / "rapor.md").write_text(render(res), encoding="utf-8")
@@ -1754,6 +1886,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pad-random", type=int, default=0, metavar="P",
                     help="mat_smoke (toplama): eğitimde işlenenleri ortak genişliğe +0..P sıfırla doldur (değişken "
                          "uzunluk; --answer-pad içerir)")
+    ap.add_argument("--ckpt-avg", type=int, default=None, metavar="K",
+                    help="mat_smoke: son K neslin ağırlık ortalamasını ayrıca değerlendir (eğitimin son ~%%20'si)")
+    ap.add_argument("--ema", type=float, default=None, metavar="D",
+                    help="mat_smoke: EMA ağırlıklarını (ör. 0.999) ayrıca değerlendir")
+    ap.add_argument("--length-balanced", action="store_true",
+                    help="mat_smoke: son aşamada her uzunluktan eşit örnek + uzunluk başına kayıp izleme")
     ap.add_argument("--position-coupling", type=int, default=None, metavar="K",
                     help="Position Coupling (arXiv:2405.20671): aynı basamak anlamı → aynı konum; eğitimde rastgele "
                          "ofset 0..K (ör. 32); --reverse-answer gerekir; Abacus ile birleşebilir, NoPE ile değil")
@@ -1828,7 +1966,8 @@ def main(argv: list[str] | None = None) -> int:
                     heldout_n=a.heldout_n, rand_pos_offset=a.rand_pos_offset, rand_pos_mode=a.rand_pos_mode,
                     pad_width=a.pad_width, abacus=a.abacus, abacus_positions=a.abacus_positions,
                     reverse_operands=a.reverse_operands, nope=a.nope, kinds=a.kinds, answer_pad=a.answer_pad,
-                    pad_random=a.pad_random, position_coupling=a.position_coupling)
+                    pad_random=a.pad_random, position_coupling=a.position_coupling, ckpt_avg=a.ckpt_avg, ema=a.ema,
+                    length_balanced=a.length_balanced)
     print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"],
                           **{d: r["accuracy_pct"] for d, r in v["ayrik"].items()}} for k, v in res["runs"].items()}
                      | {"baseline_majority": res["baseline_majority"]["accuracy_pct"], "v04": 8.8,

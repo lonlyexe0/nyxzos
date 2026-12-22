@@ -617,3 +617,34 @@ def unpack_generation(archive, dest_root, step: int | None = None, *, require_op
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
+
+
+def average_generations(gens, dest_root, model_factory) -> Path:
+    """Son K neslin ağırlık ortalaması (checkpoint averaging): her nesil model_factory() ile kurulan modele yüklenir
+    (isteğe bağlı Abacus/NoPE modülleri nesilden), parametre ve kalıcı tamponlar fp32'de ortalanır; sonuç
+    <dest_root>'a son neslin adımı ve state'iyle (optimizer YOK, "ckpt_avg" kaydı) standart nesil olarak yazılır."""
+    gens = [Path(g) for g in gens]
+    if not gens:
+        raise ValueError("ortalama için en az bir nesil gerekli")
+    acc: dict[str, torch.Tensor] | None = None
+    model = None
+    for g in gens:
+        m = model_factory()
+        load_checkpoint(g, m, None)
+        sd = m.state_dict()
+        if acc is None:
+            acc = {k: v.detach().float().clone() if v.is_floating_point() else v.clone() for k, v in sd.items()}
+            model = m
+        else:
+            for k, v in sd.items():
+                if v.is_floating_point():
+                    acc[k] += v.detach().float()
+    n = float(len(gens))
+    with torch.no_grad():
+        target = model.state_dict()
+        for k, v in acc.items():
+            target[k].copy_((v / n).to(target[k].dtype) if v.is_floating_point() else v)
+    last = json.loads((gens[-1] / CKPT_STATE).read_text(encoding="utf-8"))
+    state = {k: v for k, v in last.items() if k != "optimizer"}
+    state["ckpt_avg"] = {"k": len(gens), "nesiller": [g.name for g in gens], "kaynak_run": str(gens[-1].parent)}
+    return save_checkpoint(dest_root, model, None, state)
