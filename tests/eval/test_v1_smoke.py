@@ -99,7 +99,8 @@ def _make_fake_runners(
             payload = {
                 "math": {
                     "aracsiz": {"correct": 1, "total": 4, "accuracy_pct": 25.0},
-                    "arac": {"correct": 4, "total": 4, "accuracy_pct": 100.0},
+                    "arac": {"correct": 0, "total": 0, "accuracy_pct": 0.0,
+                             "system_correct": 4, "system_total": 4, "system_accuracy_pct": 100.0},
                 },
                 "routing": {"correct": 67, "total": 67, "accuracy_pct": 100.0, "unnecessary_mat_calls": 0},
                 "memory_eval": {
@@ -180,6 +181,8 @@ def test_v1_smoke_mocked_all_8_steps_and_reports(tmp_path: Path):
     assert summary["steps"][2]["metrics"]["killed_at_gen"] == "gen-00000010"
     assert summary["steps"][2]["metrics"]["resumed_to_gen"] == "gen-00000040"
     assert summary["steps"][5]["metrics"]["math_arac_pct"] == 100.0
+    assert summary["steps"][5]["metrics"]["sistem_aracli_pct"] == 100.0
+    assert summary["steps"][5]["metrics"]["math_model_pct"] == 25.0
     assert summary["steps"][7]["metrics"]["curiosity_log_valid"] is True
 
     # mat_steps parametresi alt sürece geçirilmeli
@@ -276,6 +279,8 @@ def test_v1_smoke_real_quick_end_to_end_under_60s(tmp_path: Path, capsys):
     assert by_name["cli_generate_chat"]["metrics"]["generate_chars"] > 0
     assert "byte_aracsiz_pct" in by_name["recipes_mat_smoke"]["metrics"]
     assert by_name["eval_brain_routing"]["metrics"]["math_arac_pct"] == 100.0
+    assert by_name["eval_brain_routing"]["metrics"]["sistem_aracli_pct"] == 100.0
+    assert by_name["eval_brain_routing"]["metrics"]["math_model_pct"] == by_name["eval_brain_routing"]["metrics"]["math_aracsiz_pct"]
     assert by_name["eval_brain_routing"]["metrics"]["routing_pct"] >= 90.0
     assert by_name["eval_brain_routing"]["metrics"]["memory_hit3_with_pct"] >= 80.0
     assert by_name["eval_brain_routing"]["metrics"]["memory_hit3_without_pct"] == 0.0

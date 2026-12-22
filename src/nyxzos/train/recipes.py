@@ -465,7 +465,8 @@ def scored_eval(answer_fn, val: list[dict], set_name: str, preds: list | None = 
                           "unit": p.get("unit"), "output": text, "raw": rw, "pred": ver.get("pred"),
                           "ok": ver.get("ok"), "unit_ok": ver.get("unit_ok"), "reason": ver.get("reason", ""),
                           "family_id": p.get("family_id"), "kind": p.get("kind")} | (extra or {}))
-    return {k: rep[k] for k in ("correct", "total", "accuracy_pct", "wilson_95_pct", "uncertain") if k in rep} | {
+    return {k: rep[k] for k in ("correct", "total", "accuracy_pct", "wilson_95_pct", "uncertain",
+                                "arac_kullanildi") if k in rep} | {
         "sample_errors": rep.get("sample_errors", [])[:N_SAMPLE_ERRORS]}
 
 
@@ -564,10 +565,13 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         val = val[:val_limit]
     if val_limit:
         heldout_n = min(heldout_n, val_limit)  # test/duman: ayrık setler de küçülür
-    heldout = heldout_sets_by_kind(kinds, heldout_digits, heldout_n, pad_width=pad_width)
+    # Keep the historical heldout seed (2) at the default recipe seed (1234).
+    seed_delta = seed - 1234
+    heldout = heldout_sets_by_kind(kinds, heldout_digits, heldout_n, seed=2 + seed_delta, pad_width=pad_width)
     banned_pairs = {problem_key(p) for items in heldout.values() for p in items}
     banned_pairs |= {operand_pair(p) for items in heldout.values() for p in items if p.get("kind", "add") == "add"}
-    stages = curriculum_problems(n_per_stage, val, max_digits=max_digits, banned_pairs=banned_pairs,
+    # Keep the historical curriculum seed (100) at the default recipe seed (1234).
+    stages = curriculum_problems(n_per_stage, val, seed=100 + seed_delta, max_digits=max_digits, banned_pairs=banned_pairs,
                                  pad_width=pad_width, kinds=kinds)
     assert not ({p["family_id"] for p in val} & {p["family_id"] for st in stages for p in st})
     assert not (banned_pairs & {problem_key(p) for st in stages for p in st})
@@ -595,6 +599,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         heldout = {d: [p | {"question": reverse_number_runs(p["question"])} for p in v] for d, v in heldout.items()}
     res: dict[str, Any] = {
         "recipe": "mat_smoke", "kinds": list(kinds), "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı", "device": dev,
+        "arac_kullanildi": False, "steps": steps, "batch": batch, "seq_len": seq_len, "lr": lr,
+        "n_per_stage": n_per_stage,
         "val": {"n": len(val), "families": sorted({p["family_id"] for p in val}), "kaynak": "v0.4 ile birebir",
                 "cift_ayrik": False,
                 "metrik": "aile-ayrık ama çift-ayrık değil (aynı işlenen çifti başka şablonla eğitimde) — "
@@ -603,7 +609,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
                            "cift_ayrik": True,
                            "kaynak": "işlenen kümesi eğitimden çıkarıldı (toplama/çarpmada sırasız)"}
                     for name, items in sorted(heldout.items(), key=lambda kv: _set_sort_key(kv[0]))},
-        "max_digits": max_digits, "gosterim": "ters (E-EGT-71)" if reverse_answer else "normal",
+        "seed": seed, "max_digits": max_digits, "gosterim": "ters (E-EGT-71)" if reverse_answer else "normal",
         "pad_width": pad_width, "reverse_operands": reverse_operands, "nope": nope,
         "answer_pad": answer_pad, "pad_random": pad_random,
         "abacus": ({"rand_offset": abacus, "positions": abacus_positions, "eval_offset": 0,
@@ -649,7 +655,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         (rdir / "gosterim.json").write_text(json.dumps(  # run başına tam veri/gösterim meta verisi (eval-only)
             {"reverse_answer": reverse_answer, "reverse_operands": reverse_operands, "max_digits": max_digits,
              "pad_width": pad_width, "kinds": list(kinds), "answer_pad": answer_pad, "pad_random": pad_random,
-             "abacus": abacus, "nope": nope}) + "\n", encoding="utf-8")
+             "abacus": abacus, "nope": nope, "seed": seed}) + "\n", encoding="utf-8")
         t1 = time.perf_counter()
         ab_kw = ({"abacus_digit_ids": digit_token_ids(tok), "abacus_positions": abacus_positions,
                   "abacus_rand_offset": abacus} if abacus is not None else {})
@@ -733,7 +739,9 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
         val = [p | {"question": reverse_number_runs(p["question"])} for p in val]
         heldout = {d: [p | {"question": reverse_number_runs(p["question"])} for p in v] for d, v in heldout.items()}
     dev = pick_device(device)
-    res: dict[str, Any] = {"recipe": "mat_eval_only", "label": "[ÖLÇÜLDÜ] — mevcut run'ın değerlendirmesi (eğitim yok)",
+    eval_seed = from_meta("seed", None, None)
+    res: dict[str, Any] = {"recipe": "mat_eval_only", "seed": eval_seed, "arac_kullanildi": False,
+                           "label": "[ÖLÇÜLDÜ] — mevcut run'ın değerlendirmesi (eğitim yok)",
                            "kaynak_run": str(run), "device": dev, "max_digits": md, "pad_width": pw,
                            "reverse_operands": rev_ops, "kinds": list(kinds),
                            "max_digits_kaynak": meta_src["max_digits"], "meta_kaynak": dict(meta_src),
@@ -1377,6 +1385,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seq-len", type=int, default=64)
     ap.add_argument("--n-per-stage", type=int, default=20000)
     ap.add_argument("--device", default="auto")
+    ap.add_argument("--seed", type=int, default=1234, help="mat_smoke: model, curriculum, batch ve dolgu tohum tabanı")
     ap.add_argument("--val-limit", type=int, default=None, help="test için val alt kümesi")
     ap.add_argument("--pre-steps", type=int, default=600)
     ap.add_argument("--sft-steps", type=int, default=300)
@@ -1464,7 +1473,7 @@ def main(argv: list[str] | None = None) -> int:
                          | {"max_digits": r["max_digits"], "sonuc": str(out / "results.json")}, ensure_ascii=False))
         return 0
     res = mat_smoke(a.out, kinds, a.steps or 1500, a.batch, a.seq_len, a.n_per_stage, a.device, val_limit=a.val_limit,
-                    overwrite=a.overwrite, max_digits=a.max_digits or 3, reverse_answer=bool(a.reverse_answer),
+                    overwrite=a.overwrite, max_digits=a.max_digits or 3, reverse_answer=bool(a.reverse_answer), seed=a.seed,
                     heldout_n=a.heldout_n, rand_pos_offset=a.rand_pos_offset, rand_pos_mode=a.rand_pos_mode,
                     pad_width=a.pad_width, abacus=a.abacus, abacus_positions=a.abacus_positions,
                     reverse_operands=a.reverse_operands, nope=a.nope, kinds=a.kinds, answer_pad=a.answer_pad,

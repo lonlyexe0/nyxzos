@@ -96,12 +96,14 @@ def _build_brain_answer_fn(
     brain = brain_cls(**kwargs)
     ans_params = inspect.signature(brain.answer).parameters
 
-    def _answer(question: str) -> str:
+    def _answer(question: str) -> dict[str, Any]:
         if "tool_mode" in ans_params:
             res = brain.answer(question, tool_mode=tool_mode)
         else:
             res = brain.answer(question)
-        return str(res.get("answer", "")) if isinstance(res, dict) else str(res)
+        if isinstance(res, dict):
+            return {"answer": str(res.get("answer", "")), "answer_source": res.get("answer_source")}
+        return {"answer": str(res), "answer_source": None}
 
     return _answer
 
@@ -228,6 +230,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "created_at": datetime.now(timezone.utc).isoformat(),
         "mode": mode,
         "tool_mode_requested": effective_tool_mode,
+        "arac_kullanildi": False,
     }
 
     if args.math:
@@ -272,6 +275,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 math_results[m] = run_math_eval(fn, items, tool_mode=m)
 
         report["math"] = math_results
+        report["arac_kullanildi"] = any(bool(result.get("arac_kullanildi")) for result in math_results.values())
 
     if args.routing:
         from nyxzos.orchestrator import route
@@ -294,9 +298,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if "math" in report:
         for m, r in report["math"].items():
             lo, hi = r["wilson_95_pct"]
-            summary_parts.append(
-                f"math[{m}]={r['correct']}/{r['total']} ({r['accuracy_pct']:.1f}% [{lo:.1f},{hi:.1f}])"
-            )
+            line = f"math[{m}]={r['correct']}/{r['total']} ({r['accuracy_pct']:.1f}% [{lo:.1f},{hi:.1f}]) sistem"
+            if "model_accuracy_pct" in r:
+                mlo, mhi = r["model_wilson_95_pct"]
+                line += f" model={r['model_correct']}/{r['model_total']} ({r['model_accuracy_pct']:.1f}% [{mlo:.1f},{mhi:.1f}])"
+            summary_parts.append(line)
     if "routing" in report:
         rr = report["routing"]
         lo, hi = rr["wilson_95_pct"]
