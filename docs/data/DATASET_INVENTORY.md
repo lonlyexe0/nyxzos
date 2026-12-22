@@ -97,7 +97,7 @@ Sohbet için ilk tercih açık katkı izniyle özgün insan diyalogları. Matema
 
 ### Faz 1 ilk hafta — ek Türkçe kökü
 
-[BEYAN] Eski listedeki doğrudan “kullan” önerili TR dosyası sayısı 0. `NYXZOS-300GB-Ham/Turkce` için 77,54 GB beyanı doğrulanmadı. [CRITIQUE madde 10](../governance/CRITIQUE.md) uyarınca ilk haftanın çıkış koşulu tam manifest ve E-VER-02 sayımıdır. Aşağıdaki takvim [TAHMİN] olup bu sürümde veri indirilmedi.
+[BEYAN] Eski listedeki doğrudan “kullan” önerili TR dosyası sayısı 0. ham veri klasörünün Türkçe bölümü için 77,54 GB beyanı doğrulanmadı. [CRITIQUE madde 10](../governance/CRITIQUE.md) uyarınca ilk haftanın çıkış koşulu tam manifest ve E-VER-02 sayımıdır. Aşağıdaki takvim [TAHMİN] olup bu sürümde veri indirilmedi.
 
 |Gün|Bulutta yapılacak iş|Teslim ve durdurma koşulu|
 |---|---|---|

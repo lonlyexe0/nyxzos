@@ -124,7 +124,7 @@ Son doğrulanmış envanter (kullanıcı beyanı; Drive'dan YENİDEN DOĞRULANMA
 | Sonradan eklenen Türkçe | 77,54 GB |
 | Toplam | ~743,37 GB |
 Başlangıç hedefi 1 TB. Kaynaklar arasında: FineMath, InfiWebMath, NVIDIA OpenMathReasoning, FineWeb2 Turkish, ARQMath, Geometry3K, UniGeo, optimizasyon veri setleri, Türkçe metin koleksiyonları, sayısal analiz ve fizik verileri.
-Drive klasörleri: "Skynet - Dil ve Matematik - 1 TB Deneme", "NYXZOS-300GB-Ham", "NYXZOS — Matematik sınavları • Eğitime dahil etme". Aktarım defterleri: NYXZOS-Aktarim.ipynb, NYXZOS-Aktarim-V2.ipynb (V2: 4 paralel indirme, SHA-256 doğrulama, yarım dosyaya devam).
+Drive klasörleri: <1 TB deneme klasörü>, <ham veri klasörü>, <sınav klasörü (eğitime dahil edilmez)>. Aktarım defterleri: aktarım defterleri (sahipte) (V2: 4 paralel indirme, SHA-256 doğrulama, yarım dosyaya devam).
 Eğitim verileri MacBook'a toplu indirilmez; ağır işler bulutta.
 
 ## 14. Veri temizleme ve hazırlama
