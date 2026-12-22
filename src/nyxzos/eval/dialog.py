@@ -166,9 +166,11 @@ def _make_brain(run: str | Path):
     from nyxzos.orchestrator import Brain
 
     loaded = load_run(path)
-    return Brain({"dil": make_expert_callable(loaded, max_new_tokens=256, temperature=0.7,
-                                               repetition_penalty=1.15, no_repeat_ngram_size=4,
-                                               top_p=0.9)})
+    # sabit tohum her çağrıda: aynı ağırlık + aynı istem → aynı cevap (karşılaştırma tekrarlanabilir);
+    # bütçe gerçek tokenizer ile sayılır (yoksa Brain UTF-8 bayt sayar → Türkçe çıktı yanlışlıkla bütçeyi aşar)
+    fn = make_expert_callable(loaded, max_new_tokens=256, temperature=0.7, repetition_penalty=1.15,
+                              no_repeat_ngram_size=4, top_p=0.9, seed=0, reseed_each_call=True)
+    return Brain({"dil": fn}, token_counter={"dil": lambda text: len(loaded.tokenizer.encode(text))})
 
 
 def _file_hashes(data_dir: Path) -> dict[str, str]:
