@@ -223,6 +223,8 @@ def test_sft_epoch_limit_uses_packed_window_count_and_accumulation(monkeypatch, 
     monkeypatch.setitem(sys.modules, "nyxzos.data", data_pkg)
     monkeypatch.setitem(sys.modules, "nyxzos.data.sft", sft_mod)
     assert colab._sft_epoch_step_limit(tmp_path, epochs=2, micro_batch=2, grad_accum=2, seq_len=1024) == 4
+    assert colab._sft_epoch_step_limit(tmp_path, epochs=2, micro_batch=2, grad_accum=2,
+                                        seq_len=1024, replay_ratio=0.20) == 6
 
 
 def test_colab_sft_config_uses_parent_env_epoch_cap_quotas_and_fixed_eval_suite():
@@ -234,6 +236,8 @@ def test_colab_sft_config_uses_parent_env_epoch_cap_quotas_and_fixed_eval_suite(
     assert cfg["training"]["peak_lr"] == 3e-5 and cfg["training"]["warmup_steps"] == 10
     assert cfg["training"]["eval_every"] == 200
     assert cfg["sft"]["max_epochs"] == 3 and cfg["sft"]["min_approved_records"] == 100
+    assert cfg["sft"]["replay_ratio"] == 0.20
+    assert cfg["sft"]["replay_data"] == "${NYXZOS_SFT_REPLAY_DATA}"
     assert set(cfg["sft"]["category_quotas"]) == {
         "gundelik", "soru-cevap", "cok-turlu", "mantik", "matematik-aciklama", "talimat",
         "hata-duzeltme", "belirsizlik", "baglam-hatirlama", "deyim"}
@@ -258,6 +262,21 @@ def test_call_train_forwards_fixed_eval_suite_parameters(monkeypatch, tmp_path):
     assert "--eval-suite-seed" in seen and "--sft" in seen
 
 
+def test_call_train_forwards_pretraining_replay_source_and_ratio(monkeypatch, tmp_path):
+    seen = []
+    package = types.ModuleType("nyxzos.train")
+    package.__path__ = []
+    train_module = types.ModuleType("nyxzos.train.__main__")
+    train_module.main = lambda argv: seen.extend(argv) or 0
+    monkeypatch.setitem(sys.modules, "nyxzos.train", package)
+    monkeypatch.setitem(sys.modules, "nyxzos.train.__main__", train_module)
+    ctx = colab.StepContext(tmp_path, tmp_path / "sft", False, False, colab.FIXTURES)
+    colab._call_train(ctx, data=tmp_path / "sft-shards", run=tmp_path / "run", sft=True,
+                      sft_replay_data=tmp_path / "tr-parquet", sft_replay_ratio=0.20)
+    assert seen[seen.index("--sft-replay-data") + 1] == str(tmp_path / "tr-parquet")
+    assert seen[seen.index("--sft-replay-ratio") + 1] == "0.2"
+
+
 def test_kalliope_sft_dry_run_trains_tiny_model_and_writes_result(tmp_path, monkeypatch):
     monkeypatch.delenv("NYXZOS_SFT_PARENT", raising=False)
     monkeypatch.delenv("NYXZOS_SFT_PILOT_DIR", raising=False)
@@ -277,4 +296,6 @@ def test_sft_compare_script_runs_forgetting_and_dialog_for_both_runs():
     assert script.stat().st_mode & 0o111
     assert 'nyxzos.eval.forgetting --before "$BASE" --after "$SFT"' in text
     assert text.count("-m nyxzos.eval.dialog --run") == 2
-    assert "summary.json" in text and "forgetting.json" in text
+    assert text.count("-m nyxzos.eval.lm --run") == 2
+    assert "NYXZOS_PRETRAIN_VAL_TEXT" in text and "pretraining_validation_nll" in text
+    assert "summary.json" in text and "summary.md" in text and "forgetting.json" in text

@@ -312,6 +312,24 @@ def test_sft_mix_pilot_schema_categories_approval_and_audit_report(tmp_path: Pat
     assert report["rejected"]["llm_origin"] == 1
 
 
+def test_sft_mix_accepts_ui_turkish_insan_onayi_field(tmp_path: Path):
+    source = tmp_path / "pilot.jsonl"
+    source.write_text(json.dumps({
+        "id": "ui-approved", "messages": [
+            {"role": "user", "content": "Bir öneri verir misin?"},
+            {"role": "assistant", "content": "Elbette, önce ihtiyacını netleştirelim."}],
+        "kaynak": "ui-pilot", "lisans": "CC BY 4.0", "yazar_turu": "model-taslak",
+        "kisisel_veri_temizlendi": True, "kategori": "soru-cevap", "insan_onayi": True,
+    }, ensure_ascii=False) + "\n", encoding="utf-8")
+    output = tmp_path / "mixed.jsonl"
+    report = build_sft_mix(output, total=1, synth_ratio=0, fixture_ratio=0, donations_ratio=1,
+                           donations_paths=[source], val_ratio=0)
+    loaded = load_sft_pilot([output])
+    assert len(loaded) == 1 and loaded[0]["insan_onayi"] is True
+    assert report["source_counts"]["collect_donations"] == 1
+    assert report["rejected"].get("unapproved_donation", 0) == 0
+
+
 def test_sft_mix_rejects_memory_records_even_with_consent(tmp_path: Path):
     source = tmp_path / "memory.jsonl"
     rows = [

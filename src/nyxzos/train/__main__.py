@@ -301,6 +301,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--eval-suite-per-category", type=int, default=5)
     ap.add_argument("--eval-suite-seed", type=int, default=1234)
     ap.add_argument("--eval-suite-max-new", type=int, default=48)
+    ap.add_argument("--sft-replay-data", type=Path, default=None,
+                    help="SFT ile karıştırılacak düz Türkçe ön eğitim Parquet dizini")
+    ap.add_argument("--sft-replay-ratio", type=float, default=0.0,
+                    help="SFT batch'leri içindeki ön eğitim replay payı [0,1)")
     args = ap.parse_args(argv)
     rank, world_size, local_rank = distributed_env()
 
@@ -515,6 +519,24 @@ def main(argv: list[str] | None = None) -> int:
         stream, val = _dir_streams(kind, data_path, tok, train_cfg.micro_batch, train_cfg.seq_len,
                                    train_cfg.seed, rank=rank, world_size=world_size)
         stream_prepare_seconds = time.perf_counter() - setup_started
+    if kind == "sft" and not 0 <= args.sft_replay_ratio < 1:
+        raise SystemExit("--sft-replay-ratio [0,1) aralığında olmalı")
+    if kind == "sft" and args.sft_replay_ratio > 0 and args.sft_replay_data is None:
+        raise SystemExit("SFT replay oranı pozitifse --sft-replay-data Parquet dizini gerekli")
+    if kind == "sft" and args.sft_replay_data is not None and args.sft_replay_ratio > 0:
+        if world_size > 1:
+            raise NotImplementedError("SFT replay karışımı DDP ile bu sürümde desteklenmiyor")
+        from nyxzos.data.parquet_stream import WeightedParquetStream
+        from nyxzos.train.replay import SftReplayMixStream, replay_source
+
+        replay_spec = replay_source(args.sft_replay_data, 1.0, name="sft_pretraining_replay")
+        replay_train, _ = configured_parquet_sources(args.sft_replay_data, [replay_spec])
+        if not replay_train:
+            raise SystemExit(f"SFT replay için Parquet train kaydı bulunamadı: {args.sft_replay_data}")
+        replay_stream = WeightedParquetStream(replay_train, tok, train_cfg.micro_batch, train_cfg.seq_len,
+                                              seed=train_cfg.seed + 73, filter_config=filter_config,
+                                              benchmark_paths=benchmark_paths)
+        stream = SftReplayMixStream(stream, replay_stream, args.sft_replay_ratio, seed=train_cfg.seed + 73)
     if mcfg.vocab_size == 0:  # yaml'da vocab_size: 0 → tokenizer'dan al
         mcfg = replace(mcfg, vocab_size=tok.vocab_size)
     if tok.vocab_size > mcfg.vocab_size:
@@ -557,6 +579,10 @@ def main(argv: list[str] | None = None) -> int:
         "benchmark_paths": [str(Path(item).expanduser().resolve()) for item in benchmark_paths],
         "git_commit": dataset_meta.get("git_commit") or os.environ.get("NYXZOS_GIT_COMMIT"),
     }
+    if kind == "sft" and args.sft_replay_data is not None and args.sft_replay_ratio > 0:
+        run_meta["sft_pretraining_replay"] = {"path": str(args.sft_replay_data.expanduser().resolve()),
+                                               "ratio": float(args.sft_replay_ratio),
+                                               "stream": "WeightedParquetStream"}
     if hw:
         run_meta["hardware_profile"] = hw.get("name")
         run_meta["hourly_credits_env"] = hw.get("hourly_credits_env")

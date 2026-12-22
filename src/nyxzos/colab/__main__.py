@@ -96,7 +96,8 @@ def _write_yaml(path: Path, values: dict) -> None:
 def _call_train(ctx: StepContext, *, data: Path, run: Path, model: Path | None = None,
                 sft: bool = False, init_from: Path | None = None, tok: Path | None = None,
                 steps: int | None = None, overrides: dict | None = None,
-                eval_suite: dict | None = None) -> int:
+                eval_suite: dict | None = None, sft_replay_data: Path | None = None,
+                sft_replay_ratio: float = 0.0) -> int:
     from nyxzos.train.__main__ import main as train_main
 
     cfg = ctx.step_out / f"{run.name}.train.yaml"
@@ -139,6 +140,10 @@ def _call_train(ctx: StepContext, *, data: Path, run: Path, model: Path | None =
                  "--eval-suite-per-category", str(eval_suite.get("per_category", 5)),
                  "--eval-suite-seed", str(eval_suite.get("seed", 1234)),
                  "--eval-suite-max-new", str(eval_suite.get("max_new", 48))]
+    if sft_replay_ratio > 0:
+        if sft_replay_data is None:
+            raise ValueError("SFT replay oranı pozitifken replay Parquet yolu gerekli")
+        argv += ["--sft-replay-data", str(sft_replay_data), "--sft-replay-ratio", str(sft_replay_ratio)]
     return train_main(argv)
 
 
@@ -160,17 +165,18 @@ def _approved_pilot_records(paths: list[Path], *, minimum: int, enforce_minimum:
 
 
 def _sft_epoch_step_limit(shards: Path, *, epochs: int, micro_batch: int,
-                          grad_accum: int, seq_len: int, seed: int = 1234) -> int:
+                          grad_accum: int, seq_len: int, seed: int = 1234,
+                          replay_ratio: float = 0.0) -> int:
     """SftStream'in gerçek paketlenmiş pencere sayısından tam epoch adım tavanı hesapla."""
     import math
     from nyxzos.data.sft import SftStream
 
-    if min(epochs, micro_batch, grad_accum, seq_len) < 1:
+    if min(epochs, micro_batch, grad_accum, seq_len) < 1 or not 0 <= replay_ratio < 1:
         raise ValueError("SFT epoch/batch/sequence değerleri pozitif olmalı")
     stream = SftStream(shards, batch_size=1, seq_len=seq_len, split="train", seed=seed,
                        verify_hashes=False)
     updates_per_epoch = math.ceil(stream.n_windows / (micro_batch * grad_accum))
-    return max(1, int(epochs) * updates_per_epoch)
+    return max(1, int(epochs) * math.ceil(updates_per_epoch / (1.0 - replay_ratio)))
 
 
 def _sft_mix_argv(*, out: Path, train_out: Path, val_out: Path, fixture: Path, report: Path,
@@ -338,6 +344,15 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
                                 sft_settings.get("min_approved_records", 100)))
     pilot = _approved_pilot_records(pilot_paths, minimum=minimum, enforce_minimum=not ctx.dry_run)
     pilot_approved_count = len(pilot)
+    replay_ratio = 0.0 if ctx.dry_run else float(sft_settings.get("replay_ratio", 0.20))
+    if not 0 <= replay_ratio < 1:
+        raise ValueError("sft.replay_ratio [0,1) aralığında olmalı")
+    replay_value = os.environ.get("NYXZOS_SFT_REPLAY_DATA")
+    if replay_ratio > 0 and not replay_value:
+        raise ValueError("NYXZOS_SFT_REPLAY_DATA gerekli: ön eğitim replay'i için Türkçe Parquet dizinini verin")
+    replay_path = Path(replay_value).expanduser().resolve() if replay_value and replay_ratio > 0 else None
+    if replay_path is not None and not replay_path.exists():
+        raise FileNotFoundError(f"SFT ön eğitim replay Parquet yolu bulunamadı: {replay_path}")
     fixture = ctx.fixture_dir.parent / "data" / "fixtures" / "chat_tiny.jsonl"
     if not fixture.is_file():
         raise FileNotFoundError(f"SFT fixture bulunamadı: {fixture}")
@@ -372,7 +387,7 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
         step_limit = _sft_epoch_step_limit(
             shards, epochs=max_epochs, micro_batch=int(overrides.get("micro_batch", 4)),
             grad_accum=int(overrides.get("grad_accum", 1)), seq_len=int(overrides.get("seq_len", 1024)),
-            seed=int(overrides.get("seed", 1234)))
+            seed=int(overrides.get("seed", 1234)), replay_ratio=replay_ratio)
         overrides["total_steps"] = min(int(overrides.get("total_steps", step_limit)), step_limit)
     eval_suite = config.get("eval_suite") or {}
     if eval_suite:
@@ -381,7 +396,8 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
     rc = _call_train(ctx, data=shards, run=ctx.step_out / "kalliope_sft", sft=True,
                      init_from=parent if not ctx.dry_run else None, tok=tok,
                      model=Path("configs/model/m0.yaml") if ctx.dry_run else None,
-                     steps=3 if ctx.dry_run else None, overrides=overrides, eval_suite=eval_suite)
+                     steps=3 if ctx.dry_run else None, overrides=overrides, eval_suite=eval_suite,
+                     sft_replay_data=replay_path, sft_replay_ratio=replay_ratio)
     from nyxzos.cli.common import load_run
     from nyxzos.cli.chat import decode_reply
     from nyxzos.common.interfaces import END_TURN_ID
@@ -409,7 +425,8 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
                              generator=torch.Generator(device=loaded.device).manual_seed(1234))
     new_ids = generated[0, tensor.shape[1]:].tolist()
     report = {"parent_run": str(parent), "sft_run": str(run), "role_imitation": role_eval,
-              "pilot_approved_records": pilot_approved_count,
+              "pilot_approved_records": pilot_approved_count, "replay_ratio": replay_ratio,
+              "replay_data": str(replay_path) if replay_path is not None else None,
               "sample_chat": {"user": last_user, "assistant": decode_reply(loaded.tokenizer, new_ids)}}
     _atomic_json(ctx.step_out / "result.json", report)
     return {"train_returncode": rc, "parent_run": str(parent), "result": str(ctx.step_out / "result.json")}
