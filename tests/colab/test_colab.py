@@ -89,6 +89,83 @@ def test_sft_sweep_is_optional_and_dry_run_uses_mini_model_without_training(tmp_
                                {"lr": 1e-4, "steps": 2, "status": "planned"}]
 
 
+def test_sft2_is_optional_and_dry_run_writes_minimal_chain_plan(tmp_path):
+    package = tmp_path / "package.jsonl"
+    package.write_text('{"messages": []}\n', encoding="utf-8")
+    result = colab.run_steps("sft2", out=tmp_path / "out", dry_run=True, package=package)
+    plan = json.loads((tmp_path / "out" / "sft2" / "sft2_plan.json").read_text(encoding="utf-8"))
+    assert "sft2" in colab.OPTIONAL_STEPS
+    assert result[0]["status"] == "done"
+    assert plan["training_started"] is False
+    assert plan["stages"] == ["sft_sweep", "kalliope_sft", "sft_sonrasi"]
+    assert plan["replay_ratio"] == 0.20
+    sweep_plan = json.loads((tmp_path / "out" / "sft2" / "sft_sweep" / "sft_sweep.json").read_text(
+        encoding="utf-8"))
+    assert sweep_plan["model_params"] < 20_000_000 and sweep_plan["training_started"] is False
+
+
+def test_sft2_real_chain_uses_sweep_recommendation_and_resumes_completed_phases(tmp_path, monkeypatch):
+    package = tmp_path / "prepared"
+    package.mkdir()
+    (package / "index.json").write_text('{"kind":"sft"}', encoding="utf-8")
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    monkeypatch.setenv("NYXZOS_SFT_PARENT", str(parent))
+    calls = []
+    report = tmp_path / "out" / "sft2" / "sft_sweep" / "sweep" / "sft_sweep.json"
+
+    def sweep(ctx):
+        calls.append(("sweep", ctx.package))
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(json.dumps({"recommendation": {"lr": 1e-5, "steps": 321}}), encoding="utf-8")
+        return {"status": "complete", "report": str(report)}
+
+    def sft(ctx):
+        calls.append(("sft", ctx.package, ctx.lr, ctx.step_override))
+        result = ctx.step_out / "result.json"
+        result.parent.mkdir(parents=True, exist_ok=True)
+        result.write_text("{}", encoding="utf-8")
+        return {"run_dir": str(ctx.step_out / "kalliope_sft")}
+
+    def post(ctx, _run, _root):
+        calls.append(("post", ctx.step_out))
+        return {"summary": "fixture"}
+
+    monkeypatch.setattr(colab, "_run_sft_sweep", sweep)
+    monkeypatch.setattr(colab, "_run_kalliope_sft", sft)
+    monkeypatch.setattr(colab, "_run_sft2_post", post)
+    ctx = colab.StepContext(tmp_path / "out", tmp_path / "out" / "sft2", False, False,
+                            colab.FIXTURES, package)
+    result = colab._run_sft2(ctx)
+    assert result["recommendation"] == {"lr": 1e-5, "steps": 321}
+    assert calls[0][0] == "sweep" and calls[1] == ("sft", package, 1e-5, 321)
+    assert calls[2][0] == "post"
+    calls.clear()
+    resumed = colab._run_sft2(colab.StepContext(ctx.out, ctx.step_out, False, True,
+                                                ctx.fixture_dir, package))
+    assert resumed["status"] == "complete" and calls == []
+
+
+def test_colab_cli_forwards_sft_package_and_overrides(tmp_path, monkeypatch):
+    seen = {}
+    package = tmp_path / "pkg"
+    monkeypatch.setattr(colab, "run_steps", lambda step, **kwargs: seen.update(step=step, **kwargs) or [])
+    assert colab.main(["sft2", "--package", str(package), "--lr", "0.00001", "--steps", "321",
+                       "--dry-run", "--out", str(tmp_path / "out")]) == 0
+    assert seen["step"] == "sft2" and seen["package"] == package
+    assert seen["lr"] == 1e-5 and seen["steps"] == 321
+
+
+def test_sft_package_accepts_prepared_shards_and_rejects_wrong_kind(tmp_path):
+    package = tmp_path / "shards"
+    package.mkdir()
+    (package / "index.json").write_text('{"kind":"sft"}', encoding="utf-8")
+    assert colab._prepare_sft_package(package, tok="unused", out=tmp_path / "out") == package
+    (package / "index.json").write_text('{"kind":"text"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="kind='sft'"):
+        colab._prepare_sft_package(package, tok="unused", out=tmp_path / "out")
+
+
 def test_sft_sweep_real_mode_passes_27500_parent_same_shards_and_45m_budget(tmp_path, monkeypatch):
     parent = tmp_path / "kalliope"; parent.mkdir()
     tokenizer = parent / "tokenizer"; tokenizer.mkdir()

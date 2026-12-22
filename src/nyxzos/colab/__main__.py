@@ -13,7 +13,7 @@ from typing import Callable
 
 DEFAULT_OUT = Path(os.environ.get("NYXZOS_RUNS_DIR", "runs/colab"))
 STEP_ORDER = ("olcum", "veri", "t0t1", "buyume", "kalliope_sft", "gaia", "atlas_heph", "learn")
-OPTIONAL_STEPS = ("t1", "sft_sweep")
+OPTIONAL_STEPS = ("t1", "sft_sweep", "sft2")
 NOTEBOOKS = {
     "olcum": "03_a100_olcum.ipynb",
     "veri": "04_faz1_veri.ipynb",
@@ -25,6 +25,7 @@ NOTEBOOKS = {
     "atlas_heph": "09_atlas_hephaistos.ipynb",
     "learn": None,  # defter yok: python -m nyxzos colab learn (nyxzos.train.learn)
     "sft_sweep": None,  # A100 kısa LR taraması; defter değil, ortak train/eval kodu
+    "sft2": None,  # tarama → onaylı paketle SFT → karşılaştırma, resumable zincir
 }
 FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures"
 
@@ -36,6 +37,9 @@ class StepContext:
     dry_run: bool
     resume: bool
     fixture_dir: Path
+    package: Path | None = None
+    lr: float | None = None
+    step_override: int | None = None
 
     @property
     def device(self) -> str:
@@ -462,7 +466,10 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
         pilot_paths.append(donation_path)
     minimum = int(os.environ.get("NYXZOS_SFT_MIN_APPROVED_RECORDS",
                                 sft_settings.get("min_approved_records", 100)))
-    pilot = _approved_pilot_records(pilot_paths, minimum=minimum, enforce_minimum=not ctx.dry_run)
+    # A data sft-package artifact is already curated and prepared; it is authoritative
+    # for this run, so do not silently mix it with a second, unrelated pilot sample.
+    pilot = [] if ctx.package is not None else _approved_pilot_records(
+        pilot_paths, minimum=minimum, enforce_minimum=not ctx.dry_run)
     pilot_approved_count = len(pilot)
     configured_replay_ratio = float(sft_settings.get("replay_ratio", 0.20))
     if not 0 <= configured_replay_ratio < 1:
@@ -497,16 +504,19 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
                              category_quotas=category_quotas, approved_donations=approved_path)
     print(f"SFT pilot: {len(pilot)} insan_onayi=true kayıt; yalnız bu kayıtlar sft_mix'e bağış kaynağı olarak verildi",
           flush=True)
-    mix_main(mix_args)
+    if ctx.package is None:
+        mix_main(mix_args)
     if ctx.dry_run:
         tok = "byte"
     else:
         tok = parent / "tokenizer"
         if not (tok / "tokenizer.json").is_file():
             raise FileNotFoundError(f"Kalliope ebeveyn run tokenizer'ı bulunamadı: {tok}")
-    shards = ctx.step_out / "sft_shards"
-    prepare_sft_main(["--input", str(train_jsonl), "--tok", str(tok), "--out", str(shards),
-                      "--val-ratio", "0.05", "--seed", "1234"])
+    shards = _prepare_sft_package(ctx.package, tok=tok, out=ctx.step_out / "sft_shards",
+                                  prepare_sft_main=prepare_sft_main) if ctx.package else ctx.step_out / "sft_shards"
+    if ctx.package is None:
+        prepare_sft_main(["--input", str(train_jsonl), "--tok", str(tok), "--out", str(shards),
+                          "--val-ratio", "0.05", "--seed", "1234"])
     overrides = None
     if not ctx.dry_run and sft_cfg.is_file():
         overrides = {k: v for k, v in (load_yaml(sft_cfg).get("training") or {}).items()
@@ -517,6 +527,10 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
             grad_accum=int(overrides.get("grad_accum", 1)), seq_len=int(overrides.get("seq_len", 1024)),
             seed=int(overrides.get("seed", 1234)), replay_ratio=replay_ratio)
         overrides["total_steps"] = min(int(overrides.get("total_steps", step_limit)), step_limit)
+    if ctx.lr is not None:
+        overrides = dict(overrides or {}) | {"peak_lr": float(ctx.lr)}
+    if ctx.step_override is not None:
+        overrides = dict(overrides or {}) | {"total_steps": int(ctx.step_override)}
     eval_suite = config.get("eval_suite") or {}
     if eval_suite:
         eval_suite = dict(eval_suite)
@@ -554,13 +568,17 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
     new_ids = generated[0, tensor.shape[1]:].tolist()
     report = {"parent_run": str(parent), "sft_run": str(run), "role_imitation": role_eval,
               "pilot_approved_records": pilot_approved_count, "replay_ratio": replay_ratio,
+              "package": str(ctx.package) if ctx.package else None,
+              "selected_lr": (overrides or {}).get("peak_lr", 3e-5),
+              "selected_steps": (overrides or {}).get("total_steps", 3 if ctx.dry_run else None),
               "configured_replay_ratio": configured_replay_ratio,
               "approval_threshold": {"minimum": minimum, "count": pilot_approved_count,
                                      "met": threshold_met, "enforced": not ctx.dry_run},
               "replay_data": str(replay_path) if replay_path is not None else None,
               "sample_chat": {"user": last_user, "assistant": decode_reply(loaded.tokenizer, new_ids)}}
     _atomic_json(ctx.step_out / "result.json", report)
-    return {"train_returncode": rc, "parent_run": str(parent), "result": str(ctx.step_out / "result.json")}
+    return {"train_returncode": rc, "parent_run": str(parent), "run_dir": str(run),
+            "result": str(ctx.step_out / "result.json")}
 
 
 def _run_sft_sweep(ctx: StepContext) -> dict:
@@ -611,7 +629,7 @@ def _run_sft_sweep(ctx: StepContext) -> dict:
     # Reuse pre-prepared shards when supplied; otherwise make the approved mix once,
     # then all three LR branches consume exactly this same immutable split.
     shard_value = os.environ.get("NYXZOS_SFT_DATA_DIR")
-    shards = Path(shard_value).expanduser() if shard_value else ctx.step_out / "sft_shards"
+    shards = ctx.package if ctx.package is not None else (Path(shard_value).expanduser() if shard_value else ctx.step_out / "sft_shards")
     index_path = shards / "index.json"
     reusable = False
     if index_path.is_file():
@@ -619,6 +637,9 @@ def _run_sft_sweep(ctx: StepContext) -> dict:
             reusable = json.loads(index_path.read_text(encoding="utf-8")).get("kind") == "sft"
         except (OSError, ValueError):
             reusable = False
+    if ctx.package is not None:
+        shards = _prepare_sft_package(ctx.package, tok=tok, out=ctx.step_out / "package_shards")
+        reusable = True
     if not reusable:
         from nyxzos.data.sft_mix import main as mix_main
         from nyxzos.data.prepare_sft import main as prepare_sft_main
@@ -654,6 +675,119 @@ def _run_sft_sweep(ctx: StepContext) -> dict:
             "parent": str(parent), "same_data_dir": str(shards), "budget_minutes": 45,
             "recommendation": report.get("recommendation"),
             "report": str(ctx.step_out / "sweep" / "sft_sweep.json")}
+
+
+def _prepare_sft_package(package: Path, *, tok: str | Path, out: Path,
+                         prepare_sft_main=None) -> Path:
+    """Resolve a prepared SFT shard package or compile its JSONL payload once."""
+    package = Path(package).expanduser()
+    if not package.exists():
+        raise FileNotFoundError(f"SFT paketi bulunamadı: {package}")
+    if package.is_dir() and (package / "index.json").is_file():
+        index = json.loads((package / "index.json").read_text(encoding="utf-8"))
+        if index.get("kind") == "sft":
+            return package
+        raise ValueError(f"SFT paket index.json kind='sft' olmalı: {package}")
+    if package.is_dir():
+        candidates = [package / name for name in ("train.jsonl", "sft-package.jsonl", "package.jsonl")]
+        manifest = package / "package.json"
+        if manifest.is_file():
+            info = json.loads(manifest.read_text(encoding="utf-8"))
+            for key in ("train_jsonl", "train", "data"):
+                value = info.get(key) if isinstance(info, dict) else None
+                if isinstance(value, str):
+                    candidates.insert(0, package / value)
+        package = next((path for path in candidates if path.is_file()), package / "__missing__.jsonl")
+    if not package.is_file() or package.suffix.lower() != ".jsonl":
+        raise ValueError("SFT paketi, kind=sft index.json içeren shard dizini veya train.jsonl/package.jsonl olmalı")
+    if prepare_sft_main is None:
+        from nyxzos.data.prepare_sft import main as prepare_sft_main
+    prepare_sft_main(["--input", str(package), "--tok", str(tok), "--out", str(out),
+                      "--val-ratio", "0.05", "--seed", "1234"])
+    return out
+
+
+def _run_sft2(ctx: StepContext) -> dict:
+    """Resumable sweep → approved package SFT → post-SFT evaluation chain."""
+    package = ctx.package or (Path(os.environ["NYXZOS_SFT_PACKAGE"]).expanduser()
+                              if os.environ.get("NYXZOS_SFT_PACKAGE") else None)
+    if package is None:
+        raise ValueError("SFT2 paketi gerekli: --package <sft-package çıktısı> veya NYXZOS_SFT_PACKAGE")
+    ctx.step_out.mkdir(parents=True, exist_ok=True)
+    if ctx.dry_run:
+        sweep_plan = _run_sft_sweep(StepContext(ctx.out, ctx.step_out / "sft_sweep", True, ctx.resume,
+                                               ctx.fixture_dir, package))
+        plan = {"schema_version": 1, "status": "dry_run_plan", "training_started": False,
+                "package": str(package), "stages": ["sft_sweep", "kalliope_sft", "sft_sonrasi"],
+                "replay_ratio": 0.20, "sweep_plan": sweep_plan,
+                "recommendation_source": "sweep JSON; yoksa config fallback"}
+        _atomic_json(ctx.step_out / "sft2_plan.json", plan)
+        return plan
+
+    def phase(name: str, action):
+        marker = ctx.step_out / f"{name}.phase.done"
+        signature = {"package": str(package), "lr": ctx.lr, "steps": ctx.step_override}
+        if ctx.resume and marker.is_file():
+            try:
+                prior = json.loads(marker.read_text(encoding="utf-8"))
+                if all(prior.get(key) == value for key, value in signature.items()):
+                    return prior["result"]
+            except (OSError, ValueError, KeyError):
+                pass
+        result = action()
+        _atomic_json(marker, {**signature, "finished_at": time.time(), "result": result})
+        return result
+
+    sweep_ctx = StepContext(ctx.out, ctx.step_out / "sft_sweep", False, ctx.resume, ctx.fixture_dir, package)
+    sweep_result = phase("sweep", lambda: _run_sft_sweep(sweep_ctx))
+    sweep_report_path = Path(sweep_result.get("report", ""))
+    recommendation = None
+    if sweep_report_path.is_file():
+        recommendation = json.loads(sweep_report_path.read_text(encoding="utf-8")).get("recommendation")
+    if not recommendation:
+        # Fallback is explicit and recorded; never invent a measured recommendation.
+        import yaml
+        cfg = yaml.safe_load(Path("configs/kalliope_v5_sft.yaml").read_text(encoding="utf-8")) or {}
+        training = cfg.get("training") or {}
+        recommendation = {"lr": float(training.get("peak_lr", 3e-5)),
+                          "steps": int(training.get("total_steps", 200)), "source": "config_fallback"}
+    if ctx.lr is not None or ctx.step_override is not None:
+        recommendation = dict(recommendation)
+        if ctx.lr is not None:
+            recommendation["lr"] = float(ctx.lr)
+        if ctx.step_override is not None:
+            recommendation["steps"] = int(ctx.step_override)
+        recommendation["source"] = "cli_override"
+    sft_ctx = StepContext(ctx.out, ctx.step_out / "kalliope_sft", False, ctx.resume, ctx.fixture_dir,
+                          package, float(recommendation["lr"]), int(recommendation["steps"]))
+    sft_result = phase("sft", lambda: _run_kalliope_sft(sft_ctx))
+    sft_run = Path(sft_result.get("run_dir") or (ctx.step_out / "kalliope_sft" / "kalliope_sft"))
+    compare_root = ctx.step_out / "sft_sonrasi"
+
+    post_result = phase("post", lambda: _run_sft2_post(ctx, sft_run, compare_root))
+    result = {"status": "complete", "package": str(package), "sweep": sweep_result,
+              "recommendation": recommendation, "sft": sft_result, "post": post_result}
+    _atomic_json(ctx.step_out / "result.json", result)
+    return result
+
+
+def _run_sft2_post(ctx: StepContext, sft_run: Path, compare_root: Path) -> dict:
+    import subprocess
+
+    script = Path("scripts/sft_sonrasi.sh")
+    if not script.is_file():
+        raise FileNotFoundError(f"SFT sonrası değerlendirme betiği bulunamadı: {script}")
+    env = dict(os.environ)
+    env["NYXZOS_SFT_COMPARE_ROOT"] = str(compare_root)
+    parent = str(_resolve_sft_parent(dry_run=False, env_value=os.environ.get("NYXZOS_SFT_PARENT")))
+    proc = subprocess.run(["bash", str(script), str(sft_run), parent], env=env,
+                          text=True, capture_output=True, check=False)
+    if proc.returncode not in (0, 1):
+        raise RuntimeError(f"sft_sonrasi başarısız (rc={proc.returncode}): {proc.stderr[-2000:]}")
+    summary = compare_root / sft_run.name / "ozet.json"
+    if not summary.is_file():
+        raise RuntimeError("sft_sonrasi tamamlandı ancak ozet.json üretmedi")
+    return {"returncode": proc.returncode, "summary": str(summary)}
 
 
 def _run_gaia(ctx: StepContext) -> dict:
@@ -721,6 +855,7 @@ DEFAULT_HANDLERS: dict[str, Callable[[StepContext], object]] = {
     "buyume": _run_buyume,
     "kalliope_sft": _run_kalliope_sft,
     "sft_sweep": _run_sft_sweep,
+    "sft2": _run_sft2,
     "gaia": _run_gaia,
     "atlas_heph": _run_atlas_heph,
     "learn": _run_learn,
@@ -729,6 +864,7 @@ DEFAULT_HANDLERS: dict[str, Callable[[StepContext], object]] = {
 
 def run_steps(step: str, *, out: str | Path = DEFAULT_OUT, dry_run: bool = False,
               resume: bool = False, include_t1: bool = False,
+              package: Path | None = None, lr: float | None = None, steps: int | None = None,
               handlers: dict[str, Callable[[StepContext], object]] | None = None) -> list[dict]:
     if step != "hepsi" and step not in (*STEP_ORDER, *OPTIONAL_STEPS):
         raise ValueError(f"Bilinmeyen Colab adımı: {step}; seçenekler: {', '.join((*STEP_ORDER, *OPTIONAL_STEPS, 'hepsi'))}")
@@ -748,14 +884,17 @@ def run_steps(step: str, *, out: str | Path = DEFAULT_OUT, dry_run: bool = False
                 prior = json.loads(marker.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 prior = {}
-            if bool(prior.get("dry_run")) == bool(dry_run):
+            same_inputs = (prior.get("package") == (str(package) if package else None)
+                           and prior.get("lr") == lr and prior.get("steps") == steps)
+            if bool(prior.get("dry_run")) == bool(dry_run) and same_inputs:
                 summaries.append({"step": name, "status": "skipped_done"})
                 continue
-        ctx = StepContext(root, root / name, dry_run, resume, FIXTURES)
+        ctx = StepContext(root, root / name, dry_run, resume, FIXTURES, package, lr, steps)
         with _without_upload_env(dry_run):
             result = runners[name](ctx)
         record = {"step": name, "notebook": NOTEBOOKS[name], "status": "done",
-                  "dry_run": bool(dry_run), "finished_at": time.time(), "result": result}
+                  "dry_run": bool(dry_run), "package": str(package) if package else None,
+                  "lr": lr, "steps": steps, "finished_at": time.time(), "result": result}
         _atomic_json(marker, record)
         summaries.append(record)
         print(f"{name}: tamamlandı ({marker})")
@@ -769,6 +908,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="tests/fixtures, CPU, üç adım")
     parser.add_argument("--resume", action="store_true", help="aynı çalışma kipindeki .done adımlarını atla")
     parser.add_argument("--include-t1", action="store_true", help="hepsi zincirine isteğe bağlı T1 devam adımını ekle")
+    parser.add_argument("--package", type=Path, help="data sft-package çıktısı (sft shards dizini veya JSONL)")
+    parser.add_argument("--lr", type=float, help="SFT learning rate; sweep önerisini geçersiz kılar")
+    parser.add_argument("--steps", type=int, help="SFT adım sayısı; sweep önerisini geçersiz kılar")
     args = parser.parse_args(argv)
     try:
         drive_mount = Path(os.environ.get("NYXZOS_DRIVE_MOUNT", "/content/drive"))
@@ -776,7 +918,7 @@ def main(argv: list[str] | None = None) -> int:
         if os.environ.get("NYXZOS_UPLOAD_DIR"):
             _ensure_drive_mounted(Path(os.environ["NYXZOS_UPLOAD_DIR"]), drive_mount, dry_run=args.dry_run)
         result = run_steps(args.adim, out=args.out, dry_run=args.dry_run, resume=args.resume,
-                           include_t1=args.include_t1)
+                           include_t1=args.include_t1, package=args.package, lr=args.lr, steps=args.steps)
     except (FileNotFoundError, ValueError, RuntimeError, TimeoutError) as exc:
         parser.error(str(exc))
     print(json.dumps({"out": str(args.out), "steps": result}, ensure_ascii=False))
