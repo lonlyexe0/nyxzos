@@ -4,6 +4,7 @@ import json
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from pyarrow.lib import ArrowInvalid
 import pytest
 
 from nyxzos.common.interfaces import ByteTokenizer
@@ -64,6 +65,15 @@ def test_parquet_stream_rejects_changed_source(tmp_path):
     _source(path, ["değişti " * 15 for _ in range(12)])
     with pytest.raises(ValueError, match="değişmiş|SHA-256"):
         ParquetStream(path, ByteTokenizer(), 1, 6, state=state)
+
+
+def test_parquet_stream_rejects_half_written_parquet_file(tmp_path):
+    path = _source(tmp_path / "complete.parquet")
+    raw = path.read_bytes()
+    partial = tmp_path / "half.parquet"
+    partial.write_bytes(raw[: len(raw) // 2])
+    with pytest.raises(ArrowInvalid, match="magic bytes|footer"):
+        ParquetStream(partial, ByteTokenizer(), 1, 6)
 
 
 def test_parquet_stream_empty_input_is_rejected(tmp_path):
