@@ -12,6 +12,9 @@
 from nyxzos.curiosity.journal import validate_log_entry  # noqa: F401
 from nyxzos.curiosity.queue import CuriosityQueue  # noqa: F401
 from nyxzos.curiosity.research import classify_topic, run_research  # noqa: F401
+from nyxzos.curiosity.research_store import ResearchJournal  # noqa: F401
+from nyxzos.curiosity.scoring import CuriosityScorer, TopicCooldown  # noqa: F401
+from nyxzos.curiosity.web import ReadOnlyResearchClient, ResearchFetchError  # noqa: F401
 from nyxzos.curiosity.world_link import (  # noqa: F401
     WorldCuriosityLink,
     compute_surprise_scores,
