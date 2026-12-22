@@ -19,8 +19,9 @@ mat_run: ../runs/exp_pc_s2/bpe
 experts:
   fizik:
     run: ../runs/exp8_atlas/atlas
-  kod:
-    run: ../runs/exp11_heph/hephaistos
+  # Hephaistos V6 koşuları (E38) tamamlanıp sonuçlar gözden geçirilince etkinleştir:
+  # kod:
+  #   run: ../runs/exp11_heph/hephaistos
 tool_mode: arac
 memory_db: ../runs/brain_v5_mem.db
 persona_db: ../runs/brain_v5_persona.db

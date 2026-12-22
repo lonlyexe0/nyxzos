@@ -1,6 +1,4 @@
 """Hephaistos araçlı modu: kod uzmanı çıktısını pyrun.run_python ile çalıştır/test et (sahte kod uzmanı)."""
-import pytest
-
 from nyxzos.orchestrator import Brain
 from nyxzos.orchestrator.brain import extract_python_block, extract_tests
 
@@ -43,6 +41,31 @@ def test_timeout_marked():
 def test_no_tests_runs_but_not_verified():
     r = brain(GOOD).answer("Python ile listeyi ters çeviren fonksiyon yaz")
     assert r["code_run"]["ok"] is True and r["verified"] is None and r["status"] is None
+    assert r["code_run"]["tests_kind"] == "built_in_callable"
+    assert "çalıştırıldı ✓" in r["answer"]
+
+
+def test_failing_code_is_retried_once_and_successful_retry_is_shown():
+    outputs = iter([BAD, GOOD])
+    seen = []
+
+    def kod(prompt):
+        seen.append(prompt)
+        return next(outputs)
+
+    r = Brain({"dil": lambda p: "x", "mat": lambda p: "x", "kod": kod}, code_timeout=1.0).answer(REQ)
+    assert len(seen) == 2 and "AssertionError" in seen[1]
+    assert r["verified"] is True and r["code_run"]["attempts"] == 2
+    assert "çalıştırıldı ✓" in r["answer"] and "[doğrulanamadı" not in r["answer"]
+    assert extract_python_block(r["answer"]) == extract_python_block(GOOD)
+
+
+def test_second_code_failure_is_labeled_unverified_and_keeps_code():
+    outputs = iter([BAD, BAD])
+    r = Brain({"dil": lambda p: "x", "mat": lambda p: "x", "kod": lambda p: next(outputs)},
+              code_timeout=1.0).answer(REQ)
+    assert r["code_run"]["attempts"] == 2 and r["verified"] is False
+    assert "def ters(x):" in r["answer"] and "[doğrulanamadı:" in r["answer"]
 
 
 def test_no_code_block():
@@ -50,12 +73,14 @@ def test_no_code_block():
     assert r["status"] == "dogrulanamadi" and "kod bloğu bulunamadı" in r["answer"]
 
 
-def test_aracsiz_does_not_run(monkeypatch):
+def test_code_always_runs_in_sandbox_even_when_math_tool_mode_is_aracsiz(monkeypatch):
     import nyxzos.tools.pyrun as pr
 
-    monkeypatch.setattr(pr, "run_python", lambda *a, **k: pytest.fail("araçsız modda çalıştırılmamalı"))
-    r = brain(BAD, tool_mode="aracsiz").answer(REQ)
-    assert "code_run" not in r and r["status"] is None and r["answer"] == BAD
+    calls = []
+    monkeypatch.setattr(pr, "run_python", lambda code, tests=None, **kw: calls.append((code, tests)) or
+                        {"ok": True, "tests_passed": True, "timed_out": False, "returncode": 0, "stderr": ""})
+    r = brain(GOOD, tool_mode="aracsiz").answer(REQ)
+    assert calls and r["code_run"]["ok"] and "çalıştırıldı ✓" in r["answer"]
 
 
 def test_run_python_called_with_interface(monkeypatch):

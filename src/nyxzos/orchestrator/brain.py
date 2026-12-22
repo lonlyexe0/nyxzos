@@ -535,8 +535,14 @@ class Brain:
                 out = self._call(task_id, ex, text, trace, budget)
                 res["answer"] = out if out is not None else "Şu an yanıt üretemedim."
                 res["_speaker"] = ex if out is not None else "brain"
-                if out is not None and ex == "kod" and self.tool_mode == "arac":
-                    self._run_code(text, out, res)  # Hephaistos araçlı modu: pyrun ile çalıştır/test et
+                if out is not None and ex == "kod":
+                    def retry_code(feedback: str) -> str | None:
+                        prompt = (f"{text}\n\nÖnceki kod denemesi sandbox testini geçemedi.\n"
+                                  f"Hata: {feedback}\nÖnceki yanıt:\n{res['answer']}\n"
+                                  "Kodu düzelt ve yalnızca yeni Python kodunu ver.")
+                        return self._call(task_id, ex, prompt, trace, budget)
+
+                    self._run_code(text, out, res, retry=retry_code)
             elif dec.intent == "chat" and self._recall(text, history, res):
                 pass  # kullanıcının kendi beyanı: kural tabanlı hafıza cevabı (model çağrılmaz)
             elif dec.intent == "chat" and self.social and self._social(text, history, res):
@@ -726,38 +732,71 @@ class Brain:
             res["_speaker"] = {"model": "dil", "arastirma": "merak"}.get(note.get("kullanilan"), "bellek")
         return note
 
-    def _run_code(self, request: str, out: str, res: dict) -> None:
+    def _run_code(self, request: str, out: str, res: dict, retry=None) -> None:
         """Uzman çıktısındaki ilk Python kod bloğunu nyxzos.tools.pyrun.run_python ile çalıştırır; istekte
         test/örnek (assert veya `ifade == değer` satırları, ya da assert içeren kod bloğu) varsa onlarla.
-        verified: testler geçti → True · hata/zaman aşımı/kod yok → False (kısa özet cevaba eklenir) ·
-        test yok ve hatasız çalıştı → None (çalışmak doğrulama sayılmaz)."""
-        code = extract_python_block(out)
-        tests = extract_tests(request)
-        run: dict[str, Any] = {"tests_given": tests is not None, "timeout_s": self.code_timeout}
-        res["code_run"] = run
-        if code is None:
-            run.update(ok=False, reason="kod bloğu bulunamadı")
-            res["verified"] = False
-            res["answer"] = f"{res['answer'].rstrip()}\n[doğrulanamadı: kod bloğu bulunamadı]"
-            return
-        try:
-            from nyxzos.tools.pyrun import run_python
+        Başarısız ilk denemeden sonra en fazla bir kez düzeltme ister. Kullanıcı testi yoksa `solve` için
+        yerleşik callable kontrolü yapar; bu temel çalıştırma semantik doğrulama sayılmaz."""
+        user_tests = extract_tests(request)
+        attempts: list[dict[str, Any]] = []
+        current = out
+        final_result = None
+        final_code = None
+        final_tests = user_tests
+        final_kind = "user" if user_tests is not None else None
+        final_error = "kod bloğu bulunamadı"
+        for attempt_no in range(1, 3):
+            code = extract_python_block(current)
+            tests = user_tests
+            kind = "user" if tests is not None else None
+            if code is not None and tests is None:
+                import ast
 
-            r = run_python(code, tests, timeout=self.code_timeout)
-        except Exception as e:  # noqa: BLE001 - araç yoksa/hata verirse cevap engellenmez
-            run.update(ok=False, reason=f"araç hatası: {type(e).__name__}: {e}")
-            res["verified"] = False
-            res["answer"] = f"{res['answer'].rstrip()}\n[doğrulanamadı: araç çalıştırılamadı]"
+                try:
+                    tree = ast.parse(code)
+                    function = next((node.name for node in tree.body if isinstance(node, ast.FunctionDef)), None)
+                except SyntaxError:
+                    function = None
+                if function:
+                    tests = f"assert callable({function})"
+                    kind = "built_in_callable"
+            if code is None:
+                result = {"ok": False, "tests_passed": False, "timed_out": False,
+                          "stderr": "kod bloğu bulunamadı", "returncode": 1}
+            else:
+                try:
+                    from nyxzos.tools.pyrun import run_python
+
+                    result = run_python(code, tests, timeout=self.code_timeout)
+                except Exception as exc:  # noqa: BLE001 - araç yoksa/hata verirse kod yine kullanıcıya verilir
+                    result = {"ok": False, "tests_passed": False, "timed_out": False,
+                              "stderr": f"araç hatası: {type(exc).__name__}: {exc}", "returncode": 1}
+            ok = bool(result.get("ok")) and (tests is None or bool(result.get("tests_passed")))
+            stderr = str(result.get("stderr") or "")
+            detail = ("" if ok else (f"zaman aşımı ({self.code_timeout:g} sn)" if result.get("timed_out") else
+                                     ("araç çalıştırılamadı: " + _error_summary(stderr)
+                                      if stderr.startswith("araç hatası:") else _error_summary(stderr))))
+            attempts.append({"number": attempt_no, "ok": ok, "tests_kind": kind,
+                             "tests_passed": result.get("tests_passed"), "timed_out": result.get("timed_out"),
+                             "returncode": result.get("returncode"), "error": detail})
+            final_result, final_code, final_tests, final_kind, final_error = result, code, tests, kind, detail
+            if ok or retry is None or attempt_no == 2:
+                break
+            current = retry(detail or "test başarısız") or ""
+
+        run = {"tests_given": user_tests is not None, "tests_kind": final_kind,
+               "timeout_s": self.code_timeout, "memory_limit_mb": 512, "attempts": len(attempts),
+               "attempt_results": attempts}
+        if final_result is not None:
+            run.update({key: final_result.get(key) for key in ("ok", "tests_passed", "timed_out", "returncode")})
+        res["code_run"] = run
+        if attempts and attempts[-1]["ok"]:
+            res["verified"] = True if final_kind == "user" else None
+            marker = "[çalıştırıldı ✓]" if final_kind == "user" else "[çalıştırıldı ✓; temel kontrol, sonuç doğrulanmadı]"
+            res["answer"] = f"{current.rstrip()}\n{marker}"
             return
-        run.update({k: r.get(k) for k in ("ok", "tests_passed", "timed_out", "returncode")})
-        if r.get("ok") and (tests is None or r.get("tests_passed")):
-            res["verified"] = True if tests is not None else None
-            return
-        summary = (f"zaman aşımı ({self.code_timeout:g} sn)" if r.get("timed_out")
-                   else _error_summary(str(r.get("stderr") or "")))
-        run["error"] = summary
         res["verified"] = False
-        res["answer"] = f"{res['answer'].rstrip()}\n[doğrulanamadı: {summary}]"
+        res["answer"] = f"{current.rstrip()}\n[doğrulanamadı: {final_error}]"
 
     @staticmethod
     def _mark_unverified(res: dict) -> None:
