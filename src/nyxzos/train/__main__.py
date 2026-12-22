@@ -295,6 +295,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rand-pos-mode", default=None, choices=("offset", "sorted"),
                     help="offset: batch başına sabit kaydırma (RoPE göreli → ~etkisiz) · sorted: satır başına "
                          "sıralı rastgele konumlar")
+    ap.add_argument("--eval-suite-data", type=Path, default=None,
+                    help="Eğitim sırasında sabit dialog eval_suite veri dizini")
+    ap.add_argument("--eval-suite-every", type=int, default=200)
+    ap.add_argument("--eval-suite-per-category", type=int, default=5)
+    ap.add_argument("--eval-suite-seed", type=int, default=1234)
+    ap.add_argument("--eval-suite-max-new", type=int, default=48)
     args = ap.parse_args(argv)
     rank, world_size, local_rank = distributed_env()
 
@@ -565,11 +571,22 @@ def main(argv: list[str] | None = None) -> int:
         uploader = CheckpointUploader(LocalDirBackend(args.upload_dir), args.upload_run or out_path.name,
                                       status_path=out_path / "upload_status.json").start()
     try:
+        eval_suite_hook = None
+        if args.eval_suite_data is not None:
+            if args.eval_suite_every < 1 or args.eval_suite_per_category < 1 or args.eval_suite_max_new < 1:
+                raise SystemExit("eval_suite every/per-category/max-new pozitif olmalı")
+            from nyxzos.train.eval_suite import EvalSuiteHook
+
+            eval_suite_hook = EvalSuiteHook(args.eval_suite_data, tok, every=args.eval_suite_every,
+                                            per_category=args.eval_suite_per_category,
+                                            seed=args.eval_suite_seed, max_new=args.eval_suite_max_new,
+                                            uploader=uploader)
         summary = train(mcfg, train_cfg, stream, out_path, val_stream=val, tokenizer_hash=checkpoint_tokenizer_hash,
                         rand_pos_offset=args.rand_pos_offset, rand_pos_mode=args.rand_pos_mode,
                         resume=not args.no_resume or args.resume_run is not None, init_from=parent_gen,
                         run_meta=run_meta, on_checkpoint=uploader.on_checkpoint if uploader else None,
-                        setup_metrics=setup_metrics, fresh=args.fresh, divergence=args.divergence)
+                        setup_metrics=setup_metrics, fresh=args.fresh, divergence=args.divergence,
+                        growth_trial_hook=eval_suite_hook)
     finally:
         upload_ok = True
         if uploader is not None:

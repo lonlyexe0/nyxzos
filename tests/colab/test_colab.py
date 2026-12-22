@@ -178,3 +178,103 @@ def test_dry_run_handlers_cannot_see_or_start_upload_environment(tmp_path, monke
     assert seen == [(None, None)]
     assert os.environ["NYXZOS_UPLOAD_DIR"] == str(tmp_path / "real-drive")
     assert os.environ["NYXZOS_UPLOAD_RUN"] == "production-run"
+
+
+def _pilot_row(record_id: str, approved: bool):
+    return {"id": record_id, "kategori": "gundelik",
+            "messages": [{"role": "user", "content": "Selam."},
+                         {"role": "assistant", "content": "Merhaba."}],
+            "kaynak": "test", "lisans": "CC0-1.0", "yazar_turu": "insan",
+            "kisisel_veri_temizlendi": True, "insan_onayi": approved}
+
+
+def test_sft_pilot_gate_accepts_only_explicitly_approved_records(tmp_path):
+    path = tmp_path / "pilot.jsonl"
+    path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in
+                                  (_pilot_row("ok", True), _pilot_row("pending", False))), encoding="utf-8")
+    rows = colab._approved_pilot_records([path], minimum=1)
+    assert [row["id"] for row in rows] == ["ok"]
+    with pytest.raises(ValueError, match="en az 2 insan_onayi=true kayıt gerekli; bulunan 1"):
+        colab._approved_pilot_records([path], minimum=2)
+
+
+def test_sft_mix_receives_only_approved_donation_path_and_category_quotas(tmp_path):
+    approved_path = tmp_path / "approved-only.jsonl"
+    quotas = {"gundelik": 3, "mantik": 1}
+    argv = colab._sft_mix_argv(out=tmp_path / "mix.jsonl", train_out=tmp_path / "train.jsonl",
+                               val_out=tmp_path / "val.jsonl", fixture=tmp_path / "fixture.jsonl",
+                               report=tmp_path / "report.json", total=8, category_quotas=quotas,
+                               approved_donations=approved_path)
+    assert argv[argv.index("--donations") + 1] == str(approved_path)
+    assert json.loads(argv[argv.index("--category-quotas") + 1]) == quotas
+    assert argv[argv.index("--donations-ratio") + 1] == "0.15"
+
+
+def test_sft_epoch_limit_uses_packed_window_count_and_accumulation(monkeypatch, tmp_path):
+    data_pkg = types.ModuleType("nyxzos.data")
+    data_pkg.__path__ = []
+    sft_mod = types.ModuleType("nyxzos.data.sft")
+
+    class FakeSftStream:
+        def __init__(self, *_args, **_kwargs):
+            self.n_windows = 7
+
+    sft_mod.SftStream = FakeSftStream
+    monkeypatch.setitem(sys.modules, "nyxzos.data", data_pkg)
+    monkeypatch.setitem(sys.modules, "nyxzos.data.sft", sft_mod)
+    assert colab._sft_epoch_step_limit(tmp_path, epochs=2, micro_batch=2, grad_accum=2, seq_len=1024) == 4
+
+
+def test_colab_sft_config_uses_parent_env_epoch_cap_quotas_and_fixed_eval_suite():
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    cfg = yaml.safe_load((root / "configs/kalliope_v5_sft.yaml").read_text(encoding="utf-8"))
+    assert cfg["init_from"] == "${NYXZOS_SFT_PARENT}"
+    assert cfg["training"]["peak_lr"] == 3e-5 and cfg["training"]["warmup_steps"] == 10
+    assert cfg["training"]["eval_every"] == 200
+    assert cfg["sft"]["max_epochs"] == 3 and cfg["sft"]["min_approved_records"] == 100
+    assert set(cfg["sft"]["category_quotas"]) == {
+        "gundelik", "soru-cevap", "cok-turlu", "mantik", "matematik-aciklama", "talimat",
+        "hata-duzeltme", "belirsizlik", "baglam-hatirlama", "deyim"}
+    assert cfg["eval_suite"] == {"data": "${NYXZOS_SFT_EVAL_DIR:-tests/fixtures/eval_v5}",
+                                 "every": 200, "per_category": 5, "seed": 1234, "max_new": 48}
+
+
+def test_call_train_forwards_fixed_eval_suite_parameters(monkeypatch, tmp_path):
+    seen = []
+    package = types.ModuleType("nyxzos.train")
+    package.__path__ = []
+    train_module = types.ModuleType("nyxzos.train.__main__")
+    train_module.main = lambda argv: seen.extend(argv) or 0
+    monkeypatch.setitem(sys.modules, "nyxzos.train", package)
+    monkeypatch.setitem(sys.modules, "nyxzos.train.__main__", train_module)
+    ctx = colab.StepContext(tmp_path, tmp_path / "sft", True, False, colab.FIXTURES)
+    assert colab._call_train(ctx, data=tmp_path / "shards", run=tmp_path / "run", sft=True,
+                             steps=3, eval_suite={"data": "tests/fixtures/eval_v5", "every": 200,
+                                                  "per_category": 5, "seed": 1234, "max_new": 48}) == 0
+    assert seen[seen.index("--eval-suite-data") + 1] == "tests/fixtures/eval_v5"
+    assert seen[seen.index("--eval-suite-every") + 1] == "200"
+    assert "--eval-suite-seed" in seen and "--sft" in seen
+
+
+def test_kalliope_sft_dry_run_trains_tiny_model_and_writes_result(tmp_path, monkeypatch):
+    monkeypatch.delenv("NYXZOS_SFT_PARENT", raising=False)
+    monkeypatch.delenv("NYXZOS_SFT_PILOT_DIR", raising=False)
+    monkeypatch.delenv("NYXZOS_SFT_EVAL_DIR", raising=False)
+    ctx = colab.StepContext(tmp_path, tmp_path / "kalliope_sft", True, False, colab.FIXTURES)
+    result = colab._run_kalliope_sft(ctx)
+    payload = json.loads((ctx.step_out / "result.json").read_text(encoding="utf-8"))
+    assert result["train_returncode"] == 0
+    assert payload["parent_run"] == "runs/kalliope_v4"
+    assert Path(payload["sft_run"]).is_dir()
+    assert payload["role_imitation"] is not None
+
+
+def test_sft_compare_script_runs_forgetting_and_dialog_for_both_runs():
+    script = Path(__file__).resolve().parents[2] / "scripts/sft_karsilastir.sh"
+    text = script.read_text(encoding="utf-8")
+    assert script.stat().st_mode & 0o111
+    assert 'nyxzos.eval.forgetting --before "$BASE" --after "$SFT"' in text
+    assert text.count("-m nyxzos.eval.dialog --run") == 2
+    assert "summary.json" in text and "forgetting.json" in text
