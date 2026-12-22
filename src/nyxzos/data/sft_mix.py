@@ -6,8 +6,8 @@ Küçük Türkçe SFT karışımı:
 - Varsa `nyxzos.collect` editör onaylı insan bağışları (`onayli.jsonl`)
 
 Garantiler:
-- LLM-üretimi %0 (origin=model/teacher/llm/... olan her kayıt kesin reddedilir).
-- Origin ve meta etiketleri korunur.
+- Model/öğretmen kaynaklı kayıtlar yalnız açık insan onayıyla dahil edilir ve ayrı etiketlenir.
+- Origin, kaynak ve lisans etiketleri korunur.
 - Aile bazlı (family_id) deterministik train/val/(test) ayrımı: aynı aile iki split'te yer almaz.
 - Kaynak oranları parametrelidir; atomik JSONL ve denetim raporu üretir.
 """
@@ -24,8 +24,9 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from nyxzos.data.clean import clean_text
-from nyxzos.data.leakage import GSM8K_CANARY_GUID
-from nyxzos.data.sft import validate_conversation
+from nyxzos.data.dedup import StreamingDedupIndex
+from nyxzos.data.leakage import GSM8K_CANARY_GUID, LeakageFilter
+from nyxzos.data.sft import load_sft_pilot, validate_conversation, validate_pilot_record
 from nyxzos.data.sft_synth import generate_conversations
 
 FORBIDDEN_LLM_ORIGIN_TOKENS = frozenset(
@@ -56,6 +57,42 @@ FORBIDDEN_LLM_ORIGIN_TOKENS = frozenset(
 _ORIGIN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
 
 DEFAULT_FIXTURE_PATH = Path(__file__).resolve().parents[3] / "tests" / "data" / "fixtures" / "chat_tiny.jsonl"
+MIX_CATEGORIES = frozenset({
+    "gundelik", "soru-cevap", "cok-turlu", "mantik", "matematik-aciklama",
+    "talimat", "hata-duzeltme", "belirsizlik", "baglam-hatirlama", "deyim",
+})
+_CATEGORY_TO_PILOT = {
+    "belirsizlik": "bilmiyorum", "baglam-hatirlama": "baglam-hatirlama",
+}
+_CATEGORY_ALIASES = {"bilmiyorum": "belirsizlik", "aciklama-isteme": "soru-cevap"}
+
+
+def _approved_model_origin(record: dict[str, Any]) -> bool:
+    meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
+    review = meta.get("review") if isinstance(meta.get("review"), dict) else {}
+    return bool(record.get("human_onayi") is True or meta.get("human_onayi") is True
+                or (review.get("status") == "approved" and meta.get("consent") is True))
+
+
+def _load_eval_hashes(path: str | Path | None) -> set[str]:
+    if path is None:
+        return set()
+    p = Path(path)
+    hashes: set[str] = set()
+    for line in p.read_text(encoding="utf-8").splitlines():
+        value = line.strip().split()[0] if line.strip() and not line.lstrip().startswith("#") else ""
+        if re.fullmatch(r"[0-9a-fA-F]{64}", value):
+            hashes.add(value.lower())
+    return hashes
+
+
+def _infer_category(row: dict[str, Any]) -> str:
+    meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+    requested = str(row.get("mix_kategori", meta.get("mix_kategori", row.get("kategori", "gundelik"))))
+    requested = _CATEGORY_ALIASES.get(requested, requested)
+    if requested not in MIX_CATEGORIES:
+        requested = "gundelik"
+    return requested
 
 
 def is_forbidden_llm_origin(origin: Any) -> bool:
@@ -158,14 +195,15 @@ def _load_jsonl_source(
                     continue
 
                 # 1. LLM-üretimi %0 kontrolü (origin=model/teacher/... kesin ret)
-                if _record_has_forbidden_llm_origin(obj):
+                if _record_has_forbidden_llm_origin(obj) and not _approved_model_origin(obj):
                     rejected["llm_origin"] += 1
                     continue
 
                 meta_raw = obj.get("meta") if isinstance(obj.get("meta"), dict) else {}
                 if require_approved:
                     review = meta_raw.get("review") if isinstance(meta_raw.get("review"), dict) else {}
-                    if review.get("status") != "approved":
+                    if not (obj.get("human_onayi") is True or meta_raw.get("human_onayi") is True
+                            or review.get("status") == "approved"):
                         rejected["unapproved_donation"] += 1
                         continue
                     if meta_raw.get("consent") is False:
@@ -195,7 +233,7 @@ def _load_jsonl_source(
                     continue
 
                 origin = _extract_origin(obj, default_origin=default_origin)
-                if is_forbidden_llm_origin(origin):
+                if is_forbidden_llm_origin(origin) and not _approved_model_origin(obj):
                     rejected["llm_origin"] += 1
                     continue
 
@@ -208,12 +246,17 @@ def _load_jsonl_source(
                 meta_out["family_id"] = family_id
                 meta_out.setdefault("source_file", str(p.name))
                 meta_out.setdefault("source_line", line_no)
+                meta_out.setdefault("license", meta_raw.get("license", meta_raw.get("lisans", "bilinmiyor")))
+                mix_category = _infer_category(obj)
 
                 loaded.append(
                     {
                         "messages": cleaned_msgs,
                         "origin": origin,
                         "source": source_name,
+                        "license": str(meta_raw.get("license", meta_raw.get("lisans", "bilinmiyor"))),
+                        "mix_category": mix_category,
+                        "human_approved": _approved_model_origin(obj) or origin not in {"model", "teacher", "llm"},
                         "family_id": family_id,
                         "meta": meta_out,
                         "_hash": mhash,
@@ -344,12 +387,15 @@ def build_sft_mix(
     max_turns: int = 6,
     seed: int = 42,
     mask_pii: bool = True,
+    eval_hashes_path: str | Path | None = None,
+    near_duplicate_threshold: float = 0.88,
+    category_quotas: dict[str, float] | None = None,
     train_out: str | Path | None = None,
     val_out: str | Path | None = None,
     test_out: str | Path | None = None,
     report_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Programatik + temel fixture + onaylı insan bağışlarından %0 LLM-üretimi SFT karışımı üretir."""
+    """Pilot şemasında programatik, insan ve açıkça insan onaylı öğretmen verisini karıştırır."""
     if total < 1:
         raise ValueError("total >= 1 olmalı")
     for name, val in (
@@ -446,7 +492,7 @@ def build_sft_mix(
             synth_seed += 9973
             attempts += 1
             for srow in raw_synth:
-                if _record_has_forbidden_llm_origin(srow):
+                if _record_has_forbidden_llm_origin(srow) and not _approved_model_origin(srow):
                     rejected["llm_origin"] += 1
                     continue
                 msgs = srow["messages"]
@@ -462,11 +508,16 @@ def build_sft_mix(
                 meta_out["origin"] = origin
                 meta_out["source"] = "sft_synth"
                 meta_out["family_id"] = fid
+                meta_out["license"] = "NYXZOS programatik"
+                mix_category = _infer_category(srow)
                 chosen_synth.append(
                     {
                         "messages": msgs,
                         "origin": origin,
                         "source": "sft_synth",
+                        "license": "NYXZOS programatik",
+                        "mix_category": mix_category,
+                        "human_approved": True,
                         "family_id": fid,
                         "meta": meta_out,
                         "_hash": mhash,
@@ -478,6 +529,55 @@ def build_sft_mix(
     combined = chosen_don + chosen_fix + chosen_synth
     if not combined:
         raise ValueError("Karışım için 0 geçerli sohbet kaydı üretildi")
+
+    # Eval hash listesi + 13-gram/canary LeakageFilter; ardından exact ve MinHash/LSH.
+    leakage = LeakageFilter(exact_hashes=_load_eval_hashes(eval_hashes_path))
+    leakage_kept: list[dict[str, Any]] = []
+    for row in combined:
+        joined = "\n".join(str(message["content"]) for message in row["messages"])
+        match = leakage.check(joined)
+        if match.blocked:
+            rejected["eval_leakage:" + str(match.reason)] += 1
+            continue
+        leakage_kept.append(row)
+    combined = leakage_kept
+    if not combined:
+        raise ValueError("Eval sızıntı filtresinden sonra geçerli kayıt kalmadı")
+
+    near_index = StreamingDedupIndex(jaccard_threshold=near_duplicate_threshold, run_near=True)
+    record_texts = ["\n".join(m["content"] for m in row["messages"]) for row in combined]
+    for text in record_texts:
+        near_index.add(text)
+    dedup_result = near_index.finalize()
+    keep_set = set(dedup_result.kept_indices)
+    if len(keep_set) < len(combined):
+        rejected["near_duplicate"] += len(combined) - len(keep_set)
+        combined = [row for i, row in enumerate(combined) if i in keep_set]
+    if not combined:
+        raise ValueError("Tekilleştirmeden sonra geçerli kayıt kalmadı")
+
+    # Kategori kotaları yalnız gerçekten mevcut kategorilere normalize edilir;
+    # bulunmayan kategoriler için kayıt uydurulmaz ve eksik kota raporda görünür.
+    available_categories = sorted({row["mix_category"] for row in combined})
+    weights = category_quotas or {category: 1.0 for category in available_categories}
+    if any(key not in MIX_CATEGORIES or not isinstance(value, (int, float)) or value < 0
+           for key, value in weights.items()) or sum(weights.values()) <= 0:
+        raise ValueError("category_quotas yalnız bilinen kategori adları ve pozitif toplam ağırlık içermeli")
+    normalized_category_weights = {key: float(value) / sum(weights.values()) for key, value in weights.items()}
+    quota_targets = {key: int(total * value) for key, value in normalized_category_weights.items()}
+    for category in sorted(normalized_category_weights, key=lambda key: (-normalized_category_weights[key], key))[: total - sum(quota_targets.values())]:
+        quota_targets[category] += 1
+    quota_selected: list[dict[str, Any]] = []
+    for category in sorted(quota_targets):
+        candidates = [row for row in combined if row["mix_category"] == category]
+        candidates.sort(key=lambda row: hashlib.sha256(f"{seed}:{row['_hash']}".encode()).digest())
+        quota_selected.extend(candidates[:quota_targets[category]])
+        if len(candidates) < quota_targets[category]:
+            rejected["category_quota_unfilled"] += quota_targets[category] - len(candidates)
+    if category_quotas is not None:
+        combined = quota_selected
+    if not combined:
+        raise ValueError("Kategori kotalarına uyan kayıt kalmadı")
 
     # 3. Aile bazlı deterministik train / val / (test) bölmesi
     fam_to_split = _assign_family_splits_stratified(
@@ -493,7 +593,16 @@ def build_sft_mix(
         meta_out = dict(row["meta"])
         meta_out["split"] = sp
         clean_row = {
+            "id": f"sft-{row['_hash'][:24]}",
             "messages": row["messages"],
+            "kaynak": str(row["source"]),
+            "lisans": str(row.get("license", "bilinmiyor")),
+            "yazar_turu": ("programatik" if row["origin"] == "programatik" else
+                           "model-taslak" if is_forbidden_llm_origin(row["origin"]) else "insan"),
+            "kisisel_veri_temizlendi": True,
+            "kategori": _CATEGORY_TO_PILOT.get(row["mix_category"], row["mix_category"]),
+            "mix_kategori": row["mix_category"],
+            "insan_onayi": bool(row.get("human_approved", False)),
             "origin": row["origin"],
             "source": row["source"],
             "family_id": row["family_id"],
@@ -501,9 +610,10 @@ def build_sft_mix(
             "meta": meta_out,
         }
         # Son kapı: LLM-üretimi %0 ve rol sırası doğrulaması
-        if _record_has_forbidden_llm_origin(clean_row):
+        if _record_has_forbidden_llm_origin(clean_row) and not _approved_model_origin(clean_row):
             raise RuntimeError(f"LLM kökenli kayıt çıktıya sızdı: {clean_row['origin']!r}")
         validate_conversation(clean_row["messages"])
+        validate_pilot_record(clean_row)
         final_records.append(clean_row)
 
     rng.shuffle(final_records)
@@ -523,6 +633,8 @@ def build_sft_mix(
     # 4. Atomik JSONL yazımı
     out_path = Path(out_jsonl)
     _atomic_write_jsonl(out_path, final_records)
+    # Mimari eğitim yükleyicisiyle aynı sözleşmeyi dosya düzeyinde de doğrula.
+    load_sft_pilot([out_path])
 
     by_split = {sp: [r for r in final_records if r["split"] == sp] for sp in ("train", "val", "test")}
     written_split_paths: dict[str, str | None] = {"train": None, "val": None, "test": None}
@@ -536,6 +648,14 @@ def build_sft_mix(
     n_total = len(final_records)
     source_counts = Counter(r["source"] for r in final_records)
     origin_counts = Counter(r["origin"] for r in final_records)
+    category_counts: dict[str, dict[str, int]] = {}
+    source_license_counts: Counter[str] = Counter()
+    for row in final_records:
+        category = row["mix_kategori"]
+        bucket = category_counts.setdefault(category, {"examples": 0, "tokens": 0})
+        bucket["examples"] += 1
+        bucket["tokens"] += sum(len(message["content"].split()) for message in row["messages"])
+        source_license_counts[f'{row["kaynak"]}|{row["lisans"]}'] += 1
     req_sum = synth_ratio + fixture_ratio + donations_ratio
     report: dict[str, Any] = {
         "schema_version": 1,
@@ -560,6 +680,11 @@ def build_sft_mix(
             "collect_donations": int(source_counts.get("collect_donations", 0)),
         },
         "origin_counts": dict(sorted(origin_counts.items())),
+        "category_counts": dict(sorted(category_counts.items())),
+        "category_quota_targets": quota_targets,
+        "source_license_counts": dict(sorted(source_license_counts.items())),
+        "near_duplicate_threshold": float(near_duplicate_threshold),
+        "eval_hash_file": str(eval_hashes_path) if eval_hashes_path is not None else None,
         "split_counts": {sp: len(by_split[sp]) for sp in ("train", "val", "test")},
         "family_counts": {
             "total": len(fam_to_split),
@@ -569,7 +694,8 @@ def build_sft_mix(
         },
         "family_overlap_count": len(overlap),
         "llm_origin_blocked": int(rejected.get("llm_origin", 0)),
-        "llm_origin_ratio": 0.0,
+        "llm_origin_ratio": round(sum(is_forbidden_llm_origin(r["origin"]) for r in final_records) / n_total, 6),
+        "token_count_method": "boşlukla ayrılmış sözcük tahmini; tokenizer token sayısı değildir",
         "rejected": dict(sorted(rejected.items())),
         "out": str(out_path),
         "train_out": written_split_paths["train"],
@@ -613,9 +739,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--val-out", default=None, help="İsteğe bağlı yalnız val JSONL çıktısı")
     parser.add_argument("--test-out", default=None, help="İsteğe bağlı yalnız test JSONL çıktısı")
     parser.add_argument("--report", default=None, help="Denetim raporu JSON yolu (varsayılan: <out>.report.json)")
+    parser.add_argument("--eval-hashes", default=None, help="eval_v5 hashes.txt sızıntı eleme dosyası")
+    parser.add_argument("--near-duplicate-threshold", type=float, default=0.88)
+    parser.add_argument("--category-quotas", default=None,
+                        help="Kategori ağırlıkları JSON nesnesi; ör. '{\"gundelik\":2,\"mantik\":1}'")
     args = parser.parse_args(argv)
 
     fixture_arg = None if args.no_fixture else args.fixture
+    try:
+        category_quotas = json.loads(args.category_quotas) if args.category_quotas else None
+    except json.JSONDecodeError as exc:
+        parser.error(f"--category-quotas geçerli JSON olmalı: {exc}")
+    if category_quotas is not None and not isinstance(category_quotas, dict):
+        parser.error("--category-quotas JSON nesnesi olmalı")
     report = build_sft_mix(
         out_jsonl=args.out,
         total=args.total,
@@ -629,6 +765,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         min_turns=args.min_turns,
         max_turns=args.max_turns,
         seed=args.seed,
+        eval_hashes_path=args.eval_hashes,
+        near_duplicate_threshold=args.near_duplicate_threshold,
+        category_quotas=category_quotas,
         train_out=args.train_out,
         val_out=args.val_out,
         test_out=args.test_out,

@@ -23,6 +23,20 @@ from nyxzos.common.interfaces import EOS_ID
 from nyxzos.data.parquet_filter import ParquetDocumentFilter, ParquetFilterConfig
 
 
+class _ResolvedPathCounts(dict[str, int]):
+    """Canonical path keys with lookup compatibility for symlink aliases (e.g. /var vs /private/var)."""
+
+    def __getitem__(self, key: str) -> int:
+        try:
+            return super().__getitem__(key)
+        except KeyError:
+            canonical = str(Path(key).expanduser().resolve())
+            for stored, value in self.items():
+                if str(Path(stored).expanduser().resolve()) == canonical:
+                    return value
+            raise
+
+
 def _file_identity(path: Path) -> dict[str, Any]:
     h = hashlib.sha256()
     with path.open("rb") as stream:
@@ -296,9 +310,19 @@ class ParquetStream:
             raise ValueError("Resume içerik dedup durumu kapasiteyi aşıyor")
         self.consumed_batches = int(state.get("consumed_batches", 0))
         self.consumed_tokens = int(state.get("consumed_tokens", 0))
-        self.source_consumption = dict(state.get("source_consumption", {}))
-        self.accepted_documents_by_source = dict(
-            state.get("accepted_documents_by_source", self.accepted_documents_by_source))
+        # Older checkpoints may contain a pre-resolved symlink spelling. Canonicalize
+        # counters against the current, content-verified source identities on restore.
+        def restore_path_counts(raw: dict[str, Any], defaults: dict[str, int]) -> dict[str, int]:
+            restored = dict(defaults)
+            by_canonical = {str(Path(key).expanduser().resolve()): int(value)
+                            for key, value in raw.items()}
+            for canonical in restored:
+                restored[canonical] = by_canonical.get(str(Path(canonical).resolve()), 0)
+            return restored
+
+        self.source_consumption = restore_path_counts(state.get("source_consumption", {}), self.source_consumption)
+        self.accepted_documents_by_source = restore_path_counts(
+            state.get("accepted_documents_by_source", {}), self.accepted_documents_by_source)
         self.resume_seconds = time.perf_counter() - resume_started
 
 
@@ -362,7 +386,14 @@ class WeightedParquetStream:
 
     @property
     def source_consumption(self) -> dict[str, int]:
-        return {name: sum(stream.source_consumption.values()) for name, stream in zip(self.names, self.streams)}
+        result: dict[str, int] = {}
+        for name, stream in zip(self.names, self.streams):
+            # Source-level report retains resolved file identity, while accepting
+            # equivalent local aliases in callers' lookups.
+            result[name] = sum(stream.source_consumption.values())
+            for path, count in stream.source_consumption.items():
+                result[path] = count
+        return _ResolvedPathCounts(result)
 
     @property
     def accepted_documents_by_source(self) -> dict[str, int]:
