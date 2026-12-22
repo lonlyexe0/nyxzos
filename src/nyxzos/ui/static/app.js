@@ -838,7 +838,7 @@
         return jsonFetch("/api/runs");
       },
       getRunSeries(name) {
-        const params = new URLSearchParams({ keys: "loss,val_loss,lr,grad_norm,tok_s,peak_mem_mb,profil", limit: "120" });
+        const params = new URLSearchParams({ keys: "loss,val_loss,lr,grad_norm,tok_s,peak_mem_mb,data_wait_s,compute_s,optimizer_s,validation_s,checkpoint_prepare_s,checkpoint_write_s,upload_enqueue_s,resume_s,model_load_s,cpu_util_pct,upload_s,profil", limit: "120" });
         return jsonFetch("/api/runs/" + String(name).split("/").map(encodeURIComponent).join("/") + "/series?" + params.toString());
       },
       getExperts() {
@@ -1567,8 +1567,14 @@
       const selected = appState.runs.find((run) => run.name === appState.selectedRun);
       if (selected) {
         const series = (appState.runSeries && appState.runSeries.series) || {};
-        rows.push(renderPanelRow(F("GRAFIK: kayip / val / token-sn"), 31, W));
-        for (const [key, label] of [["loss", "loss"], ["val_loss", "val_loss"], ["tok_s", "tok/s"]]) {
+        rows.push(renderPanelRow(F("GRAFIK: egitim ve kaynak metrikleri"), 34, W));
+        for (const [key, label] of [["loss", "loss"], ["val_loss", "val_loss"], ["lr", "lr"],
+          ["grad_norm", "grad norm"], ["tok_s", "token/sn"], ["peak_mem_mb", "GPU MiB"],
+          ["data_wait_s", "veri bekleme sn"], ["compute_s", "hesaplama sn"],
+          ["optimizer_s", "optimizer sn"], ["validation_s", "dogrulama sn"],
+          ["checkpoint_prepare_s", "checkpoint hazirlik sn"], ["checkpoint_write_s", "checkpoint yazma sn"],
+          ["upload_enqueue_s", "yukleme kuyrugu sn"], ["resume_s", "resume sn"],
+          ["model_load_s", "model yukleme sn"], ["cpu_util_pct", "CPU %"]]) {
           const points = Array.isArray(series[key]) ? series[key] : [];
           const graph = miniGraph(points, Math.min(44, inner - 18));
           const line = label + " " + graph;
@@ -1586,8 +1592,20 @@
         for (const line of wrapText(metaLine, inner)) rows.push(renderPanelRow(esc(line), visLen(line), W));
         const upload = selected.upload || {};
         const uploadLine = "upload: son=" + (upload.son_yukleme_zamani || "veri yok") +
-          " | dogrulama=" + (upload.son_dogrulama_zamani || "veri yok");
+          " | dogrulama=" + (upload.son_dogrulama_zamani || "veri yok") +
+          " | sure=" + (((appState.runSeries || {}).upload || {}).duration_s ?? "veri yok") + " sn";
         for (const line of wrapText(uploadLine, inner)) rows.push(renderPanelRow(esc(line), visLen(line), W));
+        const sources = (appState.runSeries || {}).data_sources;
+        const sourceLine = "veri dagilimi: " + (sources && Object.keys(sources).length
+          ? Object.entries(sources).map(([name, count]) => name + "=" + count).join(" · ") : "veri yok");
+        for (const line of wrapText(sourceLine, inner)) rows.push(renderPanelRow(esc(line), visLen(line), W));
+        const growthEvents = Array.isArray((appState.runSeries || {}).growth_events)
+          ? appState.runSeries.growth_events : [];
+        const growthLine = "parametre buyume: " + (growthEvents.length
+          ? growthEvents.map((event) => "adim " + (event.step ?? "?") + " " +
+            (event.kind || event.type || "olay") + (event.accepted === false ? " (reddedildi)" : "")).join("; ")
+          : "veri yok");
+        for (const line of wrapText(growthLine, inner)) rows.push(renderPanelRow(esc(line), visLen(line), W));
       }
       rows.push(F("+" + "-".repeat(W - 2) + "+"));
       rows.push(renderPanelRow(F("UZMANLAR"), 8, W));
