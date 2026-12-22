@@ -1,0 +1,33 @@
+# Brain V5 yapılandırması — tüm V5 özellikleri açık (zincir, belirsizlik kapısı, Pandora, hafıza, persona).
+# Göreli run yolları bu dosyanın bulunduğu configs/ dizinine göre çözülür.
+#   python -m nyxzos.orchestrator --config configs/brain_v5.yaml --once "Kütlesi 5 kg olan bir cisim 10 metre yükseklikten bırakılırsa yere kaç saniyede düşer?"
+#   python -m nyxzos.ui --config configs/brain_v5.yaml --db runs/ui.db --open
+dil_run: ../runs/kalliope_v4
+# Soğuma sonrası Kalliope (V5 27,5k, val 3,53) yerel kopyası hazır olduğunda (lider karar verir):
+# dil_run: ../runs/kalliope_v5_27500
+# Urania E27: Position Coupling K=32 + Abacus64, ters işlenen + ters cevap (konum şeması ve gösterim
+# checkpoint/gosterim.json'dan otomatik uygulanır; araçsız toplama 6 bsm %100).
+mat_run: ../runs/exp_pc_s2/bpe
+experts:
+  fizik:
+    run: ../runs/exp8_atlas/atlas
+  kod:
+    run: ../runs/exp11_heph/hephaistos
+tool_mode: arac
+memory_db: ../runs/brain_v5_mem.db
+persona_db: ../runs/brain_v5_persona.db
+curiosity: true
+uncertainty:
+  threshold: 0.5   # eval_v5 kalibrasyonu (V4, kategori başına 10: doğru reddetme 10/10, gereksiz 1/83)
+device: auto
+generation:
+  max_new_tokens: 128
+  temperature: 0.0
+  top_k: null
+  seed: 0
+  min_new_tokens: 0
+dil_generation:
+  repetition_penalty: 1.15
+  no_repeat_ngram_size: 4
+  top_p: 0.9
+  temperature: 0.7

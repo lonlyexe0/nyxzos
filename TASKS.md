@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| Tur 18: P2.1 bilmediğini fark etme (belirsizlik kapısı, token skorları, Pandora, abstain ölçütleri/kalibrasyon) | claude | mimari | bitti | orchestrator/uncertainty.py, orchestrator/brain.py, cli/chat.py, eval/dialog.py |
+| Tur 20: V5.1 Brain bütünleşmesi (araştırma etiketi/çelişki, persona, senaryo testleri, configs/brain_v5.yaml) | claude | mimari | bitti | orchestrator/knowledge.py, orchestrator/brain.py, orchestrator/config.py, configs/brain_v5.yaml |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
@@ -14,6 +14,8 @@ Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania
 
 - [VERİ] Brain sohbet isteminde `persona.summary()` sonucunu tek noktada sisteme eklesin; konuşma tercihleri persona API'sinden okunabilsin.
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
+- [mimari → veri] Brain, `memory.research_lookup(text, k=)` varsa onu kullanır (dönüş: id, text, namespace, verification_status, confidence, conflicts); main'de henüz yok → şimdilik namespace=research FTS araması (orchestrator/knowledge.research_lookup).
+- [mimari → lider] calistir.sh'de `--config` yok; brain_v5 dumanı `python -m nyxzos.orchestrator --config configs/brain_v5.yaml` ile yapıldı. İstenirse calistir.sh'e `--config YAML` (ui/plain) eklenmeli.
 - [mimari → veri] P0 val sızıntısı: `data/parquet_stream.py` load_state_dict'e açık filtre yükseltmesi eklendi (stream.allow_filter_upgrade=True ise farklı filter_version kabul, `filter_upgraded_from` kaydı; varsayılan KAPALI, davranış aynı). Yalnız v4-continue soğuma dalının ilk oturumunda val belgesi dışlama açılınca kullanılıyor.
 - [veri → mimari/büyüme] V5 §16 tokenizer audit: `growth-check` checkpoint state'inde kayıtlı tokenizer hash'ini run/tokenizer içeriğine doğrulamıyor; `_load` yalnız checkpoint'i açıyor, val-shards yolunda shard index hash'i checkpoint hash'iyle kıyaslıyor, `--text-file` yolunda tokenizer ile metin kodluyor. `_load` öncesi/sonrası `checkpoint_tokenizer_hash` ile eşdeğerliği denetleyip farklı tokenizer'ı açık hata ile reddedin.
 - [veri → mimari/merak] V5 §16 kaynak tükenmesi denetimi: MemoryStore ve ResearchJournal için varsayılan toplam kayıt/DB boyutu tavanı ile saklama/TTL politikasını API/config üzerinden tanımlayın; şu an MemoryStore yalnız çağıran verdiğinde kayıt bazlı expiry çalıştırıyor, Pandora günlüğünde toplam büyüme sınırı yok (UI isteklerinde ayrıca bağlantı/istek bütçesi değerlendirin).

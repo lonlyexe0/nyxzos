@@ -491,6 +491,80 @@ class MemoryStore:
                 return self._search_hybrid(query, k=k, kind=kind, namespace=namespace)
             return self._search_bm25(query, k=k, kind=kind, namespace=namespace)
 
+    def research_lookup(self, question: str, k: int = 3, min_confidence: float = 0.7) -> dict[str, Any]:
+        """Return sourced, verified research results and preserve both sides of conflicts.
+
+        Normal results must be journal-backed (`meta.research_id`), in the research namespace,
+        verified and above the confidence threshold. Conflicting journal-backed records are
+        returned as a pair even after their confidence was lowered by conflict detection.
+        """
+        if not isinstance(question, str) or not question.strip():
+            raise ValueError("question boş olamaz")
+        if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= 20:
+            raise ValueError("k 1–20 aralığında olmalı")
+        if isinstance(min_confidence, bool) or not isinstance(min_confidence, (int, float)) or not 0 <= min_confidence <= 1:
+            raise ValueError("min_confidence 0..1 aralığında olmalı")
+        with self._lock:
+            hits = self.search(question, k=min(100, max(16, k * 4)), namespace="research")
+            ids = {str(hit["id"]) for hit in hits}
+            for hit in hits:
+                ids.update(str(rid) for rid in hit.get("conflicts", []))
+            if not ids:
+                return {"question": question, "records": [], "conflict": False, "min_confidence": float(min_confidence)}
+            placeholders = ",".join("?" for _ in ids)
+            rows = self._conn.execute(
+                f"SELECT id,meta_json FROM records WHERE namespace='research' AND tombstoned_at IS NULL AND id IN ({placeholders})",
+                tuple(sorted(ids)),
+            ).fetchall()
+            meta_by_id = {row["id"]: json.loads(row["meta_json"] or "{}") for row in rows}
+            by_id = {str(hit["id"]): dict(hit) for hit in hits}
+            # Search results contain conflict ids but a counterpart can rank below the query window.
+            missing = ids - set(by_id)
+            if missing:
+                extra_rows = self._conn.execute(
+                    f"SELECT id,text,kind,source,created_at,namespace,verified_at,confidence,expert,importance,"
+                    f"verification_status,conflicts_json,retention_until,retention_policy,subject_key,meta_json "
+                    f"FROM records WHERE namespace='research' AND tombstoned_at IS NULL AND id IN ({','.join('?' for _ in missing)})",
+                    tuple(sorted(missing)),
+                ).fetchall()
+                for row in extra_rows:
+                    record = self._public_record(row)
+                    by_id[record["id"]] = record
+                    meta_by_id[record["id"]] = record.get("meta", {})
+
+            def journal_record(record):
+                meta = meta_by_id.get(str(record["id"]), record.get("meta", {}))
+                source = str(record.get("source") or "").strip()
+                research_id = str(meta.get("research_id") or "")
+                return (record.get("namespace") == "research" and record.get("kind") in {"research", "arastirma_sonucu"}
+                        and bool(source) and bool(research_id) and source != research_id)
+
+            selected: list[dict[str, Any]] = []
+            selected_ids: set[str] = set()
+            for hit in hits:
+                rid = str(hit["id"])
+                record = by_id.get(rid)
+                if not record or not journal_record(record):
+                    continue
+                is_conflicted = record.get("verification_status") == "celiskili" or bool(record.get("conflicts"))
+                verified = (record.get("verification_status") == "dogrulandi" and
+                            float(record.get("confidence", 0)) >= float(min_confidence))
+                if not (verified or is_conflicted):
+                    continue
+                group_ids = [rid, *record.get("conflicts", [])] if is_conflicted else [rid]
+                for group_id in group_ids:
+                    other = by_id.get(str(group_id))
+                    if other and journal_record(other) and str(group_id) not in selected_ids:
+                        item = {key: value for key, value in other.items() if key != "score"}
+                        item["research_id"] = meta_by_id.get(str(group_id), {}).get("research_id", str(group_id))
+                        selected.append(item)
+                        selected_ids.add(str(group_id))
+                if len([x for x in selected if x.get("verification_status") != "celiskili"]) >= k and not is_conflicted:
+                    break
+            return {"question": question, "records": selected, "conflict": any(
+                r.get("verification_status") == "celiskili" or bool(r.get("conflicts")) for r in selected),
+                "min_confidence": float(min_confidence)}
+
     def _search_bm25(self, query: str, k: int = 5, kind: str | None = None,
                      namespace: str | None = None) -> list[dict[str, Any]]:
         """FTS5 + yumuşatılmış pozitif BM25 ile aktif kayıtları arar; tombstone kayıtları ASLA dönmez."""
