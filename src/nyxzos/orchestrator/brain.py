@@ -363,7 +363,8 @@ class Brain:
                                           elapsed_ms=int((time.perf_counter() - t0) * 1000)))
             return None
         out = out if isinstance(out, str) else str(out)
-        n_tok = self._count(expert, out)  # normalizasyondan ÖNCE, üretilen metnin tamamı
+        steps = list(getattr(out, "steps", None) or [])  # ara adımlı uzman (representation.StepText): iz için
+        n_tok = self._count(expert, str(getattr(out, "raw", out)))  # normalizasyondan ÖNCE, üretilen metnin tamamı
         if n_tok > allowed:
             budget.charge_tokens(allowed)
             trace.append(Message.response(task_id, expert, "error",
@@ -379,7 +380,7 @@ class Brain:
         status = "ok" if (expected_type != "number" or value is not None) else "partial"
         resp = Message.response(task_id, expert, status, value=value, unit=unit, text=out,
                                 elapsed_ms=int((time.perf_counter() - t0) * 1000),
-                                tokens_in=self._count(expert, prompt), tokens_out=n_tok)
+                                tokens_in=self._count(expert, prompt), tokens_out=n_tok, steps=steps or None)
         if memory_ids:
             resp["help_used"]["memory"] = True
         trace.append(resp)

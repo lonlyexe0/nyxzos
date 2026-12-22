@@ -228,6 +228,10 @@ def build_brain(path: str | Path, brain_cls):
         # dil (Kalliope): sohbet şablonu (rol kimlikleri, eğitim = çıkarım); diğerleri 'Soru: …' düz istem
         maker = make_dil_expert_callable if name == "dil" else make_expert_callable
         rep = read_representation(spec["run"], spec.get("gosterim"))  # run gösterimi (ters/dolgu) → istem/çıktı
+        from nyxzos.orchestrator.representation import uses_scratchpad
+
+        if uses_scratchpad(rep):  # ara adımlı çarpma: adımlar + cevap satırı kısa üst sınıra sığmaz
+            expert_gen = expert_gen | {"max_new_tokens": max(int(expert_gen["max_new_tokens"]), 192)}
         pc_kw = {}
         # Position Coupling: make_expert_callable checkpoint'teki şemayı kendisi uygular; config'teki gosterim
         # position_coupling geçersiz kılarsa (şema ya da false) o kullanılır.

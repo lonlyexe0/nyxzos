@@ -862,14 +862,17 @@ MUL_SCRATCHPAD_MODES: tuple[str, ...] = ("none", "partial", "full")
 
 
 def mul_scratchpad_lines(a: int, b: int, mode: str, *, reverse_operands: bool = False,
-                         reverse_answer: bool = False) -> list[str]:
+                         reverse_answer: bool = False, align_multiplier: bool = False) -> list[str]:
     """Çarpma ara adımları (a × b, çarpan b'nin basamakları birler basamağından başlayarak):
       partial: "kısmi: A × d = P" — P = a·d·10^j, j kaydırma SIFIRLA yazılır, genişlik len(a)+1+j (sabit);
       full: + "toplam: S + P = S'" satırları (birikimli toplam, genişlik len(a)+1+j).
     A soruda göründüğü yönde (reverse_operands → ters); P/S cevap yönünde (reverse_answer → ters, birler önce).
     Ters yazımda kaydırma = baştaki sıfırlar → her satırda soldan i. rakam = 10^i basamağı: Position Coupling
     (operand_lsb) ve Abacus (soldan rakam indeksi) satırları basamak değerine göre KENDİLİĞİNDEN hizalar.
-    Satır etiketleri rakam içermez (konum kimliği almasın)."""
+    Satır etiketleri rakam içermez (konum kimliği almasın).
+    align_multiplier: çarpan basamağı kendi basamak değeriyle yazılır (d·10^j, işlenen yönünde: ters yazımda
+    "02", "003") → Position Coupling'de satır j'deki çarpan rakamı sorudaki b_j ile AYNI konum kimliğini alır
+    (satır ↔ çarpan basamağı hizası; kısmi çarpım rakamları zaten basamak değerine hizalı)."""
     if mode not in MUL_SCRATCHPAD_MODES:
         raise ValueError(f"mul scratchpad {MUL_SCRATCHPAD_MODES} olmalı: {mode!r}")
     if mode == "none":
@@ -888,7 +891,11 @@ def mul_scratchpad_lines(a: int, b: int, mode: str, *, reverse_operands: bool = 
         d, width = int(ch), la + 1 + j
         value = a * d * 10 ** j
         partials.append((value, width))
-        lines.append(f"kısmi: {shown_a} × {d} = {num(value, width)}")
+        if align_multiplier:
+            mult = str(d) + "0" * j if not reverse_operands else "0" * j + str(d)
+        else:
+            mult = str(d)
+        lines.append(f"kısmi: {shown_a} × {mult} = {num(value, width)}")
     if mode == "full":
         total, tw = partials[0]
         for value, width in partials[1:]:
