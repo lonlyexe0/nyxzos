@@ -87,58 +87,141 @@ def validate_conversation(messages: Sequence[dict[str, Any]]) -> None:
             )
 
 
-def encode_conversation(
+ROLE_IDS = {"system": SYSTEM_ID, "user": USER_ID, "assistant": ASSISTANT_ID}
+# Üretimde bu kimliklerden biri gelirse asistan cevabı orada biter: <end_turn>/<eos> doğal son; <bos>/rol
+# kimlikleri = model başka bir rolün turunu başlatıyor (rol taklidi) → kesilir.
+REPLY_STOP_IDS: tuple[int, ...] = (END_TURN_ID, EOS_ID, BOS_ID, SYSTEM_ID, USER_ID, ASSISTANT_ID)
+# Metin düzeyinde rol taklidi: satır başında bu önekler veya düz metin olarak yazılmış özel token adları.
+ROLE_TEXT_MARKERS: tuple[str, ...] = ("kullanıcı:", "user:", "sistem:", "system:")
+SPECIAL_TEXT_MARKERS: tuple[str, ...] = ("<user>", "<system>", "<assistant>", "<end_turn>", "<bos>", "<eos>")
+
+
+def format_chat(
     messages: Sequence[dict[str, Any]],
     tokenizer: Tokenizer,
+    *,
+    add_generation_prompt: bool = False,
 ) -> tuple[list[int], list[int]]:
-    """Tek konuşmayı şablona göre kodlar ve token başına kayıp maskesi (0/1) üretir.
+    """TEK sohbet şablonu — eğitim (SFT shard'ları) ve çıkarım (cli/chat, Brain dil uzmanı) bunu kullanır.
 
-    Şablon (`src/nyxzos/data/__init__.py` & `cli/chat.py`):
-        <bos> (<system> c <end_turn>)? (<user> c <end_turn> <assistant> c <end_turn>)* <eos>
+        <bos> (<system> c <end_turn>)? (<user> c <end_turn> <assistant> c <end_turn>)* …
 
-    Maske kuralı:
-        1 = asistan içeriği + onun <end_turn> tokenı
-        0 = <bos>, <system>, sistem içeriği, <user>, kullanıcı içeriği, <assistant>, <eos>
-    """
-    validate_conversation(messages)
+    add_generation_prompt=False (eğitim): konuşma `system? (user assistant)+`; sonuna <eos>. Maske: 1 = asistan
+      içeriği + onun <end_turn>'ü (model cevabı bitirmeyi öğrenir); diğer her şey 0.
+    add_generation_prompt=True (çıkarım): konuşma `system? (user assistant)* user`; sonuna <assistant> (maske 0).
+      Böylece eğitim dizisinde k. asistan turunun <assistant>'ına kadarki önek, ilk k−1 tur + k. kullanıcı
+      mesajının çıkarım istemiyle BİREBİR aynıdır.
+    Rol/özel kimlikler doğrudan eklenir; içerik `tokenizer.encode` ile kodlanır (encode özel kimlik ÜRETMEZ →
+    metindeki "<user>" düz metindir, rol enjeksiyonu olmaz)."""
+    if add_generation_prompt:
+        if not messages or messages[-1].get("role") != "user":
+            raise ValueError("Üretim istemi kullanıcı mesajıyla bitmeli")
+        validate_conversation([*messages, {"role": "assistant", "content": ""}])
+    else:
+        validate_conversation(messages)
 
     ids: list[int] = [BOS_ID]
     mask: list[int] = [0]
     vocab_size = int(tokenizer.vocab_size)
-
     for msg in messages:
         role = msg["role"]
-        content = msg["content"]
-        content_ids = tokenizer.encode(content)
+        content_ids = tokenizer.encode(msg["content"])
         for tid in content_ids:
             if tid < 0 or tid >= vocab_size:
                 raise ValueError(f"Geçersiz token ID: {tid} (vocab_size={vocab_size})")
-
-        if role == "system":
-            ids.append(SYSTEM_ID)
-            mask.append(0)
-            ids.extend(content_ids)
-            mask.extend([0] * len(content_ids))
-            ids.append(END_TURN_ID)
-            mask.append(0)
-        elif role == "user":
-            ids.append(USER_ID)
-            mask.append(0)
-            ids.extend(content_ids)
-            mask.extend([0] * len(content_ids))
-            ids.append(END_TURN_ID)
-            mask.append(0)
-        else:  # assistant
-            ids.append(ASSISTANT_ID)
-            mask.append(0)
-            ids.extend(content_ids)
-            mask.extend([1] * len(content_ids))
-            ids.append(END_TURN_ID)
-            mask.append(1)
-
-    ids.append(EOS_ID)
+        on = 1 if role == "assistant" else 0
+        ids.append(ROLE_IDS[role])
+        mask.append(0)
+        ids.extend(content_ids)
+        mask.extend([on] * len(content_ids))
+        ids.append(END_TURN_ID)
+        mask.append(on)
+    if add_generation_prompt:
+        ids.append(ASSISTANT_ID)
+    else:
+        ids.append(EOS_ID)
     mask.append(0)
     return ids, mask
+
+
+def fit_chat_prompt(
+    messages: Sequence[dict[str, Any]],
+    tokenizer: Tokenizer,
+    max_len: int,
+) -> tuple[list[int], list[dict[str, Any]]]:
+    """Çıkarım istemi (format_chat, add_generation_prompt=True) `max_len`'e sığacak biçimde: önce en eski
+    (user, assistant) çiftleri, sonra sistem mesajı atılır; tek kullanıcı mesajı bile sığmıyorsa
+    <bos><user> … <end_turn><assistant> çerçevesi korunup kullanıcı metninin SONU tutulur.
+    Dönen: (istem kimlikleri, korunan mesajlar)."""
+    if max_len <= 0:
+        raise ValueError("max_len pozitif olmalı")
+    msgs = list(messages)
+    sys_msg = msgs[:1] if msgs and msgs[0].get("role") == "system" else []
+    turns = msgs[len(sys_msg):]
+    while True:
+        kept = [*sys_msg, *turns]
+        ids, _ = format_chat(kept, tokenizer, add_generation_prompt=True)
+        if len(ids) <= max_len:
+            return ids, kept
+        if len(turns) > 1:
+            turns = turns[2:]
+        elif sys_msg:
+            sys_msg = []
+        else:
+            break
+    user_tokens = tokenizer.encode(turns[-1]["content"])
+    if max_len >= 4:
+        avail = max_len - 4  # BOS + USER + END_TURN + ASSISTANT
+        tail = user_tokens[-avail:] if avail > 0 else []
+        return [BOS_ID, USER_ID, *tail, END_TURN_ID, ASSISTANT_ID], turns[-1:]
+    return ids[-max_len:], turns[-1:]
+
+
+def cut_reply(ids: Sequence[int], stop_ids: tuple[int, ...] = REPLY_STOP_IDS) -> list[int]:
+    """Üretilen kimlikleri ilk <end_turn>/<eos> veya rol/BOS kimliğinde (rol taklidi) keser."""
+    out: list[int] = []
+    for t in ids:
+        if t in stop_ids:
+            break
+        out.append(t)
+    return out
+
+
+def cut_role_text(text: str) -> str:
+    """Metin düzeyinde rol taklidi kesimi: düz metin özel token adı (ör. "<user>") herhangi bir yerde veya
+    satır başında "Kullanıcı:"/"User:"/"Sistem:"/"System:" → o noktadan sonrası atılır, sondaki boşluk kırpılır."""
+    low = text.lower()
+    cut = len(text)
+    for m in SPECIAL_TEXT_MARKERS:
+        k = low.find(m)
+        if k != -1:
+            cut = min(cut, k)
+    pos = 0
+    for line in low.splitlines(keepends=True):
+        stripped = line.lstrip()
+        if any(stripped.startswith(m) for m in ROLE_TEXT_MARKERS):
+            cut = min(cut, pos + (len(line) - len(stripped)))
+            break
+        pos += len(line)
+    return text[:cut].rstrip() if cut < len(text) else text
+
+
+def has_role_imitation(ids: Sequence[int], text: str) -> bool:
+    """Kesimden ÖNCEKİ ham üretimde rol taklidi var mı (ölçüm için; ilk <end_turn>/<eos>'a kadar)."""
+    upto: list[int] = []
+    for t in ids:
+        if t in (END_TURN_ID, EOS_ID):
+            break
+        upto.append(t)
+    return any(t in (USER_ID, SYSTEM_ID, BOS_ID) for t in upto) or cut_role_text(text) != text
+
+
+def encode_conversation(
+    messages: Sequence[dict[str, Any]],
+    tokenizer: Tokenizer,
+) -> tuple[list[int], list[int]]:
+    """Eğitim kodlaması = format_chat(messages, tokenizer) (tek şablon; maske asistan içeriği + <end_turn>)."""
+    return format_chat(messages, tokenizer, add_generation_prompt=False)
 
 
 def _flush_sft_shard(
@@ -550,3 +633,48 @@ class SftStream:
         self.pos = int(state["pos"])
         self.seed = int(state["seed"])
         self._order = self._perm()
+
+
+# ------------------------------------------------------------------ pilot SFT veri şeması (data/sft_pilot/*.jsonl)
+PILOT_AUTHOR_KINDS = frozenset({"insan", "ogretmen", "model-taslak"})
+PILOT_CATEGORIES = frozenset({"gundelik", "soru-cevap", "bilmiyorum", "cok-turlu", "aciklama-isteme"})
+PILOT_REQUIRED = ("id", "messages", "kaynak", "lisans", "yazar_turu", "kisisel_veri_temizlendi", "kategori")
+
+
+def validate_pilot_record(rec: dict[str, Any]) -> None:
+    """Pilot SFT kaydı: {"id", "messages" (system? (user assistant)+), "kaynak", "lisans",
+    "yazar_turu" ∈ {insan, ogretmen, model-taslak}, "kisisel_veri_temizlendi": true, "kategori",
+    "insan_onayi"?: bool}. Kişisel veri bayrağı True olmayan kayıt eğitime giremez."""
+    missing = [k for k in PILOT_REQUIRED if k not in rec]
+    if missing:
+        raise ValueError(f"pilot kaydında eksik alanlar: {missing}")
+    validate_conversation(rec["messages"])
+    if rec["yazar_turu"] not in PILOT_AUTHOR_KINDS:
+        raise ValueError(f"yazar_turu {rec['yazar_turu']!r} ∉ {sorted(PILOT_AUTHOR_KINDS)}")
+    if rec["kategori"] not in PILOT_CATEGORIES:
+        raise ValueError(f"kategori {rec['kategori']!r} ∉ {sorted(PILOT_CATEGORIES)}")
+    if rec["kisisel_veri_temizlendi"] is not True:
+        raise ValueError(f"{rec['id']}: kişisel veri temizliği onaylanmadı")
+    for k in ("kaynak", "lisans"):
+        if not isinstance(rec[k], str) or not rec[k].strip():
+            raise ValueError(f"{rec['id']}: {k} boş olamaz")
+
+
+def load_sft_pilot(paths: Iterable[str | Path]) -> list[dict[str, Any]]:
+    """Pilot JSONL dosyalarını okuyup her kaydı doğrular; yinelenen id → ValueError."""
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for p in paths:
+        for n, line in enumerate(Path(p).read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            try:
+                validate_pilot_record(rec)
+            except ValueError as e:
+                raise ValueError(f"{p}:{n}: {e}") from e
+            if rec["id"] in seen:
+                raise ValueError(f"{p}:{n}: yinelenen id {rec['id']}")
+            seen.add(rec["id"])
+            out.append(rec)
+    return out

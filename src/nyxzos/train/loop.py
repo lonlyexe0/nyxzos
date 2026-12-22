@@ -64,6 +64,17 @@ def _archive_stale_log(log_path: Path, step: int) -> None:
     os.replace(tmp, log_path)
 
 
+def guard_parent_run(out_dir, init_from) -> None:
+    """SFT/ince ayar çıktısı ebeveyn (taban) run'ın kendisi ya da içi olamaz: aksi halde latest_checkpoint
+    tabanın neslini bulup ona devam eder ve yeni nesilleri (keep_last rotasyonuyla) tabana yazar."""
+    gen = resolve_generation(init_from)
+    base = gen.parent.resolve()
+    out = Path(out_dir).resolve()
+    if out == base or base in out.parents or out == gen.resolve() or gen.resolve() in out.parents:
+        raise ValueError(f"init_from tabanı ({base}) çıktı dizini olamaz: SFT ayrı run dizinine yazılmalı "
+                         f"(out={out})")
+
+
 def resolve_generation(path) -> Path:
     """gen-* dizini (COMPLETE'li) veya run dizini → doğrulanmış nesil."""
     p = Path(path)
@@ -256,6 +267,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     autocast = torch.autocast("cuda", dtype=torch.bfloat16) if use_bf16 else nullcontext()
 
     _seed_all(train_cfg.seed)
+    if init_from is not None:
+        guard_parent_run(out, init_from)  # ince ayar tabanı asla devam/yazma hedefi olmaz
     ckpt = latest_checkpoint(out) if resume else None
     growth_history: list[dict[str, Any]] = []
     parent: dict[str, Any] | None = None
@@ -270,7 +283,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         growth_history = list(pst.get("growth_history") or [])
         if not tokenizer_hash:
             tokenizer_hash = pst.get("tokenizer_hash", "") or ""  # ebeveynin kimliği korunur
-        parent = {"path": str(parent_ckpt.resolve()), "step": int(pst.get("step", 0)),
+        parent = {"path": str(parent_ckpt.resolve()), "run": str(parent_ckpt.parent.resolve()),
+                  "step": int(pst.get("step", 0)),
                   "tokenizer_hash": pst.get("tokenizer_hash", ""), "parent": pst.get("parent")}
     saved_opts: dict[str, Any] = {}
     if ckpt is not None:

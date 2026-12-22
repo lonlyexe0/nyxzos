@@ -242,8 +242,8 @@ class Brain:
             req["input"]["memory_ids"] = list(memory_ids)
         trace.append(req)
         t0 = time.perf_counter()
-        fn = self.experts[expert]
         try:
+            fn = self.experts[expert]  # eksik uzman (ör. yalnız dil run'ı) → KeyError iz'e yazılır, yedek yol
             from nyxzos.orchestrator.streaming import filter_kwargs
 
             gen = dict(getattr(budget, "gen", None) or {})
