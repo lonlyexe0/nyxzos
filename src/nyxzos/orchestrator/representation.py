@@ -29,10 +29,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 KEYS = ("reverse_answer", "reverse_operands", "pad_width", "answer_pad", "abacus", "nope", "position_coupling",
-        "mul_scratchpad")
+        "mul_scratchpad", "scratchpads")
 _DEFAULTS: dict[str, Any] = {"reverse_answer": False, "reverse_operands": False, "pad_width": None,
                              "answer_pad": False, "abacus": None, "nope": False,
-                             "position_coupling": None, "mul_scratchpad": "none"}
+                             "position_coupling": None, "mul_scratchpad": "none", "scratchpads": {}}
 _NUM = re.compile(r"\d+")
 _SORU = re.compile(r"(Soru:\s*)(.*?)(\n|$)", re.S)
 
@@ -120,7 +120,31 @@ def needs_wrap(rep: dict) -> bool:
 
 
 def uses_scratchpad(rep: dict) -> bool:
-    return str(rep.get("mul_scratchpad") or "none").split(":")[0] not in ("", "none")
+    return str(rep.get("mul_scratchpad") or "none").split(":")[0] not in ("", "none") or any(
+        str(v) != "none" for v in (rep.get("scratchpads") or {}).values())
+
+
+# Diğer ara adımlı türler (data.synth_math.kind_scratchpad_lines; gosterim.json "scratchpads": {tür: mod}) —
+# soru metninden tür tanıma, synth_math şablonlarına göre TUTUCU (eşleşmezse eski "Cevap:" istemi).
+_KIND_RE = {
+    "div_rem": re.compile(r"kalan", re.I),
+    "frac_add": re.compile(r"\d+/\d+\s*\+\s*\d+/\d+|kesirlerine \+ işlemi"),
+    "percent": re.compile(r"%\d|yüzde \d", re.I),
+    "paren": re.compile(r"\(\s*\d+\s*[+−-]\s*\d+\s*\)|(?:farkını|toplamını) bulup \d+ ile çarpın"),
+    "algebra": re.compile(r"\d+x\b|\bx'|\bx değerini", re.I),
+}
+
+
+def scratchpad_kind(prompt: str, rep: dict) -> str | None:
+    """Bu istem ara adımlı eğitilmiş bir türe mi ait? 'mul' veya scratchpads'teki tür adı; değilse None."""
+    if str(rep.get("mul_scratchpad") or "none").split(":")[0] not in ("", "none") and is_mul_question(prompt):
+        return "mul"
+    m = _SORU.search(prompt)
+    q = m.group(2) if m else prompt
+    for kind, mode in (rep.get("scratchpads") or {}).items():
+        if str(mode) != "none" and kind in _KIND_RE and _KIND_RE[kind].search(q):
+            return kind
+    return None
 
 
 _MUL_OP = re.compile(r"×|\*|çarp", re.I)
@@ -194,6 +218,72 @@ def adapt_output(text: str, rep: dict) -> str:
     return text[:m.start()] + digits + text[m.end():]
 
 
+_KISMI = re.compile(r"^kısmi:\s*(\d+)\s*×\s*(\d+)\s*=\s*(\d+)\s*$")
+_TOPLAM = re.compile(r"^toplam:\s*(\d+)\s*\+\s*(\d+)\s*=\s*(\d+)\s*$")
+
+
+def check_mul_steps(steps: list[str], rep: dict, a: int, b: int, answer: str | None) -> dict:
+    """Ara adımların kendi içinde tutarlılığı (orchestrator.arith ile yeniden hesap; model yönündeki sayılar önce
+    gösterimden çevrilir): her "kısmi: A × M = P" — A = a, M = çarpanın j. basamağı (':hiza' ise d·10^j yazımı),
+    P = a·d·10^j; her "toplam: S + P = S'" — S + P = S' ve birikim zinciri; son değer (full: son toplam,
+    partial: kısmi çarpımların toplamı) = 'Cevap:' değeri. Dönüş {"tutarli", "satir", "hatalar"}."""
+    from nyxzos.orchestrator.arith import ArithError, evaluate
+
+    rev_op, rev_ans = bool(rep.get("reverse_operands")), bool(rep.get("reverse_answer"))
+    align = str(rep.get("mul_scratchpad") or "").endswith(":hiza")
+
+    def op(t):
+        return int(t[::-1] if rev_op else t)
+
+    def an(t):
+        return int(t[::-1] if rev_ans else t)
+
+    def calc(expr):
+        try:
+            return int(evaluate(expr))
+        except (ArithError, ValueError):
+            return None
+
+    errs: list[str] = []
+    digits = [int(c) for c in reversed(str(b))]
+    partials, sums, j = [], [], 0
+    for ln in steps:
+        m, t = _KISMI.match(ln), _TOPLAM.match(ln)
+        if m:
+            A, mult, P = op(m.group(1)), op(m.group(2)), an(m.group(3))
+            if j >= len(digits):
+                errs.append(f"fazla kısmi satır: {ln}")
+                break
+            want_mult = digits[j] * 10 ** j if align else digits[j]
+            if A != a:
+                errs.append(f"kısmi {j + 1}: çarpılan {A} ≠ {a}")
+            if mult != want_mult:
+                errs.append(f"kısmi {j + 1}: çarpan {mult} ≠ {want_mult}")
+            exact = calc(f"{A} * {mult}" + ("" if align else f" * {10 ** j}"))
+            if exact is None or P != exact:
+                errs.append(f"kısmi {j + 1}: {P} ≠ araç {exact}")
+            partials.append(P)
+            j += 1
+        elif t:
+            S, P, S2 = an(t.group(1)), an(t.group(2)), an(t.group(3))
+            exact = calc(f"{S} + {P}")
+            if exact is None or S2 != exact:
+                errs.append(f"toplam {len(sums) + 1}: {S2} ≠ araç {exact}")
+            sums.append(S2)
+        else:
+            errs.append(f"tanınmayan satır: {ln}")
+    if j != len(digits):
+        errs.append(f"kısmi satır sayısı {j} ≠ çarpan basamağı {len(digits)}")
+    final = sums[-1] if sums else (calc(" + ".join(map(str, partials))) if partials else None)
+    try:
+        got = int(str(answer)) if answer is not None else None
+    except ValueError:
+        got = None
+    if final is not None and got is not None and final != got:
+        errs.append(f"ara adım sonucu {final} ≠ cevap {got}")
+    return {"tutarli": not errs, "satir": len(steps), "hatalar": errs[:5]}
+
+
 def wrap_expert(fn: Callable, rep: dict) -> Callable:
     """Gösterim gerekmiyorsa fn'in kendisi; aksi halde istem/çıktı uyarlayan sarmalayıcı (üretim kwargs'ı
     fn'in kabul ettikleriyle süzülür; .stream yok)."""
@@ -202,7 +292,7 @@ def wrap_expert(fn: Callable, rep: dict) -> Callable:
     from nyxzos.orchestrator.streaming import filter_kwargs
 
     def wrapped(prompt: str, **kw):
-        if uses_scratchpad(rep) and is_mul_question(prompt):
+        if uses_scratchpad(rep) and scratchpad_kind(prompt, rep) is not None:
             p = adapt_prompt(prompt, rep)
             p = re.sub(r"\n?Cevap:\s*$", "\n", p) if p.rstrip().endswith("Cevap:") else p
             raw = str(fn(p, **filter_kwargs(fn, kw)))

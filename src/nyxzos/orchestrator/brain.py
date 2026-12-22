@@ -364,6 +364,7 @@ class Brain:
             return None
         out = out if isinstance(out, str) else str(out)
         steps = list(getattr(out, "steps", None) or [])  # ara adımlı uzman (representation.StepText): iz için
+        raw_out = out
         n_tok = self._count(expert, str(getattr(out, "raw", out)))  # normalizasyondan ÖNCE, üretilen metnin tamamı
         if n_tok > allowed:
             budget.charge_tokens(allowed)
@@ -381,10 +382,35 @@ class Brain:
         resp = Message.response(task_id, expert, status, value=value, unit=unit, text=out,
                                 elapsed_ms=int((time.perf_counter() - t0) * 1000),
                                 tokens_in=self._count(expert, prompt), tokens_out=n_tok, steps=steps or None)
+        if steps and hasattr(raw_out, "raw"):
+            resp["result"]["raw"] = str(raw_out.raw)  # ara adımlı uzmanın tam çıktısı (iz)
         if memory_ids:
             resp["help_used"]["memory"] = True
         trace.append(resp)
         return out
+
+    def _check_steps(self, ex: str, text: str, trace, value, res: dict) -> None:
+        """Ara adımlı çarpma uzmanı (izde evidence.steps): adımlar araçla (arith) yeniden hesaplanır; tutarsızsa
+        cevap doğrulanmış SAYILMAZ (verified False → status 'dogrulanamadi'), rapor res["ara_adim_denetimi"]."""
+        resp = next((m for m in reversed(trace) if m.get("kind") == "response"
+                     and (m.get("expert") or {}).get("name") == ex), None)
+        steps = (resp or {}).get("evidence", {}).get("steps") or []
+        rep = self._expert_attr(ex, "representation")
+        if not steps or not rep:
+            return
+        from nyxzos.orchestrator.representation import is_mul_question
+
+        if not is_mul_question(text):
+            return  # diğer türlerin ara adımları izde; araç denetimi yalnız çarpma satırları için
+        from nyxzos.orchestrator.representation import _NUM, check_mul_steps
+
+        nums = [int(x) for x in _NUM.findall(text)]
+        if len(nums) != 2:
+            return
+        chk = check_mul_steps(steps, rep, nums[0], nums[1], value)
+        res["ara_adim_denetimi"] = chk
+        if not chk["tutarli"] and res.get("verified") is not False:
+            res["verified"] = False  # cevap doğru olsa bile adımları tutarsız → doğrulanamadı
 
     def _count(self, expert: str, text: str) -> int:
         c = self.token_counter
@@ -943,6 +969,7 @@ class Brain:
         res["verified"] = ok if value is not None else False
         res["value"], res["unit"] = value, unit
         res["answer_source"] = "expert"
+        self._check_steps(ex, text, trace, value, res)
         if expected is not None:
             res["tool"] = {"name": "arith", "expression": dec.expression, "value": expected}
         if (value is None or ok is False) and expected is not None:

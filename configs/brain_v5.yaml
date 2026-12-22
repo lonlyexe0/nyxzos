@@ -16,6 +16,9 @@ dil_run: ../runs/kalliope_v5_27500
 # Urania E27: Position Coupling K=32 + Abacus64, ters işlenen + ters cevap (konum şeması ve gösterim
 # checkpoint/gosterim.json'dan otomatik uygulanır; araçsız toplama 6 bsm %100).
 mat_run: ../runs/exp_pc_s2/bpe
+# mat_run: ../runs/exp36b_seed_1234/bpe   # E36b çarpma uzmanı (ara adımlı partial + PC, ters): gosterim.json'dan
+#   otomatik — çarpma istemi "Soru: q\n", kullanıcıya yalnız 'Cevap:' satırı, kısmi çarpımlar izde (evidence.steps)
+#   ve araçla (arith) denetlenir; tutarsızsa doğrulanamadı. Yalnız çarpma eğitildi (toplama için E27'de kalın).
 experts:
   fizik:
     run: ../runs/exp8_atlas/atlas
