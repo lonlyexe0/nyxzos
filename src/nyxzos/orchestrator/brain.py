@@ -895,13 +895,19 @@ class Brain:
         p, sim = rep["tahmin"], rep["simulasyon"]
         f = lambda v: f"{v:.2f}".replace(".", ",")  # noqa: E731
         if drop:
-            guess = f"küp {f(p.get('dusus_yuksekligi', 1.15))} m düşer ve yaklaşık {f(p.get('inis_zamani', 0))} s sonra yere iner"
+            guess = f"küp {f(p.get('dusus_yuksekligi', 1.15))} m düşer" + (
+                f" ve yaklaşık {f(p['inis_zamani'])} s sonra yere iner" if p.get("inis_zamani") is not None
+                else "; iniş zamanı tahmin edilmedi")
             seen = f"küp yere indi (son konum yüksekliği {f(sim['son_konum'][1])} m)"
             setup = "Varsayımlar: 0,5 kg, 10 cm küp; zeminden 1,2 m yükseklikten bırakılıyor."
         else:
-            if p["masadan_duser"]:
-                guess = (f"küp masanın kenarından düşer; yaklaşık {f(p['inis_zamani'])} s sonra masa kenarından "
-                         f"{f(p['inis_x'] - 0.6)} m ötede yere iner")
+            if p["masadan_duser"]:  # tahminci iniş ayrıntısı vermeyebilir (ör. Gaia ufuk içinde inişi görmedi)
+                guess = "küp masanın kenarından düşer"
+                if p.get("inis_zamani") is not None and p.get("inis_x") is not None:
+                    guess += (f"; yaklaşık {f(p['inis_zamani'])} s sonra masa kenarından {f(p['inis_x'] - 0.6)} m "
+                              "ötede yere iner")
+                else:
+                    guess += "; iniş zamanı/konumu tahmin edilmedi"
             else:
                 guess = f"küp masada kalır, son konumu x = {f(p['son_konum'][0])} m"
             seen = ("küp masadan düştü" if sim["masadan_dustu"] else "küp masada kaldı") + \

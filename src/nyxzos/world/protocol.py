@@ -62,7 +62,7 @@ _CAMERA = {"position": (True, lambda v: _vec(v, 3)), "rotation": (True, lambda v
 _STEP = lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0  # noqa: E731
 _DT = lambda v: _num(v) and 0 < v <= 1  # noqa: E731
 _FIELDS = {
-    "reset": {"scene": (True, None), "seed": (True, lambda v: isinstance(v, int) and not isinstance(v, bool)),
+    "reset": {"scene": (True, lambda v: isinstance(v, dict)), "seed": (True, lambda v: isinstance(v, int) and not isinstance(v, bool)),
               "physics_timestep": (True, _DT)},
     "observation": {"episode_id": (True, lambda v: isinstance(v, str) and bool(v)), "step": (True, _STEP),
                     "physics_timestep": (True, _DT), "objects": (True, None), "camera": (False, None),
@@ -140,8 +140,17 @@ def validate_message(msg: Any) -> list[str]:
                        f"episode.steps[{i}]", errs)
                 if isinstance(st, dict):
                     for key in ("observation", "action", "reward"):
-                        if key in st:
-                            errs += [f"episode.steps[{i}].{e}" for e in validate_message(st[key])]
+                        if key not in st:
+                            continue
+                        sub = st[key]
+                        errs += [f"episode.steps[{i}].{e}" for e in validate_message(sub)]
+                        if isinstance(sub, dict):
+                            if sub.get("type") != key:  # ör. observation alanına reward mesajı konamaz
+                                errs.append(f"episode.steps[{i}].{key}: tür {sub.get('type')!r} ≠ {key!r}")
+                            for idk in ("episode_id", "experiment_id"):
+                                if sub.get(idk) != msg.get(idk):
+                                    errs.append(f"episode.steps[{i}].{key}.{idk}: bölüm kimliğiyle uyuşmuyor "
+                                                f"({sub.get(idk)!r} ≠ {msg.get(idk)!r})")
     return errs
 
 

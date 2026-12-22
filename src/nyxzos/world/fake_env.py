@@ -128,6 +128,10 @@ class FakeUnityEnv:
             raise P.ProtocolError("önce reset gerekli")
         if msg["episode_id"] != self.episode_id:
             raise P.ProtocolError(f"episode_id uyuşmuyor: {msg['episode_id']} ≠ {self.episode_id}")
+        if msg["experiment_id"] != self.experiment_id:
+            raise P.ProtocolError(f"experiment_id uyuşmuyor: {msg['experiment_id']} ≠ {self.experiment_id}")
+        if msg["step"] != self.step_i:  # eski/yinelenen eylem fizik durumunu ikinci kez değiştirmesin
+            raise P.ProtocolError(f"eylem adımı {msg['step']} beklenen {self.step_i} değil (eski veya yinelenen eylem)")
         target = msg["target"]
         if target not in self.specs:
             raise P.ProtocolError(f"hedef hareketli nesne değil/bilinmiyor: {target}")

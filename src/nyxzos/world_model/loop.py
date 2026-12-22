@@ -165,19 +165,31 @@ class GaiaPredictor:
         vec = encode_state(state, k)
         fx, fy = (float(force[0]), float(force[1])) if verb != "drop" else (0.0, 0.0)
         n_push = max(1, round(duration / self.train_dt))
-        n_total = max(n_push, round(horizon / self.train_dt))
+        n_total = max(n_push, math.ceil(horizon / self.train_dt - 1e-9))  # ufku tam kapsa (round(12,5)=12 eksik kalırdı)
         traj = []
         for s in range(n_total):
             act = {"type": "push", "obj": target, "fx": fx, "fy": fy} if s < n_push else {"type": "wait"}
             vec = self.wm.step(vec, act, state)
             traj.append(((s + 1) * self.train_dt, vec[i, DYN].copy()))
+        traj = [(0.0, encode_state(state, k)[i, DYN].copy())] + traj
         times, pos, vel = [], [], []
         for t in _grid(duration, horizon, sample_dt):
-            _, row = min(traj, key=lambda tr: abs(tr[0] - t))
+            # Gaia adımları (train_dt) ile örnekleme ızgarası farklı: en yakın adım yerine doğrusal ara değer
+            j = min(int(t / self.train_dt), len(traj) - 2)
+            (t0, r0), (t1, r1) = traj[j], traj[j + 1]
+            w = min(1.0, max(0.0, (t - t0) / (t1 - t0)))
+            row = r0 + w * (r1 - r0)
             times.append(t), pos.append((float(row[0]), float(row[1]))), vel.append((float(row[2]), float(row[3])))
         tb = _table(obs)
-        fell = tb is not None and any(p[1] + _obj(obs, target)["size"][1] / 2 < tb["top"] for p in pos)
-        return Prediction(times, pos, vel, fell, self.name, {"adim": n_total, "train_dt": self.train_dt})
+        hy = _obj(obs, target)["size"][1] / 2
+        fell = tb is not None and any(p[1] + hy < tb["top"] for p in pos)
+        detail: dict[str, Any] = {"adim": n_total, "train_dt": self.train_dt}
+        if fell:  # iniş: düştükten sonra zemine (y ≈ yarı yükseklik) ilk değdiği örnek
+            k_fall = next(n for n, p in enumerate(pos) if p[1] + hy < tb["top"])
+            land = next((n for n in range(k_fall, len(pos)) if pos[n][1] <= hy + 0.01), None)
+            if land is not None:
+                detail.update(kenar_zamani=times[k_fall], inis_zamani=times[land], inis_x=pos[land][0])
+        return Prediction(times, pos, vel, fell, self.name, detail)
 
 
 def obs_to_world_state(obs: dict) -> dict:
@@ -202,18 +214,27 @@ def predict_then_simulate(env, obs: dict, predictor, *, target: str, verb: str, 
     """Önce tahmin (simülasyondan ÖNCE, aynı başlangıç gözleminden), sonra ortamda aynı eylem + pasif bekleme."""
     from nyxzos.world.fake_env import action_msg
 
+    # Izgara fizik adımının katlarına oturtulur: ortam her eylemi kendi dt'sine yuvarlar → aksi halde örnek zamanları
+    # birikerek kayar ve RMSE / beklenmeyen olay sahte olur.
+    dt = float(obs["physics_timestep"])
+    sample_dt = max(1, round(sample_dt / dt)) * dt
+    duration = max(1, round(duration / dt)) * dt
+    t_start = float(obs["timestamp"])
     pred = predictor.predict(obs, target=target, verb=verb, force=force, duration=duration, horizon=horizon,
                              sample_dt=sample_dt)
     out_obs, _ = env.handle(action_msg(env, verb, target, force, duration))
     events = list(out_obs.get("events", []))
-    sim_pos, sim_vel = [], []
+    sim_pos, sim_vel, sim_t = [], [], []
     o = _obj(out_obs, target)
     sim_pos.append(tuple(o["position"][:2])), sim_vel.append(tuple(o["velocity"][:2]))
+    sim_t.append(float(out_obs["timestamp"]) - t_start)
     for _ in pred.times[1:]:
         out_obs, _ = env.handle(action_msg(env, "drop", target, [0.0, 0.0, 0.0], sample_dt))
         events += out_obs.get("events", [])
         o = _obj(out_obs, target)
         sim_pos.append(tuple(o["position"][:2])), sim_vel.append(tuple(o["velocity"][:2]))
+        sim_t.append(float(out_obs["timestamp"]) - t_start)
+    drift = max(abs(a - b) for a, b in zip(sim_t, pred.times))
     n = len(sim_pos)
     pos_rmse = math.sqrt(sum((p[0] - s[0]) ** 2 + (p[1] - s[1]) ** 2 for p, s in zip(pred.pos, sim_pos)) / n)
     vel_rmse = math.sqrt(sum((p[0] - s[0]) ** 2 + (p[1] - s[1]) ** 2 for p, s in zip(pred.vel, sim_vel)) / n)
@@ -231,7 +252,8 @@ def predict_then_simulate(env, obs: dict, predictor, *, target: str, verb: str, 
         "tahmin": pred.to_dict(), "simulasyon": {"masadan_dustu": fell_sim, "olaylar": events,
                                                  "son_konum": list(sim_pos[-1]), "son_hiz": list(sim_vel[-1])},
         "pos_rmse": pos_rmse, "vel_rmse": vel_rmse, "tolerans": tol, "beklenmeyen": bool(reasons),
-        "neden": "; ".join(reasons) or None, "episode_id": env.episode_id, "zamanlar": pred.times}
+        "neden": "; ".join(reasons) or None, "episode_id": env.episode_id, "zamanlar": pred.times,
+        "zaman_kaymasi": drift, "ornek_dt": sample_dt}
     if reasons and journal is not None:
         q = question or f"{target} nesnesine {verb} {force} N × {duration} s uygulanınca ne olur?"
         rep["arastirma_id"] = journal.create(

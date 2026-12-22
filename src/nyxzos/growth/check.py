@@ -45,17 +45,24 @@ def _load(run, device: str):
 
 def _batches(run: Path, st: dict, *, val_shards=None, text_file=None, n: int = 8, seq_len: int = 256,
              batch_size: int = 2) -> list[tuple[torch.Tensor, torch.Tensor]]:
+    if val_shards is None and text_file is None:
+        raise SystemExit("--val-shards veya --text-file gerekli (gerçek metin batch'leri)")
+    from nyxzos.common.interfaces import checkpoint_tokenizer_hash, load_tokenizer, tokenizer_hash_matches
+
+    tok = load_tokenizer(Path(run) / "tokenizer")
+    try:  # tokenizer checkpoint'e ait mi (eşdeğer kimlikler — ham dosya / içerik hash'i — kabul)
+        checkpoint_tokenizer_hash(tok, st.get("tokenizer_hash"))
+    except ValueError as e:
+        raise SystemExit(f"run tokenizer'ı checkpoint'e ait değil: {e}") from None
     if val_shards is not None:
         from nyxzos.data import ShardStream
 
-        s = ShardStream(val_shards, batch_size, seq_len, split="val", seed=43,
-                        tokenizer_hash=st.get("tokenizer_hash") or None)
+        idx = json.loads((Path(val_shards) / "index.json").read_text(encoding="utf-8"))
+        shard_hash = idx.get("tokenizer_hash")
+        if not tokenizer_hash_matches(tok, shard_hash):
+            raise SystemExit(f"val shard'ları başka tokenizer'la yazılmış ({str(shard_hash)[:12]}…)")
+        s = ShardStream(val_shards, batch_size, seq_len, split="val", seed=43, tokenizer_hash=shard_hash)
         return [s.next_batch() for _ in range(n)]
-    if text_file is None:
-        raise SystemExit("--val-shards veya --text-file gerekli (gerçek metin batch'leri)")
-    from nyxzos.common.interfaces import load_tokenizer
-
-    tok = load_tokenizer(Path(run) / "tokenizer")
     ids = tok.encode(Path(text_file).read_text(encoding="utf-8"))
     need = n * batch_size * (seq_len + 1)
     if len(ids) < need:
@@ -85,8 +92,15 @@ def check_moments(old, new, opt_old, opt_new) -> dict:
     return {"ok": not bad and n_grown > 0, "buyuyen_tensor": n_grown, "hatali": bad}
 
 
-def check_gradient_flow(new, opt_new, batch, f_old: int) -> dict:
-    """1 adım: yeni w2 sütunları gradyan alır (w1/w3 yeni satırları 0, çünkü w2_yeni = 0); adımdan sonra w1/w3 de."""
+def check_gradient_flow(new, opt_new, batch, f_old: int, probe_lr: float = 1e-3) -> dict:
+    """1 adım: yeni w2 sütunları gradyan alır (w1/w3 yeni satırları 0, çünkü w2_yeni = 0); adımdan sonra w1/w3 de.
+    Aktarılan optimizer'ın LR'si 0 olabilir (WSD sonu min_lr_frac=0): o zaman adım hiçbir şeyi değiştirmez ve sağlam
+    büyüme yanlışlıkla 'kaldı' alır → yalnız bu deneme adımında LR 0 olan gruplar probe_lr ile çalıştırılır (kopya
+    modelde; asıl optimizer'a dokunulmaz) ve raporlanır."""
+    lrs = [g["lr"] for g in opt_new.param_groups]
+    for g in opt_new.param_groups:
+        if not g["lr"]:
+            g["lr"] = probe_lr
     new.train()
     dev = next(new.parameters()).device
     x, y = (t.to(dev) for t in batch)
@@ -103,9 +117,12 @@ def check_gradient_flow(new, opt_new, batch, f_old: int) -> dict:
     w1_after = float(ffn.w1.weight.grad[f_old:].abs().sum())
     w3_after = float(ffn.w3.weight.grad[f_old:].abs().sum())
     opt_new.zero_grad(set_to_none=True)
+    for g, lr in zip(opt_new.param_groups, lrs):
+        g["lr"] = lr
     new.eval()
     ok = w2_new > 0 and w1_after > 0 and w3_after > 0 and bool(torch.isfinite(loss2))
     return {"ok": ok, "kayip_1": float(loss.detach()), "kayip_2": float(loss2.detach()), "w2_yeni_grad": w2_new,
+            "aktarilan_lr": lrs, "deneme_lr": [lr or probe_lr for lr in lrs],
             "w1_yeni_grad_ilk": w1_first, "w1_yeni_grad_adim_sonrasi": w1_after, "w3_yeni_grad_adim_sonrasi": w3_after}
 
 

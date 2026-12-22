@@ -76,3 +76,50 @@ def test_notebook_cell_is_generic_and_compiles():
     compile(code, "11_growth_check", "exec")
     assert 'os.environ["NYXZOS_RUN_DIR"]' in code and "growth-check" in code
     assert "drive/" not in code.lower() and "MyDrive" not in code
+
+
+def test_zero_lr_checkpoint_passes_with_probe_lr(tmp_path):
+    torch.manual_seed(0)
+    m = Transformer(CFG)
+    opt = make_optimizer(m, TC)
+    x = torch.randint(0, 265, (2, 33))
+    m(x[:, :-1], x[:, 1:])[1].backward()
+    opt.step()
+    for g in opt.param_groups:  # WSD sonu: min_lr_frac = 0
+        g["lr"] = 0.0
+    r = tmp_path / "run"
+    save_checkpoint(r, m, opt, {"step": 1, "model_config": to_dict(CFG), "train_config": to_dict(TC),
+                                "tokenizer_hash": ByteTokenizer().hash})
+    ByteTokenizer().save(r / "tokenizer")
+    txt = tmp_path / "m.txt"
+    txt.write_text("Bugün hava çok güzel. " * 60, encoding="utf-8")
+    rep = growth_check(r, text_file=txt, batches=1, seq_len=16, deltas=(256,), dtypes=("float32",))
+    g = rep["adaylar"][1]["gradyan_akisi"]
+    assert rep["gecti"] and g["aktarilan_lr"] == [0.0, 0.0] and g["deneme_lr"] == [1e-3, 1e-3]
+
+
+def test_tokenizer_identity_checked_equivalent_hash_accepted(run, tmp_path, monkeypatch):
+    from nyxzos.data import write_shards
+
+    r, txt = run
+    val = tmp_path / "val"
+    write_shards(["Annem sabah kahvaltı için simit ve çay hazırladı. " * 30] * 4, ByteTokenizer(), val,
+                 shard_tokens=100_000, split="val")
+    idx = json.loads((val / "index.json").read_text())
+    idx["tokenizer_hash"] = "esdeger-ham-dosya-hash"
+    (val / "index.json").write_text(json.dumps(idx))
+    with pytest.raises(SystemExit, match="başka tokenizer"):
+        growth_check(r, val_shards=val, batches=1, seq_len=16, deltas=(256,), dtypes=("float32",))
+    monkeypatch.setattr(ByteTokenizer, "hash_match", lambda self, h: h == "esdeger-ham-dosya-hash", raising=False)
+    rep = growth_check(r, val_shards=val, batches=1, seq_len=16, deltas=(256,), dtypes=("float32",))
+    assert rep["gecti"] and rep["veri"] == "val_shards"
+    st = json.loads(next(r.glob("gen-*/state.json")).read_text())  # --text-file yolu da kimliği doğrular
+    st["tokenizer_hash"] = "baska-tokenizer"
+    next(r.glob("gen-*/state.json")).write_text(json.dumps(st))
+    from nyxzos.train.checkpoint import _sha256  # manifest'i güncelle (nesil geçerli kalsın)
+
+    gen = next(r.glob("gen-*"))
+    lines = [f"{_sha256(gen / n)}  {n}\n" for n in ("model.safetensors", "optimizer.safetensors", "state.json")]
+    (gen / "manifest.sha256").write_text("".join(lines))
+    with pytest.raises(SystemExit, match="checkpoint'e ait değil"):
+        growth_check(r, text_file=txt, batches=1, seq_len=16, deltas=(256,), dtypes=("float32",))
