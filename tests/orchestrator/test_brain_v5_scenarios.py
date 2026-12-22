@@ -92,8 +92,11 @@ def test_persona_short_answer_command(stores):
 
 def test_verified_research_label_and_conflict_both_stated(stores):
     mem, per = stores
-    rid = mem.add("Ankara Türkiye'nin başkentidir.", kind="fact", source="pandora", namespace="research",
-                  verification_status="dogrulandi", confidence=0.9)
+    # memory.research_lookup sözleşmesi: günlük destekli kayıt (kind arastirma_sonucu, meta.research_id, kaynak)
+    rid = mem.add("Ankara Türkiye'nin başkentidir.", kind="arastirma_sonucu", source="pandora", namespace="research",
+                  verification_status="dogrulandi", confidence=0.9, meta={"research_id": "NYX-000001"})
+    mem.add("Bursa Türkiye'nin başkentidir.", kind="fact", source="pandora", namespace="research",
+            verification_status="dogrulandi", confidence=0.9)  # günlük kaydı yok → research_lookup almaz
     b, _ = _brain(mem, per)
     r = b.answer("Türkiye'nin başkenti neresi?")
     assert r["knowledge"]["tur"] == "dogrulanmis" and r["knowledge"]["kullanilan"] == "model"
@@ -102,9 +105,11 @@ def test_verified_research_label_and_conflict_both_stated(stores):
     w = wrong.answer("Türkiye'nin başkenti neresi?")
     assert w["knowledge"]["kullanilan"] == "kayit" and w["answer"].startswith("Ankara Türkiye'nin başkentidir.")
     assert w["answer_raw"] == "İstanbul." and w["speaker_key"] == "bellek"  # uydurmaya doğrulanmış etiket yok
-    a = mem.add("Zorlu tepesinin yüksekliği 1200 metredir.", kind="fact", source="pandora", namespace="research",
+    a = mem.add("Zorlu tepesinin yüksekliği 1200 metredir.", kind="arastirma_sonucu", source="pandora",
+                namespace="research", meta={"research_id": "NYX-000002"},
                 verification_status="dogrulandi")
-    c = mem.add("Zorlu tepesinin yüksekliği 1500 metredir.", kind="fact", source="pandora", namespace="research",
+    c = mem.add("Zorlu tepesinin yüksekliği 1500 metredir.", kind="arastirma_sonucu", source="pandora",
+                namespace="research", meta={"research_id": "NYX-000003"},
                 verification_status="dogrulanmadi")  # aynı özne → mağaza ikisini çelişkili işaretler
     k = b.answer("Zorlu tepesinin yüksekliği kaç metre?")
     assert k["knowledge"]["tur"] == "celiski" and set(k["knowledge"]["kayitlar"]) == {a, c}
@@ -137,3 +142,22 @@ def test_brain_v5_config_loads(tmp_path):
     p.write_text(json.dumps({k: v for k, v in cfg.items() if k != "experts"} | {"dil_run": "d", "mat_run": "m"}))
     with pytest.raises(Exception, match="run"):
         load_brain_config(p)
+
+
+def test_store_research_lookup_keyword_fallback(stores):
+    """Tam soru FTS'te boş kalınca (soru sözcüğü kayıtta yok) terim yedeği; günlük/doğrulama süzgeçleri aynen."""
+    mem, _ = stores
+    j = mem.add("Ankara Türkiye'nin başkentidir.", kind="arastirma_sonucu", source="pandora", namespace="research",
+                verification_status="dogrulandi", confidence=0.9, meta={"research_id": "NYX-000001"})
+    mem.add("Türkiye kahvaltısı zengindir.", kind="arastirma_sonucu", source="pandora", namespace="research",
+            verification_status="dogrulandi", confidence=0.9, meta={"research_id": "NYX-000004"})  # tek terim eşleşir
+    mem.add("Ankara Türkiye'nin başkentidir.", kind="fact", source="x", namespace="research",
+            verification_status="dogrulandi", confidence=0.9)  # günlük kaydı yok
+    low = mem.add("Türkiye başkenti hakkında taslak not.", kind="arastirma_sonucu", source="pandora",
+                  namespace="research", verification_status="dogrulandi", confidence=0.5,
+                  meta={"research_id": "NYX-000005"})  # güven eşiği altında
+    assert mem.search("Türkiye'nin başkenti neresi?", k=5, namespace="research") == []
+    got = mem.research_lookup("Türkiye'nin başkenti neresi?")
+    assert [r["id"] for r in got["records"]] == [j] and low not in [r["id"] for r in got["records"]]
+    assert mem.research_lookup("Türkiye başkent")["records"][0]["id"] == j  # ana yol değişmedi
+    assert mem.research_lookup("Mars neresi?")["records"] == []
