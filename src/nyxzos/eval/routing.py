@@ -20,6 +20,8 @@ def _experts(raw: Any) -> tuple[list[str], str | None]:
         intent = getattr(raw, "intent", None)
         if intent == "not_yet" and getattr(raw, "target", None):
             intent = f"not_yet:{raw.target}"
+        elif isinstance(intent, str) and intent.startswith("not_yet:"):
+            pass
         elif getattr(raw, "addressed", None):
             intent = f"addressed:{raw.addressed}"
         experts = list(raw.experts)
@@ -30,6 +32,8 @@ def _experts(raw: Any) -> tuple[list[str], str | None]:
         intent = raw.get("intent")
         if intent == "not_yet" and raw.get("target"):
             intent = f"not_yet:{raw['target']}"
+        elif isinstance(intent, str) and intent.startswith("not_yet:"):
+            pass
         elif raw.get("addressed"):
             intent = f"addressed:{raw['addressed']}"
         experts = list(raw.get("experts", []))
@@ -62,7 +66,7 @@ def score_router(predict: Callable[[dict[str, Any]], Any], rows: list[dict[str, 
     confusion: dict[str, Counter[str]] = defaultdict(Counter)
     subset_counts: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     error_counts: Counter[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = Counter()
-    error_examples: dict[tuple[str, str, tuple[str, ...], tuple[str, ...]], dict[str, Any]] = {}
+    error_rows: list[tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], dict[str, Any]]] = []
     for row in rows:
         expected = list(row["experts"])
         pred, pred_intent = _experts(predict(row))
@@ -105,11 +109,10 @@ def score_router(predict: Callable[[dict[str, Any]], Any], rows: list[dict[str, 
         if not is_correct:
             signature = (expected_label, predicted_label, tuple(expected), tuple(pred))
             error_counts[signature] += 1
-            if signature not in error_examples:
-                error_examples[signature] = {
-                    "id": row.get("id"), "text": row.get("text"), "expected": expected_label,
-                    "predicted": pred_intent, "expected_experts": expected, "predicted_experts": pred,
-                }
+            error_rows.append((signature, {
+                "id": row.get("id"), "text": row.get("text"), "expected": expected_label,
+                "predicted": pred_intent, "expected_experts": expected, "predicted_experts": pred,
+            }))
     exact_stats = rate_with_wilson(exact, len(rows))
     f1 = (2 * tp / (2 * tp + fp + fn)) if 2 * tp + fp + fn else 1.0
     unknown_precision = unknown_tp / (unknown_tp + unknown_fp) if unknown_tp + unknown_fp else 0.0
@@ -119,9 +122,11 @@ def score_router(predict: Callable[[dict[str, Any]], Any], rows: list[dict[str, 
         rate = rate_with_wilson(correct, total)
         subset_report[name] = {"correct": correct, "n": total, "accuracy_pct": rate["pct"],
                                "wilson_95_pct": rate["wilson_95_pct"]}
-    top_errors = []
-    for signature, count in sorted(error_counts.items(), key=lambda item: (-item[1], item[0]))[:30]:
-        top_errors.append({**error_examples[signature], "count": count})
+    top_errors = [
+        {**example, "count": error_counts[signature]}
+        for signature, example in sorted(
+            error_rows, key=lambda item: (-error_counts[item[0]], item[0], str(item[1].get("id", ""))))[:30]
+    ]
     return {"n": len(rows), "exact_correct": exact, "accuracy_pct": exact_stats["pct"],
             "wilson_95_pct": exact_stats["wilson_95_pct"], "multilabel_micro_f1": 100 * f1,
             "confusion_matrix": {expected: dict(sorted(predicted.items()))
