@@ -1,6 +1,7 @@
 import json
 
 from nyxzos.eval.compare_runs import compare_runs, main
+from nyxzos.collect.code_tasks import _make_task, split_tasks_v5
 
 
 def _write_heph(run, *, ei=False, complete=True):
@@ -75,3 +76,26 @@ def test_seed_comparison_rejects_mixed_evaluation_ids(tmp_path):
     report = compare_runs([], [a, b])
     assert report["urania"]["status"] == "eksik"
     assert "evaluation_id" in report["urania"]["reason"]
+
+
+def test_compare_runs_adds_family_transfer_and_primitive_subset_scores(tmp_path):
+    run = tmp_path / "E38a"
+    _write_heph(run)
+    summary_path = run / "ozet.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    tasks = [_make_task(index, 21) for index in range(3000)]
+    train, _, _, family_heldout, _ = split_tasks_v5(tasks)
+    summary["train"] = {"family_ids": sorted({task["family_id"] for task in train})}
+    summary_path.write_text(json.dumps(summary), encoding="utf-8")
+    (run / "preds.jsonl").write_text("".join(json.dumps({
+        "set": "aile_ayrik", "family_id": task["family_id"], "question": task["instruction"],
+        "expected": task["solution"], "ok": index % 2 == 0,
+    }, ensure_ascii=False) + "\n" for index, task in enumerate(family_heldout)), encoding="utf-8")
+
+    report = compare_runs([run])
+    novelty = report["hephaistos"][0]["family_novelty"]
+    assert novelty["status"] == "tamam"
+    assert novelty["test_families"] > 0 and novelty["training_families"] > 0
+    assert "kolay_transfer" in {item["subset"] for item in novelty["families"]}
+    assert "gercekten_yeni" in {item["subset"] for item in novelty["families"]}
+    assert novelty["pass_at_1_by_subset"]["kolay_transfer"]["wilson_95_pct"]

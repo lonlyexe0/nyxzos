@@ -12,6 +12,127 @@ import re
 import tokenize
 from pathlib import Path
 
+
+def _task_words(text: str) -> set[str]:
+    return {word.casefold() for word in re.findall(r"[a-zA-Z0-9_çğıöşüÇĞİÖŞÜ]+", text)}
+
+
+def _jaccard(left: set[str], right: set[str]) -> float:
+    union = left | right
+    return len(left & right) / len(union) if union else 1.0
+
+
+def _code_structure(solution: str) -> tuple[set[str], set[str]]:
+    """Return AST node-shape and named primitive-skill features for a solve function."""
+    try:
+        tree = ast.parse(solution)
+    except (SyntaxError, TypeError):
+        return set(), set()
+    nodes = list(ast.walk(tree))
+    # A set of node classes alone makes unrelated one-function programs look alike.
+    # Include operation/call details while keeping variable names and constants abstract.
+    types = {"node:" + type(node).__name__ for node in nodes}
+    for node in nodes:
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name):
+                types.add("call:" + node.func.id)
+            elif isinstance(node.func, ast.Attribute):
+                types.add("method:" + node.func.attr)
+        elif isinstance(node, (ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare)):
+            ops = node.ops if isinstance(node, ast.Compare) else [node.op]
+            types.update("operator:" + type(op).__name__ for op in ops)
+    skills: set[str] = set()
+    if any(isinstance(node, (ast.For, ast.While)) for node in nodes): skills.add("dongu")
+    if any(isinstance(node, (ast.If, ast.IfExp)) for node in nodes): skills.add("kosul")
+    if any(isinstance(node, ast.FunctionDef) and any(isinstance(child, ast.Call) and
+           isinstance(child.func, ast.Name) and child.func.id == node.name for child in ast.walk(node))
+           for node in nodes): skills.add("oyku")
+    if any(isinstance(node, (ast.Dict, ast.DictComp)) for node in nodes) or any(
+            isinstance(node, ast.Attribute) and node.attr in {"get", "items", "keys", "values"} for node in nodes):
+        skills.add("sozluk")
+    if any(isinstance(node, (ast.List, ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.Subscript, ast.Slice))
+           for node in nodes) or any(isinstance(node, ast.Attribute) and node.attr in {"append", "extend"}
+                                     for node in nodes): skills.add("liste")
+    if any(isinstance(node, ast.Try) for node in nodes): skills.add("hata_yakalama")
+    if any(isinstance(node, ast.ClassDef) for node in nodes): skills.add("sinif")
+    if any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in
+           {"sum", "len", "count", "max", "min"} for node in nodes): skills.add("sayma_toplama")
+    if any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in
+           {"sorted", "reversed"} or isinstance(node, ast.Attribute) and node.attr == "sort" for node in nodes):
+        skills.add("sirala_dondur")
+    if any(isinstance(node, ast.BinOp) for node in nodes): skills.add("aritmetik")
+    if any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in
+           {"lower", "upper", "strip", "split", "join", "replace", "startswith"} for node in nodes):
+        skills.add("dizgi")
+    return types, skills
+
+
+def family_novelty_report(train_tasks: list[dict], test_tasks: list[dict], *,
+                          structural_threshold: float = 0.7) -> dict:
+    """Quantify family-heldout lexical/AST distance and primitive coverage.
+
+    A test family is ``kolay_transfer`` when its closest training example has AST-node
+    Jaccard >= the configured threshold; other families are reported as ``gercekten_yeni``.
+    This is a descriptive split diagnostic, not a model score.
+    """
+    if not 0 <= structural_threshold <= 1:
+        raise ValueError("structural_threshold [0,1] aralığında olmalı")
+    train_by: dict[str, list[dict]] = {}
+    test_by: dict[str, list[dict]] = {}
+    for task in train_tasks:
+        train_by.setdefault(str(task.get("family_id", "bilinmiyor")), []).append(task)
+    for task in test_tasks:
+        test_by.setdefault(str(task.get("family_id", "bilinmiyor")), []).append(task)
+    train_primitive_union = set()
+    train_family_primitives: dict[str, set[str]] = {}
+    train_examples = []
+    for family, tasks in train_by.items():
+        train_family_primitives[family] = set()
+        for task in tasks:
+            node_shape, skills = _code_structure(str(task.get("solution", "")))
+            train_primitive_union.update(skills)
+            train_family_primitives[family].update(skills)
+            train_examples.append((family, task, node_shape, skills, _task_words(str(task.get("instruction", "")))))
+    family_rows = []
+    for family, tasks in sorted(test_by.items()):
+        test_features = [_code_structure(str(task.get("solution", ""))) for task in tasks]
+        test_skills = set().union(*(skills for _, skills in test_features)) if test_features else set()
+        nearest = None
+        for task, (test_shape, _) in zip(tasks, test_features):
+            words = _task_words(str(task.get("instruction", "")))
+            for train_family, train_task, train_shape, train_skills, train_words in train_examples:
+                lexical = _jaccard(words, train_words)
+                structure = _jaccard(test_shape, train_shape)
+                score = (lexical + structure) / 2
+                candidate = {"family_id": train_family, "similarity": score,
+                             "instruction_word_overlap": lexical, "ast_structure_similarity": structure,
+                             "primitive_similarity": _jaccard(set().union(*(x[1] for x in test_features)), train_skills)}
+                if nearest is None or candidate["similarity"] > nearest["similarity"]:
+                    nearest = candidate
+        covered = sorted(test_skills & train_primitive_union)
+        missing = sorted(test_skills - train_primitive_union)
+        single_family_covers = any(test_skills <= skills for skills in train_family_primitives.values())
+        easy = bool(nearest and nearest["ast_structure_similarity"] >= structural_threshold)
+        family_rows.append({"family_id": family, "examples": len(tasks), "primitives": sorted(test_skills),
+                            "covered_primitives": covered, "unseen_primitives": missing,
+                            "all_primitives_covered": not missing,
+                            "single_training_family_covers_all": single_family_covers,
+                            "composition_only": not missing and not single_family_covers,
+                            "nearest_training_family": nearest,
+                            "subset": "kolay_transfer" if easy else "gercekten_yeni"})
+    easy_n = sum(row["subset"] == "kolay_transfer" for row in family_rows)
+    return {"definition": {"easy_transfer": "nearest AST node-type Jaccard >= threshold",
+                           "threshold": structural_threshold, "source": "task instruction + reference solution AST",
+                           "model_score": False},
+            "training_families": len(train_by), "test_families": len(test_by),
+            "easy_transfer_families": easy_n, "genuinely_new_families": len(family_rows) - easy_n,
+            "composition_only_families": sum(row["composition_only"] for row in family_rows),
+            "primitive_coverage_pct": (100 * sum(row["all_primitives_covered"] for row in family_rows) /
+                                       len(family_rows) if family_rows else None),
+            "training_family_primitives": [{"family_id": family, "primitives": sorted(skills)}
+                                           for family, skills in sorted(train_family_primitives.items())],
+            "families": family_rows}
+
 _SAFE_BUILTINS = {
     "abs": abs, "all": all, "any": any, "bool": bool, "dict": dict, "enumerate": enumerate,
     "float": float, "int": int, "len": len, "list": list, "max": max, "min": min,

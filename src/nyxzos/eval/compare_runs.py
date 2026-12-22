@@ -82,6 +82,78 @@ def _expert_iter(summary: dict[str, Any]) -> dict[str, Any] | None:
             "rounds": rounds}
 
 
+def _family_novelty(path: Path, summary: dict[str, Any], *, expert_iter: bool) -> dict[str, Any]:
+    """Rebuild deterministic built-in training families and compare saved family-heldout tasks."""
+    try:
+        from nyxzos.collect.code_tasks import _family_specs, _make_task, split_tasks_v5, family_novelty_report
+    except Exception as exc:
+        return {"status": "eksik", "reason": f"code_tasks analiz aracı yüklenemedi: {type(exc).__name__}"}
+    train_summary = summary.get("train") if isinstance(summary.get("train"), dict) else {}
+    claimed = set(train_summary.get("family_ids") or train_summary.get("families") or [])
+    if not claimed:
+        return {"status": "eksik", "reason": "ozet.train.family_ids yok"}
+    task_count = summary.get("n_tasks", 3000)
+    if not isinstance(task_count, int) or task_count < 1:
+        return {"status": "eksik", "reason": "görev üretim sayısı bilinmiyor"}
+    # The Hephaistos recipe uses seed 21 for generated tasks; no validation/test code is run here.
+    generated = [_make_task(index, 21) for index in range(task_count)]
+    train_tasks, _, _, family_tasks, _ = split_tasks_v5(generated)
+    builtin_ids = {spec[0] for spec in _family_specs()}
+    reconstructed = {str(task["family_id"]) for task in train_tasks}
+    expected_builtin = claimed & builtin_ids
+    if expected_builtin != reconstructed:
+        return {"status": "eksik", "reason": "yeniden kurulan eğitim aileleri run meta ile eşleşmiyor",
+                "expected_builtin_families": sorted(expected_builtin), "reconstructed_families": sorted(reconstructed)}
+    if isinstance(train_summary.get("n"), int) and train_summary["n"] != len(train_tasks):
+        return {"status": "eksik", "reason": "yeniden kurulan eğitim örneği sayısı run özetiyle eşleşmiyor",
+                "summary_training_examples": train_summary["n"], "reconstructed_training_examples": len(train_tasks)}
+    external = train_summary.get("extra_code_data")
+    if isinstance(external, dict) and int(external.get("accepted", 0) or 0) > 0:
+        return {"status": "eksik", "reason": "lisanslı ek veri örneklerinin kaydı run klasöründe yok"}
+    if expert_iter:
+        accepted_path = path / "expert_iter_kabul.jsonl"
+        try:
+            accepted = [json.loads(line) for line in accepted_path.read_text(encoding="utf-8").splitlines()
+                        if line.strip()]
+            train_tasks.extend(item for item in accepted if isinstance(item, dict) and
+                               isinstance(item.get("family_id"), str) and isinstance(item.get("solution"), str))
+        except (OSError, ValueError):
+            return {"status": "eksik", "reason": "expert_iter kabul kayıtları yok/bozuk"}
+    pred_name = "preds_expert_iter.jsonl" if expert_iter else str(summary.get("preds", "preds.jsonl"))
+    pred_path = path / pred_name
+    try:
+        predictions = [json.loads(line) for line in pred_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except (OSError, ValueError):
+        return {"status": "eksik", "reason": f"aile-ayrık tahmin dosyası yok/bozuk: {pred_name}"}
+    heldout = [{"family_id": row.get("family_id"), "instruction": row.get("question"),
+                "solution": row.get("expected", "")}
+               for row in predictions if isinstance(row, dict) and row.get("set") == "aile_ayrik"
+               and isinstance(row.get("expected"), str)]
+    expected_families = {str(row.get("family_id")) for row in family_tasks}
+    actual_families = {str(row.get("family_id")) for row in heldout}
+    if not heldout or actual_families != expected_families:
+        return {"status": "eksik", "reason": "tahmin dosyasındaki aile-ayrık görevler code_tasks kümesiyle eşleşmiyor",
+                "expected_families": sorted(expected_families), "observed_families": sorted(actual_families)}
+    report = family_novelty_report(train_tasks, heldout)
+    subset_by_family = {item["family_id"]: item["subset"] for item in report["families"]}
+    subset_scores = {}
+    for subset in ("kolay_transfer", "gercekten_yeni"):
+        selected = [row for row in predictions if isinstance(row, dict) and row.get("set") == "aile_ayrik"
+                    and row.get("family_id") in subset_by_family and
+                    subset_by_family[row["family_id"]] == subset and isinstance(row.get("ok"), bool)]
+        correct, total = sum(row["ok"] for row in selected), len(selected)
+        if total:
+            low, high = wilson_ci(correct, total)
+            subset_scores[subset] = {"status": "tamam", "correct": correct, "total": total,
+                                     "pass_at_1_pct": 100 * correct / total,
+                                     "wilson_95_pct": [100 * low, 100 * high]}
+        else:
+            subset_scores[subset] = {"status": "eksik", "correct": None, "total": 0,
+                                     "pass_at_1_pct": None, "wilson_95_pct": None}
+    return {"status": "tamam", "source": "code_tasks seed=21; aile kimlikleri run özeti ve tahminlerle doğrulandı",
+            **report, "pass_at_1_by_subset": subset_scores}
+
+
 def _one_hephaistos(path_value: str | Path) -> dict[str, Any]:
     path = Path(path_value)
     summary = _json(path / "ozet.json") if path.is_dir() else None
@@ -102,6 +174,7 @@ def _one_hephaistos(path_value: str | Path) -> dict[str, Any]:
         missing.append("expert_iter turları")
     row.update({"tokenizer": summary.get("tokenizer"), "metrics": metrics, "expert_iter": ei,
                 "status": "tamam" if not missing else "eksik"})
+    row["family_novelty"] = _family_novelty(path, summary, expert_iter=ei is not None)
     if missing:
         row["reason"] = "eksik: " + ", ".join(missing)
     return row
@@ -212,6 +285,21 @@ def render_table(report: dict[str, Any]) -> str:
         ei = row.get("expert_iter")
         ei_text = "—" if ei is None else f"{ei['rounds_completed']} / {ei['passed_candidates']} / {ei['accepted']} ({ei['status']})"
         lines.append(f"{row['id']} | {row['status']} | " + " | ".join(values) + f" | {rates} | {ei_text}")
+        novelty = row.get("family_novelty", {})
+        if novelty.get("status") == "tamam":
+            scores = novelty.get("pass_at_1_by_subset", {})
+            def show_subset(name):
+                value = scores.get(name, {})
+                if value.get("status") != "tamam": return "eksik"
+                low, high = value["wilson_95_pct"]
+                return f"{value['pass_at_1_pct']:.1f}% [{low:.1f},{high:.1f}]"
+            lines.append(f"  aile yenilik: kolay transfer {novelty['easy_transfer_families']} · "
+                         f"gerçekten yeni {novelty['genuinely_new_families']} · ilkel kapsamı "
+                         f"{novelty['primitive_coverage_pct']:.1f}% · yalnız bileşim "
+                         f"{novelty['composition_only_families']} · pass@1 kolay/yeni "
+                         f"{show_subset('kolay_transfer')} / {show_subset('gercekten_yeni')}")
+        elif novelty:
+            lines.append(f"  aile yenilik: eksik ({novelty.get('reason', 'veri yok')})")
     lines += ["", "URANIA (tohumlar)", f"durum: {report['urania']['status']} · {report['urania'].get('reason', 'veri tamam')}"]
     for mode, metrics in report["urania"]["metrics"].items():
         lines.append(f"{mode}:")
@@ -224,7 +312,14 @@ def render_table(report: dict[str, Any]) -> str:
 
 
 def commit_summary(report: dict[str, Any]) -> str:
-    heph = ", ".join(f"{row['id']} {row['status']}" for row in report["hephaistos"]) or "Hephaistos koşusu yok"
+    heph_parts = []
+    for row in report["hephaistos"]:
+        novelty = row.get("family_novelty", {})
+        detail = (f", kolay transfer {novelty['easy_transfer_families']}, gerçekten yeni "
+                  f"{novelty['genuinely_new_families']}, yalnız bileşim "
+                  f"{novelty['composition_only_families']}") if novelty.get("status") == "tamam" else ""
+        heph_parts.append(f"{row['id']} {row['status']}{detail}")
+    heph = ", ".join(heph_parts) or "Hephaistos koşusu yok"
     urania = report["urania"]
     if urania["status"] == "eksik":
         utext = "Urania " + urania.get("reason", "eksik")
