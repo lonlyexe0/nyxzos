@@ -84,6 +84,7 @@ def summarize_runs(paths: list[str | Path]) -> dict[str, Any]:
         output["metrics"][key] = {
             "n_runs": len(records), "correct_by_run": [r["correct"] for r in records],
             "total_by_run": [r["total"] for r in records],
+            "pooled_correct": sum(r["correct"] for r in records), "pooled_total": sum(r["total"] for r in records),
             "mean_pct": statistics.mean(rates), "std_pct": statistics.pstdev(rates),
             "min_pct": min(rates), "max_pct": max(rates),
             "seed_based_95_pct": _seed_interval(rates),
