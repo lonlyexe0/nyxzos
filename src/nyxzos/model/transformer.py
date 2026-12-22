@@ -282,6 +282,46 @@ class AbacusEmbedding(nn.Module):
         return self.emb(self.positions(idx, offset))
 
 
+def line_positions(idx: torch.Tensor, newline_ids: torch.Tensor, bos_id: int) -> torch.Tensor:
+    """Satır kimliği: her token için son <bos>'tan beri görülen satır sonu sayısı (nedensel; "\n" token'ı kendi
+    ardındaki satıra sayılır). Paketli dizide her problem <bos> ile sıfırlanır. idx [B, T] → [B, T] long."""
+    nl = torch.isin(idx, newline_ids).long()
+    c = nl.cumsum(dim=1)
+    reset = torch.where(idx == int(bos_id), c, torch.zeros_like(c)).cummax(dim=1).values
+    return c - reset
+
+
+class RowEmbedding(nn.Module):
+    """Satır kimliği gömmesi (ara adımlı çarpmada iki boyutlu hiza: satır = hangi kısmi çarpım / toplam, basamak
+    konumu = Position Coupling / Abacus). Token gömmesine eklenir. Eğitimde örnek başına rastgele ofset (satır > 0
+    olanlara) → eğitimde görülenden FAZLA satırlı (ör. 3 basamaklı çarpan) problemlerin satır kimlikleri de
+    eğitilmiş olur. Satır sonu kimlikleri + <bos> kalıcı buffer: checkpoint'ten kendini kurar."""
+
+    def __init__(self, d_model: int, newline_ids, bos_id: int, n_rows: int = 16, init_std: float = 0.02):
+        super().__init__()
+        if n_rows < 2:
+            raise ValueError("n_rows ≥ 2")
+        self.emb = nn.Embedding(n_rows, d_model)
+        nn.init.normal_(self.emb.weight, 0.0, init_std)
+        self.register_buffer("newline_ids", torch.as_tensor(list(newline_ids), dtype=torch.long), persistent=True)
+        self.register_buffer("bos_id", torch.tensor([int(bos_id)], dtype=torch.long), persistent=True)
+
+    @property
+    def n_rows(self) -> int:
+        return self.emb.num_embeddings
+
+    def rows(self, idx: torch.Tensor, offset=None) -> torch.Tensor:
+        r = line_positions(idx, self.newline_ids.to(idx.device), int(self.bos_id[0]))
+        if offset is not None:
+            off = torch.as_tensor(offset, device=idx.device, dtype=torch.long)
+            off = off.reshape(-1, 1) if off.dim() > 0 else off
+            r = r + off * (r > 0)
+        return r.clamp(max=self.n_rows - 1)
+
+    def forward(self, idx: torch.Tensor, offset=None) -> torch.Tensor:
+        return self.emb(self.rows(idx, offset))
+
+
 class Transformer(nn.Module):
     def __init__(self, cfg: ModelConfig):
         super().__init__()
@@ -296,6 +336,7 @@ class Transformer(nn.Module):
         self.register_buffer("rope_cos", cos, persistent=False)
         self.register_buffer("rope_sin", sin, persistent=False)
         self.abacus: AbacusEmbedding | None = None  # isteğe bağlı; varsayılan kapalı (eski davranış birebir)
+        self.rows: RowEmbedding | None = None  # isteğe bağlı satır kimliği gömmesi; varsayılan kapalı
         self.nope = False  # True → RoPE yok (NoPE); checkpoint'te kalıcı "nope_flag" buffer'ı ile saklanır
         self.ffn_split: tuple[int, int] | None = None  # set_ffn_split; varsayılan kapalı
         self._init_weights()
@@ -326,6 +367,19 @@ class Transformer(nn.Module):
         self.abacus = AbacusEmbedding(self.cfg.d_model, ids, n_positions, self.cfg.init_std).to(
             self.tok_emb.weight.device)
         return self.abacus
+
+    def enable_rows(self, newline_ids, n_rows: int = 16, bos_id: int | None = None) -> RowEmbedding:
+        """Satır kimliği gömmesini ekler (optimizer'dan ÖNCE). newline_ids: satır sonu token kimlikleri."""
+        from nyxzos.common.interfaces import BOS_ID
+
+        if self.rows is not None:
+            raise ValueError("satır gömmesi zaten etkin")
+        ids = [int(i) for i in newline_ids]
+        if not ids or min(ids) < 0 or max(ids) >= self.cfg.vocab_size:
+            raise ValueError(f"geçersiz satır sonu kimlikleri: {ids}")
+        self.rows = RowEmbedding(self.cfg.d_model, ids, BOS_ID if bos_id is None else bos_id, n_rows,
+                                 self.cfg.init_std).to(self.tok_emb.weight.device)
+        return self.rows
 
     @torch.no_grad()
     def _init_weights(self) -> None:
@@ -368,7 +422,7 @@ class Transformer(nn.Module):
         return cos, sin
 
     def forward(self, idx: torch.Tensor, targets: torch.Tensor | None = None, *, pos_offset=0,
-                positions: torch.Tensor | None = None, abacus_offset=None,
+                positions: torch.Tensor | None = None, abacus_offset=None, row_offset=None,
                 attention_mask: torch.Tensor | None = None, kv_cache: KVCache | None = None):
         if kv_cache is not None:
             return self._forward_cached(idx, kv_cache, pos_offset=pos_offset, positions=positions,
@@ -383,6 +437,10 @@ class Transformer(nn.Module):
             x = x + self.abacus(idx, abacus_offset).to(x.dtype)
         elif abacus_offset is not None:
             raise ValueError("abacus_offset verildi ama abacus etkin değil")
+        if self.rows is not None:
+            x = x + self.rows(idx, row_offset).to(x.dtype)
+        elif row_offset is not None:
+            raise ValueError("row_offset verildi ama satır gömmesi etkin değil")
         cos, sin = self.rope_for(b, t, pos_offset, positions)
         for blk in self.blocks:
             x = blk(x, cos, sin, attention_mask)
@@ -410,6 +468,8 @@ def _forward_cached_impl(model, idx, cache: KVCache, *, pos_offset=0, positions=
     x = residual_fp32(model.tok_emb(new))
     if model.abacus is not None:  # basamak indeksi tüm pencereden (nedensel), yeni token'lar dilimlenir
         x = x + model.abacus(idx)[:, past:].to(x.dtype)
+    if getattr(model, "rows", None) is not None:  # satır kimliği tüm pencereden (nedensel), yeni token'lar dilimlenir
+        x = x + model.rows(idx)[:, past:].to(x.dtype)
     if positions is None:
         if isinstance(pos_offset, int) and pos_offset == 0:
             full_pos = None

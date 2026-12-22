@@ -471,14 +471,26 @@ def mul_operands(p: dict) -> tuple[int, int] | None:
     return (int(nums[0]), int(nums[1])) if len(nums) == 2 else None
 
 
+def parse_mul_scratchpad(spec: str) -> tuple[str, bool]:
+    """'none' | 'partial' | 'full' [+ ':hiza' → çarpan basamağı basamak değeriyle yazılır]. → (mod, hiza)."""
+    from nyxzos.data.synth_math import MUL_SCRATCHPAD_MODES
+
+    mode, _, flag = str(spec).partition(":")
+    if mode not in MUL_SCRATCHPAD_MODES or flag not in ("", "hiza") or (flag and mode == "none"):
+        raise ValueError(f"--mul-scratchpad {MUL_SCRATCHPAD_MODES} [:hiza] olmalı: {spec!r}")
+    return mode, flag == "hiza"
+
+
 def mul_steps(p: dict, mode: str, *, reverse_operands: bool, reverse_answer: bool) -> list[str]:
     """Problemin çarpma ara adımları (data.synth_math.mul_scratchpad_lines); çarpma değilse []."""
     from nyxzos.data.synth_math import mul_scratchpad_lines
 
-    ab = mul_operands(p) if mode != "none" else None
+    base, align = parse_mul_scratchpad(mode)
+    ab = mul_operands(p) if base != "none" else None
     if ab is None:
         return []
-    return mul_scratchpad_lines(*ab, mode, reverse_operands=reverse_operands, reverse_answer=reverse_answer)
+    return mul_scratchpad_lines(*ab, base, reverse_operands=reverse_operands, reverse_answer=reverse_answer,
+                                align_multiplier=align)
 
 
 def uses_scratchpad(p: dict, mode: str) -> bool:
@@ -850,9 +862,36 @@ def heldout_aggregate(ayrik: dict) -> dict:
             "tur": by_kind}
 
 
+def mul_multiplier_heldout(digits, b_digits, n: int, seed: int = 2, exclude: set | None = None
+                           ) -> dict[str, list[dict]]:
+    """{"mul_b{b}_d{d}": n soru} — a = d basamak, çarpan b basamak (eğitimde çarpan ≤ 2 basamak → b ≥ 3 çarpan
+    uzunluğu genellemesi); synth_math çarpma şablonları; işlenen çifti benzersiz, belirlenimci."""
+    out: dict[str, list[dict]] = {}
+    seen = set(exclude or ())
+    for b in b_digits:
+        for d in digits:
+            if d < b:
+                continue
+            rng = random.Random(seed * 1_000_003 + b * 1009 + d)
+            got, tries = [], 0
+            while len(got) < n and tries < 50 * n:
+                tries += 1
+                p = _mul_problem(rng.randint(10 ** (d - 1), 10 ** d - 1), rng.randint(10 ** (b - 1), 10 ** b - 1),
+                                 rng.randrange(3), None)
+                key = problem_key(p)
+                if key in seen:
+                    continue
+                seen.add(key)
+                got.append(p)
+            out[f"mul_b{b}_d{d}"] = got
+    return out
+
+
 def heldout_tur(name: str, max_digits: int) -> str:
     if name.endswith("_sablon"):
         return "sablon_genellemesi"
+    if name.startswith("mul_b"):
+        return "carpan_uzunlugu_genellemesi"  # eğitimde çarpan ≤ 2 basamak
     kind, d = set_name_parts(name)
     return "uzunluk_genellemesi" if d > trained_max_digits(kind, max_digits) else "gorulmemis_cift"
 
@@ -916,7 +955,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
               pad_random: int = 0, position_coupling: int | None = None,
               max_minutes: float | None = None, ckpt_avg: int | None = None, ema: float | None = None,
               length_balanced: bool = False, mul_scratchpad: str = "none", aracli: bool = True,
-              steps_format: str = "none") -> dict:
+              steps_format: str = "none", row_embed: int | None = None, mul_heldout_b: tuple[int, ...] = ()) -> dict:
     """... (V5.2 varyans azaltma) ckpt_avg K: eğitimin son ~%20'sinde eşit aralıklı K nesil saklanır, ağırlık
     ortalaması <out>/<tok>_ckptavg run'ına yazılıp AYNI setlerle ayrıca değerlendirilir. ema d: eğitim boyunca EMA
     gölgesi (<out>/<tok>_ema) ayrıca değerlendirilir. length_balanced: son müfredat aşaması her işlenen uzunluğundan
@@ -932,8 +971,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
     from nyxzos.data.synth_math import MUL_SCRATCHPAD_MODES, build_math_steps
 
     kinds = parse_kinds(kinds)
-    if mul_scratchpad not in MUL_SCRATCHPAD_MODES:
-        raise ValueError(f"--mul-scratchpad {MUL_SCRATCHPAD_MODES} olmalı")
+    parse_mul_scratchpad(mul_scratchpad)  # geçersizse açık hata (MUL_SCRATCHPAD_MODES [:hiza])
     if mul_scratchpad != "none" and "mul" not in kinds:
         raise ValueError("--mul-scratchpad yalnız çarpma (mul) türü seçiliyken anlamlı")
     if mul_scratchpad != "none" and position_coupling is not None and not reverse_operands:
@@ -945,6 +983,10 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
     if steps_format not in {"none", "short", "full"}:
         raise ValueError("steps_format none|short|full olmalı")
     seq_len_explicit = seq_len is not None
+    if row_embed is not None and (row_embed < 0 or mul_scratchpad == "none"):
+        raise ValueError("--row-embed R ≥ 0 ve --mul-scratchpad gerektirir (satır kimliği ara adım satırları içindir)")
+    if mul_heldout_b and "mul" not in kinds:
+        raise ValueError("--mul-heldout-b yalnız mul türüyle")
     if ckpt_avg is not None and ckpt_avg < 2:
         raise ValueError("--ckpt-avg K ≥ 2 olmalı")
     pc_info = None
@@ -979,6 +1021,9 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
     # Exam generation is independent from training randomness and stays fixed across train seeds.
     heldout = heldout_sets_by_kind(kinds, heldout_digits, heldout_n, seed=2, pad_width=pad_width,
                                    natural_max_digits=max_digits)
+    if mul_heldout_b:  # eğitimde çarpan 1–2 basamak (synth_math 2×1/2×2/3×2); burada b basamaklı çarpan sınaması
+        heldout |= mul_multiplier_heldout(heldout_digits, mul_heldout_b, heldout_n, seed=2,
+                                          exclude={problem_key(p) for v in heldout.values() for p in v})
     banned_pairs = {problem_key(p) for items in heldout.values() for p in items}
     banned_pairs |= {operand_pair(p) for items in heldout.values() for p in items if p.get("kind", "add") == "add"}
     banned_templates = {(p.get("kind"), _math_template_id(p)) for name, items in heldout.items()
@@ -1118,7 +1163,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         mcfg = ModelConfig(vocab_size=tok.vocab_size, d_model=256, n_layers=6, n_heads=8, d_ff=672,
                            max_seq_len=seq_len)
         n_abacus = abacus_positions * mcfg.d_model if abacus is not None else 0
-        n_params = param_count(mcfg) + n_abacus  # tavan TOPLAM parametreye (Abacus dahil)
+        n_params = param_count(mcfg) + n_abacus + (16 * mcfg.d_model if row_embed is not None else 0)  # TOPLAM
         if n_params > 5_000_000:
             raise ValueError(f"M5 sınırı: {n_params} > 5M (temel {param_count(mcfg)} + abacus {n_abacus})")
         # son ~%20 içinde K nesil: K−1 eşit aralık (adım sayısı aralığa bölünmezse son nesil (= steps) daha yakın olur)
@@ -1134,11 +1179,17 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
             {"reverse_answer": reverse_answer, "reverse_operands": reverse_operands, "max_digits": max_digits,
              "pad_width": pad_width, "kinds": list(kinds), "answer_pad": answer_pad, "pad_random": pad_random,
              "template_heldout_ids": {k: [template_heldout_id(k)] for k in kinds if k in TEMPLATE_HELDOUT_KINDS},
-             "mul_scratchpad": mul_scratchpad,
+             "mul_scratchpad": mul_scratchpad, "row_embed": row_embed,
              "abacus": abacus, "nope": nope, "seed": seed, "position_coupling": pc_info}) + "\n", encoding="utf-8")
         t1 = time.perf_counter()
         ab_kw = ({"abacus_digit_ids": digit_token_ids(tok), "abacus_positions": abacus_positions,
                   "abacus_rand_offset": abacus} if abacus is not None else {})
+        rw_kw = {}
+        if row_embed is not None:
+            nl = tok.encode("\n")
+            if len(nl) != 1:
+                raise ValueError(f"satır sonu tek token değil: {nl}")
+            rw_kw = {"row_newline_ids": nl, "row_positions": 16, "row_rand_offset": int(row_embed)}
         pc_kw = {}
         if pc_info is not None:
             digit_token_ids(tok)  # rakamlar tek token olmalı (değilse açık hata)
@@ -1151,7 +1202,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
                                   position_fn=eval_pfn)
         summ = train(mcfg, tcfg, stream, rdir, tokenizer_hash=tok.hash, rand_pos_offset=rand_pos_offset,
                      rand_pos_mode=rand_pos_mode, nope=nope, growth_trial_hook=hook,
-                     ema_decay=ema, ema_dir=(out / f"{kind}_ema") if ema else None, **ab_kw, **pc_kw)
+                     ema_decay=ema, ema_dir=(out / f"{kind}_ema") if ema else None, **ab_kw, **pc_kw, **rw_kw)
         train_s = time.perf_counter() - t1
         preds: list = []
         sp_kw = {"mul_scratchpad": mul_scratchpad, "reverse_operands": reverse_operands, "aracli": aracli}
@@ -1174,6 +1225,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
                     m.enable_abacus(digit_token_ids(tok), n_positions=abacus_positions)
                 if nope:
                     m.disable_rope()
+                if rw_kw:
+                    m.enable_rows(rw_kw["row_newline_ids"], n_rows=rw_kw["row_positions"])
                 return m
 
             average_generations(gens, avg_dir, factory)
@@ -2365,6 +2418,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--mul-scratchpad", default="none", choices=("none", "partial", "full"),
                     help="mat_smoke: çarpma ara adımlı hedef (kısmi çarpımlar kaydırmalı; full: + birikimli toplamlar); "
                          "yalnız son 'Cevap:' puanlanır, ara adım doğruluğu ayrı")
+    ap.add_argument("--mul-align", action="store_true",
+                    help="mat_smoke: ara satırda çarpan basamağı basamak değeriyle (ters: 02, 003) → PC satır↔çarpan "
+                         "basamağı hizası")
+    ap.add_argument("--row-embed", type=int, default=None, metavar="R",
+                    help="mat_smoke: satır kimliği gömmesi (ara adım satırları; eğitimde satır ofseti 0..R)")
+    ap.add_argument("--mul-heldout-b", default="", metavar="B[,B]",
+                    help="mat_smoke: ek çarpma sınaması — B basamaklı çarpan (ör. 3 → mul_b3_d3..; eğitimde ≤2)")
     ap.add_argument("--no-aracli", action="store_true",
                     help="mat_smoke: araçlı SİSTEM (Brain + arith) değerlendirmesini atla (varsayılan: ayrı raporlanır)")
     ap.add_argument("--answer-pad", action="store_true",
@@ -2474,7 +2534,10 @@ def main(argv: list[str] | None = None) -> int:
                     pad_width=a.pad_width, abacus=a.abacus, abacus_positions=a.abacus_positions,
                     reverse_operands=a.reverse_operands, nope=a.nope, kinds=a.kinds, answer_pad=a.answer_pad,
                     pad_random=a.pad_random, position_coupling=a.position_coupling, ckpt_avg=a.ckpt_avg, ema=a.ema,
-                    length_balanced=a.length_balanced, mul_scratchpad=a.mul_scratchpad, aracli=not a.no_aracli,
+                    length_balanced=a.length_balanced, mul_scratchpad=(a.mul_scratchpad + (":hiza" if a.mul_align else "")
+                                    if a.mul_scratchpad != "none" else a.mul_scratchpad),
+                    aracli=not a.no_aracli, row_embed=a.row_embed,
+                    mul_heldout_b=tuple(int(x) for x in a.mul_heldout_b.split(",") if x.strip()),
                     steps_format=a.steps_format)
     print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"],
                           **{d: r["accuracy_pct"] for d, r in v["ayrik"].items()}} for k, v in res["runs"].items()}

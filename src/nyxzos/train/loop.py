@@ -285,6 +285,12 @@ def random_position_kwargs(batches, k: int, mode: str, seed: int, step: int) -> 
     return out
 
 
+def row_offset_kwargs(batches, k: int, seed: int, step: int) -> list[dict]:
+    """Mikro-batch başına {"row_offset": LongTensor[B] ∈ [0, k]} (satır gömmesi; abacus'tan ayrı tohum tuzu)."""
+    g = torch.Generator().manual_seed(int(seed) * 4_000_037 + int(step) + 29)
+    return [{"row_offset": torch.randint(0, k + 1, (x.shape[0],), generator=g)} for x, _ in batches]
+
+
 def abacus_offset_kwargs(batches, k: int, seed: int, step: int) -> list[dict]:
     """Mikro-batch başına {"abacus_offset": LongTensor[B] ∈ [0, k]} — (seed, adım)'dan belirlenimci."""
     g = torch.Generator().manual_seed(int(seed) * 2_000_029 + int(step) + 17)
@@ -341,6 +347,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
           init_from=None, peak_tflops: float = 312.0, timing_warmup: int = 3, rand_pos_offset: int | None = None,
           rand_pos_mode: str | None = None, abacus_digit_ids=None, abacus_positions: int = 128,
           abacus_rand_offset: int | None = None, nope: bool = False,
+          row_newline_ids=None, row_positions: int = 16, row_rand_offset: int | None = None,
           run_meta: dict[str, Any] | None = None, on_checkpoint=None,
           growth_trial_hook=None, setup_metrics: dict[str, float] | None = None,
           legacy_data_state: str | None = None, extra_state=None, position_fn=None,
@@ -435,8 +442,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     if ckpt is not None:
         saved_opts = dict(json.loads((ckpt / CKPT_STATE).read_text(encoding="utf-8")).get("train_options") or {})
     given = {"rand_pos_offset": rand_pos_offset, "rand_pos_mode": rand_pos_mode,
-             "abacus_rand_offset": abacus_rand_offset}
-    defaults = {"rand_pos_offset": 0, "rand_pos_mode": "offset", "abacus_rand_offset": 0}
+             "abacus_rand_offset": abacus_rand_offset, "row_rand_offset": row_rand_offset}
+    defaults = {"rand_pos_offset": 0, "rand_pos_mode": "offset", "abacus_rand_offset": 0, "row_rand_offset": 0}
     opts: dict[str, Any] = {}
     for k, v in given.items():
         if v is None:
@@ -448,6 +455,9 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             opts[k] = v
     rand_pos_offset, rand_pos_mode, abacus_rand_offset = (opts["rand_pos_offset"], opts["rand_pos_mode"],
                                                           opts["abacus_rand_offset"])
+    row_rand_offset = int(opts["row_rand_offset"])
+    if row_rand_offset < 0:
+        raise ValueError("row_rand_offset ≥ 0")
     if rand_pos_offset < 0 or rand_pos_mode not in ("offset", "sorted") or abacus_rand_offset < 0:
         raise ValueError("rand_pos_offset ≥ 0, abacus_rand_offset ≥ 0 ve rand_pos_mode ∈ {offset, sorted}")
     # position_fn(batches, step) → mikro-batch başına {"positions": [B, T]} (ör. Position Coupling); position_info
@@ -472,6 +482,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         model.enable_abacus(abacus_digit_ids, n_positions=abacus_positions)
     if nope:
         model.disable_rope()
+    if row_newline_ids is not None:
+        model.enable_rows(row_newline_ids, n_rows=row_positions)
     with profiler.measure("checkpoint_prepare"):
         for src in (parent_ckpt, ckpt):  # optimizer'dan önce: checkpoint'teki isteğe bağlı modüller
             if src is not None:
@@ -480,6 +492,10 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         raise ValueError("abacus_rand_offset için abacus_digit_ids gerekli")
     if model.abacus is not None and abacus_rand_offset >= model.abacus.n_positions:
         raise ValueError("abacus_rand_offset < abacus_positions olmalı")
+    if row_rand_offset and model.rows is None:
+        raise ValueError("row_rand_offset için row_newline_ids gerekli")
+    if model.rows is not None and row_rand_offset >= model.rows.n_rows:
+        raise ValueError("row_rand_offset < row_positions olmalı")
     if parent_ckpt is not None:
         with profiler.measure("model_load", gpu=True):
             load_checkpoint(parent_ckpt, model, None)  # yalnız ağırlıklar; optimizer taze
@@ -664,6 +680,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             "train_options": {"rand_pos_offset": rand_pos_offset, "rand_pos_mode": rand_pos_mode,
                               "abacus_rand_offset": abacus_rand_offset, "nope": bool(model.nope),
                               "abacus_positions": model.abacus.n_positions if model.abacus is not None else None,
+                              **({"row_rand_offset": row_rand_offset, "row_positions": model.rows.n_rows}
+                                 if model.rows is not None else {}),
                               "gradient_checkpointing": train_cfg.gradient_checkpointing,
                               "torch_compile": train_cfg.torch_compile,
                               "position_coupling": position_info},
@@ -773,6 +791,9 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 if abacus_rand_offset > 0:
                     ab = abacus_offset_kwargs(batches, abacus_rand_offset, train_cfg.seed, step)
                     pos_kw = [a | b for a, b in zip(pos_kw, ab)] if pos_kw else ab
+                if row_rand_offset > 0:
+                    rw = row_offset_kwargs(batches, row_rand_offset, train_cfg.seed, step)
+                    pos_kw = [a | b for a, b in zip(pos_kw, rw)] if pos_kw else rw
                 with profiler.measure("compute", gpu=True):
                     loss_val, n_valid = accumulate_step(train_model, batches, device, autocast, pos_kw)
             except RuntimeError as exc:
@@ -864,7 +885,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 if tm is not None:
                     rec.update(step_time_ms=tm["step_time_ms"], tok_s=tm["tok_s"], timed_steps=tm["n_steps"])
                 rec.update(mfu_fields(rec["tok_s"] if tm is not None else None, model_cfg, train_cfg.seq_len,
-                                      device, peak_tflops, extra_params=model_param_counts(model)["abacus"]))
+                                      device, peak_tflops, extra_params=model_param_counts(model)["total"] - model_param_counts(model)["base"]))
                 log(rec)
                 tok_count, t_mark = 0, now
             validation_due = bool((train_cfg.eval_every and step % train_cfg.eval_every == 0)

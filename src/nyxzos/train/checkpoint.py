@@ -415,6 +415,11 @@ def prepare_model_for_checkpoint(model, path) -> None:
             n_pos = int(fh.get_slice("abacus.emb.weight").get_shape()[0])
             ids = fh.get_tensor("abacus.digit_ids").tolist()
             model.enable_abacus(ids, n_positions=n_pos)
+        if "rows.emb.weight" in keys and "rows.newline_ids" in keys and getattr(model, "rows", None) is None \
+                and hasattr(model, "enable_rows"):
+            n_rows = int(fh.get_slice("rows.emb.weight").get_shape()[0])
+            model.enable_rows(fh.get_tensor("rows.newline_ids").tolist(), n_rows=n_rows,
+                              bos_id=int(fh.get_tensor("rows.bos_id")[0]))
     split = ffn_split_from_state(path)
     if split is not None and hasattr(model, "set_ffn_split") and getattr(model, "ffn_split", None) is None:
         model.set_ffn_split(*split)  # büyüme sonrası parçalı FFN hesabı devamda da aynı (birebir sürdürme)

@@ -15,6 +15,9 @@ Kaynak (alan başına öncelik): config override > <run>/gosterim.json > <run>/r
   position_coupling — konum kimlikleri (arXiv:2405.20671): çıkarımda eğitimdeki şema ofset 0 ile uygulanır
                      (position_fn_for; cli.chat.make_expert_callable checkpoint'ten OTOMATİK kurar). Eğitimdeki
                      rastgele konum ofseti (rand_pos_offset) çıkarımda 0 (bitişik konumlar).
+  mul_scratchpad   — çarpma ara adımlı eğitildi (none|partial|full[:hiza]): çarpma sorusunda istem "Soru: q\n"
+                     (eğitim öneki; sondaki "Cevap:" atılır), çıktıdan YALNIZ açık 'Cevap:' satırı kullanıcıya
+                     (gösterim dönüşümü yalnız o satıra), ara adımlar StepText.steps → Brain izi (evidence.steps).
 İstem dönüşümü yalnız "Soru: …" kısmına uygulanır (önce dolgu, sonra ters — eğitimle aynı sıra). Sarılmış
 uzman akış (.stream) sunmaz: ters rakamlar kullanıcıya akmasın diye tek parça üretilir.
 """
@@ -25,10 +28,11 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
-KEYS = ("reverse_answer", "reverse_operands", "pad_width", "answer_pad", "abacus", "nope", "position_coupling")
+KEYS = ("reverse_answer", "reverse_operands", "pad_width", "answer_pad", "abacus", "nope", "position_coupling",
+        "mul_scratchpad")
 _DEFAULTS: dict[str, Any] = {"reverse_answer": False, "reverse_operands": False, "pad_width": None,
                              "answer_pad": False, "abacus": None, "nope": False,
-                             "position_coupling": None}
+                             "position_coupling": None, "mul_scratchpad": "none"}
 _NUM = re.compile(r"\d+")
 _SORU = re.compile(r"(Soru:\s*)(.*?)(\n|$)", re.S)
 
@@ -51,6 +55,8 @@ def read_representation(run_dir, override: dict | None = None) -> dict[str, Any]
             if isinstance(d, dict):
                 if name.endswith("results.json") and isinstance(d.get("abacus"), dict):
                     d = d | {"abacus": d["abacus"].get("rand_offset")}
+                if isinstance(d.get("mul_scratchpad"), dict):  # results.json: {"mod": …, …}
+                    d = d | {"mul_scratchpad": d["mul_scratchpad"].get("mod")}
                 srcs.append((name, d))
     to = checkpoint_train_options(run)
     if to:
@@ -110,7 +116,40 @@ def loaded_position_fn(loaded):
 
 def needs_wrap(rep: dict) -> bool:
     return bool(rep.get("reverse_answer") or rep.get("reverse_operands") or rep.get("pad_width")
-                or rep.get("answer_pad"))
+                or rep.get("answer_pad") or uses_scratchpad(rep))
+
+
+def uses_scratchpad(rep: dict) -> bool:
+    return str(rep.get("mul_scratchpad") or "none").split(":")[0] not in ("", "none")
+
+
+_MUL_OP = re.compile(r"×|\*|çarp", re.I)
+
+
+def is_mul_question(prompt: str) -> bool:
+    """İki tam sayılı çarpma sorusu mu (eğitimdeki synth_math çarpma şablonları: "a × b", "a * b", "çarpımı")."""
+    m = _SORU.search(prompt)
+    q = m.group(2) if m else prompt
+    return len(_NUM.findall(q)) == 2 and bool(_MUL_OP.search(q)) and not re.search(r"[/.,]\d", q)
+
+
+class StepText(str):
+    """Kullanıcıya giden cevap satırı (str); .steps = ara adım satırları, .raw = uzmanın tam çıktısı (iz)."""
+    steps: list[str]
+    raw: str
+
+
+def split_scratchpad(text: str) -> tuple[str, list[str]]:
+    """(ilk 'Soru:'dan önceki açık 'Cevap:' satırı ya da "", o satırdan önceki ara adımlar)."""
+    head = re.split(r"(?i)\bsoru\s*:", text or "", maxsplit=1)[0]
+    steps = []
+    for ln in head.splitlines():
+        m = re.search(r"(?i)cevap\s*:", ln)
+        if m:
+            return ln[m.start():].strip(), steps
+        if ln.strip():
+            steps.append(ln.strip())
+    return "", steps
 
 
 def adapt_prompt(prompt: str, rep: dict) -> str:
@@ -163,6 +202,14 @@ def wrap_expert(fn: Callable, rep: dict) -> Callable:
     from nyxzos.orchestrator.streaming import filter_kwargs
 
     def wrapped(prompt: str, **kw):
+        if uses_scratchpad(rep) and is_mul_question(prompt):
+            p = adapt_prompt(prompt, rep)
+            p = re.sub(r"\n?Cevap:\s*$", "\n", p) if p.rstrip().endswith("Cevap:") else p
+            raw = str(fn(p, **filter_kwargs(fn, kw)))
+            line, steps = split_scratchpad(raw)
+            out = StepText(adapt_output(line, rep) if line else "")
+            out.steps, out.raw = steps, raw  # ara adımlar izde; kullanıcıya yalnız cevap satırı
+            return out
         return adapt_output(fn(adapt_prompt(prompt, rep), **filter_kwargs(fn, kw)), rep)
 
     wrapped.representation = {k: rep.get(k) for k in KEYS}  # type: ignore[attr-defined]

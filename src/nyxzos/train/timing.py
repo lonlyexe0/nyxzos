@@ -22,7 +22,12 @@ def model_param_counts(model) -> dict[str, int]:
 
     ab = getattr(model, "abacus", None)
     extra = sum(p.numel() for p in ab.parameters()) if ab is not None else 0
-    return {"base": param_count(model.cfg), "abacus": int(extra), "total": param_count(model.cfg) + int(extra)}
+    rw = getattr(model, "rows", None)
+    rows = sum(p.numel() for p in rw.parameters()) if rw is not None else 0
+    out = {"base": param_count(model.cfg), "abacus": int(extra), "total": param_count(model.cfg) + int(extra) + rows}
+    if rw is not None:
+        out["rows"] = int(rows)
+    return out
 
 
 def flops_per_token_pair(model_cfg, seq_len: int, extra_params: int = 0) -> tuple[float, float]:
