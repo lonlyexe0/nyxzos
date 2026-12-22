@@ -374,6 +374,14 @@ class Brain:
         if expected is None:
             return None, "bağımsız beklenen değer yok"
         if self.verifier is None:  # araçlı modda yedek: tam rasyonel karşılaştırma
+            try:
+                from nyxzos.eval.math_verify import division_remainder_pair
+                expected_pair = division_remainder_pair(expected)
+                predicted_pair = division_remainder_pair(out)
+                if expected_pair is not None:
+                    return predicted_pair == expected_pair, "tam bölüm/kalan karşılaştırması"
+            except Exception:
+                pass
             v, _ = parse_answer(out)
             if v is None:
                 return None, "ayrıştırılamadı"

@@ -28,6 +28,16 @@ MAX_ABS_EXPONENT = 12
 MAX_NESTING_DEPTH = 32
 MAX_RESULT_BITS = 256
 DEFAULT_TIMEOUT_SEC = 2.0
+_DIV_REMAINDER_RE = re.compile(
+    r"(?:bölüm\s*[:=]?\s*)?([+-]?\d+)\s*(?:[,;]|\s+)\s*(?:kalan|remainder)\s*[:=]?\s*([+-]?\d+)",
+    re.IGNORECASE,
+)
+
+
+def division_remainder_pair(text: str) -> tuple[int, int] | None:
+    """`Bölüm: q, kalan: r` biçimini sayısal çift olarak ayrıştırır."""
+    match = _DIV_REMAINDER_RE.search(text or "")
+    return (int(match.group(1)), int(match.group(2))) if match else None
 DEFAULT_PHYSICS_REL_TOL = 1e-3
 
 _TR_THOUSANDS_RE = re.compile(r"-?[1-9]\d{0,2}\.\d{3}")
@@ -669,6 +679,14 @@ def verify(
             "unit_ok": (False if eff_unit is not None else None),
             "reason": "empty_answer",
         }
+
+    expected_pair = division_remainder_pair(expected)
+    if expected_pair is not None:
+        predicted_pair = division_remainder_pair(answer_text)
+        ok = predicted_pair == expected_pair
+        return {"ok": ok, "pred": None if predicted_pair is None else
+                f"Bölüm: {predicted_pair[0]}, kalan: {predicted_pair[1]}",
+                "unit_ok": None, "reason": "exact_division_remainder" if ok else "division_remainder_mismatch"}
 
     pred_val, pred_unit, is_sym = _extract_pred(answer_text, eff_unit)
     if pred_val is None:

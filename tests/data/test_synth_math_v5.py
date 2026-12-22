@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
+import sys
+import types
 from decimal import Decimal, ROUND_HALF_UP
 from fractions import Fraction
 from pathlib import Path
@@ -22,6 +25,29 @@ V5_KINDS = (
     "div_rem", "frac_add", "frac_sub", "frac_mul", "frac_simplify",
     "decimal", "paren", "algebra", "unit_conv", "geometry", "word2", "word2_tr",
 )
+
+
+def _torchless_verify():
+    """Load the pure verifier files without importing eval/__init__ (which loads train helpers)."""
+    root = Path(__file__).parents[2] / "src" / "nyxzos" / "eval"
+    names = ("nyxzos.eval", "nyxzos.eval.answer", "nyxzos.eval.units", "nyxzos.eval.math_verify")
+    previous = {name: sys.modules.get(name) for name in names}
+    package = types.ModuleType("nyxzos.eval")
+    package.__path__ = [str(root)]
+    sys.modules["nyxzos.eval"] = package
+    try:
+        for name in names[1:]:
+            spec = importlib.util.spec_from_file_location(name, root / (name.rsplit(".", 1)[-1] + ".py"))
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            spec.loader.exec_module(module)
+        return sys.modules["nyxzos.eval.math_verify"].verify
+    finally:
+        for name, module in previous.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
 
 
 def _sympy_fraction(row: dict) -> Fraction:
@@ -157,3 +183,40 @@ def test_v5_generated_questions_do_not_match_eval_v5_hashes():
         if any(hashlib.sha256(value.encode("utf-8")).hexdigest() in known for value in normalized if value):
             overlaps.append(text)
     assert not overlaps
+
+
+def test_div_remainder_answers_are_checked_as_quotient_and_remainder():
+    verify = _torchless_verify()
+    rows = generate_problems(100, seed=31, kinds=("div_rem",), max_digits=3)
+    for row in rows:
+        assert verify(f"Cevap: {row['answer']}", row["answer"])["ok"] is True
+        wrong = f"Bölüm: {row['params']['quotient'] + 1}, kalan: {row['params']['remainder']}"
+        assert verify(f"Cevap: {wrong}", row["answer"])["ok"] is False
+        wrong_remainder = f"Bölüm: {row['params']['quotient']}, kalan: {row['params']['remainder'] + 1}"
+        assert verify(f"Cevap: {wrong_remainder}", row["answer"])["ok"] is False
+        assert verify(f"Cevap: {row['params']['quotient']} kalan {row['params']['remainder']}",
+                      row["answer"])["ok"] is True
+
+
+def test_same_fraction_and_decimal_question_template_keeps_one_family():
+    rows = generate_problems(5000, seed=101, kinds=("frac_add", "frac_sub", "frac_mul", "frac_simplify", "decimal"),
+                             max_digits=3)
+    families_by_question = {}
+    for row in rows:
+        family = families_by_question.setdefault(row["question"], row["family_id"])
+        assert family == row["family_id"], row
+
+
+def test_word2_tr_preserves_shared_turkish_family_id_and_decimal_padding():
+    import random
+    from nyxzos.data.synth_math import _gen_word2, _gen_word2_tr
+
+    base = _gen_word2(random.Random(123), 2, language="tr")
+    dedicated = _gen_word2_tr(random.Random(123), 2)
+    assert base["question"] == dedicated["question"]
+    assert base["family_id"] == dedicated["family_id"]
+    decimal = generate_problems(20, seed=22, kinds=("decimal",), max_digits=2)[0]
+    padded = generate_problems(20, seed=22, kinds=("decimal",), max_digits=2, pad_width=6)[0]
+    digit_spaced = generate_problems(20, seed=22, kinds=("decimal",), max_digits=2, digits_sep=True)[0]
+    assert decimal["question"] == padded["question"] == digit_spaced["question"]
+    assert decimal["answer"] == padded["answer"] == digit_spaced["answer"]

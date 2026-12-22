@@ -424,7 +424,6 @@ def _gen_word2(rng: random.Random, max_digits: int, *, language: str | None = No
 def _gen_word2_tr(rng: random.Random, max_digits: int) -> dict[str, Any]:
     problem = _gen_word2(rng, max_digits, language="tr")
     problem["kind"] = "word2_tr"
-    problem["family_id"] = problem["family_id"].replace("word2:tr:", "word2_tr:tr:", 1)
     return problem
 
 def _gen_linear(rng: random.Random, max_digits: int) -> dict[str, Any]:
@@ -583,7 +582,6 @@ def _gen_fraction(rng: random.Random, max_digits: int, op: str) -> dict[str, Any
         a, b = a * g, b * g
         result = Fraction(a, b)
         expr = f"{a}/{b} kesrini sadeleştirin."
-        template = 0
         kind = "frac_simplify"
         params = {"a": a, "b": b}
     else:
@@ -592,10 +590,10 @@ def _gen_fraction(rng: random.Random, max_digits: int, op: str) -> dict[str, Any
         result = {"add": left + right, "sub": left - right, "mul": left * right}[op]
         symbol = {"add": "+", "sub": "−", "mul": "×"}[op]
         expr = f"{a}/{b} {symbol} {c}/{d} işlemini sadeleştirerek hesaplayın."
-        template = rng.randrange(2)
         kind = f"frac_{op}"
         params = {"a": a, "b": b, "c": c, "d": d}
-    family = _family(kind, template, f"d{_ndigits(a)}", f"d{_ndigits(b)}")
+    # Aynı soru yapısı iki RNG dalında görünür; family_id değerlerden değil işlem/aile boyutundan kurulur.
+    family = _family(kind, 0, f"d{_ndigits(a)}", f"d{_ndigits(b)}")
     return {"question": expr, "answer": _fmt_fraction(result), "raw_answer": _fmt_fraction(result),
             "unit": None, "kind": kind, "origin": "programatik", "params": params,
             "family_id": family}
@@ -610,10 +608,10 @@ def _gen_decimal(rng: random.Random, max_digits: int) -> dict[str, Any]:
     op = rng.choice(("add", "sub", "mul"))
     exact = {"add": a + b, "sub": a - b, "mul": a * b}[op]
     answer = exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    template = rng.randrange(2)
     symbol = {"add": "+", "sub": "−", "mul": "×"}[op]
     question = f"{a:.2f} {symbol} {b:.2f} işlemini iki ondalık basamağa ROUND_HALF_UP ile yuvarlayın."
-    family = _family("decimal", template, "d2", "d2", op)
+    # template sorunun metnini değiştirmediği için family kimliğine katılmaz.
+    family = _family("decimal", 0, "d2", "d2", op)
     return {"question": question, "answer": f"{answer:.2f}", "raw_answer": f"{answer:.2f}", "unit": None,
             "kind": "decimal", "origin": "programatik", "meta": {"rounding": "ROUND_HALF_UP", "places": 2},
             "params": {"a": f"{a:.2f}", "b": f"{b:.2f}", "op": op}, "family_id": family}
@@ -749,10 +747,18 @@ def format_question_numbers(
     pw = _validate_pad_width(pad_width)
     if pw == 0 and not digits_sep:
         return question
-    return _DIGIT_RUN_RE.sub(
-        lambda m: _format_digits_str(m.group(0), pad_width=pw, reverse=False, digits_sep=digits_sep),
-        question,
-    )
+
+    def format_match(match: re.Match[str]) -> str:
+        start, end = match.span()
+        # Runs adjacent to a decimal separator are parts of one decimal value. Keep both
+        # pieces intact: padding or spacing either side changes how the parser reads it.
+        before_decimal = (start >= 2 and question[start - 1] in ".," and question[start - 2].isdigit())
+        after_decimal = (end + 1 < len(question) and question[end] in ".," and question[end + 1].isdigit())
+        if before_decimal or after_decimal:
+            return match.group(0)
+        return _format_digits_str(match.group(0), pad_width=pw, reverse=False, digits_sep=digits_sep)
+
+    return _DIGIT_RUN_RE.sub(format_match, question)
 
 
 def format_answer_value(
