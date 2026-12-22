@@ -229,12 +229,124 @@ def run_probe_and_launch(exp_id: str, probe_steps: int, budget_minutes: float,
         raise
 
 
+def _seeded_command(command: list[str], seed: int, out_dir: str) -> list[str]:
+    result = _replace_flag(command, "--seed", str(seed))
+    return _replace_flag(result, "--out", out_dir)
+
+
+def _seed_out_dir(command: list[str], exp_id: str, seed: int) -> str:
+    value = None
+    for index, arg in enumerate(command):
+        if arg == "--out" and index + 1 < len(command): value = command[index + 1]
+        elif arg.startswith("--out="): value = arg.split("=", 1)[1]
+    base = Path(value) if value else Path("runs") / exp_id
+    return str(base.with_name(f"{base.name}_seed_{seed}"))
+
+
+def _worker_seeded_locked(payload: dict[str, Any]) -> int:
+    """Her tohumu kendi probe ve bütçesiyle sırayla çalıştır; kilidi tüm seri boyunca tut."""
+    exp_id, command = payload["id"], payload["command"]
+    seed_rows = []
+    failure = False
+    for seed in payload["seeds"]:
+        out_dir = _seed_out_dir(command, exp_id, seed)
+        seed_command = _seeded_command(command, seed, out_dir)
+        try:
+            with tempfile.TemporaryDirectory(prefix=f".{exp_id}-{seed}-probe-", dir=RUNS) as temp:
+                probe_out = str(Path(temp) / "out")
+                probe_cmd = _replace_flag(_replace_flag(seed_command, "--steps", str(payload["probe_steps"])),
+                                          "--out", probe_out)
+                began = time.monotonic()
+                probe = subprocess.run(probe_cmd, cwd=ROOT, text=True, capture_output=True, check=False)
+                probe_wall = time.monotonic() - began
+                if probe.returncode:
+                    raise RuntimeError(f"probe rc={probe.returncode}: {probe.stderr[-1000:]}")
+                train_seconds = _probe_train_seconds(Path(probe_out), probe.stdout)
+                eval_seconds = _probe_optional_seconds(Path(probe_out), probe.stdout, "eval_saniye")
+                steps, seconds_per_step, fixed = fit_steps(payload["probe_steps"], train_seconds,
+                                                             probe_wall, payload["budget_minutes"], eval_seconds)
+            real_command = _replace_flag(seed_command, "--steps", str(steps))
+            log_path = RUNS / f"{exp_id}.seed-{seed}.log"
+            with log_path.open("w", encoding="utf-8") as log:
+                started = time.time()
+                result = subprocess.run(real_command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=False)
+                elapsed = time.time() - started
+            seed_rows.append({"seed": seed, "out": out_dir, "steps": steps, "seconds_per_step": seconds_per_step,
+                              "fixed_overhead_seconds": fixed, "elapsed_seconds": round(elapsed, 3),
+                              "returncode": result.returncode, "log": str(log_path)})
+            failure = failure or result.returncode != 0
+        except (OSError, RuntimeError, ValueError) as exc:
+            seed_rows.append({"seed": seed, "out": out_dir, "status": "failed", "error": str(exc)})
+            failure = True
+
+    summary_path = RUNS / f"{exp_id}.seeds.json"
+    summary_line_path = RUNS / f"{exp_id}.summary.txt"
+    summary_text = f"{exp_id} seeds={','.join(map(str, payload['seeds']))} summary=failed"
+    if not failure and len(seed_rows) >= 2:
+        eval_cmd = [sys.executable, "-m", "nyxzos.eval.seeds", "--runs",
+                    *[row["out"] for row in seed_rows], "--out", str(summary_path)]
+        try:
+            evaluated = subprocess.run(eval_cmd, cwd=ROOT, text=True, capture_output=True, check=False)
+        except OSError:
+            evaluated = None
+        if evaluated is not None and evaluated.returncode == 0:
+            try:
+                report = json.loads(summary_path.read_text(encoding="utf-8"))
+                cells = [f"{key}={item['mean_pct']:.2f}±{item['std_pct']:.2f}% "
+                         f"minmax={item['min_pct']:.2f}..{item['max_pct']:.2f}% "
+                         f"CI95=[{item['seed_based_95_pct'][0]:.2f},{item['seed_based_95_pct'][1]:.2f}]"
+                         for key, item in sorted(report["metrics"].items())]
+                summary_text = f"{exp_id} seeds={','.join(map(str, payload['seeds']))} " + "; ".join(cells)
+            except (OSError, ValueError, KeyError, TypeError):
+                failure = True
+        else:
+            failure = True
+    summary_line_path.write_text(summary_text[:20_000] + "\n", encoding="utf-8")
+    done = {"id": exp_id, "status": "failed" if failure else "ok", "seeds": seed_rows,
+            "summary_json": str(summary_path) if summary_path.is_file() else None,
+            "summary_text": str(summary_line_path)}
+    _write_json_atomic(RUNS / f"{exp_id}.done", done)
+    return 1 if failure else 0
+
+
+def _worker_seeded(payload: dict[str, Any]) -> int:
+    try:
+        return _worker_seeded_locked(payload)
+    finally:
+        try: Path(payload["lock_path"]).unlink()
+        except FileNotFoundError: pass
+
+
+def run_seeded_and_launch(exp_id: str, probe_steps: int, budget_minutes: float,
+                          command: list[str], seeds: list[int]) -> dict[str, Any]:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", exp_id):
+        raise ValueError("--id yalnız harf, rakam, _ ve - içerebilir")
+    if not command: raise ValueError("-- sonrasında çalıştırılacak komutu verin")
+    if len(seeds) < 2 or len(seeds) != len(set(seeds)):
+        raise ValueError("--seeds en az iki farklı tam sayı içermeli")
+    _acquire_lock(exp_id)
+    payload = {"id": exp_id, "probe_steps": probe_steps, "budget_minutes": budget_minutes,
+               "command": command, "seeds": seeds, "lock_path": str(LOCK)}
+    worker_cmd = [sys.executable, str(Path(__file__).resolve()), "--_worker-seeded", json.dumps(payload)]
+    try:
+        proc = subprocess.Popen(worker_cmd, cwd=ROOT, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True, close_fds=True)
+    except OSError:
+        LOCK.unlink(missing_ok=True)
+        raise
+    return {"id": exp_id, "seeds": seeds, "worker_pid": proc.pid,
+            "done": str(RUNS / f"{exp_id}.done"), "summary": str(RUNS / f"{exp_id}.summary.txt")}
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Probe adım hızını ölç, bütçeye göre deneyi arka planda başlat")
     parser.add_argument("--id")
     parser.add_argument("--probe-steps", type=int, default=200)
     parser.add_argument("--budget-min", type=float, default=28)
     parser.add_argument("--_worker", help=argparse.SUPPRESS)
+    parser.add_argument("--_worker-seeded", help=argparse.SUPPRESS)
+    parser.add_argument("--seeds", help="virgülle ayrılmış seed'ler; her biri sırayla kendi bütçesiyle çalışır")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     return parser
 
@@ -243,9 +355,15 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args._worker:
         return _worker(json.loads(args._worker))
+    if args._worker_seeded:
+        return _worker_seeded(json.loads(args._worker_seeded))
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     try:
-        result = run_probe_and_launch(args.id or "", args.probe_steps, args.budget_min, command)
+        if args.seeds:
+            seeds = [int(value.strip()) for value in args.seeds.split(",") if value.strip()]
+            result = run_seeded_and_launch(args.id or "", args.probe_steps, args.budget_min, command, seeds)
+        else:
+            result = run_probe_and_launch(args.id or "", args.probe_steps, args.budget_min, command)
     except (RuntimeError, ValueError, OSError) as exc:
         print(f"Hata: {exc}", file=sys.stderr)
         return 2
