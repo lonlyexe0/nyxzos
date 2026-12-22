@@ -64,3 +64,40 @@ def test_expired_delete_policy_queues_memory_for_removal():
         assert store.search("Geçici araştırma", namespace="research") == []
         assert store.list_records(namespace="research")[0]["id"] == persistent
         assert store.delete(expiring) is False
+
+
+def test_daily_retention_sweep_expires_short_term_records_archives_and_logs(tmp_path: Path):
+    with MemoryStore(tmp_path / "retention.db") as store:
+        short_id = store.add("Kısa süreli kullanıcı kaydı", kind="kisa_sureli", namespace="user")
+        archive_id = store.add("Süresi dolan arşiv kaydı", kind="olay", namespace="user",
+                               retention_until=1, retention_policy="archive_after_expiry")
+        keep_id = store.add("Araştırma kaydı korunmalı", namespace="research")
+        now_ms = 1_800_000_000_000
+        with store._lock, store._tx():
+            store._conn.execute("UPDATE records SET created_at=? WHERE id=?", (now_ms - 2_000, short_id))
+        result = store.apply_retention_policy(short_term_ttl_ms=1_000, now_ms=now_ms)
+        assert result["deleted"] == 2 and result["archived"] == 1 and result["skipped"] is False
+        assert store.list_records(namespace="user") == []
+        assert store.list_records(namespace="research")[0]["id"] == keep_id
+        exported = store.export_namespace("user")
+        assert len(exported) == 1 and exported[0]["id"] == archive_id and exported[0]["archived"] is True
+        repeated = store.apply_retention_policy(short_term_ttl_ms=1_000, now_ms=now_ms)
+        assert repeated["skipped"] is True
+        log = store._conn.execute("SELECT deleted_count,archived_count FROM retention_maintenance WHERE run_day=?",
+                                  (result["run_day"],)).fetchone()
+        assert tuple(log) == (2, 1)
+
+
+def test_namespace_wipe_removes_only_user_active_and_archived_records(tmp_path: Path):
+    with MemoryStore(tmp_path / "wipe.db") as store:
+        user = store.add("Kullanıcı kaydı", namespace="user")
+        research = store.add("Araştırma sonucu", namespace="research")
+        now_ms = 1_800_000_000_000
+        archived_user = store.add("Arşiv user", namespace="user", retention_until=1,
+                                  retention_policy="archive_after_expiry")
+        store.apply_retention_policy(short_term_ttl_ms=1000, now_ms=now_ms)
+        result = store.wipe_namespace("user")
+        assert result["deleted"] == 1 and result["archived_deleted"] == 1
+        assert store.export_namespace("user") == []
+        assert store.list_records(namespace="research")[0]["id"] == research
+        assert store.delete(user) is False and store.delete(archived_user) is False

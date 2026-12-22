@@ -780,6 +780,43 @@ def test_memory_namespace_filters_and_patch_edit(tmp_path):
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
 
+def test_memory_export_and_confirmed_wipe_are_limited_to_user_namespace(tmp_path):
+    from nyxzos.memory import MemoryStore
+
+    class MemoryBrain:
+        memory_db_path = tmp_path / "memory-privacy.db"
+        def answer(self, text):
+            return {"answer": text, "speaker": "Kalliope", "speaker_key": "dil", "route": ["dil"]}
+
+    app, thread, base = start(tmp_path, MemoryBrain)
+    try:
+        with MemoryStore(MemoryBrain.memory_db_path) as memory:
+            user_id = memory.add("Kullanıcı tercihi", namespace="user")
+            research_id = memory.add("Doğrulanmış kaynak kaydı", namespace="research")
+        status, headers, body = request(base + "/api/memory/export")
+        exported = json.loads(body)
+        assert status == 200 and "attachment" in headers["Content-Disposition"]
+        assert exported["namespace"] == "user"
+        assert [row["id"] for row in exported["records"]] == [user_id]
+
+        assert request(base + "/api/memory/wipe", "POST", {"confirm_text": "KULLANICI HAFIZASINI SIL"})[0] == 400
+        status, _, prepared = request(base + "/api/memory/wipe/prepare", "POST", {})
+        token = json.loads(prepared)["confirmation_token"]
+        assert status == 200 and token
+        assert request(base + "/api/memory/wipe", "POST",
+                       {"confirmation_token": token, "confirm_text": "yanlış"})[0] == 400
+        status, _, result = request(base + "/api/memory/wipe", "POST",
+                                    {"confirmation_token": token, "confirm_text": "KULLANICI HAFIZASINI SIL"})
+        assert status == 200 and json.loads(result)["namespace"] == "user"
+        with MemoryStore(MemoryBrain.memory_db_path) as memory:
+            assert memory.list_records(namespace="user") == []
+            assert [row["id"] for row in memory.list_records(namespace="research")] == [research_id]
+        assert request(base + "/api/memory/wipe", "POST",
+                       {"confirmation_token": token, "confirm_text": "KULLANICI HAFIZASINI SIL"})[0] == 403
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
 def _write_run_fixture(root, name="kalliope"):
     run = root / name
     generation = run / "gen-00000003"

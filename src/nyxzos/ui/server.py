@@ -9,6 +9,7 @@ import mimetypes
 import os
 import random
 import re
+import secrets
 import threading
 import time
 from datetime import datetime, timezone
@@ -145,6 +146,8 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
     model_donation_path = donation_path.with_name(donation_path.stem + ".model" + donation_path.suffix)
     donation_lock = threading.Lock()
     resource_lock = threading.RLock()
+    memory_wipe_tokens: dict[str, float] = {}
+    memory_wipe_lock = threading.Lock()
     expert_status_lock = threading.Lock()
     expert_status_cache = None
     expert_details_cache = None
@@ -158,11 +161,12 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                      Path(__file__).resolve().parents[3] / "data" / "sft_pilot")
     sft_pilot = SftPilotStore(pilot_dir)
     shared_memory = getattr(brain_factory, "memory_store", None)
+    owns_memory = False
     shared_curiosity = getattr(brain_factory, "curiosity_queue", None)
     shared_research = getattr(brain_factory, "research_journal", None)
 
     def memory_resource(brain=None):
-        nonlocal shared_memory
+        nonlocal shared_memory, owns_memory
         with resource_lock:
             candidate = getattr(brain, "memory", None) if brain is not None else None
             if shared_memory is None and candidate is not None:
@@ -170,7 +174,21 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             if shared_memory is None and memory_path is not None:
                 from nyxzos.memory import MemoryStore
                 shared_memory = MemoryStore(memory_path)
+                owns_memory = True
             return shared_memory
+
+    retention_stop = threading.Event()
+    retention_thread = None
+
+    def run_memory_retention():
+        memory = memory_resource()
+        maintain = getattr(memory, "apply_retention_policy", None) if memory is not None else None
+        if callable(maintain):
+            try:
+                return maintain()
+            except Exception:
+                return None
+        return None
 
     def curiosity_resource(brain=None):
         nonlocal shared_curiosity
@@ -842,6 +860,22 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                     return self._json(400, {"error": str(exc)})
                 except Exception as exc:
                     return self._json(500, {"error": f"Bellek okunamadı: {exc}"})
+            if path == "/api/memory/export":
+                try:
+                    memory = memory_resource()
+                    records = memory.export_namespace("user") if memory is not None else []
+                    payload = json.dumps({"namespace": "user", "records": records}, ensure_ascii=False, indent=2) + "\n"
+                    body = payload.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Disposition", 'attachment; filename="nyxzos-user-memory.json"')
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                except Exception as exc:
+                    return self._json(500, {"error": f"Kullanıcı belleği dışa aktarılamadı: {exc}"})
             if path == "/api/persona":
                 try:
                     payload = persona.get()
@@ -975,6 +1009,33 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             try: data=self._body()
             except PayloadTooLarge as e: return self._json(413,{"error":str(e)})
             except ValueError as e: return self._json(400,{"error":str(e)})
+            if path == "/api/memory/wipe/prepare":
+                if data:
+                    return self._json(400, {"error": "Hazırlık isteği boş JSON nesnesi olmalı"})
+                token = secrets.token_urlsafe(32)
+                with memory_wipe_lock:
+                    now = time.monotonic()
+                    memory_wipe_tokens.clear()
+                    memory_wipe_tokens[token] = now + 300.0
+                return self._json(200, {"confirmation_token": token, "expires_in_s": 300,
+                                        "warning": "Geri alınamaz: yalnız user namespace kayıtları kalıcı silinecek."})
+            if path == "/api/memory/wipe":
+                token = data.get("confirmation_token")
+                phrase = data.get("confirm_text")
+                if not isinstance(token, str) or not isinstance(phrase, str):
+                    return self._json(400, {"error": "Onay belirteci ve confirm_text gerekli"})
+                if phrase != "KULLANICI HAFIZASINI SIL":
+                    return self._json(400, {"error": "Onay metni eşleşmiyor"})
+                with memory_wipe_lock:
+                    expires = memory_wipe_tokens.pop(token, None)
+                if expires is None or expires < time.monotonic():
+                    return self._json(403, {"error": "Onay belirteci geçersiz veya süresi dolmuş; yeniden hazırlayın"})
+                try:
+                    memory = memory_resource()
+                    result = memory.wipe_namespace("user") if memory is not None else {"deleted": 0, "archived_deleted": 0}
+                    return self._json(200, {"ok": True, "namespace": "user", **result})
+                except Exception as exc:
+                    return self._json(500, {"error": f"Kullanıcı belleği silinemedi: {exc}"})
             if path == "/api/persona/rollback":
                 if not isinstance(data, dict) or set(data) - {"version"}:
                     return self._json(400, {"error": "yalnız isteğe bağlı version alanı kabul edilir"})
@@ -1390,9 +1451,24 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
     _close = server.server_close
 
     def server_close():
+        nonlocal retention_thread
+        retention_stop.set()
+        if retention_thread is not None and retention_thread.is_alive():
+            retention_thread.join(timeout=1.0)
         worker = shared_pandora.get("worker")
         if worker is not None:
             worker.stop()
         _close()
+        if owns_memory and shared_memory is not None:
+            shared_memory.close()
     server.server_close = server_close
+    if memory_path is not None or shared_memory is not None:
+        run_memory_retention()
+
+        def retention_loop():
+            while not retention_stop.wait(86_400):
+                run_memory_retention()
+
+        retention_thread = threading.Thread(target=retention_loop, name="nyxzos-memory-retention", daemon=True)
+        retention_thread.start()
     return server

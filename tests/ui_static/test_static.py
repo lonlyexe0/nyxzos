@@ -101,6 +101,17 @@ def test_all_clickables_are_real_buttons():
     assert '<button type="button" class="b"' in js
 
 
+def test_memory_panel_exports_user_data_and_requires_two_step_wipe_confirmation():
+    js = APP_JS.read_text(encoding="utf-8")
+    memory = js.split('} else if (appState.activePanel === "memory")', 1)[1].split(
+        '} else if (appState.activePanel === "curiosity")', 1
+    )[0]
+    for token in ("/api/memory/export", "/api/memory/wipe/prepare", "/api/memory/wipe",
+                  "memory:export", "memory:wipe-prepare", "memory:wipe-final",
+                  "KULLANICI HAFIZASINI SIL", "user namespace", "geri alinamaz"):
+        assert token in memory or token in js, f"Hafıza gizlilik denetimi eksik: {token}"
+
+
 def test_logo_version_and_expert_names_present():
     html = INDEX_HTML.read_text(encoding="utf-8")
     js = APP_JS.read_text(encoding="utf-8")
