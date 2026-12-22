@@ -110,17 +110,13 @@ def test_shuffle_permutation_is_built_once_per_epoch(tmp_path, monkeypatch):
     import nyxzos.data.parquet_stream as module
 
     calls = []
-    original = __import__("random").Random
+    original = module.np.random.default_rng
 
-    class CountingRandom:
-        def __init__(self, seed):
-            self.inner = original(seed)
+    def counting_rng(seed):  # sürüm 2: numpy permütasyonu (mimari ölçek denetimi)
+        calls.append(1)
+        return original(seed)
 
-        def shuffle(self, values):
-            calls.append(1)
-            self.inner.shuffle(values)
-
-    monkeypatch.setattr(module.random, "Random", CountingRandom)
+    monkeypatch.setattr(module.np.random, "default_rng", counting_rng)
     path = _source(tmp_path / "shuffle.parquet")
     stream = ParquetStream(path, ByteTokenizer(), 1, 7, seed=4, shuffle=True)
     assert len(calls) == 1
@@ -243,3 +239,35 @@ def test_data_report_excludes_memory_source_column(tmp_path):
     assert report["rows"] == 2
     assert report["unique_documents"] == 1
     assert report["quality_or_type_rejected"] == 1
+
+
+def test_scale_fixes_legacy_resume_compact_dedup_and_lazy_open(tmp_path):
+    """Mimari ölçek denetimi: (1) numpy karıştırma (sürüm 2), eski (sürüm 1) state AYNI sırayla sürer; (2) dedup
+    anahtarları 64 bit özet (state küçük), eski tam anahtarlı state okunur; (3) dosyalar açık tutulmaz (LRU ≤ 8)."""
+    import json
+    import os
+
+    import nyxzos.data.parquet_stream as module
+
+    paths = [_source(tmp_path / f"s{i}.parquet") for i in range(12)]
+    s = ParquetStream(paths, ByteTokenizer(), 1, 7, seed=4, shuffle=True)
+    assert s.order_version == 2 and s.dedup_format == 2 and len(s._open_files) == 0
+    for _ in range(40):
+        s.next_batch()
+    assert len(s._open_files) <= module._MAX_OPEN
+    st = json.loads(json.dumps(s.state_dict()))
+    assert st["order_version"] == 2 and all(len(x) == 16 for x in st["seen_content_hashes"] + st["seen_ids"])
+    nxt = [s.next_batch()[0].tolist() for _ in range(5)]
+    r = ParquetStream(paths, ByteTokenizer(), 1, 7, seed=4, shuffle=True, state=st)
+    assert [r.next_batch()[0].tolist() for _ in range(5)] == nxt  # devam birebir
+    # eski kayıt: sürüm alanları yok → Python listesi karıştırma + tam anahtarlar
+    legacy = dict(st)
+    legacy.pop("order_version")
+    legacy.pop("dedup_format")
+    old = ParquetStream(paths, ByteTokenizer(), 1, 7, seed=4, shuffle=True, state=legacy)
+    assert old.order_version == 1 and old.dedup_format == 1 and isinstance(old._row_order, list)
+    s.close()
+    fds = len(os.listdir("/dev/fd"))
+    many = ParquetStream(paths, ByteTokenizer(), 1, 7, seed=4)
+    assert len(os.listdir("/dev/fd")) == fds  # açılışta dosya tanıtıcısı tutulmaz
+    many.close()

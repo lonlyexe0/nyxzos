@@ -12,10 +12,11 @@ import random
 import time
 import warnings
 from bisect import bisect_right
-from collections import deque
+from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pyarrow.parquet as pq
 import torch
 
@@ -46,6 +47,11 @@ def _full_sha256(path: Path) -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             h.update(block)
     return h.hexdigest()
+
+
+ORDER_VERSION = 2  # karıştırma: 1 = Python listesi (eski), 2 = numpy permütasyonu
+DEDUP_FORMAT = 2  # dedup anahtarları: 1 = tam (eski), 2 = 64 bit özet
+_MAX_OPEN = 8  # aynı anda açık Parquet dosyası (LRU)
 
 
 def _file_identity(path: Path) -> dict[str, Any]:
@@ -116,15 +122,20 @@ class ParquetStream:
             path = raw_path.resolve()
             if not path.is_file():
                 raise ValueError(f"Parquet kaynağı normal dosya olmalı: {path}")
-            parquet = pq.ParquetFile(path)
-            if text_column not in parquet.schema_arrow.names:
+            # Ölçek: dosya AÇIK TUTULMAZ (500 dosya × 3 kaynak = 1000+ açık tanıtıcı, Drive FUSE'da risk); yalnız
+            # altbilgi (şema + row-group sayıları) okunur, okuma sırasında küçük LRU ile açılır.
+            meta = pq.read_metadata(path)
+            names = meta.schema.to_arrow_schema().names
+            if text_column not in names:
                 raise ValueError(f"Parquet metin sütunu yok ({path}): {text_column}")
             self.paths.append(path)
             self.identities.append(_file_identity(path))
-            self.parquets.append(parquet)
+            self.parquets.append({"names": names, "row_groups": [meta.row_group(i).num_rows
+                                                                 for i in range(meta.num_row_groups)]})
         self.text_column, self.id_column, self.source_column = text_column, id_column, source_column
-        self.has_ids = [id_column in parquet.schema_arrow.names for parquet in self.parquets]
-        self.has_source = [source_column in parquet.schema_arrow.names for parquet in self.parquets]
+        self.has_ids = [id_column in info["names"] for info in self.parquets]
+        self.has_source = [source_column in info["names"] for info in self.parquets]
+        self._open_files: "OrderedDict[int, Any]" = OrderedDict()
         self.tokenizer = tokenizer
         self.tokenizer_hash = str(getattr(tokenizer, "hash", ""))
         self.B, self.T = int(batch_size), int(seq_len)
@@ -138,8 +149,9 @@ class ParquetStream:
         self.benchmark_paths = [str(Path(path).expanduser().resolve()) for path in benchmark_paths]
         configured_capacity = self.document_filter.config.dedup_capacity
         self.dedup_capacity = configured_capacity if dedup_capacity is None else int(dedup_capacity)
-        self.row_counts = [[parquet.metadata.row_group(i).num_rows
-                            for i in range(parquet.num_row_groups)] for parquet in self.parquets]
+        self.row_counts = [list(info["row_groups"]) for info in self.parquets]
+        self.order_version = ORDER_VERSION
+        self.dedup_format = DEDUP_FORMAT
         self._row_groups: list[tuple[int, int]] = []
         self._row_group_ends: list[int] = []
         total_rows = 0
@@ -182,15 +194,50 @@ class ParquetStream:
             self.load_state_dict(state)
             self.resume_seconds = time.perf_counter() - start
 
+    def _dedup_key(self, doc_id: str) -> str:
+        """Dedup biçimi 2: belge kimliğinin 64 bit SHA-256 öneki (state'te sabit 16 karakter; FineWeb kimlikleri
+        ~47 karakter). 100k kapasitede çakışma olasılığı ~3e-10."""
+        if self.dedup_format < 2:
+            return doc_id
+        return hashlib.sha256(doc_id.encode("utf-8")).hexdigest()[:16]
+
+    def _parquet(self, file_no: int):
+        """Okuma anında aç; en çok _MAX_OPEN dosya açık kalır (LRU), çıkarılan kapatılır."""
+        pf = self._open_files.pop(file_no, None)
+        if pf is None:
+            pf = pq.ParquetFile(self.paths[file_no])
+        self._open_files[file_no] = pf
+        while len(self._open_files) > _MAX_OPEN:
+            _, old = self._open_files.popitem(last=False)
+            try:
+                old.close()
+            except Exception:  # noqa: BLE001 - kapanış hatası okumayı engellemez
+                pass
+        return pf
+
+    def close(self) -> None:
+        while self._open_files:
+            _, pf = self._open_files.popitem()
+            try:
+                pf.close()
+            except Exception:  # noqa: BLE001
+                pass
+
     def _make_row_order(self) -> range | list[int]:
         if not self.shuffle:
             return range(self.rank, self.distributed_rows, self.world_size)  # tembel: milyonlarca satırda liste RAM yakar
+        if getattr(self, "order_version", 1) >= 2:
+            # Ölçek (sürüm 2): numpy permütasyonu — 10M satırda 6,6 sn / 561 MB (Python listesi) yerine ~0,1 sn,
+            # int32 ile ~40 MB; dilimler kopya değil görünüm. Eski (sürüm 1) state'ler AYNI sırayla sürer.
+            dtype = np.int32 if len(self._rows) < 2 ** 31 else np.int64
+            perm = np.random.default_rng(self.seed + self.epoch).permutation(len(self._rows)).astype(dtype, copy=False)
+            return perm[:self.distributed_rows][self.rank::self.world_size]
         order = list(range(len(self._rows)))
         random.Random(self.seed + self.epoch).shuffle(order)
         return order[:self.distributed_rows][self.rank::self.world_size]
 
     def _row_at(self, position: int) -> tuple[int, int, int]:
-        row_index = self._row_order[position]
+        row_index = int(self._row_order[position])
         group_index = bisect_right(self._row_group_ends, row_index)
         previous_end = self._row_group_ends[group_index - 1] if group_index else 0
         file_no, row_group = self._row_groups[group_index]
@@ -214,7 +261,7 @@ class ParquetStream:
             visited += 1
             loaded_key = (self.file_index, self.row_group)
             if self._loaded_row_group != loaded_key:
-                parquet = self.parquets[self.file_index]
+                parquet = self._parquet(self.file_index)
                 columns = [self.text_column]
                 if self.has_ids[self.file_index]:
                     columns.append(self.id_column)
@@ -234,22 +281,24 @@ class ParquetStream:
                 continue
             cleaned, content_hash = prepared
             deduplicate = self.document_filter.config.deduplicate and self.dedup_capacity > 0
-            if deduplicate and doc_id is not None and doc_id in self._seen:
+            id_key = self._dedup_key(doc_id) if doc_id is not None else None
+            content_key = content_hash[:16] if self.dedup_format >= 2 else content_hash
+            if deduplicate and id_key is not None and id_key in self._seen:
                 continue
-            if deduplicate and content_hash in self._seen_content_hashes:
+            if deduplicate and content_key in self._seen_content_hashes:
                 continue
             if self.document_filter.leakage.check(cleaned).blocked:
                 continue
-            if deduplicate and doc_id is not None:
+            if deduplicate and id_key is not None:
                 if len(self.seen_ids) >= self.dedup_capacity:
                     self._seen.discard(self.seen_ids.popleft())
-                self.seen_ids.append(doc_id)
-                self._seen.add(doc_id)
+                self.seen_ids.append(id_key)
+                self._seen.add(id_key)
             if deduplicate:
                 if len(self.seen_content_hashes) >= self.dedup_capacity:
                     self._seen_content_hashes.discard(self.seen_content_hashes.popleft())
-                self.seen_content_hashes.append(content_hash)
-                self._seen_content_hashes.add(content_hash)
+                self.seen_content_hashes.append(content_key)
+                self._seen_content_hashes.add(content_key)
             self.document_id = doc_id
             self.document_tokens = list(self.tokenizer.encode(cleaned)) + [EOS_ID]
             self.document_token_pos = 0
@@ -299,6 +348,7 @@ class ParquetStream:
             "seed": self.seed, "shuffle": self.shuffle, "random_state": random.Random(self.seed + self.epoch).getstate(),
             "seen_ids": list(self.seen_ids), "dedup_capacity": self.dedup_capacity,
             "seen_content_hashes": list(self.seen_content_hashes),
+            "order_version": self.order_version, "dedup_format": self.dedup_format,
             "filter_version": self.filter_version,
             "filter_params": self.document_filter.config.__dict__.copy(),
             "benchmark_paths": list(self.benchmark_paths),
@@ -342,6 +392,9 @@ class ParquetStream:
             raise ValueError("Resume Parquet row-group yapısı değişmiş")
         self.seed, self.shuffle = int(state["seed"]), bool(state["shuffle"])
         self.epoch, self.row_order_pos = int(state["epoch"]), int(state["row_order_pos"])
+        # Eski kayıt (sürüm alanı yok) aynı karıştırma ve tam uzunluklu dedup anahtarlarıyla sürer (sessiz değişim yok)
+        self.order_version = int(state.get("order_version", 1))
+        self.dedup_format = int(state.get("dedup_format", 1))
         self._row_order = self._make_row_order()
         if not 0 <= self.row_order_pos <= self.rows_per_rank:
             raise ValueError("Resume row imleci aralık dışında")
