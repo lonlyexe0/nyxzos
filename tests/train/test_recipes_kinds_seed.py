@@ -75,18 +75,20 @@ def test_v5_heldout_separates_value_and_template_generalization():
     assert not {problem_key(p) for p in trained} & banned
 
 
-def test_all_v5_kinds_keep_four_train_templates_and_one_template_held_out():
+def test_all_v5_kinds_keep_all_train_templates_and_one_template_held_out():
     from nyxzos.data.synth_math import V5_KINDS
-    from nyxzos.train.recipes import curriculum_problems
+    from nyxzos.train.recipes import curriculum_problems, template_heldout_id
 
     heldout = heldout_sets_by_kind(V5_KINDS, (2,), 30)
-    template_bans = {(kind, 4) for kind in V5_KINDS}
+    template_bans = {(kind, template_heldout_id(kind)) for kind in V5_KINDS}
     banned = {problem_key(p) for items in heldout.values() for p in items}
     stages = curriculum_problems(800, [], seed=100, max_digits=3, kinds=V5_KINDS,
                                  banned_pairs=banned, banned_templates=template_bans)
     trained = [p for stage in stages for p in stage]
     for kind in V5_KINDS:
         base_name = f"{kind}_d0" if kind in NATURAL_HELDOUT_KINDS else f"{kind}_d2"
-        assert {p["template_id"] for p in heldout[base_name]} == {0, 1, 2, 3}
-        assert {p["template_id"] for p in heldout[base_name + "_sablon"]} == {4}
-        assert {p["template_id"] for p in trained if p["kind"] == kind} == {0, 1, 2, 3}, kind
+        heldout_id = template_heldout_id(kind)
+        train_ids = set(range(heldout_id))
+        assert {p["template_id"] for p in heldout[base_name]} == train_ids
+        assert {p["template_id"] for p in heldout[base_name + "_sablon"]} == {heldout_id}
+        assert {p["template_id"] for p in trained if p["kind"] == kind} == train_ids, kind
