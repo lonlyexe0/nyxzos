@@ -475,9 +475,43 @@ def test_model_summary_uses_loaded_weights_step_and_import_source(tmp_path):
     cfg.write_text(f"dil_run: {run}\nmat_run: {run}\n")
 
     summary = _model_summary(cfg)
-    assert "Kalliope: içe aktarılmış V4" in summary
-    assert "Urania: içe aktarılmış V4" in summary
+    assert "Kalliope: V4 arşivi" in summary
+    assert "Urania: V4 arşivi" in summary
     assert "param" in summary and "adım 9" in summary
+
+
+def test_model_summary_reports_v5_cooldown_source_and_training_tokens(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import nyxzos.cli.common as common
+    from nyxzos.ui.__main__ import _model_summary
+
+    run = tmp_path / "kalliope_v5_27500"
+    generation = run / "gen-00027500"
+    generation.mkdir(parents=True)
+    (run / "LATEST").write_text("gen-00027500\n")
+    (run / "import.json").write_text(json.dumps({
+        "archive_sha256": "a" * 64, "source_name": "ckpt-00027500-acde.tar", "step": 27500
+    }))
+    state = {"step": 27500, "tokens_seen": 1_234_567,
+             "meta": {"cooldown": {"steps": 500, "source_run": "kalliope_v5"}}}
+    (generation / "state.json").write_text(json.dumps(state))
+    (generation / "manifest.sha256").write_text("fixture")
+    cfg = tmp_path / "brain-v5.yaml"
+    cfg.write_text(f"dil_run: {run}\n")
+
+    class Parameter:
+        def numel(self):
+            return 23
+
+    monkeypatch.setattr(common, "load_run", lambda *a, **k: SimpleNamespace(
+        model=SimpleNamespace(parameters=lambda: [Parameter()]), state=state
+    ))
+    summary = _model_summary(cfg)
+    assert "Kalliope: V5 soğuma" in summary
+    assert "adım 27500" in summary
+    assert "eğitim tokenı 1 234 567" in summary
+    assert "V4" not in summary
 
 
 def test_model_summary_explicitly_marks_untrained_runs(tmp_path):

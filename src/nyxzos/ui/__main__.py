@@ -55,6 +55,43 @@ def _summary_run_fingerprint(run: Path, ckpt: str | None = None) -> tuple:
     return tuple(result)
 
 
+def _model_provenance(run: Path, state: dict) -> str:
+    """Stable human label from checkpoint metadata, not the UI or directory name."""
+    model_meta = state.get("meta") if isinstance(state.get("meta"), dict) else {}
+    if model_meta.get("cooldown"):
+        return "V5 soğuma"
+    source_type = str(model_meta.get("source_type") or model_meta.get("source_kind") or "").casefold()
+    if "cooldown" in source_type or "soğuma" in source_type:
+        return "V5 soğuma"
+    imported_path = run / "import.json"
+    if imported_path.is_file():
+        try:
+            imported = json.loads(imported_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            imported = {}
+        explicit = str(imported.get("source_type") or imported.get("source_kind") or "").casefold()
+        source_name = str(imported.get("source_name") or "").casefold()
+        if "cooldown" in explicit or "soğuma" in explicit:
+            return "V5 soğuma"
+        if "v5" in explicit or "depo" in explicit or source_name.startswith("ckpt-"):
+            return "V5 deposu"
+        if imported.get("archive_sha256"):
+            return "V4 arşivi"
+    if run.name.casefold() == "demo":
+        return "demo"
+    return "yerel model"
+
+
+def _model_detail_label(label: str, run: Path, state: dict, params: int) -> str:
+    source = _model_provenance(run, state)
+    step = int(state.get("step", 0))
+    tokens_seen = state.get("tokens_seen", state.get("training_tokens"))
+    details = f"{label}: {source} · {params:,} param · adım {step}"
+    if isinstance(tokens_seen, int) and not isinstance(tokens_seen, bool) and tokens_seen >= 0:
+        details += f" · eğitim tokenı {tokens_seen:,}"
+    return details.replace(",", " ")
+
+
 def _model_summary(config_path):
     """UI için gerçek checkpoint, yüklenen ağırlık sayısı ve kaynak durumunu özetle."""
     import yaml
@@ -102,19 +139,7 @@ def _model_summary(config_path):
                 continue
 
             params = sum(int(param.numel()) for param in loaded.model.parameters())
-            step = int(loaded.state.get("step", 0))
-            imported = run / "import.json"
-            if imported.is_file():
-                try:
-                    meta = json.loads(imported.read_text(encoding="utf-8"))
-                    source = "içe aktarılmış V4" if meta.get("archive_sha256") else "içe aktarılmış"
-                except (OSError, ValueError):
-                    source = "yerel checkpoint"
-            elif run.name.casefold() == "demo":
-                source = "demo"
-            else:
-                source = "yerel model"
-            parts.append(f"{label}: {source} · {params:,} param · adım {step}".replace(",", " "))
+            parts.append(_model_detail_label(label, run, loaded.state, params))
 
         summary = " · ".join(parts) if parts else "Kalliope: eğitilmemiş · Urania: eğitilmemiş"
         if len(_SUMMARY_CACHE) >= 64:
