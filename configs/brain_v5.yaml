@@ -2,9 +2,8 @@
 # Göreli run yolları bu dosyanın bulunduğu configs/ dizinine göre çözülür.
 #   python -m nyxzos.orchestrator --config configs/brain_v5.yaml --once "Kütlesi 5 kg olan bir cisim 10 metre yükseklikten bırakılırsa yere kaç saniyede düşer?"
 #   python -m nyxzos.ui --config configs/brain_v5.yaml --db runs/ui.db --open
-dil_run: ../runs/kalliope_v4
-# Soğuma sonrası Kalliope (V5 27,5k, val 3,53) yerel kopyası hazır olduğunda (lider karar verir):
-# dil_run: ../runs/kalliope_v5_27500
+# Kalliope V5 27,5k (soğuma sonrası; val 3,53, perplexity 69,6 — sahip ölçümü). Taban: ../runs/kalliope_v4
+dil_run: ../runs/kalliope_v5_27500
 #   yerel bağlama (soğuma deposu arşivi → çıkarım run'ı; depo yolu/adı yerel argüman, repoya yazılmaz):
 #   A=$(python -m nyxzos.train.upload latest --store <yerel_depo_kopyası> --run <soğuma_run_adı> [--step 27500])
 #   python -m nyxzos import-run --archive "$A" --tokenizer runs/kalliope_v4/tokenizer --out runs/kalliope_v5_27500 --no-optimizer
@@ -30,7 +29,7 @@ pandora:
   budget: 20
   cooldown_seconds: 300
 uncertainty:
-  threshold: 0.5   # eval_v5 kalibrasyonu (V4, kategori başına 10: doğru reddetme 10/10, gereksiz 1/83)
+  threshold: 0.65  # eval_v5 kalibrasyonu, Kalliope 27,5k (kategori başına 10; test: doğru reddetme 4/4, gereksiz 0/47 — küçük örneklem)
 device: auto
 generation:
   max_new_tokens: 128

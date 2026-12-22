@@ -70,7 +70,13 @@ dur() {
 }
 
 ui() {
-  [ -f "$RUN/LATEST" ] || egit
+  # Gerçek Kalliope (V5 27,5k) yerelde varsa V5 beyni varsayılan; yoksa demo (eğitilir)
+  if [ -f runs/kalliope_v5_27500/LATEST ] && [ -f configs/brain_v5.yaml ] && [ -z "${NYXZOS_DEMO:-}" ]; then
+    BRAIN_CFG=configs/brain_v5.yaml
+    echo "Model: Kalliope V5 27,5k (configs/brain_v5.yaml) — demo için NYXZOS_DEMO=1"
+  else
+    [ -f "$RUN/LATEST" ] || egit
+  fi
   if ! check_port_free; then
     echo "Hata: 127.0.0.1:${UI_PORT} portu dolu (başka bir NYXZOS arayüzü veya uygulama çalışıyor olabilir)." >&2
     echo "  Durdurmak için:    ./calistir.sh dur" >&2
