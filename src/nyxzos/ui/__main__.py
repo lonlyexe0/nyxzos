@@ -129,6 +129,8 @@ def build_parser():
     p.add_argument("--db",default="runs/ui.db")
     p.add_argument("--port",type=int,default=8765)
     p.add_argument("--open",action="store_true")
+    p.add_argument("--runs-dir",action="append",default=[], metavar="DIR",
+                   help="Ek salt okunur run kökü; birden çok kez verilebilir")
     return p
 
 
@@ -157,7 +159,7 @@ def main(argv=None):
     args=build_parser().parse_args(argv)
     brain_factory=make_brain_factory(args.config)
     static=Path(__file__).with_name("static")
-    server=create_app(args.db,brain_factory,static,port=args.port)
+    server=create_app(args.db,brain_factory,static,port=args.port,runs_dirs=args.runs_dir)
     url=f"http://127.0.0.1:{args.port}/"
     if args.open: webbrowser.open(url)
     try: server.serve_forever()
