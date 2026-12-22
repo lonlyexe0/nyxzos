@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter, defaultdict
 import json
 from pathlib import Path
 from typing import Any, Callable
@@ -17,20 +18,20 @@ _ROUTE_COST = {("mat", "dil"): 5.0, ("dil", "mat"): 2.0}
 def _experts(raw: Any) -> tuple[list[str], str | None]:
     if hasattr(raw, "experts"):
         intent = getattr(raw, "intent", None)
-        if getattr(raw, "addressed", None):
-            intent = f"addressed:{raw.addressed}"
-        elif intent == "not_yet" and getattr(raw, "target", None):
+        if intent == "not_yet" and getattr(raw, "target", None):
             intent = f"not_yet:{raw.target}"
+        elif getattr(raw, "addressed", None):
+            intent = f"addressed:{raw.addressed}"
         experts = list(raw.experts)
         if intent and intent.startswith("not_yet:") and getattr(raw, "target", None):
             experts = [raw.target]
         return experts, intent
     if isinstance(raw, dict):
         intent = raw.get("intent")
-        if raw.get("addressed"):
-            intent = f"addressed:{raw['addressed']}"
-        elif intent == "not_yet" and raw.get("target"):
+        if intent == "not_yet" and raw.get("target"):
             intent = f"not_yet:{raw['target']}"
+        elif raw.get("addressed"):
+            intent = f"addressed:{raw['addressed']}"
         experts = list(raw.get("experts", []))
         if intent and intent.startswith("not_yet:") and raw.get("target"):
             experts = [raw["target"]]
@@ -58,7 +59,10 @@ def score_router(predict: Callable[[dict[str, Any]], Any], rows: list[dict[str, 
     not_yet_correct = not_yet_total = 0
     costs = 0.0
     language: dict[str, list[int]] = {}
-    errors = []
+    confusion: dict[str, Counter[str]] = defaultdict(Counter)
+    subset_counts: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    error_counts: Counter[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = Counter()
+    error_examples: dict[tuple[str, str, tuple[str, ...], tuple[str, ...]], dict[str, Any]] = {}
     for row in rows:
         expected = list(row["experts"])
         pred, pred_intent = _experts(predict(row))
@@ -67,7 +71,23 @@ def score_router(predict: Callable[[dict[str, Any]], Any], rows: list[dict[str, 
         if str(row["intent"]).startswith("not_yet:"):
             not_yet_total += 1
             not_yet_correct += int(pred_intent == row["intent"] and pred == expected)
-        exact += int(pred == expected and pred_intent == row["intent"])
+        is_correct = pred == expected and pred_intent == row["intent"]
+        exact += int(is_correct)
+        expected_label = str(row["intent"])
+        predicted_label = str(pred_intent or "unspecified")
+        confusion[expected_label][predicted_label] += 1
+        groups = ["all", str(row.get("language", "unspecified")).lower()]
+        if len(expected) > 1:
+            groups.append("multi_category")
+        if expected_unknown:
+            groups.append("unknown")
+        if expected_label.startswith("addressed:"):
+            groups.append("addressed")
+        if expected_label.startswith("not_yet:"):
+            groups.append("not_yet")
+        for group in groups:
+            subset_counts[group][0] += int(is_correct)
+            subset_counts[group][1] += 1
         eset, pset = set(expected), set(pred)
         tp += len(eset & pset)
         fp += len(pset - eset)
@@ -82,15 +102,31 @@ def score_router(predict: Callable[[dict[str, Any]], Any], rows: list[dict[str, 
         lang = language.setdefault(row["language"], [0, 0])
         lang[0] += int(pred == expected and pred_intent == row["intent"])
         lang[1] += 1
-        if (pred != expected or pred_intent != row["intent"]) and len(errors) < 20:
-            errors.append({"id": row["id"], "text": row["text"], "expected": row["intent"],
-                           "predicted": pred_intent, "expected_experts": expected, "predicted_experts": pred})
+        if not is_correct:
+            signature = (expected_label, predicted_label, tuple(expected), tuple(pred))
+            error_counts[signature] += 1
+            if signature not in error_examples:
+                error_examples[signature] = {
+                    "id": row.get("id"), "text": row.get("text"), "expected": expected_label,
+                    "predicted": pred_intent, "expected_experts": expected, "predicted_experts": pred,
+                }
     exact_stats = rate_with_wilson(exact, len(rows))
     f1 = (2 * tp / (2 * tp + fp + fn)) if 2 * tp + fp + fn else 1.0
     unknown_precision = unknown_tp / (unknown_tp + unknown_fp) if unknown_tp + unknown_fp else 0.0
     unknown_recall = unknown_tp / (unknown_tp + unknown_fn) if unknown_tp + unknown_fn else 0.0
+    subset_report = {}
+    for name, (correct, total) in sorted(subset_counts.items()):
+        rate = rate_with_wilson(correct, total)
+        subset_report[name] = {"correct": correct, "n": total, "accuracy_pct": rate["pct"],
+                               "wilson_95_pct": rate["wilson_95_pct"]}
+    top_errors = []
+    for signature, count in sorted(error_counts.items(), key=lambda item: (-item[1], item[0]))[:30]:
+        top_errors.append({**error_examples[signature], "count": count})
     return {"n": len(rows), "exact_correct": exact, "accuracy_pct": exact_stats["pct"],
             "wilson_95_pct": exact_stats["wilson_95_pct"], "multilabel_micro_f1": 100 * f1,
+            "confusion_matrix": {expected: dict(sorted(predicted.items()))
+                                 for expected, predicted in sorted(confusion.items())},
+            "subsets": subset_report, "top_errors": top_errors,
             "unknown": {"tp": unknown_tp, "fp": unknown_fp, "fn": unknown_fn,
                         "precision_pct": 100 * unknown_precision, "recall_pct": 100 * unknown_recall},
             "not_yet": {"correct": not_yet_correct, "total": not_yet_total,
@@ -100,7 +136,7 @@ def score_router(predict: Callable[[dict[str, Any]], Any], rows: list[dict[str, 
                          for key, vals in sorted(language.items())},
             "cost": {"mean": costs / len(rows) if rows else 0.0,
                      "matrix": {"mat_to_dil": 5.0, "dil_to_mat": 2.0, "unknown_mismatch": 4.0}},
-            "sample_errors": errors}
+            "sample_errors": top_errors[:20]}
 
 
 def evaluate_routing(rows: list[dict[str, Any]], *, epochs: int = 150,
@@ -230,6 +266,14 @@ def main(argv: list[str] | None = None) -> int:
     report["config_experts"] = sorted(configured)
     report["ogrenilmis_kaynak"] = source
     report["learned_model_path"] = str(model_path) if source == "config_model" else None
+    # Kural tanısı yalnız eğitim split'inde üretilir. Kilitli test sonuçları bu tanıya
+    # girdi olarak verilmez; kuralları test örneklerinden ayarlamayı önler.
+    training_rows = [row for row in rows if row.get("split") == "train"]
+    if training_rows:
+        from nyxzos.orchestrator.router import route
+
+        report["egitim_kural_analizi"] = score_router(
+            lambda row: route(row["text"], available=row.get("available_experts")), training_rows)
     report["dataset_sha256"] = __import__("hashlib").sha256(
         "\n".join(json.dumps(r, ensure_ascii=False, sort_keys=True) for r in rows).encode()).hexdigest()
     args.out.parent.mkdir(parents=True, exist_ok=True)

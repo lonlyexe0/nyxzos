@@ -76,17 +76,24 @@ def test_adapt_helpers():
 
 
 def test_from_config_reads_run_representation(tmp_path):
-    from tests.orchestrator.test_config import fake_run, write_cfg
+    import importlib.util
+    from pathlib import Path
 
-    fake_run(tmp_path / "dil")
-    fake_run(tmp_path / "mat")
+    spec = importlib.util.spec_from_file_location("nyxzos_test_config_helpers",
+                                                  Path(__file__).with_name("test_config.py"))
+    helpers = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(helpers)
+
+    helpers.fake_run(tmp_path / "dil")
+    helpers.fake_run(tmp_path / "mat")
     (tmp_path / "mat" / "gosterim.json").write_text(json.dumps({"reverse_answer": True, "reverse_operands": True}))
-    b = Brain.from_config(write_cfg(tmp_path))
+    b = Brain.from_config(helpers.write_cfg(tmp_path))
     assert b.experts["mat"].representation["reverse_answer"] is True
     assert b.config["experts"]["mat"]["gosterim"]["kaynak"]["reverse_answer"] == "gosterim.json"
     assert not hasattr(b.experts["dil"], "representation")
     b.answer("12 + 7 kaç eder?")  # uçtan uca çalışır (rastgele model; değer önemsiz)
     # config ile geçersiz kılma (eski biçim mat_gosterim)
-    b2 = Brain.from_config(write_cfg(tmp_path, mat_gosterim={"reverse_answer": False, "reverse_operands": False}))
+    b2 = Brain.from_config(helpers.write_cfg(tmp_path, mat_gosterim={"reverse_answer": False, "reverse_operands": False}))
     assert not hasattr(b2.experts["mat"], "representation")
     assert b2.config["experts"]["mat"]["gosterim"]["kaynak"]["reverse_answer"] == "config"
