@@ -260,11 +260,19 @@ def route(text: str, available=None) -> RouteDecision:
     return plain
 
 
+# Dünya simülasyonu (V5 §12–13): sayısız, eylem-sonuç sorusu ("… itersem ne olur?", "… bırakırsam düşer mi?").
+# Sayı içeren fizik soruları fizik yolunda kalır (Atlas zinciri).
+_WORLD = re.compile(r"\b(?:itersem|itsem|iterse|bırakırsam|bırakırsak|düşürürsem|kaydırırsam|çekersem|itilirse|"
+                    r"bırakılırsa)\b.*\b(?:ne olur|düşer mi|nereye düşer|ne kadar sürede|kayar mı)")
+
+
 def _route_plain(text: str, avail=None) -> RouteDecision:
     avail = _available(None) if avail is None else avail
     norm = lower_tr(text.strip())
     if not norm:
         return RouteDecision(["dil"], "boş istek", "chat")
+    if _WORLD.search(norm) and not re.search(r"\d", norm):
+        return RouteDecision([], "eylem-sonuç sorusu → önce tahmin, sonra simülasyon (Gaia/dünya)", "world_sim")
     if _CODE.search(norm):
         if "kod" in avail:
             return RouteDecision(["kod"], "kod isteği → kod uzmanı", "code", target="kod")

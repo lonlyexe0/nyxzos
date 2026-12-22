@@ -12,6 +12,8 @@ names.AVAILABLE'a eklenmez (lider karar verir). Arayüz:
     python -m nyxzos.world_model train   --data runs/world.jsonl --out runs/gaia [--arch mlp] [--epochs 200]
     python -m nyxzos.world_model rollout --model runs/gaia --data runs/world.jsonl [--episode ID] [--steps N]
     python -m nyxzos.world_model surprise --model runs/gaia --data runs/world.jsonl [--threshold 3]
+    Önce tahmin, sonra simülasyon (world_model/loop.py): predict_then_simulate(env, obs, AnalyticPredictor() |
+        GaiaPredictor(wm), target=, verb=, force=, duration=, horizon=, journal=ResearchJournal) → RMSE + beklenmeyen olay
 """
 from nyxzos.world_model.core import (  # noqa: F401
     WorldConfig,
