@@ -1451,7 +1451,7 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     (extract_python_block + pyrun testleri) → pass@1 + Wilson. Çıktı <out>/ozet.json + <out>/preds.jsonl.
     Veri (güncel code_tasks): aile başına parametreli varyantlar (talimat dili/açıklama, çözüm varyantı, değişken
     adları, aile başına dört Türkçe istem kalıbı) ve split alanları: değer-ayrık (aynı aile/kalıp, farklı
-    gizli girdi), şablon-ayrık (aynı aile, görülmemiş Türkçe kalıp), aile-ayrık (dev/test aileleri).
+    gizli girdi), şablon-ayrık (aynı aile, görülmemiş kalıp), aile-ayrık (dev/test aileleri).
     Her görev pyrun sandbox'ında gizli testlerle doğrulanır. Benzersizlik VARSAYILMAZ, ölçülür:
     ozet.train.benzersiz_oran = benzersiz
     eğitim metni / eğitim örneği; < %50 ise "uyari" (eski tek-çözüm verisinde ≈ %13, güncel veride ≈ %100).
@@ -1502,10 +1502,11 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
                                      set_name="aile_ayrik")
     write_preds(out / "preds.jsonl", preds)
     train_solutions = {t["solution"] for t in train_t}
+    train_family_ids = sorted({t["family_id"] for t in train_t})
     oran = len(set(texts)) / max(len(train_t), 1)
     ozet = {"recipe": "hephaistos_smoke", "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı (yalnız lider koşar)",
             "device": dev, "params": n_params, "vocab": tok.vocab_size, "steps": steps, "seq_len": seq_len,
-            "train": {"n": len(train_t), "families": sorted({t["family_id"] for t in train_t}),
+            "train": {"n": len(train_t), "families": train_family_ids, "family_ids": train_family_ids,
                       "benzersiz_egitim_metni": len(set(texts)), "benzersiz_oran": oran,
                       "uzun_atilan": stream.dropped[0]},
             "val": {"deger_ayrik": {"n": len(val_value), "families": sorted({t["family_id"] for t in val_value}),

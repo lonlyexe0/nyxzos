@@ -431,7 +431,9 @@ def _make_task(index: int, seed: int) -> dict[str, str]:
         raise ValueError(f"test vakası yazılmamış görev ailesi: {family}")
     variant_index = index // len(specs)
     language = "tr" if variant_index % 2 == 0 else "en"
-    template_index = (variant_index // 2) % 4
+    # Put one heldout template in the first four variants so short recipe smokes
+    # still exercise the marked split. Across TR variants this visits all 4 IDs.
+    template_index = (0, 3, 1, 2)[(variant_index // 2) % 4]
     if language == "tr":
         instruction_templates = (
             "İstenen işlemi uygula: {task}",
@@ -463,9 +465,11 @@ def _make_task(index: int, seed: int) -> dict[str, str]:
     tests = _case_tests(cases)
     family_split = _family_split_map(seed)[family]
     template_id = f"{family}:{language}:{template_index}"
-    template_holdout = family_split == "train" and language == "tr" and template_index == 3
+    template_holdout = (family_split == "train" and
+                        ((language == "tr" and template_index == 3)
+                         or (language == "en" and template_index == 0)))
     value_holdout = (family_split == "train" and language == "tr" and template_index == 1
-                     and variant_index >= 6)
+                     and variant_index >= 4)
     value_id = hashlib.sha256(tests.encode("utf-8")).hexdigest()
     in_family_validation = template_holdout
     # Keep `split` family-only (train/dev/test) for existing recipe consumers.
@@ -514,7 +518,7 @@ def split_tasks_v5(tasks: list[dict]) -> tuple[list[dict], list[dict], list[dict
         raise RuntimeError("değer-ayrık heldout eğitim girdisiyle çakışıyor")
     return train, value, template, family, {
         "deger_ayrik": "aynı aile/şablon, farklı test girdileri",
-        "sablon_ayrik": "aynı aile, eğitimde görülmemiş Türkçe instruction_template_id",
+        "sablon_ayrik": "aynı aile, eğitimde görülmemiş instruction_template_id",
         "aile_ayrik": "family_split dev/test; aile bütünü eğitim dışında",
     }
 
