@@ -68,6 +68,103 @@ def test_unknown_step_fails_before_running_handlers(tmp_path):
     assert called == []
 
 
+def test_t1_is_an_optional_hepsi_step(tmp_path):
+    seen = []
+    handlers = {name: (lambda ctx, n=name: seen.append(n)) for name in colab.STEP_ORDER}
+    handlers["t1"] = lambda _ctx: seen.append("t1")
+    summary = colab.run_steps("hepsi", out=tmp_path, dry_run=True, handlers=handlers, include_t1=True)
+    assert seen == [*colab.STEP_ORDER[:3], "t1", *colab.STEP_ORDER[3:]]
+    assert next(row for row in summary if row["step"] == "t1")["status"] == "done"
+
+
+def test_t1_dry_run_reuses_same_run_for_second_session(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_train(ctx, **kwargs):
+        calls.append(kwargs)
+        kwargs["run"].mkdir(parents=True, exist_ok=True)
+        return 0
+
+    monkeypatch.setattr(colab, "_call_train", fake_train)
+    ctx = colab.StepContext(tmp_path, tmp_path / "t1", True, False, colab.FIXTURES)
+    colab._run_t1(ctx)
+    # Simulate a fresh Colab session reopening the same output directory.
+    colab._run_t1(colab.StepContext(tmp_path, tmp_path / "t1", True, True, colab.FIXTURES))
+    assert len(calls) == 2
+    assert calls[0]["run"] == calls[1]["run"]
+    assert calls[0]["run"].is_dir()
+
+
+def test_t1_forwards_config_eval_leakage_and_upload_and_resolves_parent(tmp_path, monkeypatch):
+    calls = []
+    parent_gen = tmp_path / "parent" / "gen-00027500"
+    parent_gen.mkdir(parents=True)
+    (parent_gen / "state.json").write_text(json.dumps({"step": 27500}), encoding="utf-8")
+    monkeypatch.setenv("NYXZOS_T1_PARENT", str(tmp_path / "parent"))
+    monkeypatch.setenv("NYXZOS_T1_PARENT_UPLOAD_RUN", "cooldown-parent")
+    monkeypatch.setenv("NYXZOS_UPLOAD_DIR", str(tmp_path / "drive"))
+    monkeypatch.setenv("NYXZOS_T1_UPLOAD_RUN", "t1-target")
+    monkeypatch.setenv("NYXZOS_TOKENIZER_DIR", str(tmp_path / "tokenizer"))
+    monkeypatch.setenv("NYXZOS_EVAL_SUITE_DIR", str(tmp_path / "fixed-eval"))
+    for key in ("NYXZOS_DATA_ROOT", "NYXZOS_DATA_TR_GENERAL", "NYXZOS_DATA_TR_EDU_SCI",
+                "NYXZOS_DATA_EN_GENERAL", "NYXZOS_DATA_MATH_LOGIC"):
+        monkeypatch.setenv(key, str(tmp_path / key))
+
+    from nyxzos.train import v4_continue
+    monkeypatch.setattr(v4_continue, "resolve_start", lambda run, upload_dir, upload_run, tok_dir:
+                        (parent_gen, "depo (adım 27500)"))
+    package = types.ModuleType("nyxzos.train")
+    package.__path__ = []
+    train_module = types.ModuleType("nyxzos.train.__main__")
+    train_module.main = lambda argv: calls.append(argv) or 0
+    monkeypatch.setitem(sys.modules, "nyxzos.train", package)
+    monkeypatch.setitem(sys.modules, "nyxzos.train.__main__", train_module)
+    ctx = colab.StepContext(tmp_path, tmp_path / "t1", False, False, colab.FIXTURES)
+
+    result = colab._run_t1(ctx)
+
+    argv = calls[0]
+    assert result["parent_source"] == "depo (adım 27500)"
+    assert argv[argv.index("--config") + 1].endswith("configs/kalliope_v5_t1.yaml")
+    assert argv[argv.index("--init-from") + 1] == str(parent_gen)
+    assert argv[argv.index("--eval-suite-data") + 1] == str(tmp_path / "fixed-eval")
+    assert argv[argv.index("--benchmark-file") + 1] == str(tmp_path / "fixed-eval")
+    assert argv[argv.index("--upload-dir") + 1] == str(tmp_path / "drive")
+    assert argv[argv.index("--upload-run") + 1] == "t1-target"
+
+
+def test_t1_second_vm_restores_target_from_upload_before_parent_lookup(tmp_path, monkeypatch):
+    import nyxzos.train.checkpoint as checkpoint
+    import nyxzos.train.upload as upload
+    from nyxzos.train import v4_continue
+
+    run = tmp_path / "t1-run"
+    upload_dir = tmp_path / "drive"
+    upload_dir.mkdir()
+    restored = run / "gen-00000009"
+    calls = []
+    monkeypatch.setattr(checkpoint, "latest_checkpoint", lambda _run: None)
+    monkeypatch.setattr(upload, "list_records", lambda _backend, _name: [{"step": 9}])
+    monkeypatch.setattr(v4_continue, "resolve_start", lambda *args:
+                        calls.append(args) or (restored, "depo (adım 9)"))
+
+    result = colab._resolve_t1_target(run, upload_dir=upload_dir, upload_run="target", tokenizer=tmp_path / "tok")
+
+    assert result == (restored, "depo (adım 9)")
+    assert calls == [(run, upload_dir, "target", tmp_path / "tok")]
+
+
+def test_t1_config_uses_weighted_sources_and_fixed_suite():
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    config = yaml.safe_load((root / "configs/kalliope_v5_t1.yaml").read_text(encoding="utf-8"))
+    assert config["data"]["format"] == "parquet"
+    assert [source["ratio"] for source in config["data"]["sources"]] == [0.70, 0.15, 0.10, 0.05]
+    assert config["training"]["max_minutes"] > 0
+    assert config["eval_suite"]["id"] == "nyxzos-v5-fixed-5percat-seed1234"
+
+
 def test_top_level_command_registry_exposes_colab():
     assert COMMAND_MODULES["colab"] == "nyxzos.colab.__main__"
 

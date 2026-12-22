@@ -13,10 +13,12 @@ from typing import Callable
 
 DEFAULT_OUT = Path(os.environ.get("NYXZOS_RUNS_DIR", "runs/colab"))
 STEP_ORDER = ("olcum", "veri", "t0t1", "buyume", "kalliope_sft", "gaia", "atlas_heph", "learn")
+OPTIONAL_STEPS = ("t1",)
 NOTEBOOKS = {
     "olcum": "03_a100_olcum.ipynb",
     "veri": "04_faz1_veri.ipynb",
     "t0t1": "05_t0_t1_egitim.ipynb",
+    "t1": "05_t0_t1_egitim.ipynb",
     "buyume": "06_buyume_deneyi.ipynb",
     "kalliope_sft": "07_kalliope_sft.ipynb",
     "gaia": "08_gaia.ipynb",
@@ -321,6 +323,109 @@ def _run_t0t1(ctx: StepContext) -> dict:
             "eval_returncode": eval_rc, "run_dir": str(run)}
 
 
+def _resolve_t1_parent(*, tokenizer: Path) -> tuple[Path, str]:
+    """T1 ebeveynini yalnız ortamdan al; yerel run ile doğrulanmış depoyu resolve_start birleştirir."""
+    from nyxzos.train.v4_continue import resolve_start
+
+    raw_parent = os.environ.get("NYXZOS_T1_PARENT")
+    if not raw_parent:
+        raise ValueError("T1 ebeveyni gerekli: 27,5k soğuma run yolunu NYXZOS_T1_PARENT ile verin")
+    parent = Path(raw_parent).expanduser()
+    upload_dir = Path(os.environ["NYXZOS_UPLOAD_DIR"]).expanduser() if os.environ.get("NYXZOS_UPLOAD_DIR") else None
+    upload_run = os.environ.get("NYXZOS_T1_PARENT_UPLOAD_RUN") or parent.name
+    generation, source = resolve_start(parent, upload_dir, upload_run, tokenizer)
+    try:
+        parent_step = int(json.loads((Path(generation) / "state.json").read_text(encoding="utf-8"))["step"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"T1 ebeveyn checkpoint state.json okunamadı: {generation}") from exc
+    if parent_step != 27500:
+        raise ValueError(f"T1 ebeveyni 27.500 adımlı soğuma kaydı olmalı; bulunan adım {parent_step}")
+    return Path(generation), source
+
+
+def _resolve_t1_target(run: Path, *, upload_dir: Path | None, upload_run: str, tokenizer: Path):
+    """İkinci Colab VM'de T1 hedefini doğrulanmış upload deposundan yerel run'a kur."""
+    from nyxzos.train.checkpoint import latest_checkpoint
+
+    local = latest_checkpoint(run)
+    remote_records = []
+    if upload_dir is not None and upload_dir.is_dir():
+        from nyxzos.train.upload import LocalDirBackend, list_records
+
+        remote_records = list_records(LocalDirBackend(upload_dir), upload_run)
+    if local is None and not remote_records:
+        return None
+    from nyxzos.train.v4_continue import resolve_start
+
+    generation, source = resolve_start(run, upload_dir, upload_run, tokenizer)
+    return Path(generation), source
+
+
+def _config_path_value(value):
+    """Yalnız T1'nin eval yolu için train config'le aynı ${ENV:-fallback} çözümlemesi."""
+    if not isinstance(value, str):
+        return value
+    import re
+
+    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}",
+                  lambda match: os.environ.get(match.group(1), match.group(2) or ""), value)
+
+
+def _run_t1(ctx: StepContext) -> dict:
+    """T1: soğuma checkpoint'inden ağırlık init'i, ağırlıklı Parquet, sabit eval ve upload ile devam."""
+    run = ctx.step_out / "kalliope_v5_t1"
+    ctx.step_out.mkdir(parents=True, exist_ok=True)
+    if ctx.dry_run:
+        # Küçük fixture'lı CPU yolu; sonraki ayrı çağrı aynı out dizininden checkpoint resume eder.
+        model = ctx.step_out / "dry_model.yaml"
+        _write_yaml(model, {"vocab_size": 256, "d_model": 32, "n_layers": 1, "n_heads": 2,
+                            "d_ff": 64, "max_seq_len": 64})
+        data = ctx.fixture_dir / "tiny_corpus.txt"
+        rc = _call_train(ctx, data=data, run=run, model=model, steps=2, eval_suite={
+            "data": ctx.fixture_dir / "eval_v5", "every": 1, "per_category": 1, "seed": 1234, "max_new": 8})
+        return {"train_returncode": rc, "run_dir": str(run), "mode": "dry-run-fixture"}
+
+    import yaml
+    from nyxzos.train.__main__ import main as train_main
+
+    config_path = Path("configs/kalliope_v5_t1.yaml")
+    if not config_path.is_file():
+        raise FileNotFoundError(f"T1 yapılandırması bulunamadı: {config_path}")
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    eval_value = ((config.get("eval_suite") or {}).get("data_dir") or
+                  "${NYXZOS_EVAL_SUITE_DIR:-tests/fixtures/eval_v5}")
+    eval_dir = Path(_config_path_value(eval_value)).expanduser()
+    if not eval_dir.is_dir():
+        raise FileNotFoundError(f"T1 sabit eval kümesi bulunamadı: {eval_dir}")
+    tokenizer_value = _config_path_value(config.get("tokenizer"))
+    tokenizer = Path(tokenizer_value).expanduser() if tokenizer_value else run / "tokenizer"
+    upload_dir = Path(os.environ["NYXZOS_UPLOAD_DIR"]).expanduser() if os.environ.get("NYXZOS_UPLOAD_DIR") else None
+    upload_run = os.environ.get("NYXZOS_T1_UPLOAD_RUN") or run.name
+
+    # Hedef run'da önceki oturum checkpoint'i varsa ebeveyne geri dönme; yerel/depo adımı sürer.
+    target = _resolve_t1_target(run, upload_dir=upload_dir, upload_run=upload_run, tokenizer=tokenizer)
+    parent_gen, parent_source = (None, None)
+    if target is None:
+        parent_gen, parent_source = _resolve_t1_parent(tokenizer=tokenizer)
+
+    argv = ["--config", str(config_path), "--out", str(run), "--eval-suite-data", str(eval_dir),
+            "--eval-suite-every", str((config.get("eval_suite") or {}).get("every", 500)),
+            "--eval-suite-per-category", str((config.get("eval_suite") or {}).get("per_category", 5)),
+            "--eval-suite-seed", str((config.get("eval_suite") or {}).get("seed", 1234)),
+            "--benchmark-file", str(eval_dir)]
+    if parent_gen is not None:
+        argv += ["--init-from", str(parent_gen)]
+    if upload_dir is not None:
+        argv += ["--upload-dir", str(upload_dir), "--upload-run", upload_run]
+    hw_profile = os.environ.get("NYXZOS_HW_PROFILE")
+    if hw_profile:
+        argv += ["--hw-profile", hw_profile]
+    rc = train_main(argv)
+    return {"train_returncode": rc, "run_dir": str(run), "parent_source": parent_source,
+            "target_resume_source": target[1] if target else None,
+            "eval_suite_id": (config.get("eval_suite") or {}).get("id")}
+
+
 def _run_buyume(ctx: StepContext) -> dict:
     from nyxzos.growth.experiment import main as growth_main
 
@@ -515,6 +620,7 @@ DEFAULT_HANDLERS: dict[str, Callable[[StepContext], object]] = {
     "olcum": _run_olcum,
     "veri": _run_veri,
     "t0t1": _run_t0t1,
+    "t1": _run_t1,
     "buyume": _run_buyume,
     "kalliope_sft": _run_kalliope_sft,
     "gaia": _run_gaia,
@@ -524,13 +630,17 @@ DEFAULT_HANDLERS: dict[str, Callable[[StepContext], object]] = {
 
 
 def run_steps(step: str, *, out: str | Path = DEFAULT_OUT, dry_run: bool = False,
-              resume: bool = False, handlers: dict[str, Callable[[StepContext], object]] | None = None) -> list[dict]:
-    if step != "hepsi" and step not in STEP_ORDER:
-        raise ValueError(f"Bilinmeyen Colab adımı: {step}; seçenekler: {', '.join((*STEP_ORDER, 'hepsi'))}")
+              resume: bool = False, include_t1: bool = False,
+              handlers: dict[str, Callable[[StepContext], object]] | None = None) -> list[dict]:
+    if step != "hepsi" and step not in (*STEP_ORDER, *OPTIONAL_STEPS):
+        raise ValueError(f"Bilinmeyen Colab adımı: {step}; seçenekler: {', '.join((*STEP_ORDER, *OPTIONAL_STEPS, 'hepsi'))}")
     root = Path(out)
     root.mkdir(parents=True, exist_ok=True)
     runners = DEFAULT_HANDLERS if handlers is None else handlers
-    names = STEP_ORDER if step == "hepsi" else (step,)
+    if step == "hepsi":
+        names = (*STEP_ORDER[:3], "t1", *STEP_ORDER[3:]) if include_t1 else STEP_ORDER
+    else:
+        names = (step,)
     summaries = []
     for name in names:
         marker = root / f"{name}.done"
@@ -556,17 +666,19 @@ def run_steps(step: str, *, out: str | Path = DEFAULT_OUT, dry_run: bool = False
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m nyxzos colab")
-    parser.add_argument("adim", choices=(*STEP_ORDER, "hepsi"))
+    parser.add_argument("adim", choices=(*STEP_ORDER, *OPTIONAL_STEPS, "hepsi"))
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--dry-run", action="store_true", help="tests/fixtures, CPU, üç adım")
     parser.add_argument("--resume", action="store_true", help="aynı çalışma kipindeki .done adımlarını atla")
+    parser.add_argument("--include-t1", action="store_true", help="hepsi zincirine isteğe bağlı T1 devam adımını ekle")
     args = parser.parse_args(argv)
     try:
         drive_mount = Path(os.environ.get("NYXZOS_DRIVE_MOUNT", "/content/drive"))
         _ensure_drive_mounted(args.out, drive_mount, dry_run=args.dry_run)
         if os.environ.get("NYXZOS_UPLOAD_DIR"):
             _ensure_drive_mounted(Path(os.environ["NYXZOS_UPLOAD_DIR"]), drive_mount, dry_run=args.dry_run)
-        result = run_steps(args.adim, out=args.out, dry_run=args.dry_run, resume=args.resume)
+        result = run_steps(args.adim, out=args.out, dry_run=args.dry_run, resume=args.resume,
+                           include_t1=args.include_t1)
     except (FileNotFoundError, ValueError, RuntimeError, TimeoutError) as exc:
         parser.error(str(exc))
     print(json.dumps({"out": str(args.out), "steps": result}, ensure_ascii=False))
