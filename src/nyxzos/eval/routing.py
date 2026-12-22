@@ -10,8 +10,6 @@ import yaml
 
 from nyxzos.eval.routing_set import generate_routing_set
 from nyxzos.eval.suite import rate_with_wilson
-from nyxzos.orchestrator.learned_router import fit, learned_route
-from nyxzos.orchestrator.router import route
 
 _ROUTE_COST = {("mat", "dil"): 5.0, ("dil", "mat"): 2.0}
 
@@ -23,14 +21,20 @@ def _experts(raw: Any) -> tuple[list[str], str | None]:
             intent = f"addressed:{raw.addressed}"
         elif intent == "not_yet" and getattr(raw, "target", None):
             intent = f"not_yet:{raw.target}"
-        return list(raw.experts), intent
+        experts = list(raw.experts)
+        if intent and intent.startswith("not_yet:") and getattr(raw, "target", None):
+            experts = [raw.target]
+        return experts, intent
     if isinstance(raw, dict):
         intent = raw.get("intent")
         if raw.get("addressed"):
             intent = f"addressed:{raw['addressed']}"
         elif intent == "not_yet" and raw.get("target"):
             intent = f"not_yet:{raw['target']}"
-        return list(raw.get("experts", [])), intent
+        experts = list(raw.get("experts", []))
+        if intent and intent.startswith("not_yet:") and raw.get("target"):
+            experts = [raw["target"]]
+        return experts, intent
     if isinstance(raw, (list, tuple)):
         return [str(x) for x in raw], None
     raise TypeError(f"yönlendirici çıktısı geçersiz: {type(raw).__name__}")
@@ -51,6 +55,7 @@ def score_router(predict: Callable[[dict[str, Any]], Any], rows: list[dict[str, 
     exact = 0
     tp = fp = fn = 0
     unknown_tp = unknown_fp = unknown_fn = 0
+    not_yet_correct = not_yet_total = 0
     costs = 0.0
     language: dict[str, list[int]] = {}
     errors = []
@@ -59,6 +64,9 @@ def score_router(predict: Callable[[dict[str, Any]], Any], rows: list[dict[str, 
         pred, pred_intent = _experts(predict(row))
         expected_unknown = row["intent"] == "out_of_scope"
         predicted_unknown = pred_intent == "out_of_scope"
+        if str(row["intent"]).startswith("not_yet:"):
+            not_yet_total += 1
+            not_yet_correct += int(pred_intent == row["intent"] and pred == expected)
         exact += int(pred == expected and pred_intent == row["intent"])
         eset, pset = set(expected), set(pred)
         tp += len(eset & pset)
@@ -85,6 +93,8 @@ def score_router(predict: Callable[[dict[str, Any]], Any], rows: list[dict[str, 
             "wilson_95_pct": exact_stats["wilson_95_pct"], "multilabel_micro_f1": 100 * f1,
             "unknown": {"tp": unknown_tp, "fp": unknown_fp, "fn": unknown_fn,
                         "precision_pct": 100 * unknown_precision, "recall_pct": 100 * unknown_recall},
+            "not_yet": {"correct": not_yet_correct, "total": not_yet_total,
+                        "accuracy_pct": 100 * not_yet_correct / not_yet_total if not_yet_total else None},
             "language": {key: {"correct": vals[0], "total": vals[1],
                                 "accuracy_pct": 100 * vals[0] / vals[1] if vals[1] else 0.0}
                          for key, vals in sorted(language.items())},
@@ -93,7 +103,10 @@ def score_router(predict: Callable[[dict[str, Any]], Any], rows: list[dict[str, 
             "sample_errors": errors}
 
 
-def evaluate_routing(rows: list[dict[str, Any]], *, epochs: int = 150) -> dict[str, Any]:
+def evaluate_routing(rows: list[dict[str, Any]], *, epochs: int = 150,
+                     rules_predictor: Callable[[dict[str, Any]], Any] | None = None,
+                     learned_predictor: Callable[[dict[str, Any]], Any] | None = None,
+                     model_meta: dict[str, Any] | None = None) -> dict[str, Any]:
     train_dev = [row for row in rows if row["split"] in ("train", "dev")]
     test = [row for row in rows if row["split"] == "test"]
     if not train_dev or not test:
@@ -102,16 +115,18 @@ def evaluate_routing(rows: list[dict[str, Any]], *, epochs: int = 150) -> dict[s
         raise ValueError("şablon ailesi train/dev ile test arasında örtüşüyor")
     # Mevcut LearnedRouter üç uzman kümesini öğrenir; doğrudan hitap ve bilinmeyen uzman
     # davranışlarını learned_route mevcut güvenli kural katmanında tutar.
-    model = fit(train_dev, features="ngram", k=3, epochs=epochs)
+    if rules_predictor is None or learned_predictor is None:
+        from nyxzos.orchestrator.learned_router import fit, learned_route
+        from nyxzos.orchestrator.router import route
 
-    def rules(row):
-        return route(row["text"], available=row["available_experts"])
+        model = fit(train_dev, features="ngram", k=3, epochs=epochs)
+        rules_predictor = rules_predictor or (lambda row: route(row["text"], available=row["available_experts"]))
+        learned_predictor = learned_predictor or (
+            lambda row: learned_route(model, row["text"], available=row["available_experts"]))
+        model_meta = model.meta
 
-    def learned(row):
-        return learned_route(model, row["text"], available=row["available_experts"])
-
-    rule_scores = score_router(rules, test)
-    learned_scores = score_router(learned, test)
+    rule_scores = score_router(rules_predictor, test)
+    learned_scores = score_router(learned_predictor, test)
     rlo, rhi = rule_scores["wilson_95_pct"]
     llo, lhi = learned_scores["wilson_95_pct"]
     recommend_learned = llo > rhi
@@ -121,7 +136,7 @@ def evaluate_routing(rows: list[dict[str, Any]], *, epochs: int = 150) -> dict[s
             "karar_gerekcesi": ("bağımsız test Wilson %95 aralıkları ayrık ve öğrenilmiş daha yüksek"
                                 if recommend_learned else
                                 "öğrenilmiş yönlendirici bağımsız testte Wilson %95 ile anlamlı üstün değil"),
-            "model_meta": model.meta}
+            "model_meta": model_meta or {}}
 
 
 def main(argv: list[str] | None = None) -> int:
