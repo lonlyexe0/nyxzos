@@ -1,0 +1,26 @@
+{
+  "source": "NYXZOS tarafından elle yazılmış çekirdek Türkçe sözlük örnekleri",
+  "license": "CC0-1.0",
+  "entries": [
+    ["mutlu", {"synonym": "sevinçli", "antonym": "üzgün"}],
+    ["hızlı", {"synonym": "çabuk", "antonym": "yavaş"}],
+    ["büyük", {"synonym": "iri", "antonym": "küçük"}],
+    ["kolay", {"synonym": "basit", "antonym": "zor"}],
+    ["cesur", {"synonym": "yiğit", "antonym": "korkak"}],
+    ["sıcak", {"synonym": "ılık", "antonym": "soğuk"}],
+    ["temiz", {"synonym": "pak", "antonym": "kirli"}],
+    ["güzel", {"synonym": "hoş", "antonym": "çirkin"}],
+    ["yakın", {"synonym": "civar", "antonym": "uzak"}],
+    ["zengin", {"synonym": "varlıklı", "antonym": "yoksul"}],
+    ["akıllı", {"synonym": "zeki", "antonym": "akılsız"}],
+    ["eski", {"synonym": "kadim", "antonym": "yeni"}],
+    ["sessiz", {"synonym": "sakin", "antonym": "gürültülü"}],
+    ["ince", {"synonym": "narin", "antonym": "kalın"}],
+    ["geniş", {"synonym": "ferah", "antonym": "dar"}],
+    ["doğru", {"synonym": "hakiki", "antonym": "yanlış"}],
+    ["neşeli", {"synonym": "şen", "antonym": "kederli"}],
+    ["güçlü", {"synonym": "kuvvetli", "antonym": "zayıf"}],
+    ["özenli", {"synonym": "dikkatli", "antonym": "özensiz"}],
+    ["parlak", {"synonym": "ışıklı", "antonym": "mat"}]
+  ]
+}

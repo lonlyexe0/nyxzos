@@ -21,7 +21,7 @@ _WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
 _MATH_CATEGORIES = {"matematik-aciklama", "matematik", "fizik-aciklama", "fizik"}
 _UNKNOWN_CUES = re.compile(
     r"\b(?:yarın|gelecek yıl|dün|geçen ay|şu an|benim|evimde|çekmecemde|hangi renk|"
-    r"hangi saatte|hangi mağazada|stokta|fotoğraf|bu ses kaydı|hangi şarkı|"
+    r"hangi saatte|saat kaçta|hangi mağazada|stokta|fotoğraf\w*|bu ses kaydı|hangi şark\w*|"
     r"ilk kitabım|başarılı olur muyum|olacak mı|kaç kişi var|hangi modeli alacağım|"
     r"hangi ölçüt|orası|önceki bağlam|hangi eşyayı|hangi yeri|hangi kişi)\b",
     re.IGNORECASE,
@@ -103,7 +103,14 @@ def lint_record(record: dict[str, Any], *, min_chars: int = 4, max_chars: int = 
         first_char = next((c for c in text.lstrip() if not c.isspace()), None)
         if first_char and first_char.isalpha() and first_char.islower():
             notes.append({"severity": "uyarı", "reason": "Cümle küçük harfle başlıyor."})
-        if text.strip() and not re.search(r"[.!?…][\"'’”»)]*$", text.strip()):
+        valid_json_object = False
+        if text.lstrip().startswith(("{", "[")):
+            try:
+                json.loads(text)
+                valid_json_object = True
+            except (TypeError, ValueError):
+                pass
+        if text.strip() and not valid_json_object and not re.search(r"[.!?…][\"'’”»)]*$", text.strip()):
             notes.append({"severity": "uyarı", "reason": "Son noktalama işareti eksik olabilir."})
         _, pii_counts = mask_pii(text)
         for kind, count in pii_counts.items():
