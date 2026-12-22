@@ -145,7 +145,9 @@ def test_brain_v5_config_loads(tmp_path):
 
     cfg = yaml.safe_load(open("configs/brain_v5.yaml", encoding="utf-8"))
     assert cfg["uncertainty"] and cfg["curiosity"] and cfg["persona_db"] and cfg["memory_db"]
-    assert cfg["mat_run"].endswith("exp_pc_s2/bpe") and set(cfg["experts"]) >= {"fizik", "kod"}
+    assert cfg["mat_run"].endswith("exp_pc_s2/bpe") and set(cfg["experts"]) >= {"fizik"}
+    assert "kod" not in cfg["experts"]
+    assert "#   run: ../runs/exp11_heph/hephaistos" in open("configs/brain_v5.yaml", encoding="utf-8").read()
     # yol çözümleme ve alan doğrulaması (run'lar burada yok → yalnız şema)
     p = tmp_path / "b.yaml"
     p.write_text(json.dumps({k: v for k, v in cfg.items() if k != "experts"} | {"dil_run": "d", "mat_run": "m"}))
