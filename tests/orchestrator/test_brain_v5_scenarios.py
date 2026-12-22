@@ -59,8 +59,15 @@ def test_name_remembered_next_turn(stores):
     b, _ = _brain(mem, per, dil)
     b.answer("Merhaba, adım Ali.")
     r = b.answer("Adım ne?")
-    assert r["answer"] == "Adın Ali." and not r.get("abstained")  # bağlamda (kullanıcı hafızası) karşılık var
-    assert "Ali" in r["user_context"] and "Kullanıcı tercihleri" in dil.calls[-1]["messages"][0]["content"]
+    assert r["answer"].startswith("Adın Ali — daha önce söylemiştin") and not r.get("abstained")
+    assert r["recall"]["kaynak"] == "hafiza" and r["speaker_key"] == "bellek"  # 27,5k: model bağlamı kullanamıyor
+    h = [{"role": "user", "content": "Merhaba, adım Ali."}, {"role": "assistant", "content": "Merhaba!"}]
+    r2 = Brain({"dil": dil}).answer("Benim adım neydi?", history=h)  # hafıza kapalı: sohbet geçmişinden
+    assert r2["answer"] == "Adın Ali — bu sohbette söylemiştin." and r2["recall"]["kaynak"] == "sohbet"
+    r3 = Brain({"dil": dil}).answer("Benim adım neydi?")
+    assert r3["answer"].startswith("Bunu bana henüz söylemedin") and r3["clarify"]  # uydurmaz
+    b.answer("Bana bir şehir söyle.")
+    assert "Kullanıcı tercihleri" in dil.calls[-1]["messages"][0]["content"]
 
 
 def test_unknown_question_abstains_and_queues_pandora(stores):

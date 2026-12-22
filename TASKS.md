@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| Tur 22: V5.3 Pandora uçtan uca Brain döngüsü (kuyruk → yerel deney / salt okunur web → günlük → doğrulanmış hafıza → 'Araştırdım'; UI araştır + bildirim + işçi) | claude | mimari | bitti | orchestrator/pandora.py, orchestrator/brain.py, orchestrator/knowledge.py, orchestrator/config.py, ui/server.py, ui/__main__.py, ui/static/app.js |
+| 27,5k uçtan uca bulguları: fizik araç kütüphanesi + SymPy birim hatası, geri çağırma hafızası, uydurma ad (model tanıdıklığı) | claude | mimari | bitti | orchestrator/chain.py, orchestrator/brain.py, orchestrator/user_memory.py, orchestrator/uncertainty.py, cli/chat.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |

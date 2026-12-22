@@ -46,13 +46,16 @@ _SYMBOL = {"mass": ("m", {}), "length": ("d", {"yüksek": "h", "yükseklik": "h"
            "time": ("t", {}), "velocity": ("v", {"ilk hız": "v0"}), "acceleration": ("a", {}),
            "force": ("F", {}), "energy": ("E", {}), "power": ("P", {})}
 _SI = {"mass": "kilogram", "length": "meter", "time": "second", "velocity": "meter/second",
-       "acceleration": "meter/second**2", "force": "newton", "energy": "joule", "power": "watt"}
+       "acceleration": "meter/second**2", "force": "newton", "energy": "joule", "power": "watt",
+       "momentum": "kilogram*meter/second"}
 _SHOW = {"mass": "kg", "length": "m", "time": "s", "velocity": "m/s", "acceleration": "m/s²", "force": "N",
-         "energy": "J", "power": "W"}
+         "energy": "J", "power": "W", "momentum": "kg·m/s"}
 _TARGET = [  # istenen nicelik (soru kalıbı) → boyut
     (re.compile(r"kaç saniye|kaç sn|ne kadar sürede|ne kadar süre|kaç dakika|süresi (?:ne|kaç)|how long|how many seconds"), "time"),
     (re.compile(r"kaç m/s|kaç km/sa|hızı (?:ne|kaç)|hızla çarp|hızı nedir|what speed|velocity"), "velocity"),
+    (re.compile(r"momentum\w*|itme(?:si)? (?:ne|kaç)"), "momentum"),
     (re.compile(r"kaç n\b|kuvvet(?:i)? (?:ne|kaç)|force"), "force"),
+    (re.compile(r"kaç w\b|güç(?:ü)? (?:ne|kaç)|gücü nedir|power"), "power"),
     (re.compile(r"kaç j\b|enerji(?:si)? (?:ne|kaç)|energy"), "energy"),
     (re.compile(r"kaç metre|ne kadar yüksel|ne kadar yol|kaç km\b|how far|how high"), "length"),
 ]
@@ -192,7 +195,12 @@ def tool_evaluate(rhs: str, quantities: list[Quantity], target: str | None, g: f
     q_val = U.convert_to(val, base)
     if target is None:
         return {"ok": False, "error": "istenen nicelik belirlenemedi"}
-    ratio = sp.simplify(q_val / U.convert_to(si[target], base))
+    def canon(e):
+        # aynı adlı birim nesneleri SymPy'de farklı olabilir (m/s² ayrıştırması ile newton açılımındaki 'meter') →
+        # meter/meter sadeleşmez, kuvvet/ivme soruları hep "birim hatası" olurdu. Birimleri ADIYLA sembolleştir.
+        return e.subs({qq: sp.Symbol("_u_" + str(qq.name)) for qq in e.atoms(U.Quantity)})
+
+    ratio = sp.simplify(canon(q_val) / canon(U.convert_to(si[target], base)))
     if ratio.atoms(U.Quantity) or ratio.free_symbols:
         return {"ok": False, "dim_ok": False,
                 "error": f"birim hatası: ifadenin birimi {sp.simplify(q_val / ratio.as_coeff_Mul()[0])} "
@@ -204,6 +212,51 @@ def tool_evaluate(rhs: str, quantities: list[Quantity], target: str | None, g: f
     if not math.isfinite(num):
         return {"ok": False, "error": "sonlu olmayan sonuç"}
     return {"ok": True, "value": num, "unit": _SHOW[target], "dim_ok": True}
+
+
+# ---------------------------------------------------------------- standart formül kütüphanesi (araç yedeği)
+_KINETIC = re.compile(r"kinetik|hareket enerji")
+_POTENTIAL = re.compile(r"potansiyel|yükseklikte|yüksekte")
+
+
+def standard_formula(seg: Segment) -> tuple[str, str, str] | None:
+    """Atlas formül vermediğinde araçlı modda deterministik yedek: (lhs, rhs, ad) — hedef boyut + verilen nicelik
+    boyutları (+ bağlam) ile seçilir; yalnız tek anlamlı eşleşme. Analitik çözümler world/synth_physics ile aynı
+    (sürtünmesiz, hava direnci yok, g = 9,81 m/s² verilmezse). Fiziksel model varsayımları cevap notunda yazılır."""
+    if seg.target is None:
+        return None
+    norm = lower_tr(seg.text)
+    have = {q.symbol: q.dim for q in seg.quantities}
+    dims = set(have.values())
+    sym = {d: next((s for s, dd in have.items() if dd == d), None) for d in dims}
+    fall = bool(_FALL.search(norm)) and "h" in have
+    t = seg.target
+    if fall and t == "time":
+        return "t", "sqrt(2*h/g)", "serbest düşme (h = g·t²/2)"
+    if fall and t == "velocity":
+        return "v", "sqrt(2*g*h)", "serbest düşme (v² = 2·g·h)"
+    if t == "velocity" and {"length", "time"} <= dims:
+        return "v", f"{sym['length']}/{sym['time']}", "sabit hız (v = d/t)"
+    if t == "length" and {"velocity", "time"} <= dims:
+        return "d", f"{sym['velocity']}*{sym['time']}", "sabit hız (d = v·t)"
+    if t == "time" and {"length", "velocity"} <= dims:
+        return "t", f"{sym['length']}/{sym['velocity']}", "sabit hız (t = d/v)"
+    if t == "force" and {"mass", "acceleration"} <= dims:
+        return "F", f"{sym['mass']}*{sym['acceleration']}", "Newton'un 2. yasası (F = m·a)"
+    if t == "momentum" and {"mass", "velocity"} <= dims:
+        return "p", f"{sym['mass']}*{sym['velocity']}", "momentum (p = m·v)"
+    if t == "energy" and "mass" in dims:
+        kin, pot = "velocity" in dims and (_KINETIC.search(norm) or "length" not in dims), \
+            "length" in dims and (_POTENTIAL.search(norm) or "velocity" not in dims)
+        if kin and not pot:
+            return "E", f"{sym['mass']}*{sym['velocity']}**2/2", "kinetik enerji (E = m·v²/2)"
+        if pot and not kin:
+            return "E", f"{sym['mass']}*g*{sym['length']}", "potansiyel enerji (E = m·g·h)"
+    if t == "power" and {"energy", "time"} <= dims:
+        return "P", f"{sym['energy']}/{sym['time']}", "güç (P = E/t)"
+    if t == "power" and {"force", "velocity"} <= dims:
+        return "P", f"{sym['force']}*{sym['velocity']}", "güç (P = F·v)"
+    return None
 
 
 def numeric_expression(rhs: str, quantities: list[Quantity], g: float) -> str:

@@ -68,12 +68,14 @@ def test_code_without_expert_proposes_curiosity():
 
 def test_physics_with_expert_goes_to_atlas_and_is_marked_unverified():
     fz = Spy(" 50 m")
-    b = Brain(base(fizik=fz))
+    b = Brain(base(fizik=fz), tool_mode="aracsiz")  # araçsız: bağımsız araç yok → doğrulanamadı
     for q in (PHYS_CONCEPT, PHYS_CALC):
         r = b.answer(q)
         assert r["route"] == ["fizik"] and r["intent"] == "physics" and r["speaker"] == "Atlas"
         assert fz.calls[-1] == f"Soru: {q}\nCevap:"
     assert r["value"] == "50" and r["unit"] == "m" and r["status"] == "dogrulanamadi" and UNVERIFIED_NOTE in r["answer"]
+    ra = Brain(base(fizik=Spy(" 50 m"))).answer(PHYS_CALC)  # araçlı: kütüphane d = v·t, Atlas'ın 50 m'si eşleşti
+    assert ra["status"] == "dogrulandi" and ra["chain"]["formul_kaynagi"] == "arac_kutuphanesi"
 
 
 def test_code_with_and_without_expert():

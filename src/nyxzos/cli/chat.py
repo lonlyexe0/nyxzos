@@ -175,6 +175,31 @@ def token_scores(model, prompt_ids: Sequence[int], new_ids: Sequence[int], devic
             "mean_entropy": float(ent.mean()), "max_entropy": float(ent.max()), "n_tokens": int(n)}
 
 
+@torch.no_grad()
+def name_familiarity(model, tokenizer, name: str, device, prefix: str = "Bugün") -> float | None:
+    """Özel adın dil modeli altındaki tanıdıklığı: nötr önekten ("Bugün") sonra " <ad>" token'larının toplam
+    log-olasılığı / karakter sayısı (nat/karakter). Uydurma adlar birçok düşük olasılıklı parçaya bölünür. Kalliope
+    27,5k ölçümü (yerel, 2 ayrık ad kümesi): gerçek ≥4 harfli adlar −0,8…−2,7, uydurma −3,1…−5,0 (eşik −2,95);
+    3 harfli adlar (Nil, Ege) güvenilmez → ≥4 harf. Ad boşsa None."""
+    name = str(name).strip()
+    if not name:
+        return None
+    pre, nm = tokenizer.encode(prefix), tokenizer.encode(" " + name)
+    ids = [BOS_ID] + pre + nm
+    ids = ids[-int(getattr(getattr(model, "cfg", None), "max_seq_len", 1024)):]
+    was = model.training
+    model.eval()
+    try:
+        logits, _ = model(torch.tensor([ids], dtype=torch.long, device=device))
+    finally:
+        model.train(was)
+    lp = torch.log_softmax(logits[0].float(), dim=-1)
+    n = len(nm)
+    rows = lp[len(ids) - n - 1: len(ids) - 1]
+    tgt = torch.tensor(nm, dtype=torch.long, device=rows.device)
+    return float(rows.gather(1, tgt[:, None]).sum()) / len(name)
+
+
 def encode_dil_expert_prompt(tokenizer: Tokenizer, prompt: str, max_seq_len: int) -> list[int]:
     """`Brain` dil uzmanı istemi: ilk satır "<system>…" ise sistem mesajı, kalanı kullanıcı mesajı;
     data.sft.fit_chat_prompt ile kodlanır (SFT eğitim şablonuyla aynı)."""
@@ -253,6 +278,8 @@ def make_dil_expert_callable(
         return _scored(text, token_scores(loaded.model, prompt_ids, new_ids, loaded.device,
                                           loaded.model_config.max_seq_len))
 
+    if return_scores:  # belirsizlik kapısı: özel ad tanıdıklığı (uydurma varlık sezgisi)
+        _call.familiarity = lambda name: name_familiarity(loaded.model, loaded.tokenizer, name, loaded.device)
     return _call
 
 
@@ -332,6 +359,8 @@ def make_expert_callable(
                                           loaded.model_config.max_seq_len, position_fn))
 
     _call.position_fn = position_fn  # type: ignore[attr-defined]  # izlenebilirlik (None → düz konumlar)
+    if return_scores:
+        _call.familiarity = lambda name: name_familiarity(loaded.model, loaded.tokenizer, name, loaded.device)
     return _call
 
 

@@ -479,6 +479,8 @@ class Brain:
                 res["_speaker"] = ex if out is not None else "brain"
                 if out is not None and ex == "kod" and self.tool_mode == "arac":
                     self._run_code(text, out, res)  # Hephaistos araçlı modu: pyrun ile çalıştır/test et
+            elif dec.intent == "chat" and self._recall(text, history, res):
+                pass  # kullanıcının kendi beyanı: kural tabanlı hafıza cevabı (model çağrılmaz)
             elif dec.intent == "chat":
                 prompt, mem_ids = self._with_memory(text, res)
                 prompt, messages, mem_ids = self._chat_messages(text, prompt, mem_ids, history, res)
@@ -550,6 +552,29 @@ class Brain:
             return self.persona.get()["preferences"]["style"].get(key)
         except Exception:  # noqa: BLE001
             return None
+
+    def _recall(self, text: str, history, res: dict) -> bool:
+        """'Benim adım neydi?' türü geri çağırma: bu sohbetin kullanıcı turları, sonra kullanıcı hafızası. Ön-SFT dil
+        modeli bağlamı kullanamadığı için model çağrılmaz; bulunamazsa uydurmaz, söylemesini ister."""
+        from nyxzos.orchestrator.user_memory import recall_answer, recall_subject
+
+        subject = recall_subject(text)
+        if subject is None:
+            return False
+        try:
+            hit = recall_answer(self.memory, normalize_history(history, MAX_HISTORY_TURNS * 4), subject)
+        except Exception as e:  # noqa: BLE001
+            res["memory_error"] = f"{type(e).__name__}: {e}"
+            hit = None
+        res["recall"] = {"subject": subject, **({k: hit[k] for k in ("kaynak", "value", "record_id")} if hit else
+                                                 {"kaynak": None})}
+        if hit is None:
+            res["answer"] = "Bunu bana henüz söylemedin; söylersen hatırlarım."
+            res["clarify"] = True
+        else:
+            res["answer"] = hit["answer"]
+        res["_speaker"] = "bellek"
+        return True
 
     def _persona_ack(self, changes) -> dict:
         task_id = new_task_id()
@@ -682,7 +707,9 @@ class Brain:
         if res.get("user_context"):
             ctx = f"{ctx} {res['user_context']}"
         try:
-            a = self.uncertainty.assess(text, out, scores, memory=self.memory, context=ctx)
+            dil = self.experts.get("dil")
+            fam = getattr(getattr(dil, "inner", dil), "familiarity", None)
+            a = self.uncertainty.assess(text, out, scores, memory=self.memory, context=ctx, familiarity=fam)
         except Exception as e:  # noqa: BLE001 - ölçüm hatası cevabı engellemez
             res["uncertainty_error"] = f"{type(e).__name__}: {e}"
             return
@@ -881,7 +908,7 @@ class Brain:
         döndürür (eski yol devam eder); zincir cevabı yazdıysa _CHAIN_DONE."""
         from nyxzos.orchestrator.chain import (
             DEFAULT_G, ChainRunner, StepLog, expert_number, extract_formula, matches, numeric_expression,
-            parse_segment, tool_evaluate, _fmt,
+            parse_segment, standard_formula, tool_evaluate, _fmt,
         )
 
         seg = parse_segment(text)
@@ -900,12 +927,22 @@ class Brain:
                 return _CHAIN_DONE
             known = {q.symbol for q in seg.quantities}
             formula = extract_formula(full, known) if full else None
+            library = None
+            if (formula is None or seg.target is None) and self.tool_mode == "arac":
+                # Atlas formül vermedi: araçlı modda standart formül kütüphanesi (deterministik, birim kontrollü).
+                # Sonuç 'aracla_hesaplandi' — model başarısı sayılmaz (Atlas'ın kendi sayısı eşleşmedikçe).
+                library = standard_formula(seg)
+                if library is not None:
+                    formula = library[:2]
             if formula is None or seg.target is None:
                 info["formul"] = None
                 return out  # eski fizik yolu (Atlas'ın sayısı, '[doğrulanamadı]')
             lhs, rhs = formula
             g = seg.g if seg.g is not None else DEFAULT_G
-            info.update(formul=f"{lhs} = {rhs}", formul_kaynagi=ex, g=g, g_varsayildi=seg.g is None and "g" in rhs)
+            info.update(formul=f"{lhs} = {rhs}", formul_kaynagi="arac_kutuphanesi" if library else ex, g=g,
+                        g_varsayildi=seg.g is None and "g" in rhs)
+            if library:
+                info["formul_adi"] = library[2]
             mat_ok = "mat" in self.experts and budget.can_call("mat")
             num_expr = numeric_expression(rhs, seg.quantities, g)
             r2 = runner.run_group([
@@ -938,12 +975,19 @@ class Brain:
             value = _fmt(tool["value"])          # kanonik (parse_answer biçimi: nokta ondalık)
             shown = value.replace(".", ",")      # metinde Türkçe ondalık virgül ("1.428" binlik okunur)
             unit = tool["unit"]
-            matched = [k for k, v in vals.items() if matches(v, tool["value"])]
+            raw_matched = [k for k, v in vals.items() if matches(v, tool["value"])]
+            matched = raw_matched
+            if library:  # formül araçtan: Urania'nın aritmetiği fizik başarısı değil; yalnız Atlas'ın sayısı sayılır
+                ver["urania_aritmetik_eslesti"] = "mat" in raw_matched
+                matched = [k for k in raw_matched if k == ex]
             ver["eslesen_uzmanlar"] = matched
-            ver["yanlis_uzmanlar"] = [k for k in vals if k not in matched]
+            ver["yanlis_uzmanlar"] = [k for k in vals if k not in raw_matched]
             res.update(value=value, unit=unit, verified=True, answer_source="expert" if matched else "tool",
                        tool={"name": "sympy", "expression": rhs, "value": value, "unit": unit})
-            note = f"Formül: {lhs} = {rhs} ({display(ex)}); hesap: araç (SymPy), birim denetimi geçti" \
+            if library and not matched:
+                res["_speaker"] = "brain"  # formül de sayı da araçtan: Atlas konuşmuş gibi gösterilmez
+            src_txt = f"araç kütüphanesi: {library[2]}; {display(ex)} formül vermedi" if library else display(ex)
+            note = f"Formül: {lhs} = {rhs} ({src_txt}); hesap: araç (SymPy), birim denetimi geçti" \
                    + (f"; g = {_fmt(g).replace('.', ',')} m/s² alındı" if info["g_varsayildi"] else "") + "."
             final = f"Cevap: {shown} {unit}\n{note}"
             res["answer"] = final
