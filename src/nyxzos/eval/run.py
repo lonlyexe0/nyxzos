@@ -298,9 +298,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if "math" in report:
         for m, r in report["math"].items():
             lo, hi = r["wilson_95_pct"]
-            summary_parts.append(
-                f"math[{m}]={r['correct']}/{r['total']} ({r['accuracy_pct']:.1f}% [{lo:.1f},{hi:.1f}])"
-            )
+            line = f"math[{m}] model={r['correct']}/{r['total']} ({r['accuracy_pct']:.1f}% [{lo:.1f},{hi:.1f}])"
+            if m == "arac" and "system_accuracy_pct" in r:
+                line += f" sistem_aracli={r['system_correct']}/{r['system_total']} ({r['system_accuracy_pct']:.1f}%)"
+            summary_parts.append(line)
     if "routing" in report:
         rr = report["routing"]
         lo, hi = rr["wilson_95_pct"]

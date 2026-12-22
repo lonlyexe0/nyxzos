@@ -81,8 +81,10 @@ def test_tool_sourced_answer_is_marked_and_excluded_from_model_accuracy():
     assert result["arac_kullanildi"] is True
     assert result["tool_answer_count"] == 1
     assert result["correct"] == 0
-    assert result["uncertain"] == 1
+    assert result["total"] == 0
     assert result["accuracy_pct"] == 0
+    assert result["system_correct"] == result["system_total"] == 1
+    assert result["system_accuracy_pct"] == 100
 
 
 @pytest.mark.parametrize(

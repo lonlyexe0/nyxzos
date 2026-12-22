@@ -79,6 +79,7 @@ def run_math_eval(
     wrong = 0
     uncertain = 0
     tool_answer_count = 0
+    system_correct = 0
     sample_errors: list[dict[str, Any]] = []
     family_counts: dict[str, list[int]] = {}  # family -> [correct, total]
 
@@ -106,10 +107,12 @@ def run_math_eval(
             }
 
         ok = ver.get("ok")
+        if ok is True:
+            system_correct += 1
+
         if tool_answer:
-            # Bir araç tarafından üretilen cevap model başarısı değildir.
+            # Araç cevabı sistem skoruna girer, model skorunun pay ve paydasından çıkar.
             tool_answer_count += 1
-            uncertain += 1
         elif ok is True:
             correct += 1
         elif ok is None:
@@ -117,7 +120,7 @@ def run_math_eval(
         else:
             wrong += 1
 
-        if family is not None:
+        if family is not None and not tool_answer:
             fam_key = str(family)
             c_tot = family_counts.setdefault(fam_key, [0, 0])
             c_tot[1] += 1
@@ -139,18 +142,24 @@ def run_math_eval(
                 }
             )
 
-    acc_stats = rate_with_wilson(correct, total)
-    unc_stats = rate_with_wilson(uncertain, total)
+    model_total = total - tool_answer_count
+    acc_stats = rate_with_wilson(correct, model_total)
+    unc_stats = rate_with_wilson(uncertain, model_total)
+    system_stats = rate_with_wilson(system_correct, total)
     by_family = {fam: rate_with_wilson(c, t) for fam, (c, t) in sorted(family_counts.items())}
 
     return {
         "tool_mode": tool_mode,
         "arac_kullanildi": tool_answer_count > 0,
         "tool_answer_count": tool_answer_count,
+        "system_correct": system_correct,
+        "system_total": total,
+        "system_accuracy_pct": system_stats["pct"],
+        "system_wilson_95_pct": system_stats["wilson_95_pct"],
         "correct": correct,
         "wrong": wrong,
         "uncertain": uncertain,
-        "total": total,
+        "total": model_total,
         "accuracy": acc_stats["rate"],
         "accuracy_pct": acc_stats["pct"],
         "wilson_95": acc_stats["wilson_95"],

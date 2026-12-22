@@ -236,3 +236,5 @@ def test_tool_sourced_math_answers_are_marked_and_not_model_accuracy():
     assert report["tool_answer_count"] == 1
     assert report["answer_applicable"] == 0
     assert report["answer_accuracy"]["total"] == 0
+    assert report["system_answer_applicable"] == 1
+    assert report["system_answer_accuracy"]["correct"] == 1

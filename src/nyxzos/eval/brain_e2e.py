@@ -115,7 +115,8 @@ def _rate(k: int, n: int) -> dict[str, Any]:
             "wilson_95_pct": [100 * lo, 100 * hi]}
 
 
-def _score_answer(result: dict[str, Any], item: dict[str, Any], tool_mode: str) -> tuple[bool | None, dict | None]:
+def _score_answer(result: dict[str, Any], item: dict[str, Any], tool_mode: str, *, include_tool: bool = False
+                  ) -> tuple[bool | None, dict | None]:
     expected = item["expected_answer"]
     if expected is None:
         return None, None
@@ -126,7 +127,7 @@ def _score_answer(result: dict[str, Any], item: dict[str, Any], tool_mode: str) 
         code_run = result.get("code_run") or {}
         passed = result.get("verified") is True and code_run.get("tests_passed") is True
         return passed, {"tests_passed": code_run.get("tests_passed"), "code_run": code_run}
-    if result.get("answer_source") == "tool":
+    if result.get("answer_source") == "tool" and not include_tool:
         return None, {"applicable": False, "reason": "araç cevabı model başarısına sayılmaz"}
     from nyxzos.eval.math_verify import verify
 
@@ -196,6 +197,7 @@ def evaluate_items(brain: Any, items: Iterable[dict[str, Any]], tool_mode: str) 
     routing_by_expert: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     answer_by_expert: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     route_correct = answer_correct = answer_total = 0
+    system_answer_correct = system_answer_total = 0
     tool_answer_count = 0
     statuses: Counter[str] = Counter()
     unavailable_declined = [0, 0]
@@ -250,6 +252,10 @@ def evaluate_items(brain: Any, items: Iterable[dict[str, Any]], tool_mode: str) 
                 answer_ok, detail = None, {"applicable": False, "reason": "eğitilmemiş uzman doğru biçimde reddedildi"}
             else:
                 answer_ok, detail = _score_answer(result, row, tool_mode)
+                system_ok, _system_detail = _score_answer(result, row, tool_mode, include_tool=True)
+                if system_ok is not None:
+                    system_answer_total += 1
+                    system_answer_correct += int(system_ok)
             if answer_ok is not None:
                 answer_total += 1
                 answer_correct += int(answer_ok)
@@ -277,6 +283,8 @@ def evaluate_items(brain: Any, items: Iterable[dict[str, Any]], tool_mode: str) 
         "routing": _rate(route_correct, len(rows)),
         "answer_accuracy": _rate(answer_correct, answer_total),
         "answer_applicable": answer_total,
+        "system_answer_accuracy": _rate(system_answer_correct, system_answer_total),
+        "system_answer_applicable": system_answer_total,
         "status_distribution": dict(sorted(statuses.items())),
         "untrained_expert_correctly_declined": _rate(*unavailable_declined),
         "untrained_experts": {name: _rate(*counts) for name, counts in sorted(unavailable_by_expert.items())},

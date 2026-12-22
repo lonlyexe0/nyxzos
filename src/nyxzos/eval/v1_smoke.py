@@ -892,11 +892,23 @@ def run_v1_smoke(
         data = json.loads(eval_report_json.read_text(encoding="utf-8")) if eval_report_json.is_file() else {}
         metrics: dict[str, Any] = {}
         if isinstance(data.get("math"), dict):
+            aracsiz = data["math"].get("aracsiz", {})
+            if isinstance(aracsiz, dict):
+                metrics["math_model_pct"] = aracsiz.get("accuracy_pct")
             for mode in ("aracsiz", "arac"):
                 if mode in data["math"]:
                     m = data["math"][mode]
-                    metrics[f"math_{mode}_pct"] = m.get("accuracy_pct")
-                    metrics[f"math_{mode}_correct"] = f"{m.get('correct')}/{m.get('total')}"
+                    if mode == "arac":
+                        # Araçlı doğruluk sistem başarısıdır; model puanına eklenmez.
+                        pct = m.get("system_accuracy_pct", m.get("accuracy_pct"))
+                        correct = m.get("system_correct", m.get("correct"))
+                        total = m.get("system_total", m.get("total"))
+                        metrics["sistem_aracli_pct"] = pct
+                    else:
+                        pct = m.get("accuracy_pct")
+                        correct, total = m.get("correct"), m.get("total")
+                    metrics[f"math_{mode}_pct"] = pct
+                    metrics[f"math_{mode}_correct"] = f"{correct}/{total}"
         if isinstance(data.get("routing"), dict):
             rr = data["routing"]
             metrics["routing_pct"] = rr.get("accuracy_pct")
