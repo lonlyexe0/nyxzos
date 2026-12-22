@@ -19,6 +19,7 @@ import math
 import os
 import random
 import time
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -42,10 +43,11 @@ def subset_id(rows: list[dict]) -> str:
 
 
 @torch.no_grad()
-def generate_answers(model, tokenizer, rows: list[dict], *, max_new: int = 48) -> list[str]:
+def generate_answers(model, tokenizer, rows: list[dict], *, max_new: int = 48, raw: list | None = None) -> list[str]:
+    """Kesilmiş cevaplar; raw verilirse her satır için {"text", "role_imitation"} (rol taklidi KESİMDEN ÖNCE ölçülür)."""
     from nyxzos.cli.chat import decode_reply
     from nyxzos.common.interfaces import END_TURN_ID
-    from nyxzos.data.sft import fit_chat_prompt
+    from nyxzos.data.sft import fit_chat_prompt, has_role_imitation
     from nyxzos.model import generate
 
     was = model.training
@@ -54,11 +56,16 @@ def generate_answers(model, tokenizer, rows: list[dict], *, max_new: int = 48) -
     out = []
     try:
         for r in rows:
+            n_new = max(1, min(max_new, model.cfg.max_seq_len - 4))  # kısa bağlamlı modelde istem payı
             ids, _ = fit_chat_prompt([{"role": "user", "content": r["prompt"]}], tokenizer,
-                                     model.cfg.max_seq_len - max_new)
+                                     model.cfg.max_seq_len - n_new)
             x = torch.tensor([ids], device=dev)
-            y = generate(model, x, max_new, temperature=0.0, eos_id=END_TURN_ID)
-            out.append(decode_reply(tokenizer, y[0, len(ids):].tolist()))
+            y = generate(model, x, n_new, temperature=0.0, eos_id=END_TURN_ID)
+            new_ids = y[0, len(ids):].tolist()
+            if raw is not None:
+                text = tokenizer.decode([t for t in new_ids if t >= 9]) if hasattr(tokenizer, "decode") else ""
+                raw.append({"text": text, "role_imitation": has_role_imitation(new_ids, tokenizer.decode(new_ids))})
+            out.append(decode_reply(tokenizer, new_ids))
     finally:
         model.train(was)
     return out
@@ -69,17 +76,24 @@ def run_eval_suite(model, tokenizer, rows: list[dict], *, step: int, val_loss: f
     from nyxzos.eval.dialog import CATEGORIES, _metrics
 
     t0 = time.perf_counter()
-    answers = generate_answers(model, tokenizer, rows, max_new=max_new)
+    raw: list[dict] = []
+    answers = generate_answers(model, tokenizer, rows, max_new=max_new, raw=raw)
     results = [{**r, "gold": r["answer"], "answer": a,
                 "expected_answer": r.get("expected_answer", r["answer"])} for r, a in zip(rows, answers)]
     by_cat = {c: _metrics([x for x in results if x["category"] == c]) for c in CATEGORIES
               if any(x["category"] == c for x in results)}
     overall = _metrics(results)
+    # rol taklidi: kesimden ÖNCEKİ ham üretimde (kesilmiş cevapta görünmez; ölçüm kaybolmasın)
+    overall["role_imitation_raw_ratio"] = sum(r["role_imitation"] for r in raw) / len(raw) if raw else None
+    for c, m in by_cat.items():
+        idx = [i for i, x in enumerate(results) if x["category"] == c]
+        m["role_imitation_raw_ratio"] = sum(raw[i]["role_imitation"] for i in idx) / len(idx) if idx else None
     return {"step": int(step), "subset_id": subset_id(rows), "n": len(rows), "max_new": max_new,
             "val_loss": val_loss, "val_ppl": math.exp(val_loss) if val_loss is not None and val_loss < 50 else None,
             "overall": overall, "by_category": by_cat, "seconds": round(time.perf_counter() - t0, 3),
             "results": [{"id": x["id"], "category": x["category"], "prompt": x["prompt"], "answer": x["answer"],
-                         "gold": x["gold"]} for x in results]}
+                         "gold": x["gold"], "role_imitation_raw": r["role_imitation"]}
+                        for x, r in zip(results, raw)]}
 
 
 class EvalSuiteHook:
@@ -104,21 +118,30 @@ class EvalSuiteHook:
         except Exception as e:  # noqa: BLE001 - değerlendirme hatası eğitimi durdurmaz
             _log(out, {"step": step, "event": "eval_suite_error", "error": f"{type(e).__name__}: {e}"})
             return None
-        d = out / "eval_suite"
-        d.mkdir(parents=True, exist_ok=True)
-        f = d / f"step-{step}.json"
-        tmp = d / f".step-{step}.json.tmp"
-        tmp.write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, f)
-        o = rep["overall"]
-        _log(out, {"step": step, "event": "eval_suite", "subset_id": rep["subset_id"], "n": rep["n"],
-                   "val_ppl": rep["val_ppl"], "f1": o.get("f1"), "em": o.get("em"),
-                   "unknown_class_accuracy": o.get("unknown_class_accuracy"),
-                   "loop_ratio": o.get("loop_heuristic_ratio"), "role_confusion_ratio": o.get("role_confusion_ratio"),
-                   "seconds": rep["seconds"], "file": str(f.relative_to(out))})
-        if self.uploader is not None and hasattr(self.uploader, "put_file"):
-            self.uploader.put_file(f, f"eval_suite/step-{step}.json")
         self.reports.append(rep)
+        o = rep["overall"]
+        rec = {"step": step, "event": "eval_suite", "subset_id": rep["subset_id"], "n": rep["n"],
+               "val_ppl": rep["val_ppl"], "f1": o.get("f1"), "em": o.get("em"),
+               "unknown_class_accuracy": o.get("unknown_class_accuracy"),
+               "loop_ratio": o.get("loop_heuristic_ratio"), "role_confusion_ratio": o.get("role_confusion_ratio"),
+               "role_imitation_raw_ratio": o.get("role_imitation_raw_ratio"), "seconds": rep["seconds"]}
+        try:  # dosya/günlük yazma hatası (dolu disk, izin) eğitimi DURDURMAZ: uyar ve sürdür
+            d = out / "eval_suite"
+            d.mkdir(parents=True, exist_ok=True)
+            f = d / f"step-{step}.json"
+            tmp = d / f".step-{step}.json.tmp"
+            tmp.write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(tmp, f)
+            rec["file"] = str(f.relative_to(out))
+            _log(out, rec)
+        except OSError as e:
+            warnings.warn(f"eval_suite adım {step} yazılamadı: {e}", stacklevel=2)
+            return None
+        if self.uploader is not None and hasattr(self.uploader, "put_file"):
+            try:
+                self.uploader.put_file(f, f"eval_suite/step-{step}.json")
+            except Exception as e:  # noqa: BLE001
+                warnings.warn(f"eval_suite adım {step} yüklenemedi: {e}", stacklevel=2)
         return None
 
 

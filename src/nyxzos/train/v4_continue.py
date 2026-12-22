@@ -251,19 +251,29 @@ def _growth_controller(a, state: dict, tc, tok, files, bench_file, val):
     from nyxzos.data.parquet_stream import ParquetStream
     from nyxzos.growth.trial import GrowthPolicy, GrowthTrialController, val_batches_from_stream
 
-    probe = ParquetStream(list(files)[::-1], tok, tc.micro_batch, tc.seq_len, seed=tc.seed + 7,
-                          filter_config=dict(V4_FILTER), benchmark_paths=[bench_file] if bench_file else [])
-    vb = None
-    if val is not None:
-        v0 = (state.get("data_state") or {}).get("val0")
-        if v0:
-            val.load_state_dict(v0)
-        vb = val_batches_from_stream(val, max(1, tc.eval_batches))
-    if not vb:
-        vb = [probe.next_batch() for _ in range(2)]
-    return GrowthTrialController(GrowthPolicy(trial_steps=a.growth_trial_steps), val_batches=vb,
-                                 train_batches=lambda: [probe.next_batch() for _ in range(tc.grad_accum)],
-                                 state={"growth_policy": dict(state.get("growth_policy") or {})}, out_dir=a.run)
+    import warnings
+
+    if val is None:  # karar eski/yanlış kayba dayanmasın: büyüme yalnız gerçek val akışıyla
+        raise SystemExit("--growth için --val-shards gerekli (büyüme kararı val kaybıyla verilir)")
+    kw = dict(seed=tc.seed + 7, filter_config=dict(V4_FILTER), benchmark_paths=[bench_file] if bench_file else [])
+    probe_state = state.get("growth_probe")
+    probe = None
+    if probe_state:  # sonda imleci oturumlar arasında sürer (checkpoint state'inde; depodan kurulunca da)
+        try:
+            probe = ParquetStream(list(files)[::-1], tok, tc.micro_batch, tc.seq_len, state=probe_state, **kw)
+        except ValueError as e:
+            warnings.warn(f"büyüme sondası imleci kurulamadı, baştan: {e}", stacklevel=2)
+    if probe is None:
+        probe = ParquetStream(list(files)[::-1], tok, tc.micro_batch, tc.seq_len, **kw)
+    v0 = (state.get("data_state") or {}).get("val0")
+    if v0:
+        val.load_state_dict(v0)
+    vb = val_batches_from_stream(val, max(1, tc.eval_batches))
+    ctl = GrowthTrialController(GrowthPolicy(trial_steps=a.growth_trial_steps), val_batches=vb,
+                                train_batches=lambda: [probe.next_batch() for _ in range(tc.grad_accum)],
+                                state={"growth_policy": dict(state.get("growth_policy") or {})}, out_dir=a.run)
+    # politika (recent, retry) ve sonda imleci her checkpoint'e yazılır → yeni VM'de depodan kurulunca gelir
+    return ctl, (lambda: {"growth_policy": ctl.state_dict(), "growth_probe": probe.state_dict()})
 
 
 # ------------------------------------------------------------------ eğitim
@@ -392,8 +402,10 @@ def main(argv: list[str] | None = None) -> int:
         uploader = CheckpointUploader(LocalDirBackend(a.upload_dir), a.upload_run or a.run.name,
                                       status_path=a.run / "upload_status.json").start()
     hooks = []
+    extra_state = None
     if a.growth:
-        hooks.append(_growth_controller(a, state, tc, tok, files, bench_file if questions else None, val))
+        ctl, extra_state = _growth_controller(a, state, tc, tok, files, bench_file if questions else None, val)
+        hooks.append(ctl)
     if a.eval_suite_every:
         from nyxzos.train.eval_suite import EvalSuiteHook
 
@@ -406,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
         res = train(model_config_from_dict(state["model_config"]), tc, stream, a.run, val_stream=val,
                     tokenizer_hash=tok.hash, resume=True, stop_after=a.stop_after, legacy_data_state="v4-reset",
                     run_meta=run_meta, on_checkpoint=uploader.on_checkpoint if uploader else None,
-                    growth_trial_hook=chain_hooks(*hooks))
+                    growth_trial_hook=chain_hooks(*hooks), extra_state=extra_state)
     finally:
         if uploader is not None:
             uploader.close(final=latest_checkpoint(a.run), timeout=600)
