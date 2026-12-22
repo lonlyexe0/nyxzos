@@ -663,7 +663,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
               heldout_digits=None, heldout_n: int = 500, rand_pos_offset: int = 0, rand_pos_mode: str = "offset",
               pad_width: int | None = None, abacus: int | None = None, abacus_positions: int = 128,
               reverse_operands: bool = False, nope: bool = False, kinds="add", answer_pad: bool = False,
-              pad_random: int = 0, position_coupling: int | None = None) -> dict:
+              pad_random: int = 0, position_coupling: int | None = None,
+              max_minutes: float | None = None) -> dict:
     kinds = parse_kinds(kinds)
     pc_info = None
     if position_coupling is not None:
@@ -791,7 +792,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
             raise ValueError(f"M5 sınırı: {n_params} > 5M (temel {param_count(mcfg)} + abacus {n_abacus})")
         tcfg = TrainConfig(seq_len=seq_len, micro_batch=batch, total_steps=steps, peak_lr=lr, warmup_frac=0.05,
                            decay_frac=0.2, eval_every=0, ckpt_every=steps, keep_last=1, device=dev,
-                           log_every=max(1, steps // 20), seed=seed)
+                           log_every=max(1, steps // 20), seed=seed, max_minutes=max_minutes)
         stream = CurriculumProblemStream(tok, train_stages, bounds, batch, seq_len, seed=seed)
         rdir.mkdir(parents=True)
         tok.save(rdir / "tokenizer")
@@ -819,6 +820,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         write_preds(out / "preds.jsonl", preds, append=kind != tok_kinds[0])
         res["runs"][kind] = {"params": n_params, "params_base": param_count(mcfg), "params_abacus": n_abacus,
                              "vocab": tok.vocab_size, "steps": steps,
+                             "steps_completed": summ.get("step", steps), "train_status": summ.get("status", "completed"),
                              "train_loss_son": summ["train_loss"], "train_saniye": train_s,
                              "uzun_atilan": stream.dropped,
                              "eval_saniye": time.perf_counter() - t1 - train_s, "aracsiz": evs["v04_val"],

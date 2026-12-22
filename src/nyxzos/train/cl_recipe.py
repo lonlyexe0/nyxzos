@@ -10,7 +10,7 @@ from pathlib import Path
 import torch
 
 from nyxzos.common.config import ModelConfig, TrainConfig
-from nyxzos.common.interfaces import BOS_ID, EOS_ID, PAD_ID, ByteTokenizer
+from nyxzos.common.interfaces import PAD_ID
 from nyxzos.train.loop import pick_device, train
 from nyxzos.train.replay import replay_source, validate_replay_sources
 from nyxzos.train.recipes import encode_problem, evaluate_mat_sets, heldout_sets_by_kind, problem_key, prepare_output_dir
@@ -71,8 +71,11 @@ def _task_data(heldout, *, seed, count, max_digits=3):
     return result
 
 
-def _scores(run_dir, heldout, device):
-    result = evaluate_mat_sets(Path(run_dir), [], heldout, device, max_digits=3)
+def _scores(run_dir, heldout, device, *, reverse_operands=True):
+    from nyxzos.train.recipes import reverse_number_runs
+    eval_heldout = ({name: [p | {"question": reverse_number_runs(p["question"])} for p in rows]
+                     for name, rows in heldout.items()} if reverse_operands else heldout)
+    result = evaluate_mat_sets(Path(run_dir), [], eval_heldout, device, max_digits=3, reverse=True)
     out = {}
     for kind, prefix in (("A", "d"), ("B", "sub_d")):
         rows = [value for name, value in result.items() if name.startswith(prefix) and "sablon" not in name]
@@ -87,10 +90,10 @@ def _scores(run_dir, heldout, device):
     return out
 
 
-def run_experiment(out: Path, *, a_steps=200, b_steps=100, batch=16, seq_len=64,
-                   replay_fraction=0.2, low_lr_scale=0.25, lr=2e-3, data_n=2000,
-                   heldout_n=40, seed=1234, device="auto", budget_min=28, overwrite=False):
-    if min(a_steps, b_steps, batch, seq_len, data_n, heldout_n) < 1:
+def run_experiment(out: Path, *, a_steps=6000, b_steps=2000, batch=64, seq_len=None,
+                   replay_fraction=0.2, low_lr_scale=0.25, lr=2e-3, data_n=20000,
+                   heldout_n=100, min_a_accuracy=90.0, seed=1234, device="auto", budget_min=28, overwrite=False):
+    if min(a_steps, b_steps, batch, data_n, heldout_n) < 1 or (seq_len is not None and seq_len < 1):
         raise ValueError("adım, batch, seq_len ve veri sayıları pozitif olmalı")
     if not 0 <= replay_fraction < 1 or not 0 < low_lr_scale < 1:
         raise ValueError("replay_fraction [0,1), low_lr_scale (0,1) aralığında olmalı")
@@ -99,28 +102,43 @@ def run_experiment(out: Path, *, a_steps=200, b_steps=100, batch=16, seq_len=64,
     out = prepare_output_dir(out, "cl_smoke", overwrite)
     started = time.monotonic()
     dev = pick_device(device)
-    tok = ByteTokenizer()
-    heldout = heldout_sets_by_kind(("add", "sub"), (2, 3), n=heldout_n, seed=7642)
-    data = _task_data(heldout, seed=seed, count=data_n)
-    model_cfg = ModelConfig(vocab_size=tok.vocab_size, d_model=128, n_layers=4, n_heads=4, d_ff=384,
-                            max_seq_len=seq_len)
-    tok.save(out / "task_a" / "tokenizer")
+    from nyxzos.train.recipes import gen_math, mat_smoke, resolve_mat_seq_len, reverse_digits, reverse_number_runs
 
-    def train_arm(path, stream, steps, arm_seed, arm_lr, init_from=None):
-        # Reserve 20% for fixed-suite inference and JSON writing within the 28 min end-to-end cap.
-        remaining = budget_min * 0.8 - (time.monotonic() - started) / 60
-        if remaining <= 0: raise TimeoutError("28 dakika toplam bütçe tükendi; güvenli checkpoint'ler korunuyor")
-        config = TrainConfig(seq_len=seq_len, micro_batch=batch, total_steps=steps, peak_lr=arm_lr,
-                             warmup_frac=0.05, decay_frac=0.2, eval_every=0, ckpt_every=max(1, steps),
-                             keep_last=1, device=dev, seed=arm_seed, log_every=max(1, steps // 10),
-                             max_minutes=remaining)
-        return train(model_cfg, config, stream, path, tokenizer_hash=tok.hash, init_from=init_from,
-                     resume=False, fresh=True)
-
+    seq_len = max(128, resolve_mat_seq_len(seq_len, ("add", "sub"), 3)) if seq_len is None else int(seq_len)
+    heldout = heldout_sets_by_kind(("add", "sub"), (2, 3), n=heldout_n, seed=2)
     a_dir = out / "task_a"
-    a_stream = TaskStream(tok, data["add"], batch_size=batch, seq_len=seq_len, seed=seed)
-    a_summary = train_arm(a_dir, a_stream, a_steps, seed, lr)
-    before = _scores(a_dir, heldout, dev)
+    a_budget = max(0.1, budget_min * 0.60)
+    # A is the known working Urania recipe: same 4.8M architecture, BPE, reversed digits and Abacus.
+    a_result = mat_smoke(a_dir, ["bpe"], steps=a_steps, batch=batch, seq_len=seq_len, n_per_stage=data_n,
+                         device=dev, lr=lr, seed=seed, bpe_vocab=512, max_digits=3,
+                         reverse_answer=True, heldout_digits=(2, 3), heldout_n=heldout_n,
+                         reverse_operands=True, abacus=16, abacus_positions=128,
+                         max_minutes=a_budget)
+    a_run = a_dir / "bpe"
+    tok = __import__("nyxzos.common.interfaces", fromlist=["load_tokenizer"]).load_tokenizer(a_run / "tokenizer")
+    a_train = a_result["runs"]["bpe"]
+    before = _scores(a_run, heldout, dev)
+    if before["A"]["accuracy_pct"] < min_a_accuracy:
+        result = {"schema_version": 1, "recipe": "cl_smoke", "status": "invalid",
+                  "reason": f"A önkoşulu sağlanmadı: {before['A']['accuracy_pct']:.2f}% < {min_a_accuracy:.2f}%",
+                  "device": dev, "seq_len": seq_len, "seed": seed, "tasks": {"A": "toplama", "B": "çıkarma"},
+                  "task_a_train": a_train, "task_a_before_B": before, "required_a_accuracy_pct": min_a_accuracy,
+                  "budget_min": budget_min, "elapsed_seconds": time.monotonic() - started}
+        (out / "results.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return result
+
+    data = _task_data(heldout, seed=seed, count=data_n)
+    data["add"] = [p | {"question": reverse_number_runs(p["question"]),
+                       "answer": reverse_digits(p["answer"])} for p in data["add"]]
+    data["sub"] = [p | {"question": reverse_number_runs(p["question"]),
+                       "answer": reverse_digits(p["answer"])} for p in data["sub"]]
+    model_cfg = ModelConfig(vocab_size=tok.vocab_size, d_model=256, n_layers=6, n_heads=8, d_ff=672,
+                            max_seq_len=seq_len)
+    from nyxzos.train.recipes import digit_token_ids
+    abacus_ids = digit_token_ids(tok)
+    speed = float(a_train.get("train_saniye") or 0.0) / max(1, int(a_train.get("steps_completed") or 0))
+    if speed <= 0:
+        raise ValueError("A koşusunda ölçülebilir adım hızı yok; B kolları bütçelenemiyor")
     arms = {}
     replay_spec = replay_source("memory://task-a", replay_fraction, name="A") if replay_fraction else None
     if replay_spec:
@@ -132,7 +150,19 @@ def run_experiment(out: Path, *, a_steps=200, b_steps=100, batch=16, seq_len=64,
         tok.save(path / "tokenizer")
         stream = TaskStream(tok, data["sub"], task_a=data["add"], replay_fraction=fraction,
                             batch_size=batch, seq_len=seq_len, seed=seed + 10 + index)
-        summary = train_arm(path, stream, b_steps, seed + 100 + index, arm_lr, init_from=a_dir)
+        remaining_min = budget_min - (time.monotonic() - started) / 60
+        arm_budget = remaining_min / (3 - index)
+        if arm_budget <= 0.05:
+            raise TimeoutError("28 dakika toplam bütçesi içinde B kollarına güvenli süre kalmadı")
+        measured_steps = max(1, min(b_steps, int(arm_budget * 60 / speed)))
+        config = TrainConfig(seq_len=seq_len, micro_batch=batch, total_steps=measured_steps, peak_lr=arm_lr,
+                             warmup_frac=0.05, decay_frac=0.2, eval_every=0,
+                             ckpt_every=max(1, measured_steps), keep_last=1, device=dev,
+                             seed=seed + 100 + index, log_every=max(1, measured_steps // 10),
+                             max_minutes=arm_budget)
+        summary = train(model_cfg, config, stream, path, tokenizer_hash=tok.hash, init_from=a_run,
+                        resume=False, fresh=True, abacus_digit_ids=abacus_ids,
+                        abacus_positions=128, abacus_rand_offset=16)
         after = _scores(path, heldout, dev)
         from nyxzos.eval.forgetting import forgetting_decision
         forgetting_eval = forgetting_decision(
@@ -145,11 +175,14 @@ def run_experiment(out: Path, *, a_steps=200, b_steps=100, batch=16, seq_len=64,
                                      for task in ("A", "B")},
                       "wilson_before": {task: before[task]["wilson_95_pct"] for task in ("A", "B")},
                       "wilson_after": {task: after[task]["wilson_95_pct"] for task in ("A", "B")}}
-    result = {"schema_version": 1, "recipe": "cl_smoke", "device": dev, "seed": seed,
+    result = {"schema_version": 1, "recipe": "cl_smoke", "status": "completed", "device": dev, "seed": seed,
               "tasks": {"A": "toplama", "B": "çıkarma"}, "evaluation": "değer-ayrık, aynı sabit sınav",
+              "architecture": {"family": "Urania mat_smoke", "params": a_train["params"], "tokenizer": "BPE",
+                               "reverse_answer": True, "reverse_operands": True, "abacus": a_train["params_abacus"]},
+              "seq_len": seq_len, "measured_a_seconds_per_step": speed,
               "evaluation_id": __import__("nyxzos.train.recipes", fromlist=["_math_exam_id"])._math_exam_id([], heldout),
               "heldout": {name: len(rows) for name, rows in heldout.items()}, "steps": {"A": a_steps, "B_each": b_steps},
-              "budget_min": budget_min, "task_a_train": a_summary, "task_a_before_B": before,
+              "budget_min": budget_min, "task_a_train": a_train, "task_a_before_B": before,
               "replay_source": replay_spec, "arms": arms, "elapsed_seconds": time.monotonic() - started}
     (out / "results.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return result
@@ -158,15 +191,16 @@ def run_experiment(out: Path, *, a_steps=200, b_steps=100, batch=16, seq_len=64,
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Toplama→çıkarma sürekli öğrenme kollarını karşılaştır")
     parser.add_argument("--out", type=Path, default=Path("runs/cl_smoke"))
-    parser.add_argument("--a-steps", type=int, default=200)
-    parser.add_argument("--b-steps", type=int, default=100)
-    parser.add_argument("--batch", type=int, default=16)
-    parser.add_argument("--seq-len", type=int, default=64)
+    parser.add_argument("--a-steps", type=int, default=6000)
+    parser.add_argument("--b-steps", type=int, default=2000)
+    parser.add_argument("--batch", type=int, default=64)
+    parser.add_argument("--seq-len", type=int, default=None, help="otomatik (en az 128) veya açık bağlam uzunluğu")
     parser.add_argument("--replay", type=float, default=0.2, help="B batch satırlarında A replay oranı")
     parser.add_argument("--low-lr-scale", type=float, default=0.25)
     parser.add_argument("--lr", type=float, default=2e-3)
-    parser.add_argument("--data-n", type=int, default=2000)
-    parser.add_argument("--heldout-n", type=int, default=40)
+    parser.add_argument("--data-n", type=int, default=20000)
+    parser.add_argument("--heldout-n", type=int, default=100)
+    parser.add_argument("--min-a-accuracy", type=float, default=90.0)
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--budget-min", type=float, default=28)
@@ -175,7 +209,8 @@ def main(argv=None):
     result = run_experiment(args.out, a_steps=args.a_steps, b_steps=args.b_steps, batch=args.batch,
                             seq_len=args.seq_len, replay_fraction=args.replay,
                             low_lr_scale=args.low_lr_scale, lr=args.lr, data_n=args.data_n,
-                            heldout_n=args.heldout_n, seed=args.seed, device=args.device,
+                            heldout_n=args.heldout_n, min_a_accuracy=args.min_a_accuracy,
+                            seed=args.seed, device=args.device,
                             budget_min=args.budget_min, overwrite=args.overwrite)
     print(json.dumps({"out": str(args.out / "results.json"), "seconds": round(result["elapsed_seconds"]),
                       "arms": list(result["arms"])}, ensure_ascii=False))
