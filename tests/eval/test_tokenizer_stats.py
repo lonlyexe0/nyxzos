@@ -29,6 +29,16 @@ class CharTokenizer:
         return self.id_to_token(token_id)
 
 
+class BytePieceTokenizer(CharTokenizer):
+    kind = "bpe"
+
+    def encode(self, text):
+        return [9 + ord(char) for char in text]
+
+    def id_to_token(self, token_id):
+        return chr(token_id - 9)
+
+
 def test_stats_report_fertility_numbers_suffixes_and_context_limit():
     report = stats.analyze_tokenizer(CharTokenizer(), [("Evler 123.", {})], context_limit=8)
     assert report["corpus"]["documents"] == 1
@@ -67,3 +77,38 @@ def test_cli_writes_json_and_prints_short_summary(tmp_path, monkeypatch, capsys)
     assert result["corpus"]["documents"] == 1
     stdout = capsys.readouterr().out
     assert "token/sözcük" in stdout and "1024 üstü" in stdout
+
+
+def test_explain_bytes_reports_bytelevel_semantics_chars_blocks_words_and_normalization():
+    report = stats.analyze_tokenizer(BytePieceTokenizer(), [("Türkçe ’ test", {})], explain_bytes=True)
+    assert report["byte_fallback"]["measurement_kind"] == "bytelevel_single_byte_token"
+    assert "Unicode karakter başına token sayısı değildir" in report["byte_fallback"]["definition"]
+    assert "decoded_single_unicode_character_rate" in report["byte_fallback"]
+    explanation = report["byte_explanation"]
+    assert explanation["most_frequent_source_characters"]
+    assert explanation["unicode_blocks"]
+    assert explanation["words_with_most_single_byte_tokens"]
+    assert explanation["normalization_simulation"]["nfc_rate"] >= 0
+    assert explanation["normalization_simulation"]["nfkc_rate"] >= 0
+
+
+def test_non_bytelevel_tokenizer_does_not_claim_byte_fallback():
+    report = stats.analyze_tokenizer(CharTokenizer(), [("çşğ", {})], explain_bytes=True)
+    assert report["byte_fallback"]["measurement_kind"] == "not_bytelevel"
+    assert report["byte_fallback"]["single_byte_tokens"] == 0
+
+
+def test_byte_measure_uses_raw_vocab_piece_not_decoded_unicode_character():
+    class MultiBytePiece:
+        kind = "bpe"
+        vocab_size = 10
+        hash = "x"
+
+        def encode(self, _text): return [9]
+        def encode_with_offsets(self, text): return [9], [(0, len(text))]
+        def id_to_token(self, _token_id): return "Ã§"  # iki ByteLevel simgesi
+        def decode_single_token(self, _token_id): return "ç"  # tek Unicode karakter
+
+    report = stats.analyze_tokenizer(MultiBytePiece(), [("ç", {})], explain_bytes=True)
+    assert report["byte_fallback"]["single_byte_tokens"] == 0
+    assert report["byte_explanation"]["normalization_simulation"]["nfc_single_byte_tokens"] == 0
