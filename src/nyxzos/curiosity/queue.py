@@ -11,6 +11,7 @@ import hashlib
 import math
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlparse
 
 from nyxzos.curiosity.journal import make_source_record, utc_now_iso, validate_log_entry
 
@@ -62,6 +63,7 @@ class _QueueItem:
     total_info_gain: float = 0.0
     created_at: str = field(default_factory=utc_now_iso)
     updated_at: str = field(default_factory=utc_now_iso)
+    source_verification: dict[str, Any] | None = None
 
     @property
     def learning_progress(self) -> float:
@@ -95,6 +97,7 @@ class _QueueItem:
             "status": self.status,
             "attempts": self.attempts,
             "consecutive_no_learn": self.consecutive_no_learn,
+            "source_verification": self.source_verification,
         }
 
 
@@ -179,6 +182,28 @@ class CuriosityQueue:
         item.updated_at = utc_now_iso()
         return True
 
+    def add_scored_source(self, item_id: str, source_record: dict[str, Any]) -> bool:
+        """Attach a ``ReadOnlyResearchClient.fetch`` result without dropping its score/reasons."""
+        if not isinstance(source_record, dict) or not isinstance(source_record.get("url"), str):
+            raise ValueError("source_record url metni gerekli")
+        url = source_record["url"]
+        host = (urlparse(url).hostname or url).lower()
+        independent_group = str(source_record.get("independent_group_id") or host)
+        item = self._get(item_id)
+        record = make_source_record(url, license_id=str(source_record.get("license") or "belirtilmedi"),
+                                    independent_group_id=independent_group,
+                                    quote=str(source_record.get("text") or ""))
+        for key in ("title", "accessed_at", "reliability", "reliability_score", "source_type", "author",
+                    "published_at", "independent_sources_count", "conflict", "verification_eligible",
+                    "reliability_reasons", "reasons", "terms"):
+            if key in source_record:
+                record[key] = source_record[key]
+        if any(source.get("independent_group_id") == independent_group for source in item.sources):
+            return False
+        item.sources.append(record)
+        item.updated_at = utc_now_iso()
+        return True
+
     def _get(self, item_id: str) -> _QueueItem:
         if item_id not in self._items:
             raise KeyError(f"bilinmeyen curiosity item_id: {item_id!r}")
@@ -223,6 +248,27 @@ class CuriosityQueue:
         item.lp_history.append(ig)
         item.total_info_gain += ig
         item.updated_at = utc_now_iso()
+
+        scored = [source for source in item.sources if "reliability_score" in source or "source_type" in source]
+        if scored:
+            groups = {str(source.get("independent_group_id") or source.get("domain") or source.get("url"))
+                      for source in scored}
+            source_count = max(len(groups), max((int(source.get("independent_sources_count", 1))
+                                                  for source in scored if isinstance(source.get("independent_sources_count", 1), int)),
+                                                 default=1))
+            mean_score = sum(float(source.get("reliability_score", source.get("reliability", 0.0)))
+                             for source in scored) / len(scored)
+            conflict = any(bool(source.get("conflict")) for source in scored)
+            single_ok = source_count >= 2 or (source_count == 1 and mean_score >= 0.80
+                                              and any(source.get("verification_eligible") is True for source in scored))
+            eligible = not conflict and mean_score >= 0.65 and single_ok
+            reason = ("çelişki" if conflict else
+                      f"tek kaynak puanı {mean_score:.3f} < 0.800" if source_count == 1 and mean_score < 0.80 else
+                      f"puan {mean_score:.3f}, bağımsız kaynak {source_count}")
+            item.source_verification = {"eligible": eligible, "mean_reliability_score": round(mean_score, 4),
+                                        "independent_sources_count": source_count, "conflict": conflict,
+                                        "reason": reason}
+            learned = learned and eligible
 
         if learned:
             item.consecutive_no_learn = 0
@@ -272,6 +318,7 @@ class CuriosityQueue:
                 "passed": passed,
                 "independent_sources_count": n_sources,
                 "verified_at": item.updated_at if passed is not None else None,
+                "source_reliability": item.source_verification,
             },
             "confidence": round(conf, 4) if conf is not None else None,
             "compute_spent": {

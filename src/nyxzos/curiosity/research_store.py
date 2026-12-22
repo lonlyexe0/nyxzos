@@ -9,9 +9,48 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 def _timestamp() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _web_source_gate(sources: list[dict[str, Any]], *, conflict: bool = False) -> dict[str, Any] | None:
+    """Gate verification only when web rater metadata is present; local experiments keep their path."""
+    scored = [source for source in sources
+              if "reliability_score" in source or "source_type" in source or "verification_eligible" in source]
+    if not scored:
+        return None
+    groups = set()
+    scores = []
+    for source in scored:
+        host = str(source.get("domain") or "").strip().lower()
+        if not host:
+            host = (urlparse(str(source.get("url") or "")).hostname or str(source.get("url") or "unknown")).lower()
+        group = str(source.get("independent_group_id") or host)
+        groups.add(group)
+        value = source.get("reliability_score", source.get("reliability", 0.0))
+        scores.append(float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0)
+    count = max(len(groups), max((int(source.get("independent_sources_count", 1))
+                                 for source in scored if isinstance(source.get("independent_sources_count", 1), int)),
+                                default=1))
+    mean_score = sum(scores) / len(scores) if scores else 0.0
+    has_conflict = conflict or any(bool(source.get("conflict")) for source in scored)
+    single_ok = count >= 2 or (count == 1 and mean_score >= 0.80 and
+                               any(source.get("verification_eligible") is True for source in scored))
+    eligible = not has_conflict and mean_score >= 0.65 and single_ok
+    if has_conflict:
+        reason = "çelişki var; doğrulama engellendi"
+    elif count == 1 and mean_score < 0.80:
+        reason = f"tek web kaynağı puanı düşük ({mean_score:.3f} < 0.800)"
+    elif mean_score < 0.65:
+        reason = f"kaynak puanı eşiğin altında ({mean_score:.3f} < 0.650)"
+    elif count < 2 and not any(source.get("verification_eligible") is True for source in scored):
+        reason = "tek kaynak puanlayıcısı doğrulamaya izin vermedi"
+    else:
+        reason = f"{count} bağımsız kaynak; ortalama puan {mean_score:.3f}"
+    return {"eligible": eligible, "independent_sources_count": count,
+            "mean_reliability_score": round(mean_score, 4), "conflict": has_conflict, "reason": reason}
 
 
 class ResearchJournal:
@@ -99,6 +138,17 @@ class ResearchJournal:
                     (claim_key, claim_value),
                 ).fetchall()
             row_status = "celiski" if conflict_rows else (status or ("failed" if failure_reason else "planned"))
+            source_gate = _web_source_gate(sources, conflict=bool(conflict_rows))
+            if source_gate is not None and not source_gate["eligible"]:
+                if row_status == "verified":
+                    row_status = "completed"
+                confidence = min(confidence if confidence is not None else 0.59, 0.59)
+            if source_gate is not None:
+                method = (method + "\n" if method else "") + (
+                    f"Kaynak doğrulama: {'izinli' if source_gate['eligible'] else 'engellendi'}; "
+                    f"puan={source_gate['mean_reliability_score']:.4f}; "
+                    f"bağımsız={source_gate['independent_sources_count']}; {source_gate['reason']}"
+                )
             if row_status not in {"planned", "in_progress", "completed", "failed", "celiski", "paused",
                                   "verified", "parked_unlearnable", "paused_budget"}:
                 raise ValueError("status geçersiz")
@@ -122,7 +172,9 @@ class ResearchJournal:
                        namespace="research", confidence=(min(confidence if confidence is not None else 0.35, 0.35)
                                                           if conflict_rows else confidence),
                        verification_status=memory_status, subject_key=claim_key,
-                       meta={"research_id": rid, "claim_value": claim_value})
+                       meta={"research_id": rid, "claim_value": claim_value,
+                             "source_verification_gate": source_gate} if source_gate is not None else
+                       {"research_id": rid, "claim_value": claim_value})
             if conflict_rows:
                 for record in memory.list_records(kind="research", namespace="research", limit=100_000):
                     if record.get("subject_key") == claim_key:

@@ -35,15 +35,24 @@ class _TextExtractor(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self.title: list[str] = []
+        self.metadata: dict[str, str] = {}
         self._skip = 0
         self._title = False
 
     def handle_starttag(self, tag, _attrs):
+        attrs = {str(key).lower(): str(value or "") for key, value in _attrs}
         tag = tag.lower()
         if tag in {"script", "style", "noscript", "svg"}:
             self._skip += 1
         if tag == "title":
             self._title = True
+        if tag == "meta":
+            key = (attrs.get("name") or attrs.get("property") or "").lower()
+            value = attrs.get("content", "").strip()
+            if key in {"author", "article:author", "date", "dc.date", "article:published_time",
+                       "datepublished", "pubdate"} and value:
+                normalized_key = "author" if "author" in key else "published_at"
+                self.metadata.setdefault(normalized_key, value[:300])
 
     def handle_endtag(self, tag):
         tag = tag.lower()
@@ -152,7 +161,71 @@ class ReadOnlyResearchClient:
         except LookupError:
             return body.decode("utf-8", errors="replace")
 
-    def fetch(self, url: str) -> dict[str, Any]:
+    @staticmethod
+    def score_source(url: str, *, author: str | None = None, published_at: str | None = None,
+                     independent_sources: int = 1, conflict: bool = False,
+                     client_reliability: float = 0.5) -> dict[str, Any]:
+        """Domain/metadata/HTTPS/corroboration based heuristic; this is provenance, not truth proof."""
+        if isinstance(independent_sources, bool) or not isinstance(independent_sources, int) or independent_sources < 1:
+            raise ValueError("independent_sources en az 1 olmalı")
+        if isinstance(client_reliability, bool) or not isinstance(client_reliability, (int, float)) \
+                or not 0 <= client_reliability <= 1:
+            raise ValueError("client_reliability 0..1 olmalı")
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        labels = host.split(".")
+        if any(label in {"gov", "government"} for label in labels):
+            kind, domain_score = "official", 0.90
+        elif any(label in {"edu", "ac"} for label in labels) or host in {
+            "arxiv.org", "doi.org", "pubmed.ncbi.nlm.nih.gov", "openstax.org"
+        }:
+            kind, domain_score = "academic", 0.84
+        elif host == "wikipedia.org" or host.endswith(".wikipedia.org") or host in {
+            "britannica.com", "www.britannica.com", "encyclopedia.com"
+        }:
+            kind, domain_score = "encyclopedia", 0.70
+        elif host in {"reuters.com", "apnews.com", "bbc.com", "bbc.co.uk", "nytimes.com", "theguardian.com"}:
+            kind, domain_score = "news", 0.62
+        elif host in {"reddit.com", "quora.com", "stackoverflow.com", "stackexchange.com"} or "forum" in labels:
+            kind, domain_score = "forum", 0.32
+        elif host in {"amazon.com", "ebay.com", "shopify.com", "aliexpress.com"} or any(
+            label in {"shop", "store"} for label in labels
+        ):
+            kind, domain_score = "commercial", 0.36
+        else:
+            kind, domain_score = "other", 0.45
+        reasons = [f"alan_turu={kind} ({domain_score:.2f})"]
+        score = 0.75 * domain_score + 0.25 * float(client_reliability)
+        reasons.append(f"istemci_on_degeri={float(client_reliability):.2f}")
+        if parsed.scheme.lower() == "https":
+            score += 0.05
+            reasons.append("HTTPS +0.05")
+        else:
+            reasons.append("HTTP: HTTPS bonusu yok")
+        if author:
+            score += 0.025
+            reasons.append("yazar metaverisi +0.025")
+        if published_at:
+            score += 0.025
+            reasons.append("tarih metaverisi +0.025")
+        if independent_sources > 1:
+            bonus = min(0.15, 0.05 * (independent_sources - 1))
+            score += bonus
+            reasons.append(f"bagimsiz_kaynak={independent_sources} (+{bonus:.2f})")
+        if conflict:
+            score -= 0.40
+            reasons.append("celiski tespit edildi (-0.40)")
+        score = round(min(1.0, max(0.0, score)), 4)
+        eligible = not conflict and score >= 0.70 and (
+            independent_sources >= 2 or (independent_sources == 1 and kind in {"academic", "official"} and score >= 0.80)
+        )
+        reasons.append("tek kaynak/puan doğrulama eşiğini geçti" if eligible else
+                       "dogrulandi için yetersiz: bağımsız kaynak, puan veya çelişki koşulu")
+        return {"source_type": kind, "score": score, "reliability_score": score,
+                "independent_sources_count": independent_sources, "conflict": bool(conflict),
+                "verification_eligible": eligible, "reasons": reasons}
+
+    def fetch(self, url: str, *, independent_sources: int = 1, conflict: bool = False) -> dict[str, Any]:
         if not self.enabled:
             raise ResearchFetchError("Internet araştırması kapalı; enabled=True ile açıkça etkinleştirin")
         parsed, _host = self._validated(url)
@@ -164,20 +237,30 @@ class ReadOnlyResearchClient:
         raw = self._decode(body, headers)
         content_type = headers.get("Content-Type", "")
         title = ""
+        metadata: dict[str, str] = {}
         if "html" in content_type.lower() or re.search(r"<\s*(?:html|body|p|title)\b", raw, re.I):
             parser = _TextExtractor()
             parser.feed(raw)
             parser.close()
             title = " ".join(parser.title).strip()
+            metadata = dict(parser.metadata)
             text = " ".join(" ".join(parser.parts).split())
         else:
             text = " ".join(raw.split())
         safety_labels = ["instruction_like"] if any(pattern.search(text) for pattern in _INJECTION_PATTERNS) else []
         license_id = headers.get("X-License") or headers.get("License") or "belirtilmedi"
+        author = metadata.get("author") or headers.get("X-Author") or headers.get("Author") or ""
+        published_at = metadata.get("published_at") or headers.get("Last-Modified") or headers.get("X-Published-At") or ""
+        source_score = self.score_source(url, author=author or None, published_at=published_at or None,
+                                         independent_sources=independent_sources, conflict=conflict,
+                                         client_reliability=self.reliability)
         return {"url": url, "title": title, "text": text, "license": license_id,
                 "terms": headers.get("X-Terms", "belirtilmedi"),
                 "accessed_at": datetime.fromtimestamp(self.clock(), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "reliability": self.reliability, "http_status": status, "untrusted": True,
+                "author": author or None, "published_at": published_at or None,
+                "reliability": source_score["score"], **source_score,
+                "reliability_reasons": list(source_score["reasons"]),
+                "http_status": status, "untrusted": True,
                 "safety_labels": safety_labels, "code_executed": False}
 
     @property
