@@ -40,6 +40,7 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
     runs_root = runs_root.expanduser().resolve()
     shared_memory = getattr(brain_factory, "memory_store", None)
     shared_curiosity = getattr(brain_factory, "curiosity_queue", None)
+    shared_research = getattr(brain_factory, "research_journal", None)
 
     def memory_resource(brain=None):
         nonlocal shared_memory
@@ -59,6 +60,20 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             if shared_curiosity is None and candidate is not None:
                 shared_curiosity = candidate
             return shared_curiosity
+
+    def research_resource(brain=None):
+        nonlocal shared_research
+        with resource_lock:
+            candidate = getattr(brain, "research_journal", None) if brain is not None else None
+            if shared_research is None and candidate is not None:
+                shared_research = candidate
+            if shared_research is None:
+                from nyxzos.curiosity.research_store import ResearchJournal
+                research_path = getattr(brain_factory, "research_db_path", None)
+                if research_path is None:
+                    research_path = Path(db_path).with_name("research.sqlite")
+                shared_research = ResearchJournal(research_path)
+            return shared_research
 
     def configured_brain():
         nonlocal shared_memory, shared_curiosity
@@ -521,6 +536,25 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                                             "parked": parked, "logs": logs})
                 except Exception as exc:
                     return self._json(500, {"error": f"Merak kuyruğu okunamadı: {exc}"})
+            if path == "/api/research":
+                query = parse_qs(parsed.query, keep_blank_values=True)
+                try:
+                    limit = int(query.get("limit", ["50"])[0] or "50")
+                    journal = research_resource(configured_brain())
+                    entries = journal.list(limit=limit, status=query.get("status", [""])[0] or None,
+                                           query=query.get("q", [""])[0])
+                    return self._json(200, {"entries": entries, "limit": limit})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                except Exception as exc:
+                    return self._json(500, {"error": f"Araştırma günlüğü okunamadı: {exc}"})
+            if len(path.strip("/").split("/")) == 3 and path.startswith("/api/research/"):
+                research_id = unquote(path.strip("/").split("/", 2)[2])
+                try:
+                    entry = research_resource(configured_brain()).get(research_id)
+                    return self._json(200, {"entry": entry}) if entry else self._json(404, {"error": "Araştırma kaydı bulunamadı"})
+                except Exception as exc:
+                    return self._json(500, {"error": f"Araştırma kaydı okunamadı: {exc}"})
             if path == "/api/chats": return self._json(200, store.chats())
             if path == "/api/runs":
                 return self._json(200, {"runs": _list_runs()})

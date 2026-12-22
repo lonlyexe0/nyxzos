@@ -566,6 +566,7 @@ def run_research(
     sim_steps: int = 20,
     seed: int = 42,
     journal_path: str | Path | None = None,
+    journal_store: Any = None,
 ) -> dict[str, Any]:
     """Pandora çevrimdışı araştırma döngüsünü yürütür (0 GPU, internet YOK).
 
@@ -678,6 +679,28 @@ def run_research(
         if entry.get("status") == "parked_unlearnable":
             parked_ids.add(entry["research_id"])
         journal.append(entry)
+        if journal_store is not None:
+            source_url = str(item.get("source") or "local:experiment")
+            source_record = make_source_record(source_url)
+            source_record.update({"title": source_url, "reliability": 0.5})
+            persistent = {
+                "why_curiosity": str(item.get("why_curiosity") or "Merak kuyruğundan önerildi"),
+                "previous_memory_ids": [mem_record_id] if mem_record_id else [],
+                "sources": [source_record],
+                "hypothesis": str(outcome.get("hypothesis") or ""),
+                "method": json.dumps(outcome.get("experiment") or {}, ensure_ascii=False, sort_keys=True),
+                "result": json.dumps({"observed_result": outcome.get("observed_result"),
+                                      "finding": outcome.get("finding")}, ensure_ascii=False, sort_keys=True),
+                "failure_reason": None if learned else str(outcome.get("lesson") or "Deney doğrulanamadı"),
+                "confidence": info_gain,
+                "lessons": [str(outcome.get("lesson") or "")],
+                "new_questions": [],
+                "status": entry.get("status") or ("verified" if learned else "failed"),
+            }
+            if journal_store.get(rid):
+                journal_store.update(rid, **persistent)
+            else:
+                journal_store.create(topic, research_id=rid, **persistent)
 
     if journal_path is not None:
         _write_jsonl_atomic(Path(journal_path), journal)
