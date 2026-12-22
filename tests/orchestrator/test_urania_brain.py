@@ -44,7 +44,11 @@ def test_brain_aracsiz_matches_eval_only_predictions(pc_run):
     assert ev["runs"]["byte"]["ayrik"]["d2"]["eval_batch_size"] == 1  # batched path opt-in until exact parity
     for p in preds:
         q = reverse_number_runs(p["question"])  # eval-only soruyu ters çevirip kaydeder; Brain'e kullanıcı biçimi
-        assert brain.answer(q)["answer"] == p["output"], p
+        got = brain.answer(q)["answer"]
+        if p["output"] == "":  # boş uzman çıktısı: Brain boş cevap vermez, belirsizliği açıkça söyler
+            assert got.startswith("Emin değilim"), (p, got)
+        else:
+            assert got == p["output"], p
 
 
 def test_batched_pc_abacus_generation_matches_single_callable(pc_run):
