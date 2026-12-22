@@ -4,9 +4,11 @@ from __future__ import annotations
 import json
 import inspect
 import mimetypes
+import os
 import re
 import threading
 import time
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -19,7 +21,7 @@ class PayloadTooLarge(ValueError):
     """Request body exceeded the UI server's bounded JSON payload size."""
 
 
-def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=None):
+def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=None, runs_root=None):
     initial_settings = {"router": "rules"} | (getattr(brain_factory, "ui_settings", None) or {})
     store = Store(db_path, initial_settings=initial_settings)
     memory_path=getattr(brain_factory,"memory_db_path",None)
@@ -32,6 +34,10 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
     expert_status_lock = threading.Lock()
     expert_status_cache = None
     expert_details_cache = None
+    runs_root = Path(runs_root or getattr(brain_factory, "runs_root", None) or
+                     os.environ.get("NYXZOS_RUNS_DIR") or
+                     (Path(db_path).parent if Path(db_path).parent.name == "runs" else Path(db_path).parent / "runs"))
+    runs_root = runs_root.expanduser().resolve()
     shared_memory = getattr(brain_factory, "memory_store", None)
     shared_curiosity = getattr(brain_factory, "curiosity_queue", None)
 
@@ -100,6 +106,147 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
+    def _safe_run(name):
+        raw = str(name or "")
+        parts = raw.replace("\\", "/").split("/")
+        if not raw or raw.startswith("/") or any(part in {"", ".", ".."} for part in parts):
+            return None
+        candidate = (runs_root / Path(*parts)).resolve()
+        return candidate if candidate.is_relative_to(runs_root) and candidate.is_dir() else None
+
+    def _run_info(run_dir):
+        rel = run_dir.relative_to(runs_root).as_posix()
+        latest = None
+        state = {}
+        generation = None
+        latest_file = run_dir / "LATEST"
+        try:
+            latest = latest_file.read_text(encoding="utf-8").strip()
+            if re.fullmatch(r"gen-[A-Za-z0-9_-]+", latest):
+                generation = run_dir / latest
+                state = json.loads((generation / "state.json").read_text(encoding="utf-8"))
+                if not isinstance(state, dict): state = {}
+        except (OSError, ValueError):
+            state = {}
+        meta = state.get("meta") if isinstance(state.get("meta"), dict) else {}
+        meta_path = run_dir / "meta.json"
+        if meta_path.is_file():
+            try:
+                external_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(external_meta, dict): meta = meta | external_meta
+            except (OSError, ValueError):
+                pass
+        model_cfg = state.get("model_config") or meta.get("model_config") or {}
+        params = _params_from_run(run_dir)
+        step = state.get("step")
+        tokens = state.get("tokens_seen")
+        if step is None or tokens is None:
+            try:
+                logs = [json.loads(line) for line in (run_dir / "log.jsonl").read_text(encoding="utf-8").splitlines()
+                        if line.strip()]
+                if logs:
+                    step = step if step is not None else logs[-1].get("step")
+                    tokens = tokens if tokens is not None else logs[-1].get("tokens_seen")
+            except (OSError, ValueError):
+                pass
+        checkpoint_time = None
+        try:
+            checkpoint_time = datetime.fromtimestamp((generation or run_dir).stat().st_mtime,
+                                                     timezone.utc).isoformat()
+        except OSError:
+            pass
+        imported = run_dir / "import.json"
+        source = "içe aktarılmış" if imported.is_file() else (
+            "demo" if run_dir.name.casefold() == "demo" else ("eğitilmiş" if state else "veri yok"))
+        upload = {}
+        for status_name in ("upload_status.json", "status.json"):
+            status_path = run_dir / status_name
+            if status_path.is_file():
+                try:
+                    candidate = json.loads(status_path.read_text(encoding="utf-8"))
+                    if isinstance(candidate, dict): upload = candidate
+                except (OSError, ValueError):
+                    upload = {"status": "okunamadı"}
+                break
+        return {"name": rel, "model_name": meta.get("model_name") or meta.get("name") or run_dir.name,
+                "params": params, "step": step, "total_tokens": tokens,
+                "last_checkpoint": checkpoint_time, "schema_version": state.get("schema_version", meta.get("schema_version")),
+                "meta": meta, "source": source, "latest": latest, "upload": upload,
+                "model_config": model_cfg, "training_config": state.get("train_config") or meta.get("training_config") or {}}
+
+    def _list_runs():
+        if not runs_root.is_dir(): return []
+        found = {}
+        try:
+            for latest in runs_root.rglob("LATEST"):
+                run_dir = latest.parent.resolve()
+                if run_dir.is_relative_to(runs_root) and run_dir.is_dir():
+                    found[run_dir.relative_to(runs_root).as_posix()] = _run_info(run_dir)
+        except OSError:
+            return []
+        return [found[key] for key in sorted(found)]
+
+    def _run_series(run_dir, keys, limit):
+        allowed = {"loss", "val_loss", "lr", "grad_norm", "tok_s", "peak_mem_mb", "profil"}
+        requested = [key for key in keys if key in allowed]
+        records = []
+        try:
+            for line in (run_dir / "log.jsonl").read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    row = json.loads(line)
+                    if isinstance(row, dict): records.append(row)
+        except (OSError, ValueError):
+            records = []
+        series = {}
+        profile_rows = []
+        for key in requested:
+            points = []
+            for row in records:
+                nested = row.get("profil") if isinstance(row.get("profil"), dict) else row
+                value = row.get(key)
+                if key == "tok_s" and value is None:
+                    value = nested.get("end_to_end_tok_s")
+                elif key == "peak_mem_mb" and value is None:
+                    value = nested.get("gpu_run_peak_allocated_mb", nested.get("gpu_max_allocated_mb"))
+                elif key == "profil" and row.get("event") == "profil":
+                    profile_rows.append({"step": row.get("step"), "values": nested})
+                    continue
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    points.append({"step": row.get("step"), "value": value})
+            series[key] = points if len(points) <= limit else [
+                points[round(i * (len(points) - 1) / (limit - 1))] for i in range(limit)
+            ] if limit > 1 else [points[-1]]
+        if "profil" in requested:
+            series["profil"] = profile_rows if len(profile_rows) <= limit else [
+                profile_rows[round(i * (len(profile_rows) - 1) / (limit - 1))] for i in range(limit)
+            ] if limit > 1 else [profile_rows[-1]]
+
+        info = _run_info(run_dir)
+        train_cfg = info.get("training_config") or {}
+        target_steps = train_cfg.get("total_steps")
+        eta_seconds = None
+        if isinstance(target_steps, (int, float)) and records:
+            prof = [r for r in records if r.get("event") == "profil" and
+                    isinstance(r.get("end_to_end_wall_s"), (int, float)) and isinstance(r.get("step"), (int, float))]
+            if len(prof) >= 2:
+                elapsed = prof[-1]["end_to_end_wall_s"] - prof[0]["end_to_end_wall_s"]
+                step_delta = prof[-1]["step"] - prof[0]["step"]
+                if elapsed > 0 and step_delta > 0:
+                    eta_seconds = max(0, int((target_steps - prof[-1]["step"]) * elapsed / step_delta))
+        eta_at = datetime.now(timezone.utc).timestamp() + eta_seconds if eta_seconds is not None else None
+        eta_text = datetime.fromtimestamp(eta_at, timezone.utc).isoformat() if eta_at is not None else "bilinmiyor"
+        profile_name = info.get("meta", {}).get("hardware_profile") or info.get("meta", {}).get("hw_profile")
+        hourly = os.environ.get("NYXZOS_HOURLY_CREDIT")
+        cost = "bilinmiyor"
+        try:
+            if profile_name and hourly and eta_seconds is not None:
+                cost = {"hardware_profile": str(profile_name), "hourly_credit": float(hourly),
+                        "remaining_credit": float(hourly) * eta_seconds / 3600.0}
+        except ValueError:
+            pass
+        return {"run": info["name"], "series": series, "eta": eta_text, "eta_seconds": eta_seconds,
+                "cost_estimate": cost}
+
     def _expert_snapshot():
         """Cache live availability and optional per-run metadata from Brain config."""
         nonlocal expert_status_cache, expert_details_cache
@@ -134,12 +281,55 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                     if run_dir:
                         run_path = Path(run_dir).expanduser().resolve()
                         details[key] = {"run_dir": str(run_path),
-                                        "params": _params_from_run(run_path, spec.get("ckpt"))}
+                                        "params": _params_from_run(run_path, spec.get("ckpt")),
+                                        "notes": spec.get("notes") or spec.get("note") or spec.get("known_gaps") or
+                                                spec.get("eksikler")}
                 expert_details_cache = details
             except Exception:
                 expert_status_cache = set(AVAILABLE)
                 expert_details_cache = {}
             return expert_status_cache, expert_details_cache
+
+    def _expert_evaluations(expert_key, run_dir):
+        if run_dir is None or not run_dir.is_relative_to(runs_root): return []
+        found = []
+        for path in run_dir.rglob("*.json"):
+            if path.name not in {"eval_report.json", "brain_e2e.json", "results.json"} and "eval" not in path.name:
+                continue
+            try:
+                if path.stat().st_size > 2_000_000: continue
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(payload, dict): continue
+            selected = None
+            for group_name in ("experts", "by_expert", "runs"):
+                group = payload.get(group_name)
+                if isinstance(group, dict) and expert_key in group:
+                    selected = group[expert_key]
+                    break
+            if selected is None and (payload.get("expert") == expert_key or expert_key in str(path.parts)):
+                selected = payload.get("metrics", payload)
+            if selected is not None:
+                found.append({"file": path.relative_to(runs_root).as_posix(), "result": selected})
+        return found
+
+    def _experts_data():
+        ready, details = _expert_snapshot()
+        experts = []
+        for key, name in DISPLAY_NAMES.items():
+            detail = details.get(key, {})
+            run_path = Path(detail["run_dir"]).resolve() if detail.get("run_dir") else None
+            safe_path = run_path if run_path is not None and run_path.is_relative_to(runs_root) else None
+            info = _run_info(safe_path) if safe_path is not None and safe_path.is_dir() else {}
+            experts.append({"key": key, "name": name, "status": "hazir" if key in ready else "henuz_egitilmedi",
+                            "architecture": info.get("model_config") or {},
+                            "params": info.get("params", detail.get("params")),
+                            "last_training": {"step": info.get("step"), "checkpoint": info.get("last_checkpoint")},
+                            "source": info.get("source", "veri yok"),
+                            "eval_results": _expert_evaluations(key, safe_path) if safe_path is not None else [],
+                            "known_gaps": detail.get("notes") or "veri yok"})
+        return experts
 
     def available_expert_keys():
         """Use Brain's live capability report when available; otherwise retain names.AVAILABLE."""
@@ -326,7 +516,25 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 except Exception as exc:
                     return self._json(500, {"error": f"Merak kuyruğu okunamadı: {exc}"})
             if path == "/api/chats": return self._json(200, store.chats())
+            if path == "/api/runs":
+                return self._json(200, {"runs": _list_runs()})
+            if path == "/api/experts":
+                return self._json(200, {"experts": _experts_data()})
             parts = path.strip("/").split("/")
+            if len(parts) >= 4 and parts[0] == "api" and parts[1] == "runs" and parts[-1] == "series":
+                run_name = "/".join(unquote(part) for part in parts[2:-1])
+                run_dir = _safe_run(run_name)
+                if run_dir is None:
+                    return self._json(404, {"error": "Run bulunamadı"})
+                query = parse_qs(parsed.query, keep_blank_values=True)
+                keys = query.get("keys", ["loss,val_loss,tok_s,peak_mem_mb,profil"])[0].split(",")
+                try:
+                    limit = int(query.get("limit", ["120"])[0] or "120")
+                except ValueError:
+                    return self._json(400, {"error": "limit tam sayı olmalı"})
+                if not 1 <= limit <= 1000:
+                    return self._json(400, {"error": "limit 1–1000 aralığında olmalı"})
+                return self._json(200, _run_series(run_dir, keys, limit))
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "chats" and parts[3] == "export":
                 return self._export_chat(parts[2], parse_qs(parsed.query, keep_blank_values=True))
             if path == "/api/settings":

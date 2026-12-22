@@ -37,12 +37,42 @@ class _ResolvedPathCounts(dict[str, int]):
             raise
 
 
-def _file_identity(path: Path) -> dict[str, Any]:
+_IDENTITY_SPAN = 1024 * 1024
+
+
+def _full_sha256(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             h.update(block)
-    return {"path": str(path.resolve()), "size_bytes": path.stat().st_size, "sha256": h.hexdigest()}
+    return h.hexdigest()
+
+
+def _file_identity(path: Path) -> dict[str, Any]:
+    """Hızlı dosya kimliği: yol + boyut + baş/son 1 MiB SHA-256'sı (Parquet altbilgisi = şema, satır grubu
+    istatistikleri ve ofsetleri sondadır). Tüm dosyayı okumaz: yüzlerce GB'lık Drive verisinde her açılış/devamda
+    tam okuma P0.3'ün yasakladığı yeniden okumadır."""
+    size = path.stat().st_size
+    h = hashlib.sha256(str(size).encode())
+    with path.open("rb") as stream:
+        h.update(stream.read(_IDENTITY_SPAN))
+        if size > _IDENTITY_SPAN:
+            stream.seek(max(_IDENTITY_SPAN, size - _IDENTITY_SPAN))
+            h.update(stream.read(_IDENTITY_SPAN))
+    return {"path": str(path.resolve()), "size_bytes": size, "sha256_head_tail": h.hexdigest()}
+
+
+def _identity_matches(path: Path, saved: Any) -> bool:
+    """Kayıtlı kimlikle eşleşme; eski (tam dosya 'sha256') kayıtlar tam hash ile doğrulanır."""
+    if not isinstance(saved, dict):
+        return False
+    if str(path.resolve()) != saved.get("path") or path.stat().st_size != saved.get("size_bytes"):
+        return False
+    if "sha256_head_tail" in saved:
+        return _file_identity(path)["sha256_head_tail"] == saved["sha256_head_tail"]
+    if "sha256" in saved:
+        return _full_sha256(path) == saved["sha256"]
+    return False
 
 
 class ParquetStream:
@@ -266,7 +296,9 @@ class ParquetStream:
         resume_started = time.perf_counter()
         if state.get("kind") != "parquet":
             raise ValueError("Resume durumu parquet akışına ait değil")
-        if [_file_identity(path) for path in self.paths] != state.get("sources"):
+        saved_sources = state.get("sources") or []
+        if len(saved_sources) != len(self.paths) or not all(
+                _identity_matches(path, saved) for path, saved in zip(self.paths, saved_sources)):
             raise ValueError("Parquet kaynak dosyası değişmiş (yol/boyut/SHA-256 uyuşmuyor)")
         if state.get("tokenizer_hash", "") != self.tokenizer_hash:
             raise ValueError("Resume tokenizer hash uyuşmazlığı")

@@ -612,6 +612,9 @@
         return { enabled: true, stats: { total_items: state.curiosity.length }, items: state.curiosity.slice(),
           parked: state.curiosity.filter((item) => item.status === "parked_unlearnable"), logs: [] };
       },
+      async getRuns() { return { runs: [] }; },
+      async getRunSeries(_name) { return { series: {}, eta: "bilinmiyor", cost_estimate: "bilinmiyor" }; },
+      async getExperts() { return { experts: [] }; },
       async donateChat(id, payload) {
         const messages = state.messages[id] || [];
         return { status: "ok", human_turns: messages.filter((item) => item.role === "user").length,
@@ -760,6 +763,16 @@
       getCuriosity() {
         return jsonFetch("/api/curiosity");
       },
+      getRuns() {
+        return jsonFetch("/api/runs");
+      },
+      getRunSeries(name) {
+        const params = new URLSearchParams({ keys: "loss,val_loss,lr,grad_norm,tok_s,peak_mem_mb,profil", limit: "120" });
+        return jsonFetch("/api/runs/" + String(name).split("/").map(encodeURIComponent).join("/") + "/series?" + params.toString());
+      },
+      getExperts() {
+        return jsonFetch("/api/experts");
+      },
       donateChat(id, payload) {
         return jsonFetch("/api/chats/" + encodeURIComponent(id) + "/donate", {
           method: "POST",
@@ -810,7 +823,8 @@
     donationConsent: false,
     donationResult: null,
     curiosity: { enabled: false, stats: null, items: [], parked: [], logs: [] },
-    activePanel: null, // null | 'stats' | 'settings' | 'memory' | 'curiosity' | 'help'
+    runs: [], experts: [], runSeries: null, selectedRun: null,
+    activePanel: null, // null | 'stats' | 'settings' | 'memory' | 'curiosity' | 'education' | 'help'
     renamingChatId: null,
     renameDraft: "",
     activeSpeaker: "Nyx",
@@ -867,7 +881,7 @@
       : "  nyx :: " + appState.bannerNote;
     const statusCls = appState.bannerErr ? "err" : "m";
 
-    const btnLabels = ["[ İstatistik ]", "[ Ayarlar ]", "[ Mnemosyne ]", "[ Pandora ]", "[ ? ]"];
+    const btnLabels = ["[ İstatistik ]", "[ Ayarlar ]", "[ Mnemosyne ]", "[ Pandora ]", "[ Eğitim ]", "[ ? ]"];
     const chatActionLabels = appState.currentChatId ? ["[ Bagisla ]", "[ Disa aktar ]"] : [];
     const btnBlockLen = [...btnLabels, ...chatActionLabels].join("  ").length;
     const compactHeader = W < btnBlockLen + 12;
@@ -879,10 +893,11 @@
     const bAy = B(btnLabels[1], "panel:settings", ' aria-expanded="' + String(appState.activePanel === "settings") + '"');
     const bMe = B(btnLabels[2], "panel:memory", ' aria-expanded="' + String(appState.activePanel === "memory") + '"');
     const bPa = B(btnLabels[3], "panel:curiosity", ' aria-expanded="' + String(appState.activePanel === "curiosity") + '"');
-    const bHp = B(btnLabels[4], "panel:help", ' aria-expanded="' + String(appState.activePanel === "help") + '"');
+    const bEd = B(btnLabels[4], "panel:education", ' aria-expanded="' + String(appState.activePanel === "education") + '"');
+    const bHp = B(btnLabels[5], "panel:help", ' aria-expanded="' + String(appState.activePanel === "help") + '"');
     const bDo = appState.currentChatId ? B("[ Bagisla ]", "panel:donate", ' aria-label="Secili sohbeti bagisla"') : "";
     const bEx = appState.currentChatId ? B("[ Disa aktar ]", "panel:export", ' aria-label="Secili sohbeti disa aktar"') : "";
-    const baseMenuHtml = [bSt, bAy, bMe, bPa, bHp].join("  ");
+    const baseMenuHtml = [bSt, bAy, bMe, bPa, bEd, bHp].join("  ");
     const actionMenuHtml = [bDo, bEx].filter(Boolean).join("  ");
     const menuHtml = [baseMenuHtml, actionMenuHtml].filter(Boolean).join("  ");
     if (compactHeader) {
@@ -906,6 +921,18 @@
     const inner = W - 4;
     const pad = Math.max(0, inner - plainLen);
     return F("| ") + contentHtml + " ".repeat(pad) + F(" |");
+  }
+
+  function miniGraph(points, width) {
+    const values = (points || []).map((point) => Number(point.value)).filter(Number.isFinite);
+    if (!values.length) return "veri yok";
+    const chars = " .:-=+*#@";
+    const lo = Math.min(...values);
+    const hi = Math.max(...values);
+    const count = Math.min(width || 40, values.length);
+    const sampled = count === values.length ? values : Array.from({ length: count }, (_, i) =>
+      values[Math.round(i * (values.length - 1) / Math.max(1, count - 1))]);
+    return sampled.map((value) => chars[Math.round((hi === lo ? 0.5 : (value - lo) / (hi - lo)) * (chars.length - 1))]).join("");
   }
 
   function renderPanel() {
@@ -1281,6 +1308,81 @@
       }
       if (appState.panelError) {
         for (const wl of wrapText(appState.panelError, inner)) rows.push(renderPanelRow('<span class="err">' + esc(wl) + "</span>", visLen(wl), W));
+      }
+    } else if (appState.activePanel === "education") {
+      const title = "EGITIM / RUN IZLEME";
+      const headBtns = B("[ Yenile ]", "education:refresh") + "  " + B("[ Kapat ]", "panel:close");
+      const headBtnsLen = "[ Yenile ]  [ Kapat ]".length;
+      const headGap = Math.max(1, inner - title.length - headBtnsLen);
+      rows.push(renderPanelRow('<span class="n">' + esc(title) + "</span>" + " ".repeat(headGap) + headBtns,
+        title.length + headGap + headBtnsLen, W));
+      rows.push(F("+" + "-".repeat(W - 2) + "+"));
+      rows.push(renderPanelRow(F("RUN SECIMI"), 10, W));
+      const runs = Array.isArray(appState.runs) ? appState.runs : [];
+      if (!runs.length) {
+        const empty = "veri yok: runs/ altinda checkpoint bulunamadi";
+        rows.push(renderPanelRow('<span class="m">' + esc(empty) + "</span>", visLen(empty), W));
+      } else {
+        for (const run of runs) {
+          const selected = run.name === appState.selectedRun;
+          const runLine = (selected ? "> " : "  ") + run.name + " | " + (run.model_name || "veri yok") +
+            " | adim " + (run.step ?? "veri yok") + " | tok " + (run.total_tokens ?? "veri yok") +
+            " | " + (run.source || "veri yok");
+          const visibleRunLine = sliceVis(runLine, inner);
+          const button = B(visibleRunLine, "education:select", ' data-id="' + esc(run.name) + '"');
+          rows.push(renderPanelRow(button, visLen(visibleRunLine), W));
+        }
+      }
+      const selected = appState.runs.find((run) => run.name === appState.selectedRun);
+      if (selected) {
+        const series = (appState.runSeries && appState.runSeries.series) || {};
+        rows.push(renderPanelRow(F("GRAFIK: kayip / val / token-sn"), 31, W));
+        for (const [key, label] of [["loss", "loss"], ["val_loss", "val_loss"], ["tok_s", "tok/s"]]) {
+          const points = Array.isArray(series[key]) ? series[key] : [];
+          const graph = miniGraph(points, Math.min(44, inner - 18));
+          const line = label + " " + graph;
+          rows.push(renderPanelRow(esc(line), visLen(line), W));
+        }
+        const eta = "bitis: " + ((appState.runSeries && appState.runSeries.eta) || "bilinmiyor");
+        const costData = (appState.runSeries && appState.runSeries.cost_estimate) || "bilinmiyor";
+        const cost = "maliyet: " + (typeof costData === "object" ?
+          (costData.hardware_profile + " · kredi " + Number(costData.remaining_credit).toFixed(2)) : costData);
+        rows.push(renderPanelRow(esc(eta), visLen(eta), W));
+        for (const line of wrapText(cost, inner)) rows.push(renderPanelRow(esc(line), visLen(line), W));
+        const meta = selected.meta || {};
+        const metaLine = "meta: schema " + (selected.schema_version ?? "veri yok") + " · dataset " +
+          (meta.dataset_id || "veri yok") + " · git " + (meta.git_commit || "veri yok");
+        for (const line of wrapText(metaLine, inner)) rows.push(renderPanelRow(esc(line), visLen(line), W));
+        const upload = selected.upload || {};
+        const uploadLine = "upload: son=" + (upload.son_yukleme_zamani || "veri yok") +
+          " | dogrulama=" + (upload.son_dogrulama_zamani || "veri yok");
+        for (const line of wrapText(uploadLine, inner)) rows.push(renderPanelRow(esc(line), visLen(line), W));
+      }
+      rows.push(F("+" + "-".repeat(W - 2) + "+"));
+      rows.push(renderPanelRow(F("UZMANLAR"), 8, W));
+      rows.push(renderPanelRow(F("ad | mimari | parametre | adim | kaynak"), 43, W));
+      const experts = Array.isArray(appState.experts) ? appState.experts : [];
+      if (!experts.length) {
+        rows.push(renderPanelRow('<span class="m">veri yok</span>', 8, W));
+      }
+      for (const expert of experts) {
+        const architecture = expert.architecture && Object.keys(expert.architecture).length
+          ? "d=" + (expert.architecture.d_model ?? "?") + " L=" + (expert.architecture.n_layers ?? "?") : "mimari veri yok";
+        const latest = expert.last_training || {};
+        const line = (expert.name || expert.key) + " | " + architecture + " | " +
+          (expert.params == null ? "param veri yok" : formatParams(expert.params)) + " | adim " +
+          (latest.step ?? "veri yok") + " | " + (expert.source || "veri yok");
+        for (const part of wrapText(line, inner)) rows.push(renderPanelRow(esc(part), visLen(part), W));
+        const gaps = typeof expert.known_gaps === "string" ? expert.known_gaps :
+          (expert.known_gaps ? JSON.stringify(expert.known_gaps) : "veri yok");
+        for (const part of wrapText("  eksikler: " + gaps, inner)) rows.push(renderPanelRow('<span class="m">' + esc(part) + "</span>", visLen(part), W));
+        const evalRows = Array.isArray(expert.eval_results) ? expert.eval_results : [];
+        const evalText = evalRows.length ? "  eval: " + evalRows.map((item) =>
+          item.file + " " + JSON.stringify(item.result)).join("; ") : "  eval: veri yok";
+        for (const part of wrapText(evalText, inner)) rows.push(renderPanelRow('<span class="m">' + esc(part) + "</span>", visLen(part), W));
+      }
+      if (appState.panelError) {
+        for (const line of wrapText(appState.panelError, inner)) rows.push(renderPanelRow('<span class="err">' + esc(line) + "</span>", visLen(line), W));
       }
     } else if (appState.activePanel === "help") {
       const title = "YARDIM";
@@ -1682,6 +1784,25 @@
     renderPanel();
   }
 
+  async function refreshEducation() {
+    try {
+      const [runData, expertData] = await Promise.all([api.getRuns(), api.getExperts()]);
+      appState.runs = Array.isArray(runData && runData.runs) ? runData.runs : [];
+      appState.experts = Array.isArray(expertData && expertData.experts) ? expertData.experts : [];
+      if (!appState.runs.some((run) => run.name === appState.selectedRun)) {
+        appState.selectedRun = appState.runs.length ? appState.runs[0].name : null;
+      }
+      appState.runSeries = appState.selectedRun ? await api.getRunSeries(appState.selectedRun) : null;
+      appState.panelError = null;
+    } catch (err) {
+      appState.runs = [];
+      appState.experts = [];
+      appState.runSeries = null;
+      appState.panelError = "egitim verisi yuklenemedi: " + err.message;
+    }
+    renderPanel();
+  }
+
   async function loadMessages(chatId) {
     if (!chatId) {
       appState.messages = [];
@@ -1928,6 +2049,11 @@
       appState.panelError = null;
       if (appState.activePanel === "curiosity") await refreshCuriosity();
       renderAll();
+    } else if (action === "panel:education") {
+      appState.activePanel = appState.activePanel === "education" ? null : "education";
+      appState.panelError = null;
+      if (appState.activePanel === "education") await refreshEducation();
+      renderAll();
     } else if (action === "panel:help") {
       appState.activePanel = appState.activePanel === "help" ? null : "help";
       renderAll();
@@ -1964,6 +2090,18 @@
       }
     } else if (action === "curiosity:refresh") {
       await refreshCuriosity();
+    } else if (action === "education:refresh") {
+      await refreshEducation();
+    } else if (action === "education:select" && id) {
+      appState.selectedRun = id;
+      try {
+        appState.runSeries = await api.getRunSeries(id);
+        appState.panelError = null;
+      } catch (err) {
+        appState.runSeries = null;
+        appState.panelError = "run serisi yuklenemedi: " + err.message;
+      }
+      renderPanel();
     } else if (action === "set:tool_mode") {
       appState.settings.tool_mode = appState.settings.tool_mode === "arac" ? "aracsiz" : "arac";
       appState.panelNotice = null;
