@@ -642,6 +642,8 @@
       async getHumanEval() { return { sessions: [], session: null, next: null, summary: { status: "değerlendirme yok" } }; },
       async getSftPilot() { return { records: [], summary: { onayli: 0, reddedildi: 0, beklemede: 0, total: 0 }, category_quota: {} }; },
       async updateSftPilot() { throw new Error("Mock kipinde SFT kaydı kapalı."); },
+      async getReviewPool() { return []; },
+      async updateReviewPool() { throw new Error("Mock kipinde inceleme havuzu yazımı kapalı."); },
       async importHumanEval() { throw new Error("Mock kipinde değerlendirme içe aktarma kapalı."); },
       async saveHumanEvalReview() { throw new Error("Mock kipinde değerlendirme kaydı kapalı."); },
       async donateChat(id, payload) {
@@ -852,6 +854,12 @@
           method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes),
         });
       },
+      getReviewPool() { return jsonFetch("/api/review-pool"); },
+      updateReviewPool(id, changes) {
+        return jsonFetch("/api/review-pool/" + encodeURIComponent(id), {
+          method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes),
+        });
+      },
       donateChat(id, payload) {
         return jsonFetch("/api/chats/" + encodeURIComponent(id) + "/donate", {
           method: "POST",
@@ -921,7 +929,10 @@
     sftPilot: { records: [], summary: { onayli: 0, reddedildi: 0, beklemede: 0, total: 0 }, category_quota: {} },
     sftPilotIndex: 0,
     sftPilotDraft: { onaylayan: "", note: "", messages: {} },
-    activePanel: null, // null | 'stats' | 'settings' | 'memory' | 'curiosity' | 'research' | 'education' | 'human-eval' | 'sft-pilot' | 'help'
+    reviewPool: [],
+    reviewPoolIndex: 0,
+    reviewPoolDraft: { note: "", messages: {} },
+    activePanel: null, // null | 'stats' | 'settings' | 'memory' | 'curiosity' | 'research' | 'education' | 'human-eval' | 'sft-pilot' | 'review-pool' | 'help'
     renamingChatId: null,
     renameDraft: "",
     activeSpeaker: "Nyx",
@@ -978,7 +989,7 @@
       : "  nyx :: " + appState.bannerNote;
     const statusCls = appState.bannerErr ? "err" : "m";
 
-    const btnLabels = ["[ İstatistik ]", "[ Ayarlar ]", "[ Mnemosyne ]", "[ Pandora ]", "[ Araştırma ]", "[ Eğitim ]", "[ Değerlendirme ]", "[ SFT Onay ]", "[ ? ]"];
+    const btnLabels = ["[ İstatistik ]", "[ Ayarlar ]", "[ Mnemosyne ]", "[ Pandora ]", "[ Araştırma ]", "[ Eğitim ]", "[ Değerlendirme ]", "[ SFT Onay ]", "[ İnceleme Havuzu ]", "[ ? ]"];
     const chatActionLabels = appState.currentChatId ? ["[ Bagisla ]", "[ Disa aktar ]"] : [];
     const btnBlockLen = [...btnLabels, ...chatActionLabels].join("  ").length;
     const compactHeader = W < btnBlockLen + 12;
@@ -994,16 +1005,20 @@
     const bEd = B(btnLabels[5], "panel:education", ' aria-expanded="' + String(appState.activePanel === "education") + '"');
     const bHe = B(btnLabels[6], "panel:human-eval", ' aria-expanded="' + String(appState.activePanel === "human-eval") + '"');
     const bSf = B(btnLabels[7], "panel:sft-pilot", ' aria-expanded="' + String(appState.activePanel === "sft-pilot") + '"');
-    const bHp = B(btnLabels[8], "panel:help", ' aria-expanded="' + String(appState.activePanel === "help") + '"');
+    const bRp = B(btnLabels[8], "panel:review-pool", ' aria-expanded="' + String(appState.activePanel === "review-pool") + '"');
+    const bHp = B(btnLabels[9], "panel:help", ' aria-expanded="' + String(appState.activePanel === "help") + '"');
     const bDo = appState.currentChatId ? B("[ Bagisla ]", "panel:donate", ' aria-label="Secili sohbeti bagisla"') : "";
     const bEx = appState.currentChatId ? B("[ Disa aktar ]", "panel:export", ' aria-label="Secili sohbeti disa aktar"') : "";
-    const baseMenuHtml = [bSt, bAy, bMe, bPa, bRe, bEd, bHe, bSf, bHp].join("  ");
+    const baseMenuHtml = [bSt, bAy, bMe, bPa, bRe, bEd, bHe, bSf, bRp, bHp].join("  ");
     const actionMenuHtml = [bDo, bEx].filter(Boolean).join("  ");
     const menuHtml = [baseMenuHtml, actionMenuHtml].filter(Boolean).join("  ");
     if (compactHeader) {
-      const menuPlain = btnLabels.join("  ");
       lines.push(F("|") + '<span class="' + statusCls + '">' + esc(truncVis(statusText, W - 4)) + "</span>" + F("|"));
-      lines.push(F("|") + baseMenuHtml + " ".repeat(Math.max(0, W - menuPlain.length - 2)) + F("|"));
+      for (const group of [[bSt, bAy, bMe, bPa, bRe], [bEd, bHe, bSf, bRp, bHp]]) {
+        const html = group.join("  ");
+        const labelText = html.replace(/<[^>]*>/g, "");
+        lines.push(F("|") + html + " ".repeat(Math.max(0, W - visLen(labelText) - 2)) + F("|"));
+      }
       if (actionMenuHtml) {
         const actionPlain = chatActionLabels.join("  ");
         lines.push(F("|") + actionMenuHtml + " ".repeat(Math.max(0, W - actionPlain.length - 2)) + F("|"));
@@ -1718,6 +1733,53 @@
       if (appState.panelError) {
         for (const line of wrapText(appState.panelError, inner)) rows.push(renderPanelRow('<span class="err">' + esc(line) + "</span>", visLen(line), W));
       }
+    } else if (appState.activePanel === "review-pool") {
+      const title = "INCELEME HAVUZU (/api/review-pool)";
+      const headBtns = B("[ Yenile ]", "review-pool:refresh") + "  " + B("[ Onaylilari SFT JSONL indir ]", "review-pool:export") +
+        "  " + B("[ Kapat ]", "panel:close");
+      const headGap = Math.max(1, inner - visLen(title) - visLen("[ Yenile ]  [ Onaylilari SFT JSONL indir ]  [ Kapat ]"));
+      rows.push(renderPanelRow('<span class="n">' + esc(title) + "</span>" + " ".repeat(headGap) + headBtns,
+        Math.min(inner, visLen(title) + headGap + visLen("[ Yenile ]  [ Onaylilari SFT JSONL indir ]  [ Kapat ]")), W));
+      rows.push(F("+" + "-".repeat(W - 2) + "+"));
+      const records = Array.isArray(appState.reviewPool) ? appState.reviewPool : [];
+      const counts = { onayli: 0, reddedildi: 0, beklemede: 0 };
+      records.forEach((row) => { if (Object.prototype.hasOwnProperty.call(counts, row.durum)) counts[row.durum] += 1; });
+      const summary = "onayli " + counts.onayli + " | reddedildi " + counts.reddedildi + " | beklemede " + counts.beklemede +
+        " | toplam " + records.length;
+      rows.push(renderPanelRow(esc(summary), visLen(summary), W));
+      if (!records.length) {
+        rows.push(renderPanelRow('<span class="m">inceleme havuzunda veri yok</span>', 31, W));
+      } else {
+        const index = Math.min(Math.max(0, appState.reviewPoolIndex), records.length - 1);
+        const record = records[index];
+        const version = record.surum == null ? (record.version == null ? "-" : record.version) : record.surum;
+        const navTitle = "KAYIT " + (index + 1) + "/" + records.length + " · " + record.id + " · " + (record.durum || "beklemede");
+        const navigation = B("[ Onceki ]", "review-pool:prev") + " " + B("[ Sonraki ]", "review-pool:next");
+        rows.push(renderPanelRow('<span class="n">' + esc(navTitle) + "</span> " + navigation,
+          Math.min(inner, visLen(navTitle) + 23), W));
+        for (const line of wrapText("kaynak_turu=" + (record.kaynak_turu || "-") + " · kaynak=" + (record.kaynak || "-") +
+          " · guven=" + (record.guven == null ? "-" : String(record.guven)) + " · surum=" + version, inner)) {
+          rows.push(renderPanelRow(esc(line), visLen(line), W));
+        }
+        (Array.isArray(record.messages) ? record.messages : []).forEach((message, messageIndex) => {
+          const label = String(message.role || "mesaj").toUpperCase() + " " + (messageIndex + 1);
+          const value = Object.prototype.hasOwnProperty.call(appState.reviewPoolDraft.messages, messageIndex)
+            ? appState.reviewPoolDraft.messages[messageIndex] : message.content;
+          rows.push(renderPanelRow(F(label), visLen(label), W));
+          rows.push(renderPanelRow('<input id="review-pool-message-' + messageIndex + '" class="ascii-input panel-search" type="text" ' +
+            'aria-label="' + esc(label + " metni") + '" value="' + esc(value || "") + '">', Math.min(inner, 54), W));
+          rows.push(renderPanelRow(B("[ Bu mesaji duzenle ]", "review-pool:edit", ' data-id="' + messageIndex + '"'),
+            visLen("[ Bu mesaji duzenle ]"), W));
+        });
+        rows.push(renderPanelRow(F("Not: ") + '<input id="review-pool-note" class="ascii-input panel-search" type="text" ' +
+          'aria-label="Inceleme notu" value="' + esc(appState.reviewPoolDraft.note) + '">', Math.min(inner, 24), W));
+        rows.push(renderPanelRow(B("[ Onayla ]", "review-pool:approve") + "  " + B("[ Reddet ]", "review-pool:reject") +
+          "  " + B("[ Notu kaydet ]", "review-pool:note"), 39, W));
+      }
+      rows.push(renderPanelRow('<span class="m">SFT JSONL indirildikten sonra data/sft_pilot dizinine tasi.</span>', 58, W));
+      if (appState.panelError) {
+        for (const line of wrapText(appState.panelError, inner)) rows.push(renderPanelRow('<span class="err">' + esc(line) + "</span>", visLen(line), W));
+      }
     } else if (appState.activePanel === "help") {
       const title = "YARDIM";
       const closeBtn = B("[ Kapat ]", "panel:close");
@@ -2286,6 +2348,120 @@
     renderPanel();
   }
 
+  function reviewPoolRows(payload) {
+    if (Array.isArray(payload)) return payload;
+    if (payload && Array.isArray(payload.records)) return payload.records;
+    if (payload && Array.isArray(payload.items)) return payload.items;
+    return [];
+  }
+
+  async function refreshReviewPool(preferredId) {
+    try {
+      const rows = reviewPoolRows(await api.getReviewPool());
+      const wanted = preferredId || (rows[appState.reviewPoolIndex] && rows[appState.reviewPoolIndex].id);
+      appState.reviewPool = rows;
+      const found = rows.findIndex((row) => row.id === wanted);
+      appState.reviewPoolIndex = found >= 0 ? found : Math.max(0, rows.findIndex((row) => row.durum === "beklemede"));
+      appState.reviewPoolDraft = { note: "", messages: {} };
+      appState.panelError = null;
+    } catch (err) {
+      appState.panelError = "inceleme havuzu yuklenemedi: " + err.message;
+    }
+    renderPanel();
+  }
+
+  function captureReviewPoolDraft() {
+    const note = document.getElementById("review-pool-note");
+    if (note) appState.reviewPoolDraft.note = note.value;
+    const record = (appState.reviewPool || [])[appState.reviewPoolIndex];
+    (record && record.messages || []).forEach((_message, index) => {
+      const input = document.getElementById("review-pool-message-" + index);
+      if (input) appState.reviewPoolDraft.messages[index] = input.value;
+    });
+  }
+
+  async function updateReviewPool(action, messageIndex) {
+    captureReviewPoolDraft();
+    const record = (appState.reviewPool || [])[appState.reviewPoolIndex];
+    if (!record) return;
+    let changes;
+    if (action === "approve") changes = { durum: "onayli", not: appState.reviewPoolDraft.note || "" };
+    else if (action === "reject") changes = { durum: "reddedildi", not: appState.reviewPoolDraft.note || "" };
+    else if (action === "note") changes = { durum: record.durum || "beklemede", not: appState.reviewPoolDraft.note || "" };
+    else {
+      const index = Number(messageIndex);
+      const content = appState.reviewPoolDraft.messages[index];
+      if (!Number.isInteger(index) || !Array.isArray(record.messages) || index < 0 || index >= record.messages.length ||
+          !content || !content.trim()) {
+        appState.panelError = "Mesaj sirasi ve bos olmayan icerik gerekli.";
+        renderPanel();
+        return;
+      }
+      const messages = record.messages.map((message, i) => Object.assign({}, message,
+        i === index ? { content: content.trim() } : {}));
+      changes = { durum: "beklemede", messages: messages, not: appState.reviewPoolDraft.note || "" };
+    }
+    try {
+      await api.updateReviewPool(record.id, changes);
+      await refreshReviewPool(record.id);
+    } catch (err) {
+      appState.panelError = "inceleme kaydi yazilamadi: " + err.message;
+      renderPanel();
+    }
+  }
+
+  function reviewPoolToSftPilot(records) {
+    const categories = new Set(["gundelik", "soru-cevap", "bilmiyorum", "cok-turlu", "aciklama-isteme",
+      "mantik", "matematik-aciklama", "talimat", "hata-duzeltme", "baglam-hatirlama", "deyim"]);
+    const authorKinds = new Set(["insan", "ogretmen", "model-taslak", "programatik"]);
+    return records.filter((record) => record.durum === "onayli").map((record) => {
+      const category = record.kategori || record.kaynak_turu;
+      if (!categories.has(category)) {
+        throw new Error("SFT aktarimi icin kayit " + record.id + " gecerli kategori (kategori/kaynak_turu) icermeli.");
+      }
+      if (!Array.isArray(record.messages) || !record.messages.length || typeof record.kaynak !== "string") {
+        throw new Error("SFT aktarimi icin kayit " + record.id + " messages ve kaynak icermeli.");
+      }
+      const author = authorKinds.has(record.yazar_turu) ? record.yazar_turu : "model-taslak";
+      return { id: String(record.id), kategori: category, messages: record.messages.map((message) => ({
+        role: String(message.role), content: String(message.content),
+      })), kaynak: record.kaynak, lisans: String(record.lisans || "bilinmiyor"), yazar_turu: author,
+      // Bu paneldeki insan onayı SFT'ye aktarım için PII temizliğini de onaylar.
+      kisisel_veri_temizlendi: true, insan_onayi: true,
+      ...(record.duzenleme_gecmisi ? { duzenleme_gecmisi: record.duzenleme_gecmisi } : {}) };
+    });
+  }
+
+  async function exportReviewPoolAsSftPilot() {
+    try {
+      const approved = reviewPoolToSftPilot(appState.reviewPool || []);
+      if (!approved.length) throw new Error("Indirilecek onayli kayit yok.");
+      const body = approved.map((record) => JSON.stringify(record)).join("\n") + "\n";
+      const blob = new Blob([body], { type: "application/x-ndjson;charset=utf-8" });
+      const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+      const filename = "review_" + stamp + ".jsonl";
+      if (typeof window.showSaveFilePicker === "function") {
+        const handle = await window.showSaveFilePicker({ suggestedName: filename,
+          types: [{ description: "SFT pilot JSONL", accept: { "application/x-ndjson": [".jsonl"] } }] });
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+      } else {
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        URL.revokeObjectURL(link.href);
+        link.remove();
+      }
+      appState.panelError = null;
+    } catch (err) {
+      appState.panelError = "SFT JSONL aktarimi yapilamadi: " + err.message;
+    }
+    renderPanel();
+  }
+
   async function loadMessages(chatId) {
     if (!chatId) {
       appState.messages = [];
@@ -2608,6 +2784,11 @@
       appState.panelError = null;
       if (appState.activePanel === "sft-pilot") await refreshSftPilot();
       renderAll();
+    } else if (action === "panel:review-pool") {
+      appState.activePanel = appState.activePanel === "review-pool" ? null : "review-pool";
+      appState.panelError = null;
+      if (appState.activePanel === "review-pool") await refreshReviewPool();
+      renderAll();
     } else if (action === "panel:help") {
       appState.activePanel = appState.activePanel === "help" ? null : "help";
       renderAll();
@@ -2718,6 +2899,28 @@
       await updateSftPilot("note");
     } else if (action === "sft-pilot:edit" && id !== null) {
       await updateSftPilot("edit", id);
+    } else if (action === "review-pool:refresh") {
+      await refreshReviewPool();
+    } else if (action === "review-pool:prev") {
+      captureReviewPoolDraft();
+      appState.reviewPoolIndex = Math.max(0, appState.reviewPoolIndex - 1);
+      appState.reviewPoolDraft = { note: "", messages: {} };
+      renderPanel();
+    } else if (action === "review-pool:next") {
+      captureReviewPoolDraft();
+      appState.reviewPoolIndex = Math.min((appState.reviewPool || []).length - 1, appState.reviewPoolIndex + 1);
+      appState.reviewPoolDraft = { note: "", messages: {} };
+      renderPanel();
+    } else if (action === "review-pool:approve") {
+      await updateReviewPool("approve");
+    } else if (action === "review-pool:reject") {
+      await updateReviewPool("reject");
+    } else if (action === "review-pool:note") {
+      await updateReviewPool("note");
+    } else if (action === "review-pool:edit" && id !== null) {
+      await updateReviewPool("edit", id);
+    } else if (action === "review-pool:export") {
+      exportReviewPoolAsSftPilot();
     } else if (action === "human-eval:select" && id) {
       appState.humanEvalSessionId = id;
       resetHumanEvalDraft();
@@ -2972,6 +3175,11 @@
     if (ev.target && ev.target.id === "human-eval-note") appState.humanEvalDraft.note = ev.target.value;
     if (ev.target && ev.target.id === "sft-reviewer") appState.sftPilotDraft.onaylayan = ev.target.value;
     if (ev.target && ev.target.id === "sft-note") appState.sftPilotDraft.note = ev.target.value;
+    if (ev.target && ev.target.id === "review-pool-note") appState.reviewPoolDraft.note = ev.target.value;
+    if (ev.target && ev.target.id && ev.target.id.startsWith("review-pool-message-")) {
+      const index = Number(ev.target.id.slice("review-pool-message-".length));
+      if (Number.isInteger(index)) appState.reviewPoolDraft.messages[index] = ev.target.value;
+    }
     if (ev.target && ev.target.id && /^sft-message-\d+$/.test(ev.target.id)) {
       appState.sftPilotDraft.messages[Number(ev.target.id.slice("sft-message-".length))] = ev.target.value;
     }

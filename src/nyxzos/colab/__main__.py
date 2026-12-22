@@ -179,6 +179,20 @@ def _sft_epoch_step_limit(shards: Path, *, epochs: int, micro_batch: int,
     return max(1, int(epochs) * math.ceil(updates_per_epoch / (1.0 - replay_ratio)))
 
 
+def _resolve_sft_parent(*, dry_run: bool, env_value: str | None = None,
+                        fallback: Path = Path("runs/kalliope_v5_27500")) -> Path:
+    if env_value:
+        parent = Path(env_value).expanduser()
+    elif fallback.exists():
+        parent = fallback
+    else:
+        raise ValueError("SFT taban run bulunamadı: NYXZOS_SFT_PARENT ayarlayın veya "
+                         "runs/kalliope_v5_27500 dizinini sağlayın")
+    if not dry_run and not parent.exists():
+        raise FileNotFoundError(f"SFT taban run yolu bulunamadı: {parent}")
+    return parent
+
+
 def _sft_mix_argv(*, out: Path, train_out: Path, val_out: Path, fixture: Path, report: Path,
                   total: int, category_quotas: dict | None, approved_donations: Path | None) -> list[str]:
     argv = ["--out", str(out), "--train-out", str(train_out), "--val-out", str(val_out),
@@ -325,11 +339,8 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
     from nyxzos.data.sft_mix import main as mix_main
     from nyxzos.data.prepare_sft import main as prepare_sft_main
 
-    # Parent yalnız ortam değişkeninden gelir; 27,5k taban checkpoint'i okunur, SFT ayrı run'a yazılır.
-    parent_value = os.environ.get("NYXZOS_SFT_PARENT")
-    if not ctx.dry_run and not parent_value:
-        raise ValueError("NYXZOS_SFT_PARENT ortam değişkeni 27,5k taban run/checkpoint yolunu göstermeli")
-    parent = Path(parent_value or "runs/kalliope_v4")
+    # Ortam değişkeni önceliklidir; yoksa mevcut yerel 27,5k run kullanılır.
+    parent = _resolve_sft_parent(dry_run=ctx.dry_run, env_value=os.environ.get("NYXZOS_SFT_PARENT"))
     sft_cfg = Path("configs/kalliope_v5_sft.yaml")
     from nyxzos.common.config import load_yaml
 
@@ -344,15 +355,22 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
                                 sft_settings.get("min_approved_records", 100)))
     pilot = _approved_pilot_records(pilot_paths, minimum=minimum, enforce_minimum=not ctx.dry_run)
     pilot_approved_count = len(pilot)
-    replay_ratio = 0.0 if ctx.dry_run else float(sft_settings.get("replay_ratio", 0.20))
-    if not 0 <= replay_ratio < 1:
+    configured_replay_ratio = float(sft_settings.get("replay_ratio", 0.20))
+    if not 0 <= configured_replay_ratio < 1:
         raise ValueError("sft.replay_ratio [0,1) aralığında olmalı")
+    replay_ratio = 0.0 if ctx.dry_run else configured_replay_ratio
     replay_value = os.environ.get("NYXZOS_SFT_REPLAY_DATA")
     if replay_ratio > 0 and not replay_value:
         raise ValueError("NYXZOS_SFT_REPLAY_DATA gerekli: ön eğitim replay'i için Türkçe Parquet dizinini verin")
     replay_path = Path(replay_value).expanduser().resolve() if replay_value and replay_ratio > 0 else None
     if replay_path is not None and not replay_path.exists():
         raise FileNotFoundError(f"SFT ön eğitim replay Parquet yolu bulunamadı: {replay_path}")
+    threshold_met = pilot_approved_count >= minimum
+    threshold_text = ("uygulaniyor" if not ctx.dry_run else "bilgi amacli; dry-run'da uygulanmiyor")
+    replay_text = (f"{configured_replay_ratio:.0%} (config; kuru etkili {replay_ratio:.0%})" if ctx.dry_run
+                   else f"{replay_ratio:.0%}")
+    print(f"SFT hazırlık: parent_run={parent} replay_ratio={replay_text} "
+          f"onayli={pilot_approved_count}/{minimum} esik={threshold_text}", flush=True)
     fixture = ctx.fixture_dir.parent / "data" / "fixtures" / "chat_tiny.jsonl"
     if not fixture.is_file():
         raise FileNotFoundError(f"SFT fixture bulunamadı: {fixture}")
@@ -426,6 +444,9 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
     new_ids = generated[0, tensor.shape[1]:].tolist()
     report = {"parent_run": str(parent), "sft_run": str(run), "role_imitation": role_eval,
               "pilot_approved_records": pilot_approved_count, "replay_ratio": replay_ratio,
+              "configured_replay_ratio": configured_replay_ratio,
+              "approval_threshold": {"minimum": minimum, "count": pilot_approved_count,
+                                     "met": threshold_met, "enforced": not ctx.dry_run},
               "replay_data": str(replay_path) if replay_path is not None else None,
               "sample_chat": {"user": last_user, "assistant": decode_reply(loaded.tokenizer, new_ids)}}
     _atomic_json(ctx.step_out / "result.json", report)
