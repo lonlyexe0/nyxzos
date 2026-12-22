@@ -24,6 +24,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from nyxzos.data.sft_gen import main as gen_main
 
         return gen_main(args[1:])
+    if args and args[0] == "sft-package":
+        from nyxzos.data.sft_package import main as package_main
+
+        return package_main(args[1:])
     # Preserve the existing prepare CLI for all prior invocations.
     from nyxzos.data.prepare import main as prepare_main
 
