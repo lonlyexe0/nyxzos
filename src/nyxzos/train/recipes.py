@@ -54,6 +54,7 @@ import json
 import random
 import re
 import shutil
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -1566,8 +1567,14 @@ def gaia_smoke(out: Path, steps: int = 200, episodes: int = 60, ep_steps: int = 
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["growth_smoke_v5"]:  # V5.2 büyüme doğrulaması (kendi argümanları: train/growth_v5.py)
+        from nyxzos.train.growth_v5 import main as growth_main
+
+        return growth_main(argv[1:])
     ap = argparse.ArgumentParser(prog="python -m nyxzos.train.recipes")
-    ap.add_argument("recipe", choices=["mat_smoke", "dil_sft_smoke", "atlas_smoke", "gaia_smoke", "hephaistos_smoke"])
+    ap.add_argument("recipe", choices=["mat_smoke", "dil_sft_smoke", "atlas_smoke", "gaia_smoke", "hephaistos_smoke",
+                                       "growth_smoke_v5"])
     ap.add_argument("--out", type=Path, default=None, help="varsayılan runs/<tarif>")
     ap.add_argument("--tok", choices=["byte", "bpe", "both"], default="both")
     ap.add_argument("--steps", type=int, default=None, help="eğitim adımı (gaia_smoke: epoch); varsayılan tarife göre")
