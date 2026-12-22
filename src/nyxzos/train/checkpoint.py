@@ -193,7 +193,7 @@ def _optimizer_state_dict(tensors: dict[str, torch.Tensor], meta: dict[str, Any]
     return {"state": state, "param_groups": groups}
 
 
-def _remap_by_name(sd: dict, meta: dict, model, optimizer) -> dict:
+def _remap_by_name(sd: dict, meta: dict, model, optimizer, check_shapes: bool = True) -> dict:
     """Kayıttaki parametre adlarına göre yeniden eşler. Grup sayısı, grup başına ad kümesi veya şekil
     uyuşmazsa ValueError (momentlar asla konuma göre sessizce yanlış eşlenmez)."""
     saved_names = meta.get("param_names") or []
@@ -213,7 +213,7 @@ def _remap_by_name(sd: dict, meta: dict, model, optimizer) -> dict:
         name = saved_names[int(old_i)]
         new_i = cur_index[name]
         for k, v in st.items():
-            if k != "step" and torch.is_tensor(v) and v.shape != flat[new_i].shape:
+            if check_shapes and k != "step" and torch.is_tensor(v) and v.shape != flat[new_i].shape:
                 raise ValueError(f"optimizer durumu şekil uyuşmazlığı: {name} {tuple(v.shape)} ≠ {tuple(flat[new_i].shape)}")
         state[new_i] = st
     groups = []
@@ -249,7 +249,35 @@ def _verify_generation(path: Path) -> bool:
         f = path / name
         if name not in entries or not f.is_file() or _sha256(f) != entries[name]:
             return False
+    from nyxzos.train.sharded import SHARD_RE
+
+    extra = [n for n in entries if n not in _HASHED]
+    for name in extra:  # parçalı (FSDP) nesil: manifestteki her parça var ve hash'i tutuyor
+        f = path / name
+        if not SHARD_RE.fullmatch(name) or not f.is_file() or _sha256(f) != entries[name]:
+            return False
+    st = json.loads((path / CKPT_STATE).read_text(encoding="utf-8"))
+    declared = (st.get("sharded") or {}).get("files") if isinstance(st, dict) else None
+    if declared is not None and set(declared) != set(extra):
+        return False  # state'te ilan edilen parça kümesi manifestle birebir aynı olmalı
     return True
+
+
+def generation_files(path) -> list[str]:
+    """Arşive/yüklemeye girecek dosyalar: ARCHIVE_FILES + (parçalı nesilde) manifestteki parça dosyaları (sıralı)."""
+    from nyxzos.train.sharded import SHARD_RE
+
+    path = Path(path)
+    shards = []
+    try:
+        for line in (path / CKPT_MANIFEST).read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                fname = line.split("  ", 1)[1]
+                if SHARD_RE.fullmatch(fname):
+                    shards.append(fname)
+    except (OSError, IndexError):
+        pass
+    return list(ARCHIVE_FILES) + sorted(shards)
 
 
 def _generations(root: Path) -> list[Path]:
@@ -262,15 +290,13 @@ def save_checkpoint(root, model, optimizer, state: dict) -> Path:
     keep_last state["train_config"]["keep_last"]'tan okunur (yoksa 3)."""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
-    step = int(state["step"])
-    name = gen_name(step)
+    name = gen_name(int(state["step"]))
     tmp = root / f".tmp-{name}-{uuid.uuid4().hex[:8]}"
     tmp.mkdir()
     try:
         save_model(model, str(tmp / CKPT_MODEL))
         _fsync_file(tmp / CKPT_MODEL)
-        full_state = upgrade_checkpoint_state(dict(state))
-        full_state.setdefault("growth_history", [])
+        full_state = dict(state)
         if optimizer is not None:
             tensors, meta = _optimizer_payload(model, optimizer)
             full_state["optimizer"] = meta
@@ -278,8 +304,25 @@ def save_checkpoint(root, model, optimizer, state: dict) -> Path:
             tensors = {}
         save_file(tensors, str(tmp / CKPT_OPTIM))
         _fsync_file(tmp / CKPT_OPTIM)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return publish_generation(root, tmp, full_state)
+
+
+def publish_generation(root, tmp, state: dict, *, extra_files=(), keep_last="auto") -> Path:
+    """Hazırlanmış geçici nesil dizinini (model/optimizer dosyaları + isteğe bağlı parça dosyaları yazılmış) yayımlar:
+    state.json, manifest (standart dosyalar + extra_files), COMPLETE → atomik ad değişimi → LATEST → keep_last kotası.
+    save_checkpoint ve parçalı (FSDP) kayıt AYNI yolu kullanır. keep_last=None → kota uygulanmaz."""
+    root, tmp = Path(root), Path(tmp)
+    step = int(state["step"])
+    name = gen_name(step)
+    try:
+        full_state = upgrade_checkpoint_state(dict(state))
+        full_state.setdefault("growth_history", [])
         _write_text(tmp / CKPT_STATE, json.dumps(full_state, ensure_ascii=False, indent=1))
-        manifest = "".join(f"{_sha256(tmp / n)}  {n}\n" for n in _HASHED)
+        names = list(_HASHED) + [n for n in extra_files if n not in _HASHED]
+        manifest = "".join(f"{_sha256(tmp / n)}  {n}\n" for n in names)
         _write_text(tmp / CKPT_MANIFEST, manifest)
         _write_text(tmp / CKPT_COMPLETE, f"{name}\n")
         _fsync_dir(tmp)
@@ -305,7 +348,9 @@ def save_checkpoint(root, model, optimizer, state: dict) -> Path:
     os.replace(latest_tmp, root / CKPT_LATEST)
     _fsync_dir(root)
 
-    keep = int((state.get("train_config") or {}).get("keep_last", 3))
+    if keep_last is None:
+        return final
+    keep = int((state.get("train_config") or {}).get("keep_last", 3)) if keep_last == "auto" else int(keep_last)
     # Kota yalnız DOĞRULANMIŞ nesillere uygulanır; bozuk/yarım nesiller sayılmaz ve silinmez.
     # Kilometre taşı işaretli (mark_milestone) nesiller kotaya girmez, hiç silinmez.
     gens = [g for g in _generations(root) if g.name != name and not (g / MILESTONE_FILE).is_file()
@@ -352,6 +397,14 @@ def prepare_model_for_checkpoint(model, path) -> None:
     from safetensors import safe_open
 
     f = Path(path) / CKPT_MODEL
+    try:
+        st = json.loads((Path(path) / CKPT_STATE).read_text(encoding="utf-8"))
+        if isinstance(st.get("sharded"), dict):  # parçalı nesil: anahtarlar rank0 parçasında (tamponlar orada)
+            from nyxzos.train.sharded import shard_name
+
+            f = Path(path) / shard_name("model", 0, int(st["sharded"]["world_size"]))
+    except (OSError, ValueError):
+        pass
     if not f.is_file() or not hasattr(model, "enable_abacus"):
         return
     with safe_open(str(f), framework="pt", device="cpu") as fh:
@@ -386,15 +439,31 @@ def load_checkpoint(path, model, optimizer=None, map_location="cpu") -> dict:
     if not verify_generation(path):
         raise ValueError(f"geçersiz veya bozuk checkpoint: {path}")
     prepare_model_for_checkpoint(model, path)
-    missing, unexpected = load_model(model, str(path / CKPT_MODEL), strict=True, device="cpu")
+    raw = json.loads((path / CKPT_STATE).read_text(encoding="utf-8"))
+    from nyxzos.train.sharded import is_sharded_state, is_fsdp
+
+    if is_fsdp(model):  # parçalanmış (FSDP) modele: tam tensör → güncel mesh'e yeniden parçalama
+        from nyxzos.train.sharded import fsdp_load
+
+        return fsdp_load(path, model, optimizer)
+    sharded_tensors = None
+    if is_sharded_state(raw):  # parçalı nesil tek süreçte/tek GPU'da: bellekte birleştirilerek yüklenir
+        from nyxzos.train.sharded import load_full
+
+        full_sd, sharded_tensors, _ = load_full(path)
+        result = model.load_state_dict(full_sd, strict=False)
+        missing, unexpected = list(result.missing_keys), list(result.unexpected_keys)
+    else:
+        missing, unexpected = load_model(model, str(path / CKPT_MODEL), strict=True, device="cpu")
     if missing or unexpected:
         raise ValueError(f"checkpoint uyuşmazlığı: eksik={missing} fazla={unexpected}")
-    state = upgrade_checkpoint_state(json.loads((path / CKPT_STATE).read_text(encoding="utf-8")))
+    state = upgrade_checkpoint_state(raw)
     if optimizer is not None:
         meta = state.get("optimizer")
         if meta is None:
             raise ValueError("checkpoint'te optimizer durumu yok")
-        tensors = load_file(str(path / CKPT_OPTIM), device=str(map_location))
+        tensors = ({k: v.to(map_location) for k, v in sharded_tensors.items()} if sharded_tensors is not None
+                   else load_file(str(path / CKPT_OPTIM), device=str(map_location)))
         sd = _remap_by_name(_optimizer_state_dict(tensors, meta), meta, model, optimizer)
         optimizer.load_state_dict(sd)
     return state
@@ -453,7 +522,7 @@ def pack_generation(path, archive) -> dict[str, Any]:
         raise ValueError(f"geçersiz veya bozuk checkpoint paketlenemez: {path}")
     tmp = archive.with_name(archive.name + ".part")
     with tarfile.open(tmp, "w") as tar:
-        for n in ARCHIVE_FILES:
+        for n in generation_files(path):  # parçalı nesilde rank parçaları da (manifest sırası sabit)
             tar.add(str(path / n), arcname=n, recursive=False)
     _fsync_file(tmp)
     os.replace(tmp, archive)
@@ -507,7 +576,10 @@ def unpack_generation(archive, dest_root, step: int | None = None, *, require_op
         try:
             with tarfile.open(archive, "r:") as tar:
                 for item in tar:
-                    if not item.isfile() or item.name not in ARCHIVE_FILES or item.name in seen:
+                    from nyxzos.train.sharded import SHARD_RE
+
+                    allowed = item.name in ARCHIVE_FILES or SHARD_RE.fullmatch(item.name)
+                    if not item.isfile() or not allowed or item.name in seen:
                         raise ValueError(f"arşivde beklenmeyen üye: {item.name!r}")
                     seen.add(item.name)
                     src = tar.extractfile(item)
@@ -515,7 +587,7 @@ def unpack_generation(archive, dest_root, step: int | None = None, *, require_op
                         shutil.copyfileobj(src, dst)
         except (tarfile.TarError, EOFError, OSError) as e:
             raise ValueError(f"arşiv okunamadı (yarım/bozuk): {e}") from e
-        if seen != set(ARCHIVE_FILES):
+        if not set(ARCHIVE_FILES) <= seen:
             raise ValueError(f"arşivde eksik dosya: {sorted(set(ARCHIVE_FILES) - seen)}")
         if not verify_generation(tmp):
             raise ValueError("arşivdeki nesil doğrulanamadı (manifest/hash)")

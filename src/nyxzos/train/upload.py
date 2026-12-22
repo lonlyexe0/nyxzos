@@ -720,7 +720,9 @@ class CheckpointUploader:
         d = base / f"{gen.name}-{uuid.uuid4().hex[:8]}"
         d.mkdir(parents=True)
         try:
-            for n in ARCHIVE_FILES:
+            from nyxzos.train.checkpoint import generation_files
+
+            for n in generation_files(gen):  # parçalı (FSDP) nesilde rank parçaları da
                 try:
                     os.link(gen / n, d / n)  # nesil dosyaları yazıldıktan sonra değişmez → bağ güvenli
                 except OSError:
