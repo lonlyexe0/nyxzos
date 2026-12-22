@@ -208,7 +208,8 @@ def _dir_streams(kind: str, path: Path, tok, batch: int, seq_len: int, seed: int
         raise SystemExit(f"shard tokenizer hash'i tokenizer içeriğiyle uyuşmuyor: {shard_hash!r}")
     stream_hash = shard_hash
     try:
-        kwargs = {"rank": rank, "world_size": world_size} if kind != "sft" else {}
+        # Preserve the legacy constructor call exactly on the single-rank path.
+        kwargs = {"rank": rank, "world_size": world_size} if world_size > 1 and kind != "sft" else {}
         train_s = Stream(path, batch, seq_len, split="train", seed=seed, tokenizer_hash=stream_hash, **kwargs)
     except NotImplementedError as e:
         raise SystemExit(f"{Stream.__name__} henüz uygulanmadı (data görevi): {e}") from e

@@ -14,8 +14,10 @@ class _TinyLM(torch.nn.Module):
         super().__init__()
         self.proj = torch.nn.Linear(3, 2, bias=False)
 
-    def forward(self, x, y):
+    def forward(self, x, y=None):
         logits = self.proj(x)
+        if y is None:
+            return logits, None
         loss = torch.nn.functional.cross_entropy(logits.reshape(-1, 2), y.reshape(-1))
         return logits, loss
 
