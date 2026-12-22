@@ -1799,7 +1799,8 @@ def evaluate_expert_aracsiz(run_dir: Path, val: list[dict], device: str, steps_f
 @torch.inference_mode()
 def _batched_greedy_replies(loaded, prompts: list[str], *, max_new_tokens: int,
                             batch_size: int = 64, position_fn=None, use_cache: bool = True,
-                            temperature: float = 0.0, top_k: int | None = None, generator=None) -> list[str]:
+                            temperature: float = 0.0, top_k: int | None = None, generator=None,
+                            top_p: float = 1.0) -> list[str]:
     """Repeated greedy expert generation with left padding and a key-padding attention mask.
     temperature > 0 (expert iteration adayları): satır başına örnekleme (top_k isteğe bağlı, generator belirlenimci);
     0 → açgözlü yol birebir.
@@ -1854,6 +1855,12 @@ def _batched_greedy_replies(loaded, prompts: list[str], *, max_new_tokens: int,
                         kth = torch.topk(last, min(int(top_k), last.size(-1)), dim=-1).values[:, -1:]
                         last = last.masked_fill(last < kth, float("-inf"))
                     probs = torch.softmax(last, dim=-1)
+                    if top_p < 1.0:  # çekirdek (nucleus) örnekleme: kümülatif olasılık top_p'yi aşan kuyruk atılır
+                        sp, si = probs.sort(dim=-1, descending=True)
+                        drop = sp.cumsum(dim=-1) - sp > top_p
+                        sp = sp.masked_fill(drop, 0.0)
+                        probs = torch.zeros_like(probs).scatter(-1, si, sp)
+                        probs = probs / probs.sum(dim=-1, keepdim=True)
                     next_ids = torch.multinomial(probs.cpu(), 1, generator=generator).squeeze(1).to(last.device)
                 else:
                     next_ids = last.argmax(dim=-1)
@@ -2117,17 +2124,19 @@ def code_tokenizer(kind: str, texts: list[str], vocab: int, out_dir: Path, merge
 
 def expert_iteration_round(loaded, tasks: list[dict], *, k: int, temperature: float, top_k: int | None,
                            seed: int, max_new_tokens: int, banned_solutions: set[str], timeout: float = 2.0,
-                           batch_size: int = 64, round_no: int = 1, plan_mode: str = "none"
+                           batch_size: int = 64, round_no: int = 1, plan_mode: str = "none",
+                           top_p: float = 1.0, paraphrases: tuple[str, ...] = ("",)
                            ) -> tuple[list[dict], dict]:
     """Deneme-yanılma (expert iteration / rejection sampling) turu: her görev için K örneklenmiş aday →
     nyxzos.tools.code_eval.evaluate_tasks (pyrun sandbox, gizli testler) → GEÇEN ve eğitimde birebir OLMAYAN
     (banned_solutions; aynı görevde tekrar da atılır) çözümler yeni eğitim görevi olur (solution = aday)."""
     from nyxzos.tools.code_eval import evaluate_tasks, extract_python_block
 
-    prompts = [code_prompt(t["instruction"]) for t in tasks for _ in range(k)]
+    # aday çeşitliliği: j. aday istemine paraphrases[j % n] eki (kabul edilen çiftte ÖZGÜN talimat saklanır)
+    prompts = [code_prompt(t["instruction"] + paraphrases[j % len(paraphrases)]) for t in tasks for j in range(k)]
     g = torch.Generator().manual_seed(int(seed))
     outs = _batched_greedy_replies(loaded, prompts, max_new_tokens=max_new_tokens, batch_size=batch_size,
-                                   temperature=temperature, top_k=top_k, generator=g)
+                                   temperature=temperature, top_k=top_k, generator=g, top_p=top_p)
     accepted, seen = [], set()
     st = collections.Counter()
     solved = set()
@@ -2197,7 +2206,8 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
                      multi_solution: bool = False, max_minutes: float = 28.0, tok_kind: str = "bpe",
                      expert_iter: int = 0, ei_k: int = 4, ei_tasks: int = 256, ei_steps: int | None = None,
                      ei_lr: float | None = None, ei_temperature: float = 0.8, ei_top_k: int | None = 20,
-                     code_plan: str = "none") -> dict:
+                     code_plan: str = "none", ei_pool: str = "yeni", ei_top_p: float = 0.95,
+                     ei_paraphrase: bool = True) -> dict:
     """Hephaistos (kod) duman tarifi: nyxzos.collect.code_tasks (instruction → `solve` kodu, testler pyrun ile
     doğrulanmış), BPE (girinti/boşluk birebir korunur — test), ~5M model (≤20M), aile bazlı val (val aileleri
     eğitimde yok), yalnız-kod kaybı. Değerlendirme: uzman doğrudan "Görev: …\nKod:\n" → code_eval
@@ -2226,6 +2236,8 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
 
     if code_plan not in CODE_PLAN_MODES:
         raise ValueError(f"--code-plan {CODE_PLAN_MODES} olmalı")
+    if ei_pool not in ("yeni", "egitim") or not 0 < ei_top_p <= 1:
+        raise ValueError("--ei-pool yeni|egitim, --ei-top-p (0, 1]")
     if not 64 <= int(seq_len) <= 512:
         raise ValueError("hephaistos --seq-len 64..512 olmalı (uzun kod için 256–512)")
     if expert_iter < 0 or ei_k < 1 or ei_tasks < 1:
@@ -2332,7 +2344,8 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
             rounds=expert_iter, plan_mode=code_plan,
             k=ei_k, n_tasks=ei_tasks, steps=ei_steps or max(20, steps // 5), lr=ei_lr or lr * 0.3, batch=batch,
             seq_len=seq_len, seed=seed, temperature=ei_temperature, top_k=ei_top_k, max_new_tokens=max_new_tokens,
-            deadline=t0 + max_minutes * 60)
+            deadline=t0 + max_minutes * 60, pool_mode=ei_pool, top_p=ei_top_p, paraphrase=ei_paraphrase,
+            start_index=3 * n_tasks)  # generate_tasks en çok 3n aday indeksi tarar → sonrası eğitimde yok
     train_solutions = {t["solution"] for t in train_t}
     train_family_ids = sorted({t["family_id"] for t in train_t})
     oran = len(set(texts)) / max(len(train_t), 1)
@@ -2400,10 +2413,71 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     return ozet
 
 
+EI_PARAPHRASES = ("", " Farklı bir yaklaşımla çöz.", " Kısa ve okunaklı yaz.", " Döngü kullanarak çöz.")
+
+
+def _assert_lines(tests: str) -> set[str]:
+    return {ln.strip() for ln in str(tests or "").splitlines() if ln.strip()}
+
+
+def ei_new_instance_pool(train_t: list[dict], heldout_sets, n: int, *, start_index: int, seed: int = 21,
+                         max_scan: int | None = None) -> tuple[list[dict], dict]:
+    """Expert iteration havuzu = EĞİTİM ailelerinin YENİ örnekleri (code_tasks._make_task, eğitimdeki tohumla → aynı
+    aile bölmesi; eğitimde kullanılmayan yüksek indeksler). Dışlananlar (sızıntı koruması): sınama aileleri;
+    eğitimde görülmeyen talimat kalıpları (şablon-ayrık kalıplar dahil); value/template/bileşik holdout işaretleri
+    ve sınama composition_id'leri; sınama talimatları, value_id'leri ve test metinleri; sınamaya ÖZGÜ assert
+    satırları (sınama satırı − eğitimde de geçen genel satırlar: gizli değerler / değer aralığı); eğitimdeki
+    (talimat, test) çiftleri. Her görev pyrun ile doğrulanır. Dönüş (havuz, dışlama sayaçları)."""
+    from nyxzos.collect.code_tasks import _make_task, verify_task
+
+    held = [t for s in heldout_sets for t in s]
+    held_fams = {t["family_id"] for t in heldout_sets[2]} if len(heldout_sets) > 2 else set()
+    train_fams = {t["family_id"] for t in train_t} - held_fams
+    train_templates = {t.get("instruction_template_id") for t in train_t}
+    held_instr = {t["instruction"] for t in held}
+    held_values = {t.get("value_id") for t in held} - {None}
+    held_tests = {str(t.get("tests")) for t in held}
+    held_comp = {t.get("composition_id") for t in held} - {None}
+    train_lines = set().union(*(_assert_lines(t.get("tests")) for t in train_t)) if train_t else set()
+    secret = set().union(*(_assert_lines(t.get("tests")) for t in held)) - train_lines if held else set()
+    train_pairs = {(t["instruction"], str(t.get("tests"))) for t in train_t}
+    st = collections.Counter()
+    pool: list[dict] = []
+    i = start_index
+    limit = start_index + (max_scan or max(200, 40 * n))
+    while len(pool) < n and i < limit:
+        i += 1
+        st["tarandi"] += 1
+        try:
+            t = _make_task(i - 1, seed)
+        except (ValueError, OverflowError, ArithmeticError):
+            st["uretilemedi"] += 1
+            continue
+        reason = ("sinama_ailesi" if t["family_id"] in held_fams else
+                  "egitim_ailesi_degil" if t["family_id"] not in train_fams else
+                  "gorulmemis_kalip" if t.get("instruction_template_id") not in train_templates else
+                  "holdout_isareti" if (t.get("value_holdout") or t.get("template_holdout") or t.get("bilesik_holdout"))
+                  else "sinama_kompozisyonu" if t.get("composition_id") in held_comp else
+                  "sinama_talimati" if t["instruction"] in held_instr else
+                  "sinama_degeri" if (t.get("value_id") in held_values or str(t.get("tests")) in held_tests
+                                      or _assert_lines(t.get("tests")) & secret) else
+                  "egitimde_var" if (t["instruction"], str(t.get("tests"))) in train_pairs else None)
+        if reason is None and not verify_task(t)[0]:
+            reason = "dogrulanamadi"
+        if reason:
+            st[reason] += 1
+            continue
+        pool.append(t | {"ei_yeni_ornek": True})
+    st["havuz"] = len(pool)
+    return pool, dict(st)
+
+
 def _hephaistos_expert_iteration(out: Path, base_dir: Path, tok, mcfg, train_t: list[dict], heldout_sets,
                                  *, dev: str, rounds: int, k: int, n_tasks: int, steps: int, lr: float, batch: int,
                                  seq_len: int, seed: int, temperature: float, top_k: int | None,
-                                 max_new_tokens: int, deadline: float, plan_mode: str = "none") -> dict:
+                                 max_new_tokens: int, deadline: float, plan_mode: str = "none",
+                                 pool_mode: str = "yeni", top_p: float = 0.95, paraphrase: bool = True,
+                                 start_index: int = 9_000) -> dict:
     from nyxzos.cli.common import load_run
 
     held = [t for s in heldout_sets for t in s]
@@ -2420,12 +2494,27 @@ def _hephaistos_expert_iteration(out: Path, base_dir: Path, tok, mcfg, train_t: 
         if remaining < 60:
             rows.append({"tur": r, "atlandi": "bütçe bitti (< 1 dk kaldı)"})
             break
-        rng = random.Random(seed * 7919 + r)
-        tasks = rng.sample(pool, min(n_tasks, len(pool)))
         t_s = time.perf_counter()
+        pool_stats = None
+        if pool_mode == "yeni":  # eğitim ailelerinin YENİ örnekleri (her turda farklı indeks aralığı)
+            tasks, pool_stats = ei_new_instance_pool(train_t, heldout_sets, n_tasks,
+                                                     start_index=start_index + (r - 1) * 40 * n_tasks)
+        else:  # eski: eğitim görevlerinin kendisi (ezber → yeni çözüm bulunmaz, E38c)
+            rng = random.Random(seed * 7919 + r)
+            tasks = rng.sample(pool, min(n_tasks, len(pool)))
+        if not tasks:
+            rows.append({"tur": r, "atlandi": "yeni örnek havuzu boş", "havuz": pool_stats})
+            break
         acc, st = expert_iteration_round(load_run(cur, device=dev), tasks, k=k, temperature=temperature,
                                          top_k=top_k, seed=seed * 1_000_003 + r, max_new_tokens=max_new_tokens,
-                                         banned_solutions=banned, round_no=r, plan_mode=plan_mode)
+                                         banned_solutions=banned, round_no=r, plan_mode=plan_mode, top_p=top_p,
+                                         paraphrases=EI_PARAPHRASES if paraphrase else ("",))
+        st["havuz_modu"], st["havuz"] = pool_mode, pool_stats
+        train_family_set = {t["family_id"] for t in train_t}
+        st["yeni_kabul"] = len(acc)
+        st["aile_kapsamasi"] = {"kabul_olan_aile": len({t["family_id"] for t in acc}),
+                                "egitim_ailesi": len(train_family_set),
+                                "havuzdaki_aile": len({t["family_id"] for t in tasks})}
         # sınama görevleri döngüye ASLA girmez (aile ve talimat metni)
         assert not any(t["family_id"] in held_fams or t["instruction"] in held_instr for t in acc), \
             "expert iteration sınama görevine dokundu"
@@ -2586,6 +2675,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ei-tasks", type=int, default=256, help="hephaistos_smoke: tur başına eğitim görevi")
     ap.add_argument("--ei-steps", type=int, default=None, help="hephaistos_smoke: tur başına ince ayar adımı")
     ap.add_argument("--ei-temperature", type=float, default=0.8, help="hephaistos_smoke: aday örnekleme sıcaklığı")
+    ap.add_argument("--ei-pool", default="yeni", choices=("yeni", "egitim"),
+                    help="hephaistos_smoke: EI havuzu — yeni: eğitim ailelerinin yeni örnekleri (sınama kimlikleri/"
+                         "değerleri dışlanarak; varsayılan), egitim: eğitim görevleri (eski, E38c)")
+    ap.add_argument("--ei-top-p", type=float, default=0.95, help="hephaistos_smoke: aday çekirdek örnekleme")
+    ap.add_argument("--no-ei-paraphrase", action="store_true", help="hephaistos_smoke: aday istem eklerini kapat")
     ap.add_argument("--code-plan", default="none", choices=("none", "comment", "first"),
                     help="hephaistos_smoke: hedef önce kısa TR plan (veri task['plan']) — comment: '# …' satırları, "
                          "first: 'Plan:' + '- …', sonra kod; yalnız kod çalıştırılır, plan puanlanmaz")
@@ -2774,7 +2868,8 @@ def main(argv: list[str] | None = None) -> int:
                              tok_kind="code-bpe" if a.tok == "code-bpe" else "bpe", expert_iter=a.expert_iter,
                              ei_k=a.ei_k, ei_tasks=a.ei_tasks, ei_steps=a.ei_steps, ei_temperature=a.ei_temperature,
                              max_new_tokens=a.code_max_new or (224 if a.code_plan != "none" else 160),
-                             code_plan=a.code_plan)
+                             code_plan=a.code_plan, ei_pool=a.ei_pool, ei_top_p=a.ei_top_p,
+                             ei_paraphrase=not a.no_ei_paraphrase)
         print(json.dumps({k: {"pass_at_1_pct": v["pass_at_1_pct"], "wilson_95_pct": v["wilson_95_pct"],
                               "syntax_error_rate": v["syntax_error_rate"], "timeout_rate": v["timeout_rate"],
                               "wrong_result_rate": v["wrong_result_rate"],
