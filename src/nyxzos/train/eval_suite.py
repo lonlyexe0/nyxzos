@@ -150,6 +150,54 @@ def _log(out: Path, rec: dict) -> None:
         fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
+class ValAltHook:
+    """val0'dan FARKLI K val penceresi (aynı shard'lar, val0'ın değerlendirdiği batch'lerin hemen ardından) → her
+    doğrulamada ayrı 'val_alt' kaybı. Sabit val0 pencereleri ezberlenirse val_loss düşer ama val_alt düşmez."""
+
+    def __init__(self, val_shards, tokenizer_hash, batch_size: int, seq_len: int, val0_state: dict | None, *,
+                 skip_batches: int, k: int):
+        from nyxzos.data import ShardStream
+
+        if k < 1:
+            raise ValueError("val_alt için k ≥ 1")
+        s = ShardStream(val_shards, batch_size, seq_len, split="val", seed=43, tokenizer_hash=tokenizer_hash)
+        if val0_state:
+            s.load_state_dict(val0_state)
+        for _ in range(skip_batches):  # val0 pencereleri atlanır → kümeler ayrık
+            s.next_batch()
+        self.batches = [s.next_batch() for _ in range(k)]
+
+    @torch.no_grad()
+    def __call__(self, ctx: dict) -> None:
+        from nyxzos.common.interfaces import PAD_ID
+
+        if ctx.get("val_loss") is None:
+            return None
+        model = ctx["model"]
+        was = model.training
+        model.eval()
+        dev = next(model.parameters()).device
+        total = count = 0
+        try:
+            for x, y in self.batches:
+                n = int((y != PAD_ID).sum())
+                if n:
+                    _, loss = model(x.to(dev), y.to(dev))
+                    total += float(loss) * n
+                    count += n
+        finally:
+            model.train(was)
+        alt = total / count if count else None
+        try:
+            _log(Path(ctx["out_dir"]), {"step": int(ctx["step"]), "event": "val_alt", "val_alt_loss": alt,
+                                         "val_loss": ctx["val_loss"],
+                                         "fark": (alt - ctx["val_loss"]) if alt is not None else None,
+                                         "k": len(self.batches)})
+        except OSError as e:
+            warnings.warn(f"val_alt yazılamadı: {e}", stacklevel=2)
+        return None
+
+
 def chain_hooks(*hooks):
     """Birden çok growth_trial_hook'u sırayla çağır; model değiştiren (dict döndüren) ilk yanıt döner, sonraki
     kancalar YENİ modeli görür."""

@@ -327,7 +327,11 @@ class ParquetStream:
                 or state.get("source_column", "source") != self.source_column):
             raise ValueError("Resume Parquet sütunları uyuşmuyor")
         if state.get("filter_version") != self.filter_version:
-            raise ValueError("Resume filtre sürümü uyuşmuyor")
+            # Açık yükseltme (ör. yeni soğuma dalında val belgeleri sızıntı kümesine eklendi): imleç ve dedup durumu
+            # devralınır, yeni filtre sürümü bundan sonrasına uygulanır. Varsayılan KAPALI (sessiz değişim yok).
+            if not getattr(self, "allow_filter_upgrade", False):
+                raise ValueError("Resume filtre sürümü uyuşmuyor")
+            self.filter_upgraded_from = state.get("filter_version")
         if int(state.get("rank", 0)) != self.rank or int(state.get("world_size", 1)) != self.world_size:
             raise ValueError("Resume Parquet rank/world_size uyuşmazlığı")
         if int(state.get("batch_size", -1)) != self.B or int(state.get("seq_len", -1)) != self.T:

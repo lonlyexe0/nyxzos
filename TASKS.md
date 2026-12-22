@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| P0 soğuma dalı (v4-continue --cooldown-steps, salt okunur kaynak, hedef depodan devam) | claude | mimari | bitti | train/v4_continue.py |
+| P0 val sızıntısı (val-leak, --exclude-val-docs, --val-extra-windows) | claude | mimari | bitti | train/val_leak.py, train/v4_continue.py, train/eval_suite.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
@@ -12,6 +12,7 @@ Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania
 
 ## İstekler (ortak sözleşme değişikliği)
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
+- [mimari → veri] P0 val sızıntısı: `data/parquet_stream.py` load_state_dict'e açık filtre yükseltmesi eklendi (stream.allow_filter_upgrade=True ise farklı filter_version kabul, `filter_upgraded_from` kaydı; varsayılan KAPALI, davranış aynı). Yalnız v4-continue soğuma dalının ilk oturumunda val belgesi dışlama açılınca kullanılıyor.
 - [veri → mimari/büyüme] V5 §16 tokenizer audit: `growth-check` checkpoint state'inde kayıtlı tokenizer hash'ini run/tokenizer içeriğine doğrulamıyor; `_load` yalnız checkpoint'i açıyor, val-shards yolunda shard index hash'i checkpoint hash'iyle kıyaslıyor, `--text-file` yolunda tokenizer ile metin kodluyor. `_load` öncesi/sonrası `checkpoint_tokenizer_hash` ile eşdeğerliği denetleyip farklı tokenizer'ı açık hata ile reddedin.
 - [veri → mimari/merak] V5 §16 kaynak tükenmesi denetimi: MemoryStore ve ResearchJournal için varsayılan toplam kayıt/DB boyutu tavanı ile saklama/TTL politikasını API/config üzerinden tanımlayın; şu an MemoryStore yalnız çağıran verdiğinde kayıt bazlı expiry çalıştırıyor, Pandora günlüğünde toplam büyüme sınırı yok (UI isteklerinde ayrıca bağlantı/istek bütçesi değerlendirin).
 - [mimari → egitim] V5 P1: `growth.trial.GrowthTrialController` bugünkü `growth_trial_hook` ile "inline" modda çalışır (taban kopyası + deneme ayrı `train_batches` ile 100 adım). V4 ile birebir "tandem" mod için loop her eğitim adımında `optimizer.step()` sonrası `ctl.on_train_step(step, batches, lr, pos_kw, train_config)` çağırmalı (aynı batch'ler; yeni kanca örn. `train_step_hook`).

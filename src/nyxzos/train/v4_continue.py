@@ -242,6 +242,49 @@ def _close_and_verify(uploader, a) -> bool:
     return ok
 
 
+# ------------------------------------------------------------------ val belgesi dışlama
+def decide_val_exclusion(a, state: dict, tok, cool) -> tuple[dict, Path]:
+    """Val shard belgeleri sızıntı/dedup kümesine eklensin mi? Filtre sürümünü değiştirdiği için yalnız YENİ zincir
+    (V4 eski biçimden ilk oturum) veya soğuma dalının ilk oturumunda açılabilir (varsayılan açık, --val-shards varsa);
+    önceden açık zincirde açık kalır (kapatılamaz), açılmamış mevcut zincirde açılamaz. Dönen: (karar, belge dosyası)."""
+    import hashlib
+
+    from nyxzos.train.loop import is_v4_legacy_data_state
+
+    docs_file = a.run / "v4_val_docs.json"
+    prev = (state.get("meta") or {}).get("val_exclusion")
+    legacy = is_v4_legacy_data_state((state.get("data_state") or {}).get("train"))
+    cool_new = cool is not None and not cool.get("resume")
+    want = a.exclude_val_docs
+    if prev:
+        if want is False:
+            raise SystemExit("bu zincir val belgesi dışlamayla kuruldu; --no-exclude-val-docs filtre sürümünü değiştirir")
+        on, dal, start = True, prev.get("dal", "?"), prev.get("baslangic_adimi")
+    elif legacy or cool_new:
+        on = (a.val_shards is not None) if want is None else bool(want)
+        dal, start = ("sogutma" if cool_new else "yeni_zincir"), int(state["step"])
+        if not on:
+            return {"acik": False, "neden": "--val-shards yok" if want is None else "--no-exclude-val-docs"}, docs_file
+    else:
+        if want:
+            raise SystemExit("--exclude-val-docs mevcut zincirin ortasında açılamaz (filtre sürümü değişir, resume "
+                             "bozulur): yalnız yeni oturum/soğuma dalında")
+        return {"acik": False, "neden": "mevcut zincir dışlamasız kuruldu (resume uyumu)"}, docs_file
+    if a.val_shards is None:
+        raise SystemExit("val belgesi dışlama için --val-shards gerekli")
+    from nyxzos.train.val_leak import val_documents
+
+    docs = val_documents(a.val_shards, tok)
+    payload = json.dumps(docs, ensure_ascii=False)
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    if prev and prev.get("sha256") != digest:
+        raise SystemExit("val shard'ları zincirin kurulduğundan farklı (val belgesi hash'i uyuşmuyor)")
+    if a.run.is_dir():
+        docs_file.write_text(payload, encoding="utf-8")
+    return {"acik": True, "n_docs": len(docs), "sha256": digest, "dal": dal, "baslangic_adimi": start,
+            "yukseltme": cool_new and not prev}, docs_file
+
+
 # ------------------------------------------------------------------ soğuma (ayrı dal)
 def cooldown_train_config(saved: dict, cmeta: dict, *, max_minutes: float | None):
     """Soğuma = WSD azalma evresi, adımlar tam S → S+N: total = S+N, decay_frac = N/(S+N) (azalma tam S'de başlar),
@@ -300,7 +343,7 @@ def prepare_cooldown(a, restore_root: Path | None = None) -> dict:
             raise SystemExit(f"hedef '{a.upload_run}' kaydı bir soğuma kaydı değil (meta.cooldown yok) — başka ad seçin")
         if int(cmeta["steps"]) != a.cooldown_steps:
             raise SystemExit(f"hedefteki soğuma {cmeta['steps']} adımlık; --cooldown-steps {a.cooldown_steps} uyuşmuyor")
-        return {"gen": gen, "source": f"hedef soğuma kaydı ({source})", "meta": cmeta, "work": work}
+        return {"gen": gen, "source": f"hedef soğuma kaydı ({source})", "meta": cmeta, "work": work, "resume": True}
     if a.source_upload_run:
         got = restore_latest(backend, a.source_upload_run, dest, require_optimizer=True)  # yalnız okur
         if got is None:
@@ -327,7 +370,7 @@ def prepare_cooldown(a, restore_root: Path | None = None) -> dict:
     cmeta = {"source_run": a.source_upload_run or str(a.run), "source_step": S, "steps": int(a.cooldown_steps),
              "min_lr": float(a.cooldown_min_lr), "start_lr": float(start_lr), "target_run": a.upload_run,
              "kaynak": "arXiv:2405.18392 (WSD soğuma)"}
-    return {"gen": gen, "source": f"{src_desc} (adım {S})", "meta": cmeta, "work": work}
+    return {"gen": gen, "source": f"{src_desc} (adım {S})", "meta": cmeta, "work": work, "resume": False}
 
 
 # ------------------------------------------------------------------ süre / kredi tahmini
@@ -449,6 +492,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="soğumanın kaynağı: depodaki ana zincir adı (SALT OKUNUR; yoksa yerel --run)")
     ap.add_argument("--cooldown-run", type=Path, default=None,
                     help="soğuma çalışma dizini (varsayılan <run>.sogutma; kaynak run dizinine yazılmaz)")
+    ap.add_argument("--exclude-val-docs", dest="exclude_val_docs", action="store_true", default=None,
+                    help="val shard belgelerini sızıntı/dedup kümesine ekle (yeni zincir/soğuma dalında varsayılan AÇIK; "
+                         "filtre sürümü değişir → mevcut zincirin ortasında açılamaz)")
+    ap.add_argument("--no-exclude-val-docs", dest="exclude_val_docs", action="store_false")
+    ap.add_argument("--val-extra-windows", type=int, default=0,
+                    help="val0'dan farklı K ek val penceresi → log'a ayrı 'val_alt' kaybı (ezber/genel ayrımı)")
     ap.add_argument("--hw-profile", type=Path, default=None)
     ap.add_argument("--device", default=None)
     ap.add_argument("--stop-after", type=int, default=None, help="bu oturumda en çok N adım (test/duman)")
@@ -511,8 +560,13 @@ def main(argv: list[str] | None = None) -> int:
         summary = {"resume": "v5-parquet", "remaining_count": len(files), "step": int(state["step"]),
                    "data_resume": (state.get("meta") or {}).get("data_resume")}
     summary["kaynak"] = source
+    val_ex, val_docs_file = decide_val_exclusion(a, state, tok, cool)
+    summary["val_exclusion"] = val_ex
     for line in plan_lines(state, summary):
         print(line)
+    print(("val belgesi dışlama: AÇIK — " + f"{val_ex['n_docs']} val belgesi sızıntı/dedup kümesinde ({val_ex['dal']}, "
+           f"adım {val_ex['baslangic_adimi']}'den beri; filtre sürümü bu daldan itibaren farklı)")
+          if val_ex.get("acik") else f"val belgesi dışlama: KAPALI ({val_ex['neden']})")
     if cool is not None:
         c = cool["meta"]
         summary["cooldown"] = c
@@ -550,9 +604,12 @@ def main(argv: list[str] | None = None) -> int:
         tc = replace(tc, device=a.device)
     if questions:
         bench_file.write_text(json.dumps(questions, ensure_ascii=False), encoding="utf-8")
+    bench_list = ([bench_file] if questions else []) + ([val_docs_file] if val_ex.get("acik") else [])
     stream = ParquetStream(files, tok, tc.micro_batch, tc.seq_len, seed=tc.seed, filter_config=dict(V4_FILTER),
-                           benchmark_paths=[bench_file] if questions else [])
+                           benchmark_paths=bench_list)
     stream.tokenizer_hash = ckpt_hash  # akış durumu checkpoint'teki tokenizer kimliğini taşısın
+    if val_ex.get("acik") and val_ex.get("yukseltme"):
+        stream.allow_filter_upgrade = True  # yeni soğuma dalı: kaynağın imleci yeni filtre sürümüyle devralınır
     val = None
     if a.val_shards is not None:
         from nyxzos.data import ShardStream
@@ -560,6 +617,8 @@ def main(argv: list[str] | None = None) -> int:
         val = ShardStream(a.val_shards, tc.micro_batch, tc.seq_len, split="val", seed=V4_VAL_SEED,
                           tokenizer_hash=ckpt_hash)
     run_meta: dict[str, Any] = {"dataset_id": "v4-parquet-continue"}
+    if val_ex.get("acik"):
+        run_meta["val_exclusion"] = {k: v for k, v in val_ex.items() if k not in ("acik", "yukseltme")}
     if cool is not None:
         run_meta["cooldown"] = cool["meta"]
     if is_v4_legacy_data_state(train_state):
@@ -592,6 +651,14 @@ def main(argv: list[str] | None = None) -> int:
         hooks.append(EvalSuiteHook(a.eval_suite_dir, tok, every=a.eval_suite_every,
                                    per_category=a.eval_suite_per_category, max_new=a.eval_max_new,
                                    uploader=uploader))
+    if a.val_extra_windows:
+        if val is None:
+            raise SystemExit("--val-extra-windows için --val-shards gerekli")
+        from nyxzos.train.eval_suite import ValAltHook
+
+        hooks.append(ValAltHook(a.val_shards, ckpt_hash, tc.micro_batch, tc.seq_len,
+                                (state.get("data_state") or {}).get("val0"), skip_batches=max(1, tc.eval_batches),
+                                k=a.val_extra_windows))
     from nyxzos.train.eval_suite import chain_hooks
 
     try:

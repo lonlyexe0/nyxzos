@@ -27,6 +27,7 @@ COMMAND_MODULES = {
     "colab": "nyxzos.colab.__main__",
     "v4-continue": "nyxzos.train.v4_continue",
     "growth-check": "nyxzos.growth.check",
+    "val-leak": "nyxzos.train.val_leak",
 }
 
 
