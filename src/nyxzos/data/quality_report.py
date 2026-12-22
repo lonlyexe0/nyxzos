@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 from collections import Counter
 from pathlib import Path
@@ -53,7 +54,22 @@ def _topic(text: str) -> str:
 
 def _new_source() -> dict[str, Any]:
     return {"rows": 0, "language": Counter(), "topics": Counter(), "pii_rows": 0,
-            "pii_matches": Counter(), "quality": Counter(), "texts": []}
+            "pii_matches": Counter(), "quality": Counter(), "lengths": Counter(), "texts": []}
+
+
+LENGTH_BINS = ("0_128", "129_512", "513_2000", "2001_6500", "6501_plus")
+
+
+def _length_bin(length: int) -> str:
+    if length <= 128:
+        return "0_128"
+    if length <= 512:
+        return "129_512"
+    if length <= 2000:
+        return "513_2000"
+    if length <= 6500:
+        return "2001_6500"
+    return "6501_plus"
 
 
 def _sample_rows(files: list[Path], sample: int, *, seed: int) -> tuple[dict[str, list[str]], int, int]:
@@ -121,6 +137,7 @@ def build_quality_report(parquet_path: str | Path, *, sample: int = 1000, seed: 
             lang = lang if lang in {"tr", "en"} else "other"
             stats["language"][lang] += 1
             stats["topics"][_topic(cleaned)] += 1
+            stats["lengths"][_length_bin(len(cleaned))] += 1
             found = sum(int(v) for v in pii.values())
             if found:
                 stats["pii_rows"] += 1
@@ -157,6 +174,7 @@ def build_quality_report(parquet_path: str | Path, *, sample: int = 1000, seed: 
                                             "ratio": min(1.0, (dedup.exact_dropped + len(near_doc_indexes)) / count) if count else 0.0},
                         "topics": {key: int(stats["topics"][key]) for key in
                                    ("egitim_bilim", "haber", "forum", "alisveris_spam", "diger")},
+                        "length_distribution": {key: int(stats["lengths"][key]) for key in LENGTH_BINS},
                         "pii": {"rows_with_pii": stats["pii_rows"],
                                 "row_ratio": stats["pii_rows"] / count if count else 0.0,
                                 "matches": {key: int(stats["pii_matches"][key]) for key in
@@ -166,7 +184,88 @@ def build_quality_report(parquet_path: str | Path, *, sample: int = 1000, seed: 
             "quality_limits": dict(QUALITY_LIMITS), "sources": reports}
 
 
+def _probabilities(values: dict[str, float | int]) -> dict[str, float]:
+    total = sum(float(value) for value in values.values())
+    if total <= 0:
+        return {key: 0.0 for key in values}
+    return {key: float(value) / total for key, value in values.items()}
+
+
+def _divergences(left: dict[str, float], right: dict[str, float]) -> dict[str, Any]:
+    keys = sorted(set(left) | set(right))
+    # Small symmetric smoothing keeps KL defined when a sample has zero category mass.
+    epsilon = 1e-9
+    p_raw = [left.get(key, 0.0) + epsilon for key in keys]
+    q_raw = [right.get(key, 0.0) + epsilon for key in keys]
+    p_sum, q_sum = sum(p_raw), sum(q_raw)
+    p = [value / p_sum for value in p_raw]
+    q = [value / q_sum for value in q_raw]
+
+    def kl(a: list[float], b: list[float]) -> float:
+        return sum(x * math.log(x / y, 2) for x, y in zip(a, b) if x > 0)
+
+    midpoint = [(x + y) / 2 for x, y in zip(p, q)]
+    return {"kl_a_to_b_bits": kl(p, q), "kl_b_to_a_bits": kl(q, p),
+            "js_bits": (kl(p, midpoint) + kl(q, midpoint)) / 2,
+            "a": dict(zip(keys, p)), "b": dict(zip(keys, q))}
+
+
+def compare_quality_reports(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+    """İki örneklem raporunu ortak kategori dağılımları ve KL/JS ıraksamalarıyla karşılaştır."""
+    distributions: dict[str, Any] = {}
+    categories = {
+        "language": ("language", ("tr", "en", "other")),
+        "topics": ("topics", ("egitim_bilim", "haber", "forum", "alisveris_spam", "diger")),
+        "lengths": ("length_distribution", LENGTH_BINS),
+        "pii_presence": (None, ("clean", "has_pii")),
+        "near_duplicate_presence": (None, ("unique", "near_or_exact_dup")),
+        **{f"quality_{key}": ("quality", ("passed", "failed"))
+           for key in ("length_pass", "word_pass", "alpha_ratio_pass", "repeat_line_pass", "symbol_pass", "all_pass")},
+        "pii_types": ("pii.matches", ("email", "phone", "tckn", "iban")),
+    }
+    for label, (field, keys) in categories.items():
+        left: Counter[str] = Counter({key: 0 for key in keys})
+        right: Counter[str] = Counter({key: 0 for key in keys})
+        for report, target in ((a, left), (b, right)):
+            for source in report["sources"]:
+                if label == "pii_presence":
+                    n = int(source["sampled_rows"])
+                    has = int(source["pii"]["rows_with_pii"])
+                    target["has_pii"] += has; target["clean"] += max(0, n - has)
+                elif label == "near_duplicate_presence":
+                    n = int(source["sampled_rows"])
+                    dup = round(float(source["near_duplicates"]["ratio"]) * n)
+                    target["near_or_exact_dup"] += dup; target["unique"] += max(0, n - dup)
+                elif label == "pii_types":
+                    for key in keys:
+                        target[key] += int(source["pii"]["matches"].get(key, 0))
+                elif label.startswith("quality_"):
+                    passed_key = label.removeprefix("quality_")
+                    passed = int(source["quality"][passed_key]["passed"])
+                    target["passed"] += passed
+                    target["failed"] += max(0, int(source["sampled_rows"]) - passed)
+                else:
+                    values = source.get(field, {})
+                    for key in keys:
+                        target[key] += int(values.get(key, 0))
+        left_probs, right_probs = _probabilities(dict(left)), _probabilities(dict(right))
+        divergence = _divergences(left_probs, right_probs)
+        divergence["a_counts"] = dict(left); divergence["b_counts"] = dict(right)
+        distributions[label] = divergence
+    return {"comparison": {"a": a["input"], "b": b["input"]},
+            "sampled_rows": {"a": a["sampled_rows"], "b": b["sampled_rows"]},
+            "definitions": {"kl_js": "Doğal log değil, log2 tabanında bit; epsilon=1e-9 ile sıfır hücre yumuşatıldı.",
+                            "near_duplicate_presence": "Mevcut MinHash raporunun exact_dropped + doğrulanmış near-dup belge oranı."},
+            "distributions": distributions}
+
+
 def _print_table(report: dict[str, Any]) -> None:
+    if "distributions" in report:
+        print("metric | JS (bits) | KL A→B | KL B→A")
+        print("-------|-----------|--------|--------")
+        for name, values in report["distributions"].items():
+            print(f"{name} | {values['js_bits']:.6f} | {values['kl_a_to_b_bits']:.6f} | {values['kl_b_to_a_bits']:.6f}")
+        return
     print("source | n | TR | EN | diger | kalite | near-dup | PII")
     print("-------|---|----|----|-------|--------|----------|----")
     for item in report["sources"]:
@@ -178,12 +277,23 @@ def _print_table(report: dict[str, Any]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m nyxzos data-quality")
-    parser.add_argument("--parquet", required=True, type=Path, help="Parquet dosyası veya dizini")
+    parser.add_argument("--parquet", type=Path, help="Tek-küme raporu için Parquet dosyası veya dizini")
+    parser.add_argument("--compare", nargs=2, type=Path, metavar=("A", "B"),
+                        help="İki Parquet dosyası/dizin örneklemini karşılaştır (örn. filtre geçen/geçmeyen)")
     parser.add_argument("--sample", type=int, default=1000, help="En fazla örnek satır (varsayılan: 1000)")
     parser.add_argument("--out", type=Path, default=None, help="JSON rapor yolu; verilmezse stdout")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args(argv)
-    report = build_quality_report(args.parquet, sample=args.sample, seed=args.seed)
+    if bool(args.parquet) == bool(args.compare):
+        parser.error("--parquet veya --compare A B seçeneklerinden yalnız biri verilmeli")
+    if args.compare:
+        left = build_quality_report(args.compare[0], sample=args.sample, seed=args.seed)
+        right = build_quality_report(args.compare[1], sample=args.sample, seed=args.seed)
+        report = compare_quality_reports(left, right)
+        report["sample_requested_per_side"] = args.sample
+        report["seed"] = args.seed
+    else:
+        report = build_quality_report(args.parquet, sample=args.sample, seed=args.seed)
     _print_table(report)
     encoded = json.dumps(report, ensure_ascii=False, indent=2)
     if args.out:
