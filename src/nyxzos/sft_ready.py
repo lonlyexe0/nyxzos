@@ -121,7 +121,10 @@ def inspect(*, pilot: Path, parent: Path, config_path: Path = DEFAULT_CONFIG,
                 or row.get("inceleme_durumu") == "reddedildi"
                 or (isinstance(row.get("meta"), dict) and (row["meta"].get("review") or {}).get("status") == "rejected")]
     pending = max(0, len(rows) - len(approved) - len(rejected))
-    category_counts = Counter(str(row.get("mix_kategori") or row.get("kategori") or "bilinmiyor") for row in approved)
+    from nyxzos.data.sft_mix import _CATEGORY_ALIASES  # sft_mix ile aynı eşleme (ör. bilmiyorum → belirsizlik)
+
+    category_counts = Counter(_CATEGORY_ALIASES.get(c, c) for c in (
+        str(row.get("mix_kategori") or row.get("kategori") or "bilinmiyor") for row in approved))
     quotas = sft.get("category_quotas") or {}
     min_records = int(sft.get("min_approved_records", 100))
     quota_sum = sum(float(value) for value in quotas.values())

@@ -299,11 +299,15 @@ def test_kalliope_sft_dry_run_trains_tiny_model_and_writes_result(tmp_path, monk
     assert Path(payload["sft_run"]).is_dir()
     assert payload["role_imitation"] is not None
     assert payload["configured_replay_ratio"] == 0.20 and payload["replay_ratio"] == 0.0
-    assert payload["pilot_approved_records"] == 0
-    assert payload["approval_threshold"] == {"minimum": 100, "count": 0, "met": False, "enforced": False}
+    # Depodaki pilot verinin gerçek onay durumu (onay sayısı veriye göre değişir; eşik kuru çalıştırmada bilgi amaçlı)
+    pilot_dir = Path(colab.__file__).resolve().parents[3] / "data" / "sft_pilot"
+    approved = sum(1 for f in sorted(pilot_dir.glob("*.jsonl")) for line in f.read_text(encoding="utf-8").splitlines()
+                   if line.strip() and json.loads(line).get("insan_onayi") is True)
+    assert payload["pilot_approved_records"] == approved
+    assert payload["approval_threshold"] == {"minimum": 100, "count": approved, "met": approved >= 100, "enforced": False}
     output = capsys.readouterr().out
     assert "replay_ratio=20% (config; kuru etkili 0%)" in output
-    assert "onayli=0/100" in output and "esik=bilgi amacli" in output
+    assert f"onayli={approved}/100" in output and "esik=bilgi amacli" in output
 
 
 def test_sft_compare_script_runs_forgetting_and_dialog_for_both_runs():

@@ -98,7 +98,7 @@ def test_pilot_data_schema_and_counts():
     cats = {r["kategori"] for r in recs}
     assert cats == {"gundelik", "soru-cevap", "bilmiyorum", "cok-turlu", "aciklama-isteme"}
     assert all(r["kaynak"] == "el-yazımı" and r["kisisel_veri_temizlendi"] is True for r in recs)
-    assert all(r["yazar_turu"] == "model-taslak" and r["insan_onayi"] is False for r in recs)  # dürüst etiket
+    assert all(r["yazar_turu"] == "model-taslak" and (r["insan_onayi"] is False or bool(r.get("onaylayan"))) for r in recs)  # dürüst etiket: onay varsa onaylayan kayıtlı
     assert sum(1 for r in recs if sum(m["role"] == "user" for m in r["messages"]) > 1) >= 5
     bad = dict(recs[0], kisisel_veri_temizlendi=False)
     with pytest.raises(ValueError, match="kişisel"):

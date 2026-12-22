@@ -25,7 +25,7 @@ def test_pilot_v2_schema_quota_drafts_and_multi_turn_shape():
         "gundelik", "soru-cevap", "cok-turlu", "mantik", "matematik-aciklama",
         "talimat", "hata-duzeltme", "bilmiyorum", "baglam-hatirlama", "deyim",
     )}
-    assert all(row["yazar_turu"] == "model-taslak" and row["insan_onayi"] is False for row in records)
+    assert all(row["yazar_turu"] == "model-taslak" and (row["insan_onayi"] is False or bool(row.get("onaylayan"))) for row in records)  # onay varsa onaylayan kayıtlı
     assert all(row["kisisel_veri_temizlendi"] is True for row in records)
     multi = [row for row in records if row["kategori"] == "cok-turlu"]
     assert all(3 <= sum(message["role"] == "user" for message in row["messages"]) <= 5 for row in multi)
