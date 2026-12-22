@@ -32,6 +32,8 @@
     aracla_hesaplandi: { text: "aracla hesaplandi", cls: "tool" },
     dogrulanamadi: { text: "dogrulanamadi", cls: "warn" },
     henuz_egitilmedi: { text: "henuz egitilmedi", cls: "m" },
+    celiskili: { text: "celiskili", cls: "err" },
+    yanlis: { text: "yanlis", cls: "err" },
   };
 
   const DEFAULT_EXPERTS = [
@@ -289,10 +291,7 @@
         top_p: 0.9,
         min_new_tokens: 0,
       },
-      mnemosyne: [
-        { id: "0199-mock-01", text: "Ankara Türkiye'nin başkentidir." },
-        { id: "0199-mock-02", text: "Defter rengi: yeşil." },
-      ],
+      mnemosyne: [],
       curiosity: [
         { id: "NYX-000001", topic: "Urania doğrulanamayan çarpma sorusu", score: 0.78, status: "planned" },
         { id: "NYX-000002", topic: "Park edilmiş konu örneği", score: 0.32, status: "parked_unlearnable" },
@@ -358,7 +357,8 @@
             return { speaker: "Mnemosyne", speaker_key: "bellek", route: ["bellek"], verified: null, status: null, text: "Kullanim: /hatirla <metin>" };
           }
           const rid = "0199-mock-" + ++seq;
-          state.mnemosyne.push({ id: rid, text: note });
+          state.mnemosyne.push({ id: rid, text: note, kind: "note", namespace: "user", confidence: 0.25,
+            verification_status: "dogrulanmadi" });
           return { speaker: "Mnemosyne", speaker_key: "bellek", route: ["bellek"], verified: null, status: null, text: "Kaydedildi: " + rid };
         }
         if (/^\/unut(?:\s+|$)/i.test(trimmed)) {
@@ -596,11 +596,19 @@
       async getSettings() {
         return Object.assign({}, state.settings);
       },
-      async getMemory(q, limit) {
+      async getMemory(q, limit, kind, namespace) {
         const query = String(q || "").trim().toLocaleLowerCase("tr");
         const records = state.mnemosyne.filter((row) => !query || row.text.toLocaleLowerCase("tr").includes(query))
-          .slice(0, limit).map((row) => Object.assign({ kind: "note", source: "mock" }, row));
+          .filter((row) => !kind || row.kind === kind).filter((row) => !namespace || row.namespace === namespace)
+          .slice(0, limit).map((row) => Object.assign({ kind: "note", namespace: "user", source: "mock",
+            confidence: 0.25, verification_status: "dogrulanmadi" }, row));
         return { query: q || "", limit: limit, records: records };
+      },
+      async patchMemory(id, changes) {
+        const record = state.mnemosyne.find((row) => row.id === id);
+        if (!record) throw new Error("Bellek kaydı bulunamadı");
+        Object.assign(record, changes);
+        return record;
       },
       async deleteMemory(id) {
         const index = state.mnemosyne.findIndex((row) => row.id === id);
@@ -612,6 +620,8 @@
         return { enabled: true, stats: { total_items: state.curiosity.length }, items: state.curiosity.slice(),
           parked: state.curiosity.filter((item) => item.status === "parked_unlearnable"), logs: [] };
       },
+      async getResearch() { return { entries: [] }; },
+      async getResearchEntry(_id) { return { entry: null }; },
       async getRuns() { return { runs: [] }; },
       async getRunSeries(_name) { return { series: {}, eta: "bilinmiyor", cost_estimate: "bilinmiyor" }; },
       async getExperts() { return { experts: [] }; },
@@ -753,15 +763,26 @@
           body: JSON.stringify(next),
         });
       },
-      getMemory(q, limit) {
-        const params = new URLSearchParams({ q: q || "", limit: String(limit || 20) });
+      getMemory(q, limit, kind, namespace) {
+        const params = new URLSearchParams({ q: q || "", limit: String(limit || 20), tur: kind || "", ns: namespace || "user" });
         return jsonFetch("/api/memory?" + params.toString());
+      },
+      patchMemory(id, changes) {
+        return jsonFetch("/api/memory/" + encodeURIComponent(id), {
+          method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes),
+        });
       },
       deleteMemory(id) {
         return jsonFetch("/api/memory/" + encodeURIComponent(id), { method: "DELETE" });
       },
       getCuriosity() {
         return jsonFetch("/api/curiosity");
+      },
+      getResearch() {
+        return jsonFetch("/api/research");
+      },
+      getResearchEntry(id) {
+        return jsonFetch("/api/research/" + encodeURIComponent(id));
       },
       getRuns() {
         return jsonFetch("/api/runs");
@@ -818,13 +839,22 @@
     },
     memoryRecords: [],
     memoryQuery: "",
+    memoryKind: "",
+    memoryNamespace: "user",
+    memoryEditId: null,
+    memoryEditText: "",
+    memoryEditConfidence: "0.25",
+    memoryEditStatus: "dogrulanmadi",
     donationAlias: "",
     donationTopic: "",
     donationConsent: false,
     donationResult: null,
     curiosity: { enabled: false, stats: null, items: [], parked: [], logs: [] },
+    researchEntries: [],
+    researchSelectedId: null,
+    researchDetail: null,
     runs: [], experts: [], runSeries: null, selectedRun: null,
-    activePanel: null, // null | 'stats' | 'settings' | 'memory' | 'curiosity' | 'education' | 'help'
+    activePanel: null, // null | 'stats' | 'settings' | 'memory' | 'curiosity' | 'research' | 'education' | 'help'
     renamingChatId: null,
     renameDraft: "",
     activeSpeaker: "Nyx",
@@ -881,7 +911,7 @@
       : "  nyx :: " + appState.bannerNote;
     const statusCls = appState.bannerErr ? "err" : "m";
 
-    const btnLabels = ["[ İstatistik ]", "[ Ayarlar ]", "[ Mnemosyne ]", "[ Pandora ]", "[ Eğitim ]", "[ ? ]"];
+    const btnLabels = ["[ İstatistik ]", "[ Ayarlar ]", "[ Mnemosyne ]", "[ Pandora ]", "[ Araştırma ]", "[ Eğitim ]", "[ ? ]"];
     const chatActionLabels = appState.currentChatId ? ["[ Bagisla ]", "[ Disa aktar ]"] : [];
     const btnBlockLen = [...btnLabels, ...chatActionLabels].join("  ").length;
     const compactHeader = W < btnBlockLen + 12;
@@ -893,11 +923,12 @@
     const bAy = B(btnLabels[1], "panel:settings", ' aria-expanded="' + String(appState.activePanel === "settings") + '"');
     const bMe = B(btnLabels[2], "panel:memory", ' aria-expanded="' + String(appState.activePanel === "memory") + '"');
     const bPa = B(btnLabels[3], "panel:curiosity", ' aria-expanded="' + String(appState.activePanel === "curiosity") + '"');
-    const bEd = B(btnLabels[4], "panel:education", ' aria-expanded="' + String(appState.activePanel === "education") + '"');
-    const bHp = B(btnLabels[5], "panel:help", ' aria-expanded="' + String(appState.activePanel === "help") + '"');
+    const bRe = B(btnLabels[4], "panel:research", ' aria-expanded="' + String(appState.activePanel === "research") + '"');
+    const bEd = B(btnLabels[5], "panel:education", ' aria-expanded="' + String(appState.activePanel === "education") + '"');
+    const bHp = B(btnLabels[6], "panel:help", ' aria-expanded="' + String(appState.activePanel === "help") + '"');
     const bDo = appState.currentChatId ? B("[ Bagisla ]", "panel:donate", ' aria-label="Secili sohbeti bagisla"') : "";
     const bEx = appState.currentChatId ? B("[ Disa aktar ]", "panel:export", ' aria-label="Secili sohbeti disa aktar"') : "";
-    const baseMenuHtml = [bSt, bAy, bMe, bPa, bEd, bHp].join("  ");
+    const baseMenuHtml = [bSt, bAy, bMe, bPa, bRe, bEd, bHp].join("  ");
     const actionMenuHtml = [bDo, bEx].filter(Boolean).join("  ");
     const menuHtml = [baseMenuHtml, actionMenuHtml].filter(Boolean).join("  ");
     if (compactHeader) {
@@ -1253,24 +1284,56 @@
         '<input id="memory-query" class="ascii-input panel-search" type="search" value="' + esc(appState.memoryQuery) +
         '" placeholder="metin" style="width:' + searchWidth + 'ch"> ' + B("[ Bul ]", "memory:search");
       rows.push(renderPanelRow(searchHtml, visLen(searchLabel) + searchWidth + 1 + 7, W));
+      const kindLabel = "tur: ";
+      const kindWidth = Math.max(8, Math.min(18, inner - 34));
+      const filterHtml = F(kindLabel) + '<label class="sr-only" for="memory-kind">Bellek türü filtresi</label>' +
+        '<input id="memory-kind" class="ascii-input panel-search" type="text" value="' + esc(appState.memoryKind) +
+        '" placeholder="hepsi" style="width:' + kindWidth + 'ch"> ' +
+        B("[ ns: " + appState.memoryNamespace + " ]", "memory:namespace", ' aria-label="Bellek alanını değiştir"') +
+        " " + B("[ Filtrele ]", "memory:search");
+      rows.push(renderPanelRow(filterHtml, visLen(kindLabel) + kindWidth + 1 + 14 + 1 + 12, W));
 
       const records = Array.isArray(appState.memoryRecords) ? appState.memoryRecords : [];
       if (!records.length) {
-        const empty = appState.memoryQuery ? "(eslesen kayit yok)" : "(bellek kaydi yok)";
+        const empty = appState.memoryQuery || appState.memoryKind ? "(eslesen kayit yok)" : "(kayit yok)";
         rows.push(renderPanelRow('<span class="m">' + esc(empty) + "</span>", visLen(empty), W));
       } else {
-        rows.push(renderPanelRow(F("KAYIT / ID"), 10, W));
         for (const record of records) {
           const id = String(record.id || "");
           const shortId = id.length > 8 ? id.slice(-8) : id;
           const forget = B("[x] unut", "memory:delete", ' data-id="' + esc(id) + '"');
+          const editLabel = appState.memoryEditId === id ? "[ vazgec ]" : "[ duzelt ]";
+          const editAction = appState.memoryEditId === id ? "memory:cancel" : "memory:edit";
+          const editButton = B(editLabel, editAction, ' data-id="' + esc(id) + '"');
           const text = String(record.text || "");
           const idLabel = "[" + shortId + "]";
-          const firstGap = Math.max(1, inner - visLen(idLabel) - 8);
-          rows.push(renderPanelRow('<span class="n">' + esc(idLabel) + "</span>" + " ".repeat(firstGap) + forget,
-            visLen(idLabel) + firstGap + 8, W));
+          const actions = editButton + " " + forget;
+          const firstGap = Math.max(1, inner - visLen(idLabel) - 22);
+          rows.push(renderPanelRow('<span class="n">' + esc(idLabel) + "</span>" + " ".repeat(firstGap) + actions,
+            visLen(idLabel) + firstGap + 22, W));
+          const confidence = Number(record.confidence);
+          const confText = Number.isFinite(confidence) ? confidence.toFixed(2) : "?";
+          const status = String(record.verification_status || "dogrulanmadi");
+          const badge = STATUS_BADGES[status] || { text: status, cls: status === "yanlis" || status === "celiskili" ? "err" : "warn" };
+          const meta = "tur=" + String(record.kind || "bilinmiyor") + " ns=" + String(record.namespace || "user") +
+            " guven=" + confText + " durum=";
+          rows.push(renderPanelRow('<span class="m">' + esc(meta) + '</span><span class="' + esc(badge.cls) + '">' +
+            esc(badge.text) + "</span>", Math.min(visLen(meta) + visLen(badge.text), inner), W));
+          if (appState.memoryEditId === id) {
+            const editText = '<label class="sr-only" for="memory-edit-text">Bellek metnini düzelt</label>' +
+              '<input id="memory-edit-text" class="ascii-input panel-search" type="text" aria-label="Bellek metnini düzelt" value="' +
+              esc(appState.memoryEditText) + '" style="width:' + Math.max(12, Math.min(inner - 3, 42)) + 'ch">';
+            rows.push(renderPanelRow(editText, Math.min(inner, visLen(appState.memoryEditText)), W));
+            const confidenceInput = '<label class="sr-only" for="memory-edit-confidence">Güven puanı</label>' +
+              '<input id="memory-edit-confidence" class="ascii-input panel-search" type="text" aria-label="Guven puani" value="' +
+              esc(appState.memoryEditConfidence) + '" style="width:6ch">';
+            const statusButton = B("[ durum: " + appState.memoryEditStatus + " ]", "memory:status", ' data-id="' + esc(id) + '"');
+            rows.push(renderPanelRow(confidenceInput + " " + statusButton + " " + B("[ Kaydet ]", "memory:save", ' data-id="' + esc(id) + '"'),
+              Math.min(inner, 6 + 1 + visLen("[ durum: " + appState.memoryEditStatus + " ]") + 1 + 11), W));
+          } else {
           for (const chunk of wrapText(text, Math.max(8, inner - 2))) {
             rows.push(renderPanelRow("  " + esc(chunk), visLen(chunk) + 2, W));
+          }
           }
         }
       }
@@ -1305,6 +1368,57 @@
             padRight(index === 0 ? status : "", 19) + " | " + (index === 0 ? parked : "");
           rows.push(renderPanelRow(esc(row), visLen(row), W));
         });
+      }
+      if (appState.panelError) {
+        for (const wl of wrapText(appState.panelError, inner)) rows.push(renderPanelRow('<span class="err">' + esc(wl) + "</span>", visLen(wl), W));
+      }
+    } else if (appState.activePanel === "research") {
+      const title = "ARASTIRMA (/api/research)";
+      const headBtns = B("[ Yenile ]", "research:refresh") + "  " + B("[ Kapat ]", "panel:close");
+      const headBtnsLen = "[ Yenile ]  [ Kapat ]".length;
+      const headGap = Math.max(1, inner - visLen(title) - headBtnsLen);
+      rows.push(renderPanelRow('<span class="n">' + esc(title) + "</span>" + " ".repeat(headGap) + headBtns,
+        visLen(title) + headGap + headBtnsLen, W));
+      rows.push(F("+" + "-".repeat(W - 2) + "+"));
+      const entries = Array.isArray(appState.researchEntries) ? appState.researchEntries : [];
+      if (!entries.length) {
+        rows.push(renderPanelRow('<span class="m">(kayit yok)</span>', 11, W));
+      }
+      for (const entry of entries) {
+        const entryId = String(entry.id || "");
+        const stateText = String(entry.status || "bilinmiyor");
+        const question = String(entry.question || "");
+        const label = "[ " + entryId + " ] " + stateText + "  " + question;
+        rows.push(renderPanelRow(B(label, "research:detail", ' data-id="' + esc(entryId) + '" aria-label="Arastirma kaydini ac"'),
+          Math.min(inner, visLen(label)), W));
+      }
+      const detail = appState.researchDetail;
+      if (detail) {
+        rows.push(F("+" + "-".repeat(W - 2) + "+"));
+        const addDetail = (label, value) => {
+          rows.push(renderPanelRow('<span class="n">' + esc(label) + ":</span>", visLen(label) + 1, W));
+          for (const line of wrapText(String(value || "(yok)"), inner - 2)) {
+            rows.push(renderPanelRow("  " + esc(line), visLen(line) + 2, W));
+          }
+        };
+        addDetail("Soru", detail.question);
+        addDetail("Hipotez", detail.hypothesis);
+        const sources = Array.isArray(detail.sources) ? detail.sources : [];
+        if (!sources.length) addDetail("Kaynak", "(yok)");
+        for (const source of sources) {
+          addDetail("Kaynak", String(source.title || source.url || "(baslik yok)"));
+          addDetail("URL / lisans", String(source.url || "") + " | " + String(source.license || "belirtilmedi"));
+        }
+        addDetail("Sonuc", detail.result);
+        if (detail.failure_reason) addDetail("Basarisizlik", detail.failure_reason);
+        addDetail("Guven", detail.confidence == null ? "bilinmiyor" : Number(detail.confidence).toFixed(2));
+        const related = entries.filter((item) => item.id !== detail.id && detail.claim_key &&
+          item.claim_key === detail.claim_key && item.claim_value !== detail.claim_value);
+        addDetail("Celiskiler", related.length
+          ? related.map((item) => item.id + ": " + String(item.claim_value || item.result || item.status)).join("; ")
+          : (detail.status === "celiski" ? "celiski kaydi; karsi kayit liste sinirinda olabilir" : "yok"));
+      } else if (entries.length) {
+        rows.push(renderPanelRow('<span class="m">Ayrinti icin bir kayit secin.</span>', 31, W));
       }
       if (appState.panelError) {
         for (const wl of wrapText(appState.panelError, inner)) rows.push(renderPanelRow('<span class="err">' + esc(wl) + "</span>", visLen(wl), W));
@@ -1763,12 +1877,44 @@
   async function refreshMemory(query) {
     if (query !== undefined) appState.memoryQuery = String(query);
     try {
-      const result = await api.getMemory(appState.memoryQuery, 30);
+      const kindInput = document.getElementById("memory-kind");
+      if (kindInput) appState.memoryKind = kindInput.value.trim();
+      const result = await api.getMemory(appState.memoryQuery, 30, appState.memoryKind, appState.memoryNamespace);
       appState.memoryRecords = Array.isArray(result && result.records) ? result.records : [];
       appState.panelError = null;
     } catch (err) {
       appState.memoryRecords = [];
       appState.panelError = "bellek yuklenemedi: " + err.message;
+    }
+    renderPanel();
+  }
+
+  async function refreshResearch() {
+    try {
+      const result = await api.getResearch();
+      appState.researchEntries = Array.isArray(result && result.entries) ? result.entries : [];
+      if (appState.researchSelectedId) {
+        const selected = await api.getResearchEntry(appState.researchSelectedId);
+        appState.researchDetail = selected && selected.entry ? selected.entry : null;
+      }
+      appState.panelError = null;
+    } catch (err) {
+      appState.researchEntries = [];
+      appState.researchDetail = null;
+      appState.panelError = "arastirma gunlugu yuklenemedi: " + err.message;
+    }
+    renderPanel();
+  }
+
+  async function openResearchDetail(id) {
+    try {
+      const result = await api.getResearchEntry(id);
+      appState.researchSelectedId = id;
+      appState.researchDetail = result && result.entry ? result.entry : null;
+      appState.panelError = null;
+    } catch (err) {
+      appState.researchDetail = null;
+      appState.panelError = "arastirma kaydi acilamadi: " + err.message;
     }
     renderPanel();
   }
@@ -2049,6 +2195,11 @@
       appState.panelError = null;
       if (appState.activePanel === "curiosity") await refreshCuriosity();
       renderAll();
+    } else if (action === "panel:research") {
+      appState.activePanel = appState.activePanel === "research" ? null : "research";
+      appState.panelError = null;
+      if (appState.activePanel === "research") await refreshResearch();
+      renderAll();
     } else if (action === "panel:education") {
       appState.activePanel = appState.activePanel === "education" ? null : "education";
       appState.panelError = null;
@@ -2079,9 +2230,45 @@
     } else if (action === "memory:search") {
       const search = document.getElementById("memory-query");
       await refreshMemory(search ? search.value : appState.memoryQuery);
+    } else if (action === "memory:namespace") {
+      appState.memoryNamespace = appState.memoryNamespace === "user" ? "research" : "user";
+      await refreshMemory();
+    } else if (action === "memory:edit" && id) {
+      const record = appState.memoryRecords.find((item) => item.id === id);
+      if (record) {
+        appState.memoryEditId = id;
+        appState.memoryEditText = String(record.text || "");
+        appState.memoryEditConfidence = String(record.confidence == null ? 0.25 : record.confidence);
+        appState.memoryEditStatus = String(record.verification_status || "dogrulanmadi");
+        renderPanel();
+      }
+    } else if (action === "memory:cancel") {
+      appState.memoryEditId = null;
+      renderPanel();
+    } else if (action === "memory:status") {
+      const statuses = ["dogrulanmadi", "dogrulandi", "celiskili", "yanlis"];
+      const current = statuses.indexOf(appState.memoryEditStatus);
+      appState.memoryEditStatus = statuses[(current + 1) % statuses.length];
+      renderPanel();
+    } else if (action === "memory:save" && id) {
+      const textInput = document.getElementById("memory-edit-text");
+      const confidenceInput = document.getElementById("memory-edit-confidence");
+      const confidence = Number(confidenceInput ? confidenceInput.value : appState.memoryEditConfidence);
+      try {
+        if (!textInput || !textInput.value.trim() || !Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
+          throw new Error("Metin ve 0..1 aralığında güven puanı gerekli.");
+        }
+        await api.patchMemory(id, { text: textInput.value, confidence, verification_status: appState.memoryEditStatus });
+        appState.memoryEditId = null;
+        await refreshMemory();
+      } catch (err) {
+        appState.panelError = "kayit duzeltilemedi: " + err.message;
+        renderPanel();
+      }
     } else if (action === "memory:delete" && id) {
       try {
         await api.deleteMemory(id);
+        if (appState.memoryEditId === id) appState.memoryEditId = null;
         await Promise.all([refreshMemory(), refreshStats()]);
         renderAll();
       } catch (err) {
@@ -2090,6 +2277,10 @@
       }
     } else if (action === "curiosity:refresh") {
       await refreshCuriosity();
+    } else if (action === "research:refresh") {
+      await refreshResearch();
+    } else if (action === "research:detail" && id) {
+      await openResearchDetail(id);
     } else if (action === "education:refresh") {
       await refreshEducation();
     } else if (action === "education:select" && id) {
@@ -2253,6 +2444,11 @@
       await refreshMemory(ev.target.value);
       return;
     }
+    if (ev.target && ev.target.id === "memory-kind" && ev.key === "Enter") {
+      ev.preventDefault();
+      await refreshMemory();
+      return;
+    }
     if (ev.target && ev.target.id === "rename-inp") {
       if (ev.key === "Enter") {
         ev.preventDefault();
@@ -2288,6 +2484,10 @@
     }
     if (ev.target && ev.target.id === "donation-alias") appState.donationAlias = ev.target.value;
     if (ev.target && ev.target.id === "donation-topic") appState.donationTopic = ev.target.value;
+    if (ev.target && ev.target.id === "memory-query") appState.memoryQuery = ev.target.value;
+    if (ev.target && ev.target.id === "memory-kind") appState.memoryKind = ev.target.value;
+    if (ev.target && ev.target.id === "memory-edit-text") appState.memoryEditText = ev.target.value;
+    if (ev.target && ev.target.id === "memory-edit-confidence") appState.memoryEditConfidence = ev.target.value;
   });
 
   nxEl.addEventListener("focusout", (ev) => {
