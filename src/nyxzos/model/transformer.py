@@ -16,6 +16,15 @@ from nyxzos.common.config import ModelConfig
 from nyxzos.common.interfaces import PAD_ID
 
 
+def residual_fp32(x: torch.Tensor) -> torch.Tensor:
+    """Autocast altında artık akışı fp32 tutulur: FSDP karışık hassasiyette gömme ağırlığı bf16 olsa da
+    toplamalar (x + attn, x + ffn) fp32'de birikir; matmul'lar autocast ile yine bf16. Autocast yoksa dokunulmaz
+    (bf16'ya dönüştürülmüş çıkarım modeli bf16 kalır)."""
+    if x.dtype != torch.float32 and x.is_floating_point() and torch.is_autocast_enabled(x.device.type):
+        return x.float()
+    return x
+
+
 class RMSNorm(nn.Module):
     def __init__(self, dim: int, eps: float):
         super().__init__()
@@ -23,9 +32,10 @@ class RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(dim))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # bf16: kare ortalaması, rsqrt VE ağırlık çarpımı fp32'de; tek yuvarlama en sonda (fp32 girdide birebir eski)
         xf = x.float()
         xf = xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + self.eps)
-        return xf.to(x.dtype) * self.weight
+        return (xf * self.weight.float()).to(x.dtype)
 
 
 def rope_tables(seq_len: int, head_dim: int, theta: float) -> tuple[torch.Tensor, torch.Tensor]:
@@ -368,7 +378,7 @@ class Transformer(nn.Module):
             raise ValueError(f"attention_mask şekli {tuple(attention_mask.shape)} ≠ input {tuple(idx.shape)}")
         if t > self.cfg.max_seq_len:
             raise ValueError(f"dizi uzunluğu {t} > max_seq_len {self.cfg.max_seq_len}")
-        x = self.tok_emb(idx)
+        x = residual_fp32(self.tok_emb(idx))
         if self.abacus is not None:
             x = x + self.abacus(idx, abacus_offset).to(x.dtype)
         elif abacus_offset is not None:
@@ -397,7 +407,7 @@ def _forward_cached_impl(model, idx, cache: KVCache, *, pos_offset=0, positions=
     if past >= t:
         raise ValueError("önbellek pencereden uzun: yeni token yok")
     new = idx[:, past:]
-    x = model.tok_emb(new)
+    x = residual_fp32(model.tok_emb(new))
     if model.abacus is not None:  # basamak indeksi tüm pencereden (nedensel), yeni token'lar dilimlenir
         x = x + model.abacus(idx)[:, past:].to(x.dtype)
     if positions is None:

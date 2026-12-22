@@ -8,7 +8,9 @@
 
 Strateji: "full" = FULL_SHARD (ileri geçiş sonrası parametreler yeniden parçalanır, reshard_after_forward=True),
 "grad_op" = SHARD_GRAD_OP (parametreler ileri-geri arasında toplu kalır, yalnız gradyan + optimizer parçalı).
-Karışık hassasiyet: mixed_bf16 → MixedPrecisionPolicy(param_dtype=bf16, reduce_dtype=fp32) (CUDA).
+Karışık hassasiyet: mixed_bf16 → MixedPrecisionPolicy(param_dtype=bf16, reduce_dtype=fp32,
+cast_forward_inputs=False) (CUDA): blok girdileri (fp32 artık akışı, RoPE cos/sin) bf16'ya çevrilmez; matmul'ları
+autocast bf16 yapar. Mikro-batch birikimi (gradyan senkronu kapalı) FSDP2'de reduce_dtype=fp32'de tutulur.
 Auto-wrap: her Transformer bloğu ayrı FSDP birimi, ardından kök (gömme + son norm/çıkış).
 
 Parçalı nesil düzeni (mevcut gen-*/COMPLETE/manifest düzeniyle uyumlu, aynı atomik yayın):
@@ -62,7 +64,8 @@ def fsdp_wrap(model, *, strategy: str = "full", mixed_bf16: bool = False, device
     mesh = init_device_mesh(dev, (dist.get_world_size(),))
     kw: dict[str, Any] = {"mesh": mesh, "reshard_after_forward": strategy == "full"}
     if mixed_bf16:
-        kw["mp_policy"] = MixedPrecisionPolicy(param_dtype=torch.bfloat16, reduce_dtype=torch.float32)
+        kw["mp_policy"] = MixedPrecisionPolicy(param_dtype=torch.bfloat16, reduce_dtype=torch.float32,
+                                              cast_forward_inputs=False)
     for blk in model.blocks:
         fully_shard(blk, **kw)
     fully_shard(model, **kw)
