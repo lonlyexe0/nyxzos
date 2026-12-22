@@ -11,3 +11,5 @@
 8. Bitince TASKS.md'de kendi satırını "bitti" yap ve **kendi branch'ine commit et. Push etme, merge etme.** Commit mesajına `Co-Authored-By` veya "Generated with" satırı EKLEME.
 9. Yeni iş mesajı gelirse önce `git merge main` yap.
 10. Codex: sandbox `.git`'e yazamazsa commit etmeden bırak, lider commit edecek; geçici klon açıp push etme.
+
+- Codex sandbox'ında torch YÜKLENMEZ (sandbox hw.cachelinesize sysctl'ini engelliyor; eskiden Python SIGABRT ile çöküyordu). Testler torch'lu modülleri otomatik atlar (tests/conftest.py, tests/_torch_guard/). torch gerektiren komutları (python -m nyxzos train/evaluate/chat, deneyler) sandbox içinde çalıştırma; lider sandbox dışında doğrular. Korumayı kaldırma veya testleri buna göre bozma.
