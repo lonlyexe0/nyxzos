@@ -26,7 +26,8 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from nyxzos.common.config import ModelConfig, TrainConfig, load_yaml, model_config_from_yaml, train_config_from_yaml
+from nyxzos.common.config import (ModelConfig, TrainConfig, load_yaml, model_config_from_yaml,
+                                  param_count, train_config_from_yaml)
 from nyxzos.common.interfaces import CKPT_STATE, EOS_ID, ByteTokenizer, ListTokenStream, iter_texts, load_tokenizer
 from nyxzos.train.checkpoint import latest_checkpoint, upgrade_checkpoint_state
 from nyxzos.train.loop import (distributed_env, init_distributed, model_config_from_dict,
@@ -270,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m nyxzos.train")
     ap.add_argument("--config", type=Path, default=None, help="model/training/data/out içeren tek YAML")
     ap.add_argument("--resume-run", type=Path, default=None, help="run metadata'sından güvenli devam")
-    ap.add_argument("--hw-profile", type=Path, default=None, help="configs/hw/*.yaml ayarlarını uygula")
+    ap.add_argument("--hw-profile", default=None, help="configs/hw/*.yaml veya auto ayarlarını uygula")
     ap.add_argument("--upload-dir", type=Path, default=None, help="Checkpoint upload deposu (örn. bağlı Drive dizini)")
     ap.add_argument("--upload-run", default=None, help="upload deposundaki run anahtarı")
     ap.add_argument("--model", type=Path, default=None, help="model yaml (--init-from varsa isteğe bağlı)")
@@ -434,7 +435,24 @@ def main(argv: list[str] | None = None) -> int:
 
     hw = {}
     if args.hw_profile is not None:
-        hw = load_yaml(args.hw_profile)
+        if str(args.hw_profile).casefold() == "auto":
+            from nyxzos.train.hw_detect import auto_profile, current_cuda_info
+
+            info = current_cuda_info()
+            cfg = model_cfg
+            parameters = 103_828_224 if cfg is None else param_count(cfg)
+            hw, warnings = auto_profile(
+                info["device_name"], info["memory_bytes"], info["bf16_supported"], parameters=parameters,
+                seq_len=train_cfg.seq_len, effective_batch=train_cfg.micro_batch * train_cfg.grad_accum,
+                n_layers=cfg.n_layers if cfg else 12, d_model=cfg.d_model if cfg else 768,
+                n_heads=cfg.n_heads if cfg else 12,
+            )
+            for warning in warnings:
+                print("DONANIM UYARISI: " + warning, file=sys.stderr)
+            print(f"Donanım profili: {hw['name']} · {info['device_name']} · micro_batch={hw['micro_batch']} "
+                  f"· grad_accum={hw['grad_accum']} · tahmini tepe={hw.get('estimated_peak_bytes', 0)} bayt")
+        else:
+            hw = load_yaml(args.hw_profile)
         keys = ("micro_batch", "grad_accum", "dtype", "device", "gradient_checkpointing", "torch_compile")
         train_cfg = replace(train_cfg, **{key: hw[key] for key in keys if key in hw})
     if args.steps is not None:

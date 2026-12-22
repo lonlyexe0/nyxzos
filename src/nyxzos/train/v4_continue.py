@@ -498,7 +498,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-exclude-val-docs", dest="exclude_val_docs", action="store_false")
     ap.add_argument("--val-extra-windows", type=int, default=0,
                     help="val0'dan farklı K ek val penceresi → log'a ayrı 'val_alt' kaybı (ezber/genel ayrımı)")
-    ap.add_argument("--hw-profile", type=Path, default=None)
+    ap.add_argument("--hw-profile", default=None, help="configs/hw/*.yaml veya auto")
     ap.add_argument("--device", default=None)
     ap.add_argument("--stop-after", type=int, default=None, help="bu oturumda en çok N adım (test/duman)")
     ap.add_argument("--dry-plan", action="store_true", help="yalnız planı yazdır, eğitme")
@@ -577,7 +577,28 @@ def main(argv: list[str] | None = None) -> int:
             return 0
     from nyxzos.common.config import load_yaml
 
-    hw_raw = load_yaml(a.hw_profile) if a.hw_profile is not None else {}
+    hw_raw = {}
+    if a.hw_profile is not None:
+        if str(a.hw_profile).casefold() == "auto":
+            from nyxzos.common.config import ModelConfig, param_count
+            from nyxzos.train.hw_detect import auto_profile, current_cuda_info
+
+            info = current_cuda_info()
+            raw_model = state.get("model_config") or {}
+            cfg = ModelConfig(**{key: raw_model[key] for key in ModelConfig.__dataclass_fields__ if key in raw_model})
+            raw_train = state.get("train_config") or {}
+            hw_raw, warnings = auto_profile(
+                info["device_name"], info["memory_bytes"], info["bf16_supported"],
+                parameters=param_count(cfg), seq_len=int(raw_train.get("seq_len", 1024)),
+                effective_batch=int(raw_train.get("micro_batch", 1)) * int(raw_train.get("grad_accum", 1)),
+                n_layers=cfg.n_layers, d_model=cfg.d_model, n_heads=cfg.n_heads,
+            )
+            for warning in warnings:
+                print("DONANIM UYARISI: " + warning, file=sys.stderr)
+            print(f"Donanım profili: {hw_raw['name']} · {info['device_name']} · "
+                  f"micro_batch={hw_raw['micro_batch']} · grad_accum={hw_raw['grad_accum']}")
+        else:
+            hw_raw = load_yaml(a.hw_profile)
     total_target = (cool["meta"]["source_step"] + cool["meta"]["steps"]) if cool is not None else a.total_steps
     for line in estimate_lines(max(0, total_target - int(state["step"])),
                                a.step_ms if a.step_ms is not None else measured_step_ms(a.run), hw_raw,
