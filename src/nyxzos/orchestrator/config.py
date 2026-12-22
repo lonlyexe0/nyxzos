@@ -16,6 +16,7 @@ brain.yaml:
     device: auto                 # isteğe bağlı
     generation: {max_new_tokens: 64, temperature: 0.0, top_k: null, seed: 0,
                  repetition_penalty: 1.0, no_repeat_ngram_size: 0, top_p: 1.0, min_new_tokens: 0}   # isteğe bağlı
+    uncertainty: {threshold: 0.5}  # isteğe bağlı (V5 P2.1): belirsizlikte 'bilmiyorum' + Pandora; true = varsayılan
     # Sayı gösterimi (orchestrator/representation): run'daki gosterim.json/results.json'dan OTOMATİK okunur
     # (reverse_answer, reverse_operands, pad_width, answer_pad); geçersiz kılmak için:
     #   experts: {mat: {run: runs/mat, gosterim: {reverse_answer: false}}}   veya   mat_gosterim: {...}
@@ -31,7 +32,8 @@ import yaml
 from nyxzos.orchestrator.budget import Budget
 
 KNOWN = {"dil_run", "mat_run", "dil_ckpt", "mat_ckpt", "dil_gosterim", "mat_gosterim", "experts", "tool_mode",
-         "dil_generation", "mat_generation", "memory_db", "curiosity", "budget", "device", "generation"}
+         "dil_generation", "mat_generation", "memory_db", "curiosity", "budget", "device", "generation",
+         "uncertainty"}
 GEN_KEYS = {"max_new_tokens", "temperature", "top_k", "seed", "repetition_penalty",
             "no_repeat_ngram_size", "top_p", "min_new_tokens"}
 CURIOSITY_STEPS = 100
@@ -153,6 +155,14 @@ def load_brain_config(path: str | Path) -> dict[str, Any]:
     cfg["budget"] = b
     cfg["generation"] = _validate_generation(cfg.get("generation"), "generation")
     cfg["memory_db"] = _resolve(base, cfg.get("memory_db"))
+    u = cfg.get("uncertainty")
+    if u is not None and u is not False:
+        u = {} if u is True else u
+        if not isinstance(u, dict) or set(u) - {"threshold", "mode", "weights"}:
+            raise BrainConfigError("uncertainty: true veya {threshold, mode, weights} sözlüğü olmalı")
+        cfg["uncertainty"] = u
+    else:
+        cfg["uncertainty"] = None
     return cfg
 
 
@@ -188,6 +198,8 @@ def build_brain(path: str | Path, brain_cls):
 
             pfn = position_fn_for(loaded.tokenizer, rep["position_coupling"])
             pc_kw = {"position_fn": pfn} if pfn is not None else {"auto_positions": False}
+        if name == "dil" and cfg.get("uncertainty") is not None:
+            pc_kw = {**pc_kw, "return_scores": True}  # belirsizlik kapısı için token skorları
         fn = maker(loaded, max_new_tokens=expert_gen["max_new_tokens"],
                                   temperature=expert_gen["temperature"], top_k=expert_gen["top_k"],
                                   repetition_penalty=expert_gen["repetition_penalty"],
@@ -206,8 +218,13 @@ def build_brain(path: str | Path, brain_cls):
 
         curiosity = CuriosityQueue(budget_steps=CURIOSITY_STEPS)
     budget_kw = dict(cfg["budget"])
+    extra_kw = {}
+    if cfg.get("uncertainty") is not None:
+        from nyxzos.orchestrator.uncertainty import UncertaintyGate
+
+        extra_kw["uncertainty"] = UncertaintyGate(**cfg["uncertainty"])
     brain = brain_cls(experts, tool_mode=cfg["tool_mode"], memory=memory, curiosity=curiosity,
-                      budget_factory=lambda: Budget(**budget_kw), token_counter=counters)
+                      budget_factory=lambda: Budget(**budget_kw), token_counter=counters, **extra_kw)
     brain.config = {k: (str(v) if isinstance(v, Path) else v) for k, v in cfg.items() if k != "_experts"}
     brain.config["experts"] = {k: {"run": str(v["run"]), "ckpt": v.get("ckpt"), "gosterim": reps.get(k)}
                                for k, v in cfg["_experts"].items()}
