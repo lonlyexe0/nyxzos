@@ -45,8 +45,11 @@ def _print_help() -> None:
     print("\nUzmanlar:")
     print(f"  {'Görünen ad':<14} {'Anahtar':<10} Durum")
     for key, name in DISPLAY_NAMES.items():
+        # denetim bulgusu: NOT_YET yalnız uzmanın run'ı YÜKLENMEDİĞİNDEki varsayılandır; sabit "henüz eğitilmedi"
+        # yazmak brain_v5'te bağlı Atlas/Hephaistos için yanlıştı → gerçek durum: python -m nyxzos status
         status = "ana beyin" if key == "brain" else (
-            "hazır" if key in AVAILABLE else "henüz eğitilmedi" if key in NOT_YET else "tanımlı")
+            "hazır" if key in AVAILABLE else "yapılandırmada run varsa hazır (bkz. status)" if key in NOT_YET
+            else "tanımlı")
         print(f"  {name:<14} {key:<10} {status}")
     print("\nNasıl denenir:")
     print("  python -m nyxzos ui --config configs/brain_demo.yaml")

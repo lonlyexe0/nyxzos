@@ -162,3 +162,21 @@ def test_name_familiarity_on_tiny_model(tmp_path):
     fn = make_expert_callable(L, max_new_tokens=2, temperature=0.0, top_k=None, seed=0, return_scores=True)
     assert abs(fn.familiarity("Zorkanya") - v) < 1e-6
     assert not hasattr(make_expert_callable(L, max_new_tokens=2), "familiarity")  # varsayılan değişmedi
+
+
+def test_stream_path_keeps_familiarity_for_gate():
+    """Denetim bulgusu: UI (answer_stream) uzmanları sararken .familiarity kayboluyordu → uydurma ad kapısı UI'da
+    hiç çalışmıyordu (yalnız alaka süzgeci yakalıyordu)."""
+    from nyxzos.cli.chat import _scored
+
+    class ScoredDil:
+        def __call__(self, prompt, **kw):
+            return _scored("Başkenti Velgrad'dır.", {"mean_entropy": 1.0, "mean_logprob": -1.0, "min_logprob": -1.0,
+                                                    "max_entropy": 1.0, "n_tokens": 4})
+
+        def familiarity(self, name):
+            return -4.0 if name == "Zorkanya" else -1.0
+
+    b = Brain({"dil": ScoredDil()}, uncertainty=UncertaintyGate(threshold=0.65), reply_filter=True)
+    done = [e for e in b.answer_stream("Zorkanya gezegeninin başkenti neresidir?") if e["type"] == "done"][0]
+    assert done["answer"]["abstained"] and "tanidik_degil" in done["answer"]["uncertainty"]["reasons"]

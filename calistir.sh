@@ -181,8 +181,13 @@ case "${1:-}" in
     "$P" -m pytest && scripts/smoke_e2e.sh
     ;;
   --plain)
-    [ -f "$RUN/LATEST" ] || egit
-    "$P" -m nyxzos.cli.chat --brain --dil-run "$RUN" --mat-run "$RUN"
+    # arayüzle AYNI seçim: yerelde V5 27,5k varsa brain_v5 (kapı/sohbet kalıbı/hafıza/Pandora), yoksa demo
+    if [ -f runs/kalliope_v5_27500/LATEST ] && [ -f configs/brain_v5.yaml ] && [ -z "${NYXZOS_DEMO:-}" ]; then
+      "$P" -m nyxzos.cli.chat --brain --config configs/brain_v5.yaml
+    else
+      [ -f "$RUN/LATEST" ] || egit
+      "$P" -m nyxzos.cli.chat --brain --dil-run "$RUN" --mat-run "$RUN"
+    fi
     ;;
   --model)
     model_mode "$@"

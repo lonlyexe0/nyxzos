@@ -205,6 +205,7 @@ def answer_stream(brain, text: str, *, temperature: float | None = None, max_new
                 q.put({"type": "token", "text": piece, "expert": key})
                 state["shown"] += piece
             return "".join(parts)
+        call.inner = fn  # uzmanın öznitelikleri (familiarity, position_fn …) akış yolunda da erişilebilir kalsın
         return call
 
     shadow = copy.copy(brain)

@@ -171,9 +171,21 @@ def make_brain_factory(config_path):
             settings["memory"]=bool(value and value.lower() not in {"null","none","false"})
             settings["memory_db_path"]=(Path(config_path).resolve().parent/value).resolve() if settings["memory"] else None
         else: settings["tool_mode"]=value
+    # Denetim bulgusu: Brain her istekte (her sohbet mesajı, hatta GET /api/research) yeniden kuruluyordu → 103M
+    # Kalliope dahil tüm uzmanlar diskten yeniden yükleniyor (~3,5 sn/istek, ~1,3 GB) ve her seferinde yeni
+    # PersonaStore/ResearchJournal SQLite bağlantısı açılıyordu. Brain bir kez kurulur; reset() ile yeniden kurulur.
+    cache={"brain":None}
+    cache_lock=threading.Lock()
     def brain_factory():
         from nyxzos.orchestrator import Brain
-        return Brain.from_config(config_path)
+        with cache_lock:
+            if cache["brain"] is None:
+                cache["brain"]=Brain.from_config(config_path)
+            return cache["brain"]
+    def reset():
+        with cache_lock:
+            cache["brain"]=None
+    brain_factory.reset=reset
     brain_factory.model_summary=lambda: _model_summary(config_path)
     brain_factory.ui_settings={key:value for key,value in settings.items() if key!="memory_db_path"}
     brain_factory.memory_db_path=settings.get("memory_db_path")

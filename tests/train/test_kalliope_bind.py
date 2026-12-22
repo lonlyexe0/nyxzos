@@ -153,3 +153,42 @@ def test_budget_count_treats_replacement_char_as_one_token():
     b = Brain({"dil": lambda p, **k: "ab\ufffd\ufffd"})
     assert b._count("dil", "ab\ufffd\ufffd") == 4  # eskiden 2 + 2×3 bayt = 8
     assert Brain({}, token_counter=lambda t: len(t.split()))._count("x", "a b \ufffd") == 3
+
+
+def test_ui_builds_brain_once_and_shares_persona(cooled, imported, tmp_path):
+    """Denetim bulguları: UI Brain'i her istekte yeniden kuruyordu (tüm modeller diskten); /api/persona değişikliği
+    Brain'e ulaşmıyordu (ayrı PersonaStore)."""
+    from nyxzos.ui.__main__ import make_brain_factory
+    from nyxzos.ui.server import create_app
+
+    root, _, _ = cooled
+    run, _ = imported
+    factory = make_brain_factory(_ui_cfg(tmp_path, run))
+    b1, b2 = factory(), factory()
+    assert b1 is b2  # tek kurulum
+    factory.reset()
+    assert factory() is not b1
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("ok")
+    app = create_app(tmp_path / "ui.db", factory, static, port=0)
+    th = threading.Thread(target=app.serve_forever, daemon=True)
+    th.start()
+    base = f"http://127.0.0.1:{app.server_port}"
+    try:
+        def call(path, data, method="POST"):
+            req = urllib.request.Request(base + path, data=json.dumps(data).encode(), method=method,
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return r.read().decode()
+
+        call("/api/persona", {"style": {"length": "short"}}, method="PATCH")
+        cid = json.loads(call("/api/chats", {}))["id"]
+        call(f"/api/chats/{cid}/messages", {"content": "Merhaba, nasılsın?"})
+        brain = factory()
+        assert brain.persona is app.persona and brain.persona.get()["preferences"]["style"]["length"] == "short"
+    finally:
+        app.shutdown()
+        th.join()
+        app.server_close()
+        app.store.close()

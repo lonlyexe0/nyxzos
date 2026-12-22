@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| Tur 26: V5 §14 FSDP (FULL_SHARD/SHARD_GRAD_OP, bf16, blok auto-wrap) + parçalı checkpoint (birleştirme, tek GPU yükleme, yeniden parçalama) | claude | mimari | bitti | train/sharded.py, train/checkpoint.py, train/loop.py, train/upload.py, train/__main__.py |
+| Tur 27: §19/§21 bağımsız denetim (giriş noktaları, UI uç noktaları, sessiz hata/kaynak sızıntısı) | claude | mimari | bitti | ui/__main__.py, ui/server.py, orchestrator/streaming.py, orchestrator/brain.py, cli/chat.py, calistir.sh, __main__.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |

@@ -601,6 +601,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run", default=None, help="Tek-model run dizini (ör. runs/smoke)")
     p.add_argument("--ckpt", default=None, help="İsteğe bağlı checkpoint adı veya yolu")
     p.add_argument("--brain", action="store_true", help="Ana beyin (nyxzos.orchestrator.Brain) modunu aç")
+    p.add_argument("--config", default=None,
+                   help="--brain: brain.yaml (Brain.from_config — UI ile AYNI uzmanlar/kapı/hafıza/persona/Pandora)")
     p.add_argument("--dil-run", default=None, help="--brain için dil uzmanı run dizini")
     p.add_argument("--mat-run", default=None, help="--brain için matematik uzmanı run dizini")
     p.add_argument("--dil-ckpt", default=None, help="--brain dil uzmanı checkpoint adı/yolu")
@@ -622,7 +624,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     mem_store: MemoryStore | None = MemoryStore(args.memory) if args.memory else None
     try:
         session: ChatSession | BrainChatSession
-        if args.brain:
+        if args.brain and args.config:
+            from nyxzos.orchestrator import Brain
+
+            brain = Brain.from_config(args.config)  # hafıza/persona/merak yapılandırmadan (UI ile aynı)
+            session = BrainChatSession(brain, memory=getattr(brain, "memory", None) or mem_store)
+        elif args.brain:
             dil_run = args.dil_run or args.run
             mat_run = args.mat_run or args.run
             if not dil_run or not mat_run:

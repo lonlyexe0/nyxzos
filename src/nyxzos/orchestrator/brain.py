@@ -756,8 +756,12 @@ class Brain:
         if res.get("user_context"):
             ctx = f"{ctx} {res['user_context']}"
         try:
-            dil = self.experts.get("dil")
-            fam = getattr(getattr(dil, "inner", dil), "familiarity", None)
+            fam, dil = None, self.experts.get("dil")
+            for _ in range(4):  # sarmalayıcı zinciri (akış / gösterim): uzmanın kendi tanıdıklık ölçümü
+                fam = getattr(dil, "familiarity", None)
+                if fam is not None or getattr(dil, "inner", None) is None:
+                    break
+                dil = dil.inner
             a = self.uncertainty.assess(text, out, scores, memory=self.memory, context=ctx, familiarity=fam)
         except Exception as e:  # noqa: BLE001 - ölçüm hatası cevabı engellemez
             res["uncertainty_error"] = f"{type(e).__name__}: {e}"
@@ -1055,10 +1059,18 @@ class Brain:
             if self.memory is not None:
                 status = "dogrulandi" if matched else "aracla_hesaplandi"
                 try:
-                    mid = self.memory.add(f"{text} → {shown} {unit} ({lhs} = {rhs})", kind="fact",
-                                          source="brain:zincir",
-                                          meta={"status": status, "guven": 0.95 if matched else 0.85,
-                                                "formul": f"{lhs} = {rhs}", "task_id": task_id})
+                    import inspect as _inspect
+
+                    kw = {"kind": "fact", "source": "brain:zincir",
+                          "meta": {"status": status, "guven": 0.95 if matched else 0.85,
+                                   "formul": f"{lhs} = {rhs}", "task_id": task_id}}
+                    params = _inspect.signature(self.memory.add).parameters
+                    if "namespace" in params or any(p.kind == p.VAR_KEYWORD for p in params.values()):
+                        # denetim bulgusu: sistemin hesapladığı sonuç kullanıcı beyanı DEĞİL → research ad alanı
+                        # (varsayılan 'user' idi; UI'da kullanıcı hafızası gibi listeleniyordu)
+                        kw.update(namespace="research", verification_status="dogrulandi",
+                                  confidence=0.95 if matched else 0.85)
+                    mid = self.memory.add(f"{text} → {shown} {unit} ({lhs} = {rhs})", **kw)
                     res["memory_saved"] = {"id": mid, "status": status}
                 except Exception as e:  # noqa: BLE001 - bellek hatası cevabı etkilemez
                     res["memory_error"] = f"{type(e).__name__}: {e}"

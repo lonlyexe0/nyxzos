@@ -49,6 +49,7 @@ def test_physics_chain_verified_and_written_to_memory(stores):
     r = b.answer(Q_FALL)
     assert r["intent"] == "physics" and r["status"] == "dogrulandi" and "1,428" in r["answer"]
     saved = [x for x in mem.list_records(limit=50) if x.get("source") == "brain:zincir"]
+    assert saved[0]["namespace"] == "research" and not mem.list_records(namespace="user", kind="fact")  # beyan değil
     assert r["memory_saved"]["id"] == saved[0]["id"] and r["memory_saved"]["status"] == "dogrulandi"
     assert "1,428" in saved[0]["text"] or "1.428" in saved[0]["text"]
 

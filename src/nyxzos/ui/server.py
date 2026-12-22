@@ -251,6 +251,14 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 shared_curiosity = candidate_curiosity
             if shared_curiosity is not None and hasattr(brain, "curiosity"):
                 brain.curiosity = shared_curiosity
+            own_persona = getattr(brain, "persona", None)
+            if own_persona is not None and own_persona is not persona:
+                # denetim bulgusu: /api/persona UI deposunu değiştiriyor, Brain ise brain.yaml persona_db'sini
+                # okuyordu → arayüzdeki persona değişikliği Brain'e hiç ulaşmıyordu. Brain UI deposunu kullanır.
+                close = getattr(own_persona, "close", None)
+                if callable(close):
+                    close()
+                brain.persona = persona
         if hasattr(brain, "pandora") and pandora_settings is not None:
             loop = pandora_resource()
             if loop is not None:
