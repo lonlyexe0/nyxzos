@@ -184,7 +184,7 @@ class ParquetStream:
 
     def _make_row_order(self) -> range | list[int]:
         if not self.shuffle:
-            return list(range(self.rank, self.distributed_rows, self.world_size))
+            return range(self.rank, self.distributed_rows, self.world_size)  # tembel: milyonlarca satırda liste RAM yakar
         order = list(range(len(self._rows)))
         random.Random(self.seed + self.epoch).shuffle(order)
         return order[:self.distributed_rows][self.rank::self.world_size]
