@@ -109,8 +109,11 @@ def operand_pair(p: dict) -> tuple[int, int]:
     return (a, b) if a <= b else (b, a)
 
 
-MAT_KINDS = ("add", "sub", "mul", "div", "mixed")
-_KIND_SEED = {"add": 0, "sub": 1, "mul": 2, "div": 3, "mixed": 4}  # add=0 → eski ayrık setler birebir
+MAT_KINDS = ("add", "sub", "mul", "div", "mixed", "carry_add", "borrow_sub", "signed_add", "signed_sub",
+             "signed_mul", "div_rem", "frac_add", "frac_sub", "frac_mul", "frac_simplify", "decimal",
+             "paren", "algebra", "unit_conv", "geometry", "word2", "word2_tr")
+LEGACY_MAT_KINDS = MAT_KINDS[:5]
+_KIND_SEED = {kind: index for index, kind in enumerate(MAT_KINDS)}  # add=0 → eski ayrık setler birebir
 _COMMUTATIVE = {"add", "mul"}
 
 
@@ -123,7 +126,8 @@ def parse_kinds(spec) -> tuple[str, ...]:
             k = k.strip()
             if not k:
                 continue
-            for kk in (MAT_KINDS if k == "all" else (k,)):
+            # "all" mevcut beşli davranışı korur; V5 türleri açık adlarıyla seçilir.
+            for kk in (LEGACY_MAT_KINDS if k == "all" else (k,)):
                 if kk not in MAT_KINDS:
                     raise ValueError(f"bilinmeyen işlem türü {kk!r} (geçerli: {', '.join(MAT_KINDS)}, all)")
                 if kk not in out:
