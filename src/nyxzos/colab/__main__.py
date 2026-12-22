@@ -13,7 +13,7 @@ from typing import Callable
 
 DEFAULT_OUT = Path(os.environ.get("NYXZOS_RUNS_DIR", "runs/colab"))
 STEP_ORDER = ("olcum", "veri", "t0t1", "buyume", "kalliope_sft", "gaia", "atlas_heph", "learn")
-OPTIONAL_STEPS = ("t1",)
+OPTIONAL_STEPS = ("t1", "sft_sweep")
 NOTEBOOKS = {
     "olcum": "03_a100_olcum.ipynb",
     "veri": "04_faz1_veri.ipynb",
@@ -24,6 +24,7 @@ NOTEBOOKS = {
     "gaia": "08_gaia.ipynb",
     "atlas_heph": "09_atlas_hephaistos.ipynb",
     "learn": None,  # defter yok: python -m nyxzos colab learn (nyxzos.train.learn)
+    "sft_sweep": None,  # A100 kısa LR taraması; defter değil, ortak train/eval kodu
 }
 FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures"
 
@@ -562,6 +563,99 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
     return {"train_returncode": rc, "parent_run": str(parent), "result": str(ctx.step_out / "result.json")}
 
 
+def _run_sft_sweep(ctx: StepContext) -> dict:
+    """A100'de aynı 27,5k ebeveyn/veriyle 3×200 adımlık LR taraması.
+
+    Dry-run gerçek modelleri açmaz: M0 config'iyle aday planını JSON'a yazar.
+    """
+    import importlib.util
+    import yaml
+
+    sft_cfg = Path("configs/kalliope_v5_sft.yaml")
+    config = yaml.safe_load(sft_cfg.read_text(encoding="utf-8"))
+    lrs = [1e-5, 3e-5, 1e-4]
+    if ctx.dry_run:
+        module_path = Path(__file__).resolve().parents[1] / "train" / "sft_sweep.py"
+        spec = importlib.util.spec_from_file_location("_nyxzos_colab_sft_sweep_plan", module_path)
+        sweep_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sweep_module)
+        tiny_model = yaml.safe_load(Path("configs/model/m0.yaml").read_text(encoding="utf-8"))
+        dry_config = dict(config)
+        dry_config["model"] = tiny_model
+        dry_config["data"] = str(ctx.fixture_dir / "tiny_corpus.txt")
+        dry_config["training"] = dict(config.get("training") or {})
+        dry_config["training"].update(seq_len=64, micro_batch=1, grad_accum=1)
+        dry_config["sft"] = {"max_epochs": 1}
+        dry_cfg = ctx.step_out / "dry_sft_sweep.yaml"
+        _write_yaml(dry_cfg, dry_config)
+        report = sweep_module.write_dry_plan(config_path=dry_cfg, out_dir=ctx.step_out, lrs=lrs, steps=[2],
+                                             max_params=20_000_000)
+        return {"status": report["status"], "training_started": False,
+                "model_params": report["model_params"], "candidate_count": len(report["runs"]),
+                "report": str(ctx.step_out / "sft_sweep.json")}
+
+    from nyxzos.train.sft_sweep import run_sweep
+
+    parent = _resolve_sft_parent(dry_run=False, env_value=os.environ.get("NYXZOS_SFT_PARENT"))
+    val_text_value = os.environ.get("NYXZOS_PRETRAIN_VAL_TEXT")
+    if not val_text_value:
+        raise ValueError("NYXZOS_PRETRAIN_VAL_TEXT gerekli: 27,5k ebeveynin sabit validation metni")
+    val_text = Path(val_text_value).expanduser()
+    if not val_text.is_file():
+        raise FileNotFoundError(f"ön eğitim validation metni yok: {val_text}")
+    tok = parent / "tokenizer"
+    if not (tok / "tokenizer.json").is_file():
+        raise FileNotFoundError(f"27,5k ebeveyn tokenizer'ı yok: {tok}")
+    ctx.step_out.mkdir(parents=True, exist_ok=True)
+
+    # Reuse pre-prepared shards when supplied; otherwise make the approved mix once,
+    # then all three LR branches consume exactly this same immutable split.
+    shard_value = os.environ.get("NYXZOS_SFT_DATA_DIR")
+    shards = Path(shard_value).expanduser() if shard_value else ctx.step_out / "sft_shards"
+    index_path = shards / "index.json"
+    reusable = False
+    if index_path.is_file():
+        try:
+            reusable = json.loads(index_path.read_text(encoding="utf-8")).get("kind") == "sft"
+        except (OSError, ValueError):
+            reusable = False
+    if not reusable:
+        from nyxzos.data.sft_mix import main as mix_main
+        from nyxzos.data.prepare_sft import main as prepare_sft_main
+
+        sft = config.get("sft") or {}
+        pilot_dir = Path(os.environ.get("NYXZOS_SFT_PILOT_DIR", "data/sft_pilot"))
+        pilot_paths = sorted(pilot_dir.glob("*.jsonl")) if pilot_dir.is_dir() else []
+        minimum = int(os.environ.get("NYXZOS_SFT_MIN_APPROVED_RECORDS", sft.get("min_approved_records", 3000)))
+        approved = _approved_pilot_records(pilot_paths, minimum=minimum, enforce_minimum=True)
+        approved_path = ctx.step_out / "approved.jsonl"
+        approved_path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in approved),
+                                 encoding="utf-8")
+        fixture = ctx.fixture_dir.parent / "data" / "fixtures" / "chat_tiny.jsonl"
+        train_jsonl, val_jsonl = ctx.step_out / "train.jsonl", ctx.step_out / "val.jsonl"
+        mix_jsonl = ctx.step_out / "mix.jsonl"
+        mix_main(_sft_mix_argv(out=mix_jsonl, train_out=train_jsonl, val_out=val_jsonl, fixture=fixture,
+                               report=ctx.step_out / "mix_report.json",
+                               total=int(sft.get("mix_total_records", 3500)),
+                               category_quotas=sft.get("category_quotas"), approved_donations=approved_path))
+        prepare_sft_main(["--input", str(train_jsonl), "--tok", str(tok), "--out", str(shards),
+                          "--val-ratio", "0.05", "--seed", "1234"])
+    replay_ratio = float((config.get("sft") or {}).get("replay_ratio", 0.20))
+    replay_value = os.environ.get("NYXZOS_SFT_REPLAY_DATA") if replay_ratio else None
+    if replay_ratio > 0 and (not replay_value or not Path(replay_value).expanduser().exists()):
+        raise ValueError("NYXZOS_SFT_REPLAY_DATA gerekli ve mevcut olmalı (SFT taramasında config replay oranı pozitif)")
+    eval_dir = Path(os.environ.get("NYXZOS_SFT_EVAL_DIR", str((config.get("eval_suite") or {}).get(
+        "data", "tests/fixtures/eval_v5")))).expanduser()
+    report = run_sweep(config_path=sft_cfg, baseline_run=parent, out_dir=ctx.step_out / "sweep",
+                       lrs=lrs, steps=[200], val_text=val_text, dialog_data=eval_dir,
+                       device="cuda", max_params=120_000_000, max_minutes=45.0,
+                       data_override=shards, tokenizer_override=tok, colab_mode=True)
+    return {"status": "complete" if report.get("recommendation") else "incomplete",
+            "parent": str(parent), "same_data_dir": str(shards), "budget_minutes": 45,
+            "recommendation": report.get("recommendation"),
+            "report": str(ctx.step_out / "sweep" / "sft_sweep.json")}
+
+
 def _run_gaia(ctx: StepContext) -> dict:
     from nyxzos.world.gen import main as world_gen_main
     from nyxzos.world_model.__main__ import main as world_model_main
@@ -626,6 +720,7 @@ DEFAULT_HANDLERS: dict[str, Callable[[StepContext], object]] = {
     "t1": _run_t1,
     "buyume": _run_buyume,
     "kalliope_sft": _run_kalliope_sft,
+    "sft_sweep": _run_sft_sweep,
     "gaia": _run_gaia,
     "atlas_heph": _run_atlas_heph,
     "learn": _run_learn,

@@ -77,6 +77,50 @@ def test_t1_is_an_optional_hepsi_step(tmp_path):
     assert next(row for row in summary if row["step"] == "t1")["status"] == "done"
 
 
+def test_sft_sweep_is_optional_and_dry_run_uses_mini_model_without_training(tmp_path):
+    assert "sft_sweep" in colab.OPTIONAL_STEPS
+    ctx = colab.StepContext(tmp_path, tmp_path / "sft_sweep", True, False, colab.FIXTURES)
+    result = colab._run_sft_sweep(ctx)
+    report = json.loads((ctx.step_out / "sft_sweep.json").read_text(encoding="utf-8"))
+    assert result["training_started"] is False and report["status"] == "dry_run_plan"
+    assert report["model_params"] < 20_000_000
+    assert report["runs"] == [{"lr": 1e-5, "steps": 2, "status": "planned"},
+                               {"lr": 3e-5, "steps": 2, "status": "planned"},
+                               {"lr": 1e-4, "steps": 2, "status": "planned"}]
+
+
+def test_sft_sweep_real_mode_passes_27500_parent_same_shards_and_45m_budget(tmp_path, monkeypatch):
+    parent = tmp_path / "kalliope"; parent.mkdir()
+    tokenizer = parent / "tokenizer"; tokenizer.mkdir()
+    (tokenizer / "tokenizer.json").write_text("{}", encoding="utf-8")
+    gen = parent / "gen-27500"; gen.mkdir()
+    (gen / "state.json").write_text(json.dumps({"step": 27500}), encoding="utf-8")
+    (parent / "LATEST").write_text("gen-27500\n", encoding="utf-8")
+    shards = tmp_path / "prepared"; shards.mkdir()
+    (shards / "index.json").write_text(json.dumps({"kind": "sft"}), encoding="utf-8")
+    val = tmp_path / "val.txt"; val.write_text("fixture val", encoding="utf-8")
+    replay = tmp_path / "replay"; replay.mkdir()
+    monkeypatch.setenv("NYXZOS_SFT_PARENT", str(parent))
+    monkeypatch.setenv("NYXZOS_PRETRAIN_VAL_TEXT", str(val))
+    monkeypatch.setenv("NYXZOS_SFT_DATA_DIR", str(shards))
+    monkeypatch.setenv("NYXZOS_SFT_REPLAY_DATA", str(replay))
+    captured = {}
+
+    fake = types.ModuleType("nyxzos.train.sft_sweep")
+    def run_sweep(**kwargs):
+        captured.update(kwargs)
+        return {"recommendation": {"lr": 3e-5, "steps": 200}}
+    fake.run_sweep = run_sweep
+    monkeypatch.setitem(sys.modules, "nyxzos.train.sft_sweep", fake)
+    ctx = colab.StepContext(tmp_path, tmp_path / "sft_sweep", False, False, colab.FIXTURES)
+    result = colab._run_sft_sweep(ctx)
+    assert result["status"] == "complete" and result["recommendation"]["steps"] == 200
+    assert captured["baseline_run"] == parent and captured["data_override"] == shards
+    assert captured["tokenizer_override"] == tokenizer and captured["steps"] == [200]
+    assert captured["max_minutes"] == 45 and captured["colab_mode"] is True
+    assert captured["device"] == "cuda" and captured["max_params"] == 120_000_000
+
+
 def test_t1_dry_run_reuses_same_run_for_second_session(tmp_path, monkeypatch):
     calls = []
 
