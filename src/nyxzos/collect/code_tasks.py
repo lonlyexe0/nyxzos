@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import io
 import json
 import keyword
@@ -14,10 +15,10 @@ _SAFE_BUILTINS = {
     "abs": abs, "all": all, "any": any, "bool": bool, "dict": dict, "enumerate": enumerate,
     "float": float, "int": int, "len": len, "list": list, "max": max, "min": min,
     "range": range, "round": round, "set": set, "sorted": sorted, "str": str,
-    "sum": sum, "tuple": tuple, "zip": zip, "reversed": reversed,
+    "sum": sum, "tuple": tuple, "zip": zip, "reversed": reversed, "ValueError": ValueError,
 }
 _SAFE_METHODS = frozenset({"append", "count", "get", "items", "join", "keys", "lower", "replace",
-                           "sort", "split", "startswith", "strip", "upper", "values", "apply", "fromkeys"})
+                           "sort", "split", "startswith", "strip", "upper", "values", "apply", "fromkeys", "zfill"})
 _SAFE_NODES = (
     ast.Module, ast.FunctionDef, ast.ClassDef, ast.arguments, ast.arg, ast.Return, ast.Assign, ast.AugAssign,
     ast.If, ast.For, ast.While, ast.Try, ast.ExceptHandler, ast.Pass, ast.Expr, ast.Assert, ast.Compare, ast.BinOp, ast.UnaryOp,
@@ -149,8 +150,16 @@ def _vary_solution(family: str, source: str, variant_index: int, language: str) 
                 used.add(candidate)
                 break
     tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
-    renamed = [token._replace(string=replacements.get(token.string, token.string))
-               if token.type == tokenize.NAME else token for token in tokens]
+    renamed = []
+    previous_significant = None
+    for token in tokens:
+        # Attribute names such as `mapping.values()` are API names, not local variables.
+        replace_name = token.type == tokenize.NAME and previous_significant != "."
+        renamed.append(token._replace(string=replacements.get(token.string, token.string))
+                       if replace_name else token)
+        if token.type not in {tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT,
+                              tokenize.COMMENT, tokenize.ENDMARKER}:
+            previous_significant = token.string
     source = tokenize.untokenize(renamed)
     first, newline, rest = source.partition("\n")
     docs = _DOCSTRINGS[language]
@@ -299,6 +308,30 @@ def _family_specs():
          "def solve(values):\n    class Summer:\n        def apply(self, items):\n            return sum(items)\n    return Summer().apply(values)"),
         ("exception_int", "Metni tam sayıya çevir; geçersizse sıfır döndür.", "Convert text to an integer; return zero when invalid.",
          "def solve(text):\n    try:\n        return int(text)\n    except ValueError:\n        return 0"),
+        ("list_chunk", "Listeyi verilen uzunlukta parçalara ayır.", "Split a list into chunks of the requested size.",
+         "def solve(data):\n    values, size = data\n    return [values[i:i + size] for i in range(0, len(values), size)]"),
+        ("list_rotate", "Listeyi sağa doğru verilen adım kadar döndür.", "Rotate the list right by the requested number of steps.",
+         "def solve(data):\n    values, steps = data\n    if not values:\n        return []\n    steps %= len(values)\n    return values[-steps:] + values[:-steps] if steps else list(values)"),
+        ("list_pairwise_diff", "Yan yana gelen sayıların mutlak farklarını döndür.", "Return absolute differences between adjacent numbers.",
+         "def solve(values):\n    return [abs(values[i + 1] - values[i]) for i in range(len(values) - 1)]"),
+        ("dict_group_parity", "Sayıları çift ve tek anahtarları altında grupla.", "Group numbers under even and odd keys.",
+         "def solve(values):\n    result = {'cift': [], 'tek': []}\n    for value in values:\n        result['cift' if value % 2 == 0 else 'tek'].append(value)\n    return result"),
+        ("string_collapse_spaces", "Metindeki ardışık boşlukları teke indir.", "Collapse repeated whitespace to single spaces.",
+         "def solve(text):\n    return ' '.join(text.split())"),
+        ("string_reverse_words", "Sözcük sırasını ters çevirip tek boşlukla birleştir.", "Reverse word order and join with one space.",
+         "def solve(text):\n    return ' '.join(list(reversed(text.split())))"),
+        ("dp_fibonacci", "n'inci Fibonacci sayısını döngüsel dinamik programlamayla hesapla.", "Compute the nth Fibonacci number iteratively.",
+         "def solve(n):\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a"),
+        ("dp_stairs", "Bir veya iki basamak çıkışla n basamağa kaç yolla ulaşılacağını bul.", "Count ways to climb n stairs using one or two steps.",
+         "def solve(n):\n    if n <= 1:\n        return 1\n    a, b = 1, 1\n    for _ in range(2, n + 1):\n        a, b = b, a + b\n    return b"),
+        ("dp_min_coins", "Verilen madeni paralarla hedef tutar için en az para sayısını bul; mümkün değilse -1 döndür.", "Find the fewest coins for a target; return -1 if impossible.",
+         "def solve(data):\n    coins, target = data\n    dp = [target + 1] * (target + 1)\n    dp[0] = 0\n    for amount in range(1, target + 1):\n        for coin in coins:\n            if coin <= amount and dp[amount - coin] + 1 < dp[amount]:\n                dp[amount] = dp[amount - coin] + 1\n    return dp[target] if dp[target] <= target else -1"),
+        ("date_format_tr", "YYYY-AA-GG tarihini GG.AA.YYYY biçimine çevir.", "Convert a YYYY-MM-DD date to DD.MM.YYYY.",
+         "def solve(text):\n    year, month, day = text.split('-')\n    return day + '.' + month + '.' + year"),
+        ("date_sort_iso", "ISO biçimindeki tarihleri kronolojik sırada döndür.", "Return ISO-formatted dates in chronological order.",
+         "def solve(dates):\n    return sorted(dates)"),
+        ("time_format_seconds", "Saniye sayısını SS:DD:SN biçiminde biçimlendir.", "Format seconds as HH:MM:SS.",
+         "def solve(total):\n    hours = total // 3600\n    minutes = total % 3600 // 60\n    seconds = total % 60\n    return str(hours).zfill(2) + ':' + str(minutes).zfill(2) + ':' + str(seconds).zfill(2)"),
     )
 
 
@@ -376,23 +409,75 @@ def _make_task(index: int, seed: int) -> dict[str, str]:
     elif family == "recursion_sum": cases = [([1, 2, 3], 6), ([], 0), ([-4, 2, 7], 5)]
     elif family == "class_sum": cases = [([1, 2, 3], 6), ([], 0), ([-2, 5], 3)]
     elif family == "exception_int": cases = [("12", 12), ("hatalı", 0), ("0", 0)]
+    elif family == "list_chunk": cases = [([[1, 2, 3, 4, 5], 2], [[1, 2], [3, 4], [5]]), ([[], 3], []), ([[7], 4], [[7]])]
+    elif family == "list_rotate": cases = [([[1, 2, 3, 4], 1], [4, 1, 2, 3]), ([[], 3], []), ([[8], 4], [8])]
+    elif family == "list_pairwise_diff": cases = [([2, 8, 5], [6, 3]), ([], []), ([4], [])]
+    elif family == "dict_group_parity": cases = [([1, 2, 4, 7], {"cift": [2, 4], "tek": [1, 7]}), ([], {"cift": [], "tek": []}), ([0, -3], {"cift": [0], "tek": [-3]})]
+    elif family == "string_collapse_spaces": cases = [("  iki   küçük\t sözcük ", "iki küçük sözcük"), ("", ""), ("tek", "tek")]
+    elif family == "string_reverse_words": cases = [("ankara izmir bursa", "bursa izmir ankara"), ("", ""), ("tek", "tek")]
+    elif family == "dp_fibonacci":
+        n = rng.randint(2, 12); a, b = 0, 1
+        for _ in range(n): a, b = b, a + b
+        cases = [(n, a), (0, 0), (1, 1)]
+    elif family == "dp_stairs":
+        n = rng.randint(2, 12); a, b = 1, 1
+        for _ in range(2, n + 1): a, b = b, a + b
+        cases = [(n, b), (0, 1), (1, 1)]
+    elif family == "dp_min_coins": cases = [([[1, 3, 4], 6], 2), ([[2, 4], 7], -1), ([[1], 0], 0)]
+    elif family == "date_format_tr": cases = [("2026-12-22", "22.12.2026"), ("2001-01-09", "09.01.2001"), ("1999-10-31", "31.10.1999")]
+    elif family == "date_sort_iso": cases = [(["2026-12-22", "2020-01-03", "2024-06-12"], ["2020-01-03", "2024-06-12", "2026-12-22"]), ([], []), (["2000-01-01"], ["2000-01-01"])]
+    elif family == "time_format_seconds": cases = [(3661, "01:01:01"), (0, "00:00:00"), (59, "00:00:59")]
     else:
         raise ValueError(f"test vakası yazılmamış görev ailesi: {family}")
     variant_index = index // len(specs)
     language = "tr" if variant_index % 2 == 0 else "en"
-    instruction = tr if language == "tr" else en
+    template_index = (variant_index // 2) % 4
+    if language == "tr":
+        instruction_templates = (
+            "İstenen işlemi uygula: {task}",
+            "solve fonksiyonunda şu kuralı yerine getir: {task}",
+            "Verilen girdiye göre beklenen sonucu üret: {task}",
+            "Aşağıdaki davranışı sağlayan bir çözüm yaz: {task}",
+        )
+    else:
+        instruction_templates = (
+            "Apply the requested operation: {task}",
+            "Implement this rule in solve: {task}",
+            "Produce the expected result for the input: {task}",
+            "Write a solution with this behavior: {task}",
+        )
+    base_instruction = tr if language == "tr" else en
+    instruction = instruction_templates[template_index].format(task=base_instruction)
     explanation = _EXPLANATIONS[language][(variant_index // 2) % len(_EXPLANATIONS[language])]
     instruction = f"{instruction} {explanation}"
     solution = _vary_solution(family, solution, variant_index, language)
+    # Each family receives changing hidden input values, including families whose original
+    # hand-written examples were fixed. Expected output comes from the trusted template and
+    # the resulting complete test block is then executed in pyrun by generate_tasks().
+    parametric_arg = _mutate_value(cases[0][0], variant_index)
+    try:
+        parametric_expected = _expected_generated_solution(solution, parametric_arg)
+    except (ArithmeticError, IndexError, KeyError, TypeError, ValueError, RecursionError):
+        parametric_arg, parametric_expected = cases[0]
+    cases.append((parametric_arg, parametric_expected))
+    tests = _case_tests(cases)
     family_split = _family_split_map(seed)[family]
-    in_family_validation = family_split == "train" and variant_index % 10 == 0
+    template_id = f"{family}:{language}:{template_index}"
+    template_holdout = family_split == "train" and language == "tr" and template_index == 3
+    value_holdout = (family_split == "train" and language == "tr" and template_index == 1
+                     and variant_index >= 6)
+    value_id = hashlib.sha256(tests.encode("utf-8")).hexdigest()
+    in_family_validation = template_holdout
     # Keep `split` family-only (train/dev/test) for existing recipe consumers.
     # The architecture/evaluation path can additionally select unseen variants
     # from the train families through `variant_holdout`.
-    return {"instruction": instruction, "solution": solution, "tests": _case_tests(cases),
+    return {"instruction": instruction, "solution": solution, "tests": tests,
             "family_id": family, "split": family_split, "family_split": family_split,
             "variant_holdout": in_family_validation,
+            "template_holdout": template_holdout, "value_holdout": value_holdout,
+            "instruction_template_id": template_id, "instruction_language": language,
             "variant_split": "in_family_val" if in_family_validation else "train",
+            "value_id": value_id,
             "variant_index": str(variant_index), "variant_id": f"{family}:{variant_index}",
             "origin": "programatik"}
 
@@ -405,6 +490,63 @@ def _family_split_map(seed: int) -> dict[str, str]:
     dev_end = max(train_end + 1, int(len(families) * 0.9)) if len(families) > 2 else train_end
     return {family: "train" if i < train_end else "dev" if i < dev_end else "test"
             for i, family in enumerate(families)}
+
+
+def split_tasks_v5(tasks: list[dict]) -> tuple[list[dict], list[dict], list[dict], list[dict], dict[str, str]]:
+    """Create value-, instruction-template-, and whole-family held-outs without overlap."""
+    family = [task for task in tasks if task.get("family_split", task.get("split")) in {"dev", "test"}]
+    in_family = [task for task in tasks if task.get("family_split", task.get("split")) == "train"]
+    template = [task for task in in_family if task.get("template_holdout") is True]
+    value = [task for task in in_family if task.get("value_holdout") is True
+             and task.get("template_holdout") is not True]
+    value_keys = {str(task.get("value_id") or hashlib.sha256(str(task.get("tests", "")).encode()).hexdigest())
+                  for task in value}
+    # Any identical hidden input/assertion belongs wholly to value-heldout.
+    train = [task for task in in_family if task.get("template_holdout") is not True
+             and task.get("value_holdout") is not True
+             and str(task.get("value_id") or hashlib.sha256(str(task.get("tests", "")).encode()).hexdigest())
+             not in value_keys]
+    template_ids = {task.get("instruction_template_id") for task in template}
+    if any(task.get("instruction_template_id") in template_ids for task in train):
+        raise RuntimeError("şablon-ayrık heldout eğitim şablonuyla çakışıyor")
+    if value_keys & {str(task.get("value_id") or hashlib.sha256(str(task.get("tests", "")).encode()).hexdigest())
+                     for task in train}:
+        raise RuntimeError("değer-ayrık heldout eğitim girdisiyle çakışıyor")
+    return train, value, template, family, {
+        "deger_ayrik": "aynı aile/şablon, farklı test girdileri",
+        "sablon_ayrik": "aynı aile, eğitimde görülmemiş Türkçe instruction_template_id",
+        "aile_ayrik": "family_split dev/test; aile bütünü eğitim dışında",
+    }
+
+
+def _mutate_value(value, variant_index: int):
+    delta = variant_index + 1
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, int):
+        return value + delta
+    if isinstance(value, float):
+        return value + float(delta)
+    if isinstance(value, str):
+        return f"{value}__varyant{variant_index}"
+    if isinstance(value, list):
+        return [_mutate_value(item, variant_index) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_mutate_value(item, variant_index) for item in value)
+    if isinstance(value, dict):
+        return {_mutate_value(key, variant_index): _mutate_value(item, variant_index)
+                for key, item in value.items()}
+    return value
+
+
+def _expected_generated_solution(source: str, arg):
+    """Evaluate only a generator-owned, allow-list-validated template for a new parametric case."""
+    issue = _validate_source(source, solution=True)
+    if issue:
+        raise ValueError(f"Üretilen çözüm güvenli şablon doğrulamasından geçmedi: {issue}")
+    namespace = {"__name__": "__main__", "__builtins__": _SAFE_BUILTINS | {"__build_class__": __build_class__}}
+    exec(compile(source, "<trusted-code-task-template>", "exec"), namespace, namespace)
+    return namespace["solve"](arg)
 
 
 def generate_tasks(n: int = 3000, seed: int = 21, *, timeout: float = 2.0) -> list[dict[str, str]]:
