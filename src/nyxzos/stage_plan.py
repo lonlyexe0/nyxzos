@@ -139,7 +139,8 @@ def _source_capacity(data_report_path: Path | None, sources: list[dict], remaini
 
 
 def build_stage_plan(config_path: str | Path, hw_path: str | Path, *, from_run: str | Path | None = None,
-                     data_report: str | Path | None = None) -> dict[str, Any]:
+                     data_report: str | Path | None = None, data_sample: str | Path | None = None,
+                     sample_rows: int = 1000, sample_seed: int = 42) -> dict[str, Any]:
     config = _read_yaml(config_path)
     validated = validate_stage_config(config)
     profile = _read_yaml(hw_path)
@@ -169,6 +170,23 @@ def build_stage_plan(config_path: str | Path, hw_path: str | Path, *, from_run: 
     credits_per_hour, credits_env = _numeric_env(profile, "hourly_credits_env")
     estimated_credits = (seconds / 3600 * credits_per_hour
                          if seconds is not None and credits_per_hour is not None else None)
+    sampled_capacity = None
+    if data_sample is not None:
+        from nyxzos.data.volume_estimate import estimate_parquet_capacity
+
+        data_cfg = config.get("data") if isinstance(config.get("data"), dict) else {}
+        tokenizer_value = config.get("tokenizer")
+        tokenizer_path = None
+        if isinstance(tokenizer_value, str):
+            expanded_tokenizer = os.path.expandvars(tokenizer_value)
+            if "${" not in expanded_tokenizer and Path(expanded_tokenizer).exists():
+                tokenizer_path = expanded_tokenizer
+        sampled_capacity = estimate_parquet_capacity(
+            data_sample, validated["sources"], remaining, sample_rows=sample_rows, seed=sample_seed,
+            filter_config=data_cfg.get("filters") if isinstance(data_cfg.get("filters"), dict) else None,
+            benchmark_paths=data_cfg.get("benchmark_paths", []) if isinstance(data_cfg.get("benchmark_paths", []), list) else [],
+            tokenizer_path=tokenizer_path,
+        )
     return {
         "stage": validated["id"], "config": str(Path(config_path)), "hardware_profile": profile.get("name", str(hw_path)),
         "from_run": str(from_run) if from_run else None, "target_tokens": validated["target_tokens"],
@@ -182,6 +200,8 @@ def build_stage_plan(config_path: str | Path, hw_path: str | Path, *, from_run: 
         "eval_suite_id": validated["eval_suite_id"],
         "data_capacity": _source_capacity(Path(data_report) if data_report else None,
                                            validated["sources"], remaining),
+        "data_sample": sampled_capacity,
+        "warnings": sampled_capacity["warnings"] if sampled_capacity else [],
         "formulas": {"tokens_per_optimizer_step": "seq_len × micro_batch × grad_accum × world_size",
                      "remaining_steps": "ceil(remaining_tokens / tokens_per_optimizer_step)",
                      "duration": "remaining_tokens / tokens_per_second; measured run or explicit profile/env rate"},
@@ -195,9 +215,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--from-run", type=Path, default=None)
     parser.add_argument("--data-report", type=Path, default=None,
                         help="python -m nyxzos data-report çıktısı: kaynak başına mevcut token sayısı")
+    parser.add_argument("--data-sample", type=Path, default=None,
+                        help="Parquet dosya/dizini: filtre ve sanal kaynak payına göre kullanılabilir token örneklemi")
+    parser.add_argument("--sample-rows", type=int, default=1000,
+                        help="--data-sample için row-group atlamalı en fazla örnek satır sayısı")
+    parser.add_argument("--sample-seed", type=int, default=42)
     args = parser.parse_args(argv)
     try:
-        report = build_stage_plan(args.config, args.hw, from_run=args.from_run, data_report=args.data_report)
+        report = build_stage_plan(args.config, args.hw, from_run=args.from_run, data_report=args.data_report,
+                                  data_sample=args.data_sample, sample_rows=args.sample_rows,
+                                  sample_seed=args.sample_seed)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         parser.error(str(exc))
     print(json.dumps(report, ensure_ascii=False, indent=2))

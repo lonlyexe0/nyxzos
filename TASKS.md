@@ -12,6 +12,7 @@ Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania
 
 ## İstekler (ortak sözleşme değişikliği)
 
+- [VERİ → egitim] `stage_plan.build_stage_plan(..., data_sample=PATH, sample_rows=N)` kancası raporda `data_sample.sources` (tahmin/CI95/hedef/yeterlilik) ve `warnings` alanlarını üretir; `--data-sample PATH --sample-rows N` CLI biçimi budur.
 - [VERİ → egitim] `train/__main__.py` Parquet `data.sources` şemasında `classifier` ve `label`/`virtual_source` alanlarını kabul edip `WeightedParquetStream`'e aktarın ve `meta.data_sources`/resume'da aynen saklayın; sanal kaynaklar aynı `paths` listesini kullanabilir.
 - [VERİ → egitim] SFT Onay API'sindeki her pilot kaydına `lint` alanı ekle; `nyxzos.data.sft_lint.lint_record(record)` çıktısını ver, lint hiçbir kaydı otomatik onaylamaz.
 - [VERİ] Brain sohbet isteminde `persona.summary()` sonucunu tek noktada sisteme eklesin; konuşma tercihleri persona API'sinden okunabilsin.
