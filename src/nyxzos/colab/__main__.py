@@ -95,11 +95,11 @@ def _write_yaml(path: Path, values: dict) -> None:
 
 def _call_train(ctx: StepContext, *, data: Path, run: Path, model: Path | None = None,
                 sft: bool = False, init_from: Path | None = None, tok: Path | None = None,
-                steps: int | None = None) -> int:
+                steps: int | None = None, overrides: dict | None = None) -> int:
     from nyxzos.train.__main__ import main as train_main
 
     cfg = ctx.step_out / f"{run.name}.train.yaml"
-    _write_yaml(cfg, {
+    values = {
         "seq_len": 64 if ctx.dry_run else 1024,
         "micro_batch": 1 if ctx.dry_run else 4,
         "grad_accum": 1 if ctx.dry_run else 16,
@@ -114,7 +114,9 @@ def _call_train(ctx: StepContext, *, data: Path, run: Path, model: Path | None =
         "device": ctx.device,
         "dtype": "float32" if ctx.dry_run else "bfloat16",
         "log_every": 1 if ctx.dry_run else 10,
-    })
+    }
+    values.update(overrides or {})
+    _write_yaml(cfg, values)
     argv = ["--train", str(cfg), "--data", str(data), "--out", str(run), "--device", ctx.device]
     upload_dir = os.environ.get("NYXZOS_UPLOAD_DIR")
     if upload_dir and not ctx.dry_run:
@@ -264,7 +266,10 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
     from nyxzos.data.sft_mix import main as mix_main
     from nyxzos.data.prepare_sft import main as prepare_sft_main
 
-    parent = ctx.step_out.parent / "t0t1" / "dil_v0_t0"
+    # V5.1 P1.3: taban Kalliope V4 (NYXZOS_SFT_PARENT); yalnız okunur, SFT ayrı run'a yazılır (guard_parent_run)
+    parent = Path(os.environ.get("NYXZOS_SFT_PARENT", "runs/kalliope_v4"))
+    sft_cfg = Path("configs/kalliope_v5_sft.yaml")
+    pilot = sorted(Path("data/sft_pilot").glob("*.jsonl"))
     fixture = ctx.fixture_dir.parent / "data" / "fixtures" / "chat_tiny.jsonl"
     if not fixture.is_file():
         raise FileNotFoundError(f"SFT fixture bulunamadı: {fixture}")
@@ -286,14 +291,36 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
         if not (tok / "tokenizer.json").is_file():
             raise FileNotFoundError(f"Kalliope ebeveyn run tokenizer'ı bulunamadı: {tok}")
     shards = ctx.step_out / "sft_shards"
-    prepare_sft_main(["--input", str(train_jsonl), "--tok", str(tok), "--out", str(shards),
+    if pilot:
+        from nyxzos.data.sft import load_sft_pilot
+
+        records = load_sft_pilot(pilot)  # şema + kişisel veri bayrağı doğrulanmadan eğitime girmez
+        approved = [r for r in records if r.get("insan_onayi") is True]  # onaysız model taslağı eğitime GİRMEZ
+        print(f"SFT pilot: {len(approved)}/{len(records)} kayıt insan onaylı; onaysızlar atlandı", flush=True)
+        pilot = []
+        if approved:
+            import json as _json
+
+            approved_path = ctx.step_out / "sft_pilot_onayli.jsonl"
+            approved_path.write_text("".join(_json.dumps(r, ensure_ascii=False) + "\n" for r in approved),
+                                     encoding="utf-8")
+            pilot = [approved_path]
+    prepare_sft_main(["--input", str(train_jsonl), *map(str, pilot), "--tok", str(tok), "--out", str(shards),
                       "--val-ratio", "0.05", "--seed", "1234"])
+    overrides = None
+    if not ctx.dry_run and sft_cfg.is_file():
+        from nyxzos.common.config import load_yaml
+
+        overrides = {k: v for k, v in (load_yaml(sft_cfg).get("training") or {}).items()
+                     if k not in ("device",)}
     rc = _call_train(ctx, data=shards, run=ctx.step_out / "kalliope_sft", sft=True,
                      init_from=parent if not ctx.dry_run else None, tok=tok,
                      model=Path("configs/model/m0.yaml") if ctx.dry_run else None,
-                     steps=3 if ctx.dry_run else 300)
+                     steps=3 if ctx.dry_run else None, overrides=overrides)
     from nyxzos.cli.common import load_run
-    from nyxzos.common.interfaces import ASSISTANT_ID, BOS_ID, END_TURN_ID, USER_ID
+    from nyxzos.cli.chat import decode_reply
+    from nyxzos.common.interfaces import END_TURN_ID
+    from nyxzos.data.sft import fit_chat_prompt
     from nyxzos.model import generate
     from nyxzos.train.recipes import role_imitation_rate
     import torch
@@ -305,20 +332,20 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
     role_eval = role_imitation_rate(loaded.model, loaded.tokenizer, conversations[:32], ctx.device,
                                     max_new=32, seed=1234) if conversations else None
     sample = conversations[0] if conversations else [{"role": "user", "content": "Merhaba."}]
-    last_user = next(m["content"] for m in reversed(sample) if m["role"] == "user")
-    ids = [BOS_ID, USER_ID, *loaded.tokenizer.encode(last_user), END_TURN_ID, ASSISTANT_ID]
-    ids = ids[-loaded.model.cfg.max_seq_len:]
+    last_i = max(i for i, m in enumerate(sample) if m["role"] == "user")
+    last_user = sample[last_i]["content"]
+    max_new = 32 if ctx.dry_run else 128
+    ids, _ = fit_chat_prompt(sample[:last_i + 1], loaded.tokenizer, loaded.model.cfg.max_seq_len - max_new)
     tensor = torch.tensor([ids], dtype=torch.long, device=loaded.device)
     with torch.inference_mode():
-        generated = generate(loaded.model, tensor, max_new_tokens=32 if ctx.dry_run else 128,
+        generated = generate(loaded.model, tensor, max_new_tokens=max_new,
                              temperature=0.0 if ctx.dry_run else 0.7, top_k=40,
                              eos_id=END_TURN_ID,
                              generator=torch.Generator(device=loaded.device).manual_seed(1234))
     new_ids = generated[0, tensor.shape[1]:].tolist()
-    if END_TURN_ID in new_ids:
-        new_ids = new_ids[:new_ids.index(END_TURN_ID)]
     report = {"parent_run": str(parent), "sft_run": str(run), "role_imitation": role_eval,
-              "sample_chat": {"user": last_user, "assistant": loaded.tokenizer.decode(new_ids)}}
+              "pilot_files": [str(x) for x in pilot],
+              "sample_chat": {"user": last_user, "assistant": decode_reply(loaded.tokenizer, new_ids)}}
     _atomic_json(ctx.step_out / "result.json", report)
     return {"train_returncode": rc, "parent_run": str(parent), "result": str(ctx.step_out / "result.json")}
 

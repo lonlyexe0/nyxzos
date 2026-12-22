@@ -26,32 +26,29 @@ from nyxzos.common.interfaces import (
     USER_ID,
 )
 from nyxzos.common.names import AVAILABLE, DISPLAY_NAMES, NOT_YET, display
+from nyxzos.data.sft import REPLY_STOP_IDS, cut_reply, cut_role_text, fit_chat_prompt, format_chat
 from nyxzos.eval.math_verify import verify
 from nyxzos.memory import MemoryStore
 
 EXIT_COMMANDS: frozenset[str] = frozenset({"/cikis", "/çıkış", "/exit", "/quit"})
-STOP_IDS: tuple[int, ...] = (END_TURN_ID, EOS_ID)
+STOP_IDS: tuple[int, ...] = REPLY_STOP_IDS  # <end_turn>/<eos> + rol taklidi (data.sft — eğitimle aynı şablon)
+
+
+def _messages(history: Sequence[tuple[str, str]], user_msg: str, system: str | None = None) -> list[dict]:
+    msgs: list[dict] = [{"role": "system", "content": system}] if system else []
+    for u_text, a_text in history:
+        msgs += [{"role": "user", "content": u_text}, {"role": "assistant", "content": a_text}]
+    return msgs + [{"role": "user", "content": user_msg}]
 
 
 def encode_chat_turns(
     tokenizer: Tokenizer,
     history: Sequence[tuple[str, str]],
     user_msg: str,
+    system: str | None = None,
 ) -> list[int]:
-    """`<bos>(<user> metin <end_turn><assistant> cevap <end_turn>)*<user> soru <end_turn><assistant>`."""
-    ids: list[int] = [BOS_ID]
-    for u_text, a_text in history:
-        ids.append(USER_ID)
-        ids.extend(tokenizer.encode(u_text))
-        ids.append(END_TURN_ID)
-        ids.append(ASSISTANT_ID)
-        ids.extend(tokenizer.encode(a_text))
-        ids.append(END_TURN_ID)
-    ids.append(USER_ID)
-    ids.extend(tokenizer.encode(user_msg))
-    ids.append(END_TURN_ID)
-    ids.append(ASSISTANT_ID)
-    return ids
+    """Çıkarım istemi = data.sft.format_chat(..., add_generation_prompt=True) — SFT eğitim şablonuyla aynı."""
+    return format_chat(_messages(history, user_msg, system), tokenizer, add_generation_prompt=True)[0]
 
 
 def build_chat_prompt(
@@ -59,42 +56,24 @@ def build_chat_prompt(
     history: Sequence[tuple[str, str]],
     user_msg: str,
     max_seq_len: int,
+    system: str | None = None,
 ) -> tuple[list[int], list[tuple[str, str]]]:
-    """Sohbet şablonu kimlik dizisini kurar; `max_seq_len` aşılırsa en eski turları atar.
-
-    Dönen değer: `(prompt_ids, korunan_gecmis)`.
-    Tek başına `user_msg` bile `max_seq_len`'i aşarsa, `<bos><user>...<end_turn><assistant>`
-    çerçevesi korunarak kullanıcı metninin token'ları sığacak biçimde kırpılır.
-    """
-    if max_seq_len <= 0:
-        raise ValueError("max_seq_len pozitif olmalı")
-
-    kept = list(history)
-    ids = encode_chat_turns(tokenizer, kept, user_msg)
-    while len(ids) > max_seq_len and kept:
-        kept.pop(0)
-        ids = encode_chat_turns(tokenizer, kept, user_msg)
-
-    if len(ids) > max_seq_len:
-        if max_seq_len >= 4:
-            user_tokens = tokenizer.encode(user_msg)
-            avail = max_seq_len - 4  # BOS + USER + END_TURN + ASSISTANT
-            tail = user_tokens[-avail:] if avail > 0 else []
-            ids = [BOS_ID, USER_ID, *tail, END_TURN_ID, ASSISTANT_ID]
-        else:
-            ids = ids[-max_seq_len:]
-
-    return ids, kept
+    """Sohbet istemi (data.sft.fit_chat_prompt): sığmazsa önce en eski turlar, sonra sistem mesajı atılır;
+    tek kullanıcı mesajı bile sığmazsa çerçeve korunup metnin sonu tutulur. Dönen: (istem, korunan_geçmiş)."""
+    ids, kept = fit_chat_prompt(_messages(history, user_msg, system), tokenizer, max_seq_len)
+    turns = [m for m in kept if m["role"] != "system"][:-1]
+    pairs = [(turns[k]["content"], turns[k + 1]["content"]) for k in range(0, len(turns), 2)]
+    return ids, pairs
 
 
 def truncate_at_stop(ids: Sequence[int], stop_ids: tuple[int, ...] = STOP_IDS) -> list[int]:
-    """İlk `END_TURN_ID` veya `EOS_ID` konumuna kadar olan token'ları döner."""
-    out: list[int] = []
-    for tok_id in ids:
-        if tok_id in stop_ids:
-            break
-        out.append(tok_id)
-    return out
+    """İlk <end_turn>/<eos> veya rol kimliğinde (rol taklidi) keser (data.sft.cut_reply)."""
+    return cut_reply(ids, stop_ids)
+
+
+def decode_reply(tokenizer: Tokenizer, new_ids: Sequence[int]) -> str:
+    """Üretimi kimlik düzeyinde (cut_reply) ve metin düzeyinde (cut_role_text) rol taklidine karşı keser."""
+    return cut_role_text(tokenizer.decode(cut_reply(new_ids)))
 
 
 class ChatSession:
@@ -111,7 +90,9 @@ class ChatSession:
         temperature: float = 0.7,
         top_k: int | None = 50,
         seed: int | None = None,
+        system: str | None = None,
     ) -> None:
+        self.system = system
         self.model = model
         self.tokenizer = tokenizer
         self.max_seq_len = max_seq_len
@@ -134,6 +115,7 @@ class ChatSession:
             self.history,
             user_msg,
             self.max_seq_len,
+            system=self.system,
         )
         self.history = kept_history
         idx = torch.tensor([prompt_ids], dtype=torch.long, device=self.device)
@@ -148,43 +130,21 @@ class ChatSession:
             generator=self.generator,
         )
         new_ids = out[0, idx.size(1) :].tolist()
-        clean_ids = truncate_at_stop(new_ids, STOP_IDS)
-        answer = self.tokenizer.decode(clean_ids)
+        answer = decode_reply(self.tokenizer, new_ids)
         self.history.append((user_msg, answer))
         return answer
 
 
 def encode_dil_expert_prompt(tokenizer: Tokenizer, prompt: str, max_seq_len: int) -> list[int]:
-    """`Brain` dil uzmanı istemini rol kimlikleriyle (`<bos>[<system>...<end_turn>]<user>...<end_turn><assistant>`) kodlar."""
-    if max_seq_len <= 0:
-        raise ValueError("max_seq_len pozitif olmalı")
-
+    """`Brain` dil uzmanı istemi: ilk satır "<system>…" ise sistem mesajı, kalanı kullanıcı mesajı;
+    data.sft.fit_chat_prompt ile kodlanır (SFT eğitim şablonuyla aynı)."""
     sys_text: str | None = None
     user_text = prompt
     if prompt.startswith("<system>"):
         first_line, sep, rest = prompt.partition("\n")
         sys_text = first_line[len("<system>") :].strip()
         user_text = rest if sep else ""
-
-    ids: list[int] = [BOS_ID]
-    if sys_text:
-        ids.append(SYSTEM_ID)
-        ids.extend(tokenizer.encode(sys_text))
-        ids.append(END_TURN_ID)
-    ids.append(USER_ID)
-    ids.extend(tokenizer.encode(user_text))
-    ids.append(END_TURN_ID)
-    ids.append(ASSISTANT_ID)
-
-    if len(ids) > max_seq_len:
-        if max_seq_len >= 4:
-            user_tokens = tokenizer.encode(user_text)
-            avail = max_seq_len - 4
-            tail = user_tokens[-avail:] if avail > 0 else []
-            ids = [BOS_ID, USER_ID, *tail, END_TURN_ID, ASSISTANT_ID]
-        else:
-            ids = ids[-max_seq_len:]
-    return ids
+    return fit_chat_prompt(_messages([], user_text, sys_text), tokenizer, max_seq_len)[0]
 
 
 def make_dil_expert_callable(
@@ -238,7 +198,7 @@ def make_dil_expert_callable(
             **gen_options,
         )
         new_ids = out[0, idx.size(1) :].tolist()
-        return loaded.tokenizer.decode(truncate_at_stop(new_ids, STOP_IDS))
+        return decode_reply(loaded.tokenizer, new_ids)
 
     return _call
 
@@ -297,7 +257,7 @@ def make_expert_callable(
             **gen_options,
         )
         new_ids = out[0, idx.size(1) :].tolist()
-        return loaded.tokenizer.decode(truncate_at_stop(new_ids, STOP_IDS))
+        return decode_reply(loaded.tokenizer, new_ids)
 
     return _call
 
