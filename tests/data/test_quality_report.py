@@ -7,7 +7,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from nyxzos.data.quality_report import build_quality_report, main
+from nyxzos.data.quality_report import build_quality_report, compare_quality_reports, main
 
 
 def _fixture(path: Path) -> Path:
@@ -93,6 +93,35 @@ def test_quality_command_prints_source_table_and_writes_json(tmp_path, capsys):
     table = capsys.readouterr().out
     assert "source | n | TR | EN | diger | kalite | near-dup | PII" in table
     assert json.loads(out.read_text(encoding="utf-8"))["sampled_rows"] <= 4
+
+
+def test_quality_compare_reports_distribution_divergence_and_cli(tmp_path, capsys):
+    left = tmp_path / "early.parquet"
+    right = tmp_path / "late.parquet"
+    pq.write_table(pa.table({"text": [
+        "Öğrenciler bilim dersinde deney yapıyor ve araştırma sonuçlarını dikkatle paylaşıyor." * 2,
+        "Okul ve üniversite öğrencileri bilimsel çalışmaları öğretmenleriyle tartışıyor." * 2,
+    ], "source": ["early", "early"]}), left, row_group_size=1)
+    pq.write_table(pa.table({"text": [
+        "Students are learning science and share the results of careful classroom experiments." * 2,
+        "Contact person@example.com to buy now with a limited discount offer today." * 2,
+    ], "source": ["late", "late"]}), right, row_group_size=1)
+    a = build_quality_report(left, sample=2, seed=2)
+    b = build_quality_report(right, sample=2, seed=2)
+    compared = compare_quality_reports(a, b)
+    assert compared["sampled_rows"] == {"a": 2, "b": 2}
+    assert compared["distributions"]["language"]["js_bits"] > 0
+    assert compared["distributions"]["topics"]["js_bits"] > 0
+    assert "lengths" in compared["distributions"]
+    assert "quality_all_pass" in compared["distributions"]
+    assert "pii_presence" in compared["distributions"]
+
+    out = tmp_path / "compare.json"
+    assert main(["--compare", str(left), str(right), "--sample", "2", "--seed", "2",
+                 "--out", str(out)]) == 0
+    printed = capsys.readouterr().out
+    assert "metric | JS (bits) | KL A→B | KL B→A" in printed
+    assert json.loads(out.read_text(encoding="utf-8"))["distributions"]["language"]["js_bits"] > 0
 
 
 def test_top_level_command_is_registered():
