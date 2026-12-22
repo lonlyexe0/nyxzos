@@ -298,7 +298,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if "math" in report:
         for m, r in report["math"].items():
             lo, hi = r["wilson_95_pct"]
-            line = f"math[{m}] sistem={r['correct']}/{r['total']} ({r['accuracy_pct']:.1f}% [{lo:.1f},{hi:.1f}])"
+            line = f"math[{m}]={r['correct']}/{r['total']} ({r['accuracy_pct']:.1f}% [{lo:.1f},{hi:.1f}]) sistem"
             if "model_accuracy_pct" in r:
                 mlo, mhi = r["model_wilson_95_pct"]
                 line += f" model={r['model_correct']}/{r['model_total']} ({r['model_accuracy_pct']:.1f}% [{mlo:.1f},{mhi:.1f}])"

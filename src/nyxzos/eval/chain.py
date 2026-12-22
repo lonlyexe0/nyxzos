@@ -19,43 +19,48 @@ def generate_chain_set(n: int = 200, seed: int = 0) -> list[dict[str, Any]]:
         raise ValueError("uzman zinciri değerlendirmesi en az 200 soru gerektirir")
     rng = random.Random(seed)
     rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
     for i in range(n):
-        kind = ("free_fall", "velocity", "force", "potential_energy", "kinetic_energy")[i % 5]
-        english = (i // 5) % 2 == 1
-        mass = rng.randint(2, 30)
-        gravity = rng.choice((9.8, 10.0))
-        if kind == "free_fall":
-            height = rng.randint(2, 40)
-            value, unit = math.sqrt(2 * height / gravity), "s"
-            if english:
-                q = f"A {mass} kg object is dropped from {height} m. Take g={gravity} m/s^2. How long until it lands?"
+        while True:  # benzersiz soru (aynı tohum → aynı küme)
+            kind = ("free_fall", "velocity", "force", "potential_energy", "kinetic_energy")[i % 5]
+            english = (i // 5) % 2 == 1
+            mass = rng.randint(2, 30)
+            gravity = rng.choice((9.8, 10.0))
+            if kind == "free_fall":
+                height = rng.randint(2, 40)
+                value, unit = math.sqrt(2 * height / gravity), "s"
+                if english:
+                    q = f"A {mass} kg object is dropped from {height} m. Take g={gravity} m/s^2. How long until it lands?"
+                else:
+                    q = f"Kütlesi {mass} kg cisim {height} m'den serbest bırakılırsa, g={gravity} m/s² iken kaç saniyede düşer?"
+                formula = "t=sqrt(2h/g)"
+            elif kind == "velocity":
+                distance, duration = rng.randint(30, 500), rng.randint(2, 25)
+                value, unit = distance / duration, "m/s"
+                q = (f"A cart travels {distance} m in {duration} s. What is its average speed?" if english else
+                     f"Bir araç {duration} saniyede {distance} m yol alıyor. Ortalama hızı kaç m/s?")
+                formula = "v=d/t"
+            elif kind == "force":
+                acceleration = rng.randint(1, 20)
+                value, unit = mass * acceleration, "N"
+                q = (f"A {mass} kg object accelerates at {acceleration} m/s^2. What net force acts on it?" if english else
+                     f"{mass} kg kütleli cisim {acceleration} m/s² ivme kazanıyor. Net kuvvet kaç N? F=ma kullanın.")
+                formula = "F=ma"
+            elif kind == "potential_energy":
+                height = rng.randint(1, 25)
+                value, unit = mass * gravity * height, "J"
+                q = (f"Find the gravitational potential energy of a {mass} kg object at {height} m, using g={gravity} m/s^2." if english else
+                     f"{mass} kg cisim {height} m yüksekte. g={gravity} m/s² alındığında çekim potansiyel enerjisi kaç J?")
+                formula = "E_p=mgh"
             else:
-                q = f"Kütlesi {mass} kg cisim {height} m'den serbest bırakılırsa, g={gravity} m/s² iken kaç saniyede düşer?"
-            formula = "t=sqrt(2h/g)"
-        elif kind == "velocity":
-            distance, duration = rng.randint(30, 500), rng.randint(2, 25)
-            value, unit = distance / duration, "m/s"
-            q = (f"A cart travels {distance} m in {duration} s. What is its average speed?" if english else
-                 f"Bir araç {duration} saniyede {distance} m yol alıyor. Ortalama hızı kaç m/s?")
-            formula = "v=d/t"
-        elif kind == "force":
-            acceleration = rng.randint(1, 20)
-            value, unit = mass * acceleration, "N"
-            q = (f"A {mass} kg object accelerates at {acceleration} m/s^2. What net force acts on it?" if english else
-                 f"{mass} kg kütleli cisim {acceleration} m/s² ivme kazanıyor. Net kuvvet kaç N? F=ma kullanın.")
-            formula = "F=ma"
-        elif kind == "potential_energy":
-            height = rng.randint(1, 25)
-            value, unit = mass * gravity * height, "J"
-            q = (f"Find the gravitational potential energy of a {mass} kg object at {height} m, using g={gravity} m/s^2." if english else
-                 f"{mass} kg cisim {height} m yüksekte. g={gravity} m/s² alındığında çekim potansiyel enerjisi kaç J?")
-            formula = "E_p=mgh"
-        else:
-            speed = rng.randint(2, 30)
-            value, unit = mass * speed * speed / 2, "J"
-            q = (f"A {mass} kg object moves at {speed} m/s. Find its kinetic energy in joules." if english else
-                 f"{mass} kg cisim {speed} m/s hızla hareket ediyor. Kinetik enerjisi kaç J? E_k=mv²/2.")
-            formula = "E_k=mv²/2"
+                speed = rng.randint(2, 30)
+                value, unit = mass * speed * speed / 2, "J"
+                q = (f"A {mass} kg object moves at {speed} m/s. Find its kinetic energy in joules." if english else
+                     f"{mass} kg cisim {speed} m/s hızla hareket ediyor. Kinetik enerjisi kaç J? E_k=mv²/2.")
+                formula = "E_k=mv²/2"
+            if q not in seen:
+                seen.add(q)
+                break
         rows.append({"id": f"chain-{i + 1:04d}", "question": q, "expected": f"{value:.6f}",
                      "unit": unit, "formula": formula, "family": kind, "language": "en" if english else "tr"})
     return rows
