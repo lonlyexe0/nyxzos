@@ -565,6 +565,25 @@ def test_heldout_sets_by_kind_shapes_unique_and_add_unchanged():
     assert heldout_sets_by_kind(("mul",), (4,), n=30) == {"mul_d4": ho["mul_d4"]}  # belirlenimci
 
 
+def test_word_multi_tr_recipe_uses_value_and_template_heldout_separately():
+    from nyxzos.train.recipes import (curriculum_problems, heldout_sets_by_kind, parse_kinds,
+                                      problem_key, template_heldout_id)
+
+    assert "word_multi_tr" in parse_kinds("word_multi_tr")
+    heldout = heldout_sets_by_kind(("word_multi_tr",), (2, 3), n=20, natural_max_digits=3)
+    assert set(heldout) == {"word_multi_tr_d0", "word_multi_tr_d0_sablon"}
+    assert all(p["template_id"] == 8 for p in heldout["word_multi_tr_d0_sablon"])
+    assert template_heldout_id("word_multi_tr") == 8
+    banned_values = {problem_key(p) for items in heldout.values() for p in items}
+    banned_template = {("word_multi_tr", 8)}
+    train = curriculum_problems(120, [], seed=4, max_digits=2, kinds=("word_multi_tr",),
+                                banned_pairs=banned_values, banned_templates=banned_template)
+    flat = [p for stage in train for p in stage]
+    assert flat and all(p["template_id"] != 8 for p in flat)
+    assert not ({problem_key(p) for p in flat} & banned_values)
+    assert {p["template_id"] for p in flat} == set(range(8))
+
+
 def test_mat_smoke_kinds_short(tmp_path, capsys):
     from nyxzos.train.recipes import problem_key
 

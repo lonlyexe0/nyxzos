@@ -16,7 +16,7 @@ DEFAULT_KINDS: tuple[str, ...] = ("add", "sub", "mul", "div", "mixed", "word_tr"
 V5_KINDS: tuple[str, ...] = (
     "carry_add", "borrow_sub", "signed_add", "signed_sub", "signed_mul", "div_rem",
     "frac_add", "frac_sub", "frac_mul", "frac_simplify", "decimal", "paren", "algebra",
-    "unit_conv", "geometry", "word2_tr", "percent",
+    "unit_conv", "geometry", "word2_tr", "percent", "word_multi_tr",
 )
 VALID_KINDS: frozenset[str] = frozenset((*DEFAULT_KINDS, *V5_KINDS))
 
@@ -444,6 +444,158 @@ def _gen_word2_tr(rng: random.Random, max_digits: int) -> dict[str, Any]:
     problem["kind"] = "word2_tr"
     return problem
 
+
+def _gen_word_multi_tr(rng: random.Random, max_digits: int, template_id: int | None = None) -> dict[str, Any]:
+    """2–5 adımlı, Türkçe sözel problem; her ara işlem cebirsel ifadeyle birlikte saklanır."""
+    from fractions import Fraction
+
+    tid = rng.randrange(9) if template_id is None else int(template_id)
+    if not 0 <= tid < 9:
+        raise ValueError("word_multi_tr template_id 0..8 olmalı")
+    cap = max(9, 10 ** min(3, max_digits) - 1)
+    steps: list[dict[str, str]] = []
+
+    def add(expression: str, result: Fraction | int, label: str, unit: str) -> Fraction:
+        value = Fraction(result)
+        steps.append({"expression": expression, "result": _fmt_fraction(value), "label": label, "unit": unit})
+        return value
+
+    if tid == 0:  # alışveriş: iki ürün, toplam ödeme, para üstü
+        q1, p1, q2, p2 = (rng.randint(2, min(cap, 30)) for _ in range(4))
+        paid = q1 * p1 + q2 * p2 + rng.randint(10, 200)
+        first = add(f"{q1}*{p1}", q1 * p1, "ilk ürün", "TL")
+        second = add(f"{q2}*{p2}", q2 * p2, "ikinci ürün", "TL")
+        total = add(f"{first.numerator}+{second.numerator}", first + second, "toplam alışveriş", "TL")
+        answer = add(f"{paid}-{total.numerator}", paid - total, "para üstü", "TL")
+        question = (f"Bir markette {q1} ürünün tanesi {p1} TL, {q2} ürünün tanesi {p2} TL'dir. "
+                    f"{paid} TL veren birine kaç TL para üstü verilir?")
+        params = {"q1": q1, "p1": p1, "q2": q2, "p2": p2, "paid": paid}
+    elif tid == 1:  # indirimli alışveriş
+        count, price, percent = rng.randint(2, 12), rng.randint(10, 90), rng.choice((10, 20, 25, 30, 40))
+        gross = add(f"{count}*{price}", count * price, "indirimsiz toplam", "TL")
+        discount = add(f"{gross.numerator}*{percent}/100", gross * percent / 100, "indirim miktarı", "TL")
+        answer = add(f"{gross.numerator}-{discount.numerator}/{discount.denominator}", gross - discount,
+                     "ödenecek tutar", "TL")
+        question = (f"Tanesi {price} TL olan {count} defterde yüzde {percent} indirim uygulanıyor. "
+                    "İndirimden sonra toplam kaç TL ödenir?")
+        params = {"count": count, "price": price, "percent": percent}
+    elif tid == 2:  # zaman çizelgesi
+        first, second, third = (rng.randint(15, 180) for _ in range(3))
+        partial = add(f"{first}+{second}", first + second, "ilk iki etkinlik", "dakika")
+        answer = add(f"{partial.numerator}+{third}", partial + third, "toplam süre", "dakika")
+        question = (f"Bir yolculuğun ilk bölümü {first} dakika, ikinci bölümü {second} dakika, "
+                    f"son bölümü {third} dakika sürüyor. Yolculuk toplam kaç dakika sürer?")
+        params = {"first": first, "second": second, "third": third}
+    elif tid == 3:  # oranlı paylaşım
+        total, left, right = rng.randint(20, 250), rng.randint(1, 5), rng.randint(1, 5)
+        one = Fraction(total, left + right)
+        first_share = add(f"{total}*{left}/{left + right}", one * left, "ilk pay", "elma")
+        answer = add(f"{total}-{first_share.numerator}/{first_share.denominator}", total - first_share,
+                     "diğer pay", "elma")
+        question = (f"{total} elma {left}:{right} oranında iki gruba ayrılıyor. İlk grup {left} pay alırsa, "
+                    f"ikinci grup kaç elma alır?")
+        params = {"total": total, "left_parts": left, "right_parts": right}
+    elif tid == 4:  # yüzde artışı
+        amount, percent = rng.randint(30, 300), rng.choice((5, 10, 15, 20, 25, 30, 40, 50))
+        increase = add(f"{amount}*{percent}/100", Fraction(amount * percent, 100), "artış miktarı", "kişi")
+        answer = add(f"{amount}+{increase.numerator}/{increase.denominator}", amount + increase,
+                     "yeni değer", "kişi")
+        question = (f"Bir kulübün {amount} üyesi vardır. Üye sayısı yüzde {percent} artarsa yeni üye sayısı "
+                    "kaç olur?")
+        params = {"amount": amount, "percent": percent}
+    elif tid == 5:  # iki parçalı hız-yol
+        v1, t1, v2, t2 = rng.randint(20, 100), rng.randint(1, 4), rng.randint(20, 100), rng.randint(1, 4)
+        d1 = add(f"{v1}*{t1}", v1 * t1, "ilk bölüm yolu", "km")
+        d2 = add(f"{v2}*{t2}", v2 * t2, "ikinci bölüm yolu", "km")
+        answer = add(f"{d1.numerator}+{d2.numerator}", d1 + d2, "toplam yol", "km")
+        question = (f"Bir araç {v1} km/s hızla {t1} saat, ardından {v2} km/s hızla {t2} saat gidiyor. "
+                    "Toplam kaç kilometre yol alır?")
+        params = {"v1": v1, "t1": t1, "v2": v2, "t2": t2}
+    elif tid == 6:  # yaş
+        child, gap, years = rng.randint(6, 25), rng.randint(18, 45), rng.randint(2, 12)
+        child_future = add(f"{child}+{years}", child + years, "çocuğun gelecekteki yaşı", "yaş")
+        parent_now = add(f"{child}+{gap}", child + gap, "ebeveynin bugünkü yaşı", "yaş")
+        parent_future = add(f"{parent_now.numerator}+{years}", parent_now + years,
+                            "ebeveynin gelecekteki yaşı", "yaş")
+        answer = add(f"{child_future.numerator}+{parent_future.numerator}", child_future + parent_future,
+                     "gelecekte yaşları toplamı", "yaş")
+        question = (f"Bir çocuk {child}, ebeveyni ondan {gap} yaş büyüktür. {years} yıl sonra ikisinin "
+                    "yaşları toplamı kaç olur?")
+        params = {"child": child, "gap": gap, "years": years}
+    elif tid == 7:  # işçi-gün
+        workers, hours, rate = rng.randint(2, 8), rng.randint(2, 8), rng.randint(2, 12)
+        target = workers * hours * rate + rng.randint(10, 500)
+        done = add(f"{workers}*{hours}*{rate}", workers * hours * rate, "tamamlanan iş", "parça")
+        answer = add(f"{target}-{done.numerator}", target - done, "kalan iş", "parça")
+        question = (f"{workers} işçi {hours} saatte kişi başı saatte {rate} parça üretiyor. "
+                    f"{target} parçalık işten kaç parça kalır?")
+        params = {"workers": workers, "hours": hours, "rate": rate, "target": target}
+    else:  # kesirli paylaşım
+        whole = Fraction(rng.randint(1, 8), rng.randint(2, 6))
+        extra = Fraction(rng.randint(1, 5), rng.randint(2, 7))
+        people = rng.randint(2, 6)
+        total = add(f"{whole.numerator}/{whole.denominator}+{extra.numerator}/{extra.denominator}",
+                    whole + extra, "paylaşılacak toplam", "kg")
+        answer = add(f"{total.numerator}/{total.denominator}/{people}", total / people,
+                     "kişi başına düşen miktar", "kg")
+        question = (f"Bir kapta {whole.numerator}/{whole.denominator} kg, diğerinde "
+                    f"{extra.numerator}/{extra.denominator} kg un vardır. Toplam un {people} kişiye eşit "
+                    "paylaştırılırsa kişi başına kaç kg düşer?")
+        params = {"whole": _fmt_fraction(whole), "extra": _fmt_fraction(extra), "people": people}
+
+    if not 2 <= len(steps) <= 5:
+        raise AssertionError("word_multi_tr adım sayısı 2..5 dışında")
+    answer_text = steps[-1]["result"]
+    subkinds = ("alisveris_toplam_ve_para_ustu", "alisveris_yuzde_indirim", "zaman_cizelgesi",
+                "oranli_paylasim", "yuzde_artis", "hiz_yol", "yas", "isci_uretim", "kesirli_paylasim")
+    return {"question": question, "answer": answer_text, "raw_answer": answer_text,
+            "unit": steps[-1]["unit"], "kind": "word_multi_tr", "subkind": subkinds[tid],
+            "template_id": tid, "params": params, "intermediate_steps": steps,
+            "origin": "programatik", "family_id": f"word_multi_tr:t{tid}:s{len(steps)}"}
+
+
+def verify_word_multi_sympy(problem: dict[str, Any]) -> bool:
+    """Bağımsız test/denetim yardımcısı: tüm ara işlemleri SymPy ile yeniden hesaplar."""
+    import sympy
+
+    steps = problem.get("intermediate_steps")
+    if not isinstance(steps, list) or not 2 <= len(steps) <= 5:
+        return False
+    try:
+        for step in steps:
+            actual = sympy.sympify(step["expression"], rational=True)
+            expected = sympy.Rational(str(step["result"]))
+            if sympy.simplify(actual - expected) != 0:
+                return False
+        return str(steps[-1]["result"]) == str(problem.get("answer"))
+    except (KeyError, TypeError, ValueError, sympy.SympifyError, ZeroDivisionError):
+        return False
+
+
+def word_multi_heldout_sets(n: int = 500, seed: int = 2, max_digits: int = 3) -> dict[str, list[dict[str, Any]]]:
+    """Değer-ayrık ana küme ve template 8'i ayrı tutan şablon-ayrık küme."""
+    if n < 1:
+        raise ValueError("heldout n pozitif olmalı")
+    rng = random.Random(seed)
+    value_rows: list[dict[str, Any]] = []
+    template_rows: list[dict[str, Any]] = []
+    seen: set[tuple[str, ...]] = set()
+    attempts = 0
+    while len(value_rows) < n or len(template_rows) < n:
+        attempts += 1
+        if attempts > n * 1000:
+            raise RuntimeError("word_multi_tr heldout için yeterli benzersiz değer üretilemedi")
+        problem = _gen_word_multi_tr(rng, max_digits)
+        key = tuple(_DIGIT_RUN_RE.findall(problem["question"]))
+        if not key or key in seen:
+            continue
+        target = template_rows if problem["template_id"] == 8 else value_rows
+        if len(target) >= n:
+            continue
+        seen.add(key)
+        target.append(problem)
+    return {"word_multi_tr_d0": value_rows, "word_multi_tr_d0_sablon": template_rows}
+
 def _gen_linear(rng: random.Random, max_digits: int) -> dict[str, Any]:
     """Doğrusal denklem: ax + b = c veya ax - b = c; tüm sabitler <= 10^max_digits - 1."""
     max_val = (10**max_digits) - 1
@@ -862,6 +1014,7 @@ _GENERATORS = {
     "geometry": _gen_geometry,
     "word2_tr": _gen_word2_tr,
     "percent": _gen_percent,
+    "word_multi_tr": _gen_word_multi_tr,
 }
 
 
@@ -1053,7 +1206,15 @@ def build_math_steps(
     """word2 için isteğe bağlı ara işlemler; reverse-answer yalnız hedef cevap satırını kodlar."""
     if steps_format not in ("none", "short", "full"):
         raise ValueError(f"Geçersiz steps_format: {steps_format!r} (geçerli: ('none', 'short', 'full'))")
-    if steps_format == "none" or problem.get("kind") != "word2":
+    if steps_format == "none":
+        return []
+    if problem.get("kind") == "word_multi_tr":
+        steps = problem.get("intermediate_steps") or []
+        lines = [f"Adım {index}: {step['label']} — {step['expression']} = {step['result']} {step['unit']}"
+                 for index, step in enumerate(steps, 1)]
+        return ([f"İşlem türü: {problem.get('subkind', problem.get('template_id'))}"] + lines) \
+            if steps_format == "full" else lines
+    if problem.get("kind") != "word2":
         return []
     params = problem["params"]
     a, b, c = (int(params[k]) for k in ("a", "b", "c"))
