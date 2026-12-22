@@ -26,7 +26,9 @@ def test_urania_config_cpu_smoke_covers_kinds_steps_heldout_and_tool_reports(tmp
 
     heldout = result["heldout"]
     for kind in expected_kinds:
-        base = ("d2" if kind == "add" else f"{kind}_d2") if kind in {"add", "sub", "mul"} else f"{kind}_d0"
+        from nyxzos.train.recipes import NATURAL_HELDOUT_KINDS
+
+        base = f"{kind}_d0" if kind in NATURAL_HELDOUT_KINDS else ("d2" if kind == "add" else f"{kind}_d2")
         assert heldout[base]["n"] > 0
         if base + "_sablon" in heldout:
             assert heldout[base + "_sablon"]["n"] > 0

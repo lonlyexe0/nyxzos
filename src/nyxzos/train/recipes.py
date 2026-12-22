@@ -992,8 +992,13 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
     from nyxzos.data.synth_math import MUL_SCRATCHPAD_MODES, build_math_steps
 
     kinds = parse_kinds(kinds)
-    parse_mul_scratchpad(mul_scratchpad)  # geçersizse açık hata (MUL_SCRATCHPAD_MODES [:hiza])
     scratchpads = {k: v for k, v in (scratchpads or {}).items() if v != "none"}
+    if "mul" in scratchpads:  # config yolu çarpmayı scratchpads içinde verir → gerçek çarpma ara adım ayarına taşı
+        cfg_mul = scratchpads.pop("mul")
+        if mul_scratchpad not in ("none", cfg_mul):
+            raise ValueError(f"çarpma ara adım biçimi çelişiyor: --mul-scratchpad {mul_scratchpad} ↔ config {cfg_mul}")
+        mul_scratchpad = cfg_mul
+    parse_mul_scratchpad(mul_scratchpad)  # geçersizse açık hata (MUL_SCRATCHPAD_MODES [:hiza])
     if any(v not in MUL_SCRATCHPAD_MODES for v in scratchpads.values()):
         raise ValueError(f"scratchpad değerleri {MUL_SCRATCHPAD_MODES} içinde olmalı")
     if set(scratchpads) - set(kinds):
@@ -1139,7 +1144,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
             seq_len = needed
     res: dict[str, Any] = {
         "recipe": "mat_smoke", "kinds": list(kinds), "steps_format": steps_format,
-        "mul_scratchpad": scratch, "scratchpads": scratchpads,
+        "mul_scratchpad": scratch,
+        "scratchpads": {**({"mul": mul_scratchpad.split(":")[0]} if mul_scratchpad != "none" else {}), **scratchpads},
         "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı", "device": dev,
         "arac_kullanildi": False, "steps": steps, "batch": batch, "seq_len": seq_len, "lr": lr,
         "n_per_stage": n_per_stage,
