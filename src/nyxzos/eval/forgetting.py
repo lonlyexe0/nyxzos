@@ -252,5 +252,6 @@ def forgetting_decision(
         },
     }
 
+
 if __name__ == "__main__":
     raise SystemExit(main())

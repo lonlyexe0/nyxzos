@@ -60,6 +60,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 
 from nyxzos.common.config import ModelConfig, TrainConfig, param_count
@@ -113,7 +114,11 @@ def operand_pair(p: dict) -> tuple[int, int]:
 
 MAT_KINDS = ("add", "sub", "mul", "div", "mixed", "carry_add", "borrow_sub", "signed_add", "signed_sub",
              "signed_mul", "div_rem", "frac_add", "frac_sub", "frac_mul", "frac_simplify", "decimal",
-             "paren", "algebra", "unit_conv", "geometry", "word2", "word2_tr")
+             "paren", "algebra", "unit_conv", "geometry", "word2", "word2_tr", "percent")
+# Urania genel matematik karışık müfredatı (--kinds genel): bölme/kalan, kesir, ondalık, yüzde, işlem önceliği
+# (mixed + paren), ax+b=c (algebra), Türkçe sözel 2 adım (word2_tr) + temel dört işlem.
+GENERAL_MAT_KINDS = ("add", "sub", "mul", "div_rem", "frac_add", "frac_sub", "frac_mul", "decimal", "percent",
+                     "mixed", "paren", "algebra", "word2_tr")
 LEGACY_MAT_KINDS = MAT_KINDS[:5]
 _KIND_SEED = {kind: index for index, kind in enumerate(MAT_KINDS)}  # add=0 → eski ayrık setler birebir
 _COMMUTATIVE = {"add", "mul"}
@@ -121,7 +126,11 @@ _COMMUTATIVE = {"add", "mul"}
 # eğitim ölçeğinde (natural_max_digits) benzersiz problemlerden TEK set "<tür>_d0" (uzunluk genellemesi değil,
 # görülmemiş problem). Kimlik = sorudaki tüm sayısal belirteçler (işaret/ondalık/kesir dahil).
 NATURAL_HELDOUT_KINDS = frozenset({"div_rem", "frac_add", "frac_sub", "frac_mul", "frac_simplify", "decimal",
-                                   "algebra", "unit_conv", "geometry", "word2", "word2_tr"})
+                                   "algebra", "unit_conv", "geometry", "word2", "word2_tr", "percent"})
+# Şablon 4'ü ayrı şablon-ayrık değerlendirme setine ayrılan türler (eğitimde yalnız 0..3)
+TEMPLATE_HELDOUT_KINDS = frozenset({"carry_add", "borrow_sub", "signed_add", "signed_sub", "signed_mul", "div_rem",
+                                    "frac_add", "frac_sub", "frac_mul", "frac_simplify", "decimal", "paren",
+                                    "algebra", "unit_conv", "geometry", "word2_tr", "word2", "percent"})
 _NUM_TOKEN_RE = re.compile(r"-?\d+(?:[.,/]\d+)?")
 
 
@@ -134,10 +143,10 @@ def parse_kinds(spec) -> tuple[str, ...]:
             k = k.strip()
             if not k:
                 continue
-            # "all" mevcut beşli davranışı korur; V5 türleri açık adlarıyla seçilir.
-            for kk in (LEGACY_MAT_KINDS if k == "all" else (k,)):
+            # "all" mevcut beşli davranışı korur; V5 türleri açık adlarıyla seçilir; "genel" = GENERAL_MAT_KINDS.
+            for kk in (LEGACY_MAT_KINDS if k == "all" else GENERAL_MAT_KINDS if k == "genel" else (k,)):
                 if kk not in MAT_KINDS:
-                    raise ValueError(f"bilinmeyen işlem türü {kk!r} (geçerli: {', '.join(MAT_KINDS)}, all)")
+                    raise ValueError(f"bilinmeyen işlem türü {kk!r} (geçerli: {', '.join(MAT_KINDS)}, all, genel)")
                 if kk not in out:
                     out.append(kk)
     if not out:
@@ -287,9 +296,7 @@ def heldout_sets_by_kind(kinds=("add",), digits=(2, 3, 4, 5), n: int = 500, seed
         for d in ((0,) if natural else digits):
             got, seen, template_got, template_seen, all_seen, k, stale = [], set(), [], set(), set(), 0, 0
             # V5 türlerinde 0..3 eğitim şablonlarıdır; 4 ayrı şablon-genelleme setidir.
-            has_template_holdout = kind in {"carry_add", "borrow_sub", "signed_add", "signed_sub", "signed_mul",
-                                            "div_rem", "frac_add", "frac_sub", "frac_mul", "frac_simplify",
-                                            "decimal", "paren", "algebra", "unit_conv", "geometry", "word2_tr", "word2"}
+            has_template_holdout = kind in TEMPLATE_HELDOUT_KINDS
             while len(got) < n or (has_template_holdout and len(template_got) < n):
                 before = (len(got), len(template_got))
                 base = seed * 1000 + d * 100 + k + _KIND_SEED[kind] * 100_000
@@ -441,6 +448,58 @@ def unreverse_output(text: str) -> str:
 
 
 POSITION_COUPLING_REF = "arXiv:2405.20671 (Cho ve ark., Position Coupling)"
+
+
+def mul_operands(p: dict) -> tuple[int, int] | None:
+    """Çarpma sorusunun (a, b) işlenenleri — özgün yazımdan (question_raw; ters çevrilmeden önce)."""
+    if p.get("kind") != "mul":
+        return None
+    nums = _INT_RE.findall(str(p.get("question_raw", p["question"])))[:2]
+    return (int(nums[0]), int(nums[1])) if len(nums) == 2 else None
+
+
+def mul_steps(p: dict, mode: str, *, reverse_operands: bool, reverse_answer: bool) -> list[str]:
+    """Problemin çarpma ara adımları (data.synth_math.mul_scratchpad_lines); çarpma değilse []."""
+    from nyxzos.data.synth_math import mul_scratchpad_lines
+
+    ab = mul_operands(p) if mode != "none" else None
+    if ab is None:
+        return []
+    return mul_scratchpad_lines(*ab, mode, reverse_operands=reverse_operands, reverse_answer=reverse_answer)
+
+
+def uses_scratchpad(p: dict, mode: str) -> bool:
+    return mode != "none" and p.get("kind") == "mul" and mul_operands(p) is not None
+
+
+def scratchpad_prompt(question: str) -> str:
+    """Ara adımlı çarpmanın istemi = eğitim öneki (encode_problem steps_lines yolu): model adımları, sonra
+    'Cevap:' satırını üretir."""
+    return f"Soru: {question.strip()}\n"
+
+
+def scratchpad_answer_line(raw: str) -> str:
+    """Ara adımlı çıktıda puanlanan TEK satır: ilk 'Soru:'dan önceki açık 'Cevap:' satırı. Yoksa "" (cevap yok
+    sayılır) — normalize_mat_output'un 'ilk satırı cevap say' yedeği burada ara adımı cevap sayardı."""
+    head = re.split(r"(?i)\bsoru\s*:", raw or "", maxsplit=1)[0]
+    for ln in head.splitlines():
+        m = re.search(r"(?i)cevap\s*:", ln)
+        if m:
+            return ln[m.start():].strip()
+    return ""
+
+
+def step_accuracy(raw: str, expected: list[str]) -> dict:
+    """Üretilen ara adım satırları (ilk 'Soru:'dan ve 'Cevap:' satırından önce) ↔ beklenen satırlar."""
+    head = re.split(r"(?i)\bsoru\s*:", raw or "", maxsplit=1)[0]
+    got = []
+    for ln in head.splitlines():
+        if re.match(r"(?i)\s*cevap\s*:", ln):
+            break
+        if ln.strip():
+            got.append(ln.strip())
+    ok = [i < len(got) and got[i] == e for i, e in enumerate(expected)]
+    return {"satir": len(expected), "dogru_satir": sum(ok), "tum_adimlar": all(ok) and len(got) == len(expected)}
 
 
 def position_coupling_fns(tok, info: dict, seed: int = 0):
@@ -661,12 +720,16 @@ def write_preds(path: Path, rows: list[dict], append: bool = False) -> None:
 def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str, reverse: bool = False,
                            max_new_tokens: int = 8, loaded=None, set_name: str = "val", preds: list | None = None,
                            extra: dict | None = None, position_coupling: dict | None = None,
-                           batch_size: int = 64) -> dict:
+                           batch_size: int = 64, mul_scratchpad: str = "none", reverse_operands: bool = False,
+                           aracli: bool = False) -> dict:
     """reverse=True: uzman çıktısının ilk rakam dizisi Brain'e verilmeden geri çevrilir.
 
     Varsayılan 64'lük padded batch satır bazlı eşdeğerlik testleriyle doğrulanır; KV önbelleği her adımda
     yalnız yeni token'ı işler. batch_size=1 eski tekli callable yolunu açıkça seçer.
-    """
+    mul_scratchpad ≠ none: çarpma istemi "Soru: q\n" (model ara adımları üretir); YALNIZ son 'Cevap:' satırı
+    puanlanır (ters yazımda yalnız o satır geri çevrilir); ara adım doğruluğu "ara_adim" altında ayrıca.
+    aracli=True: aynı model çıktılarıyla SİSTEM (Brain + arith aracı, özgün soru metni) ayrıca puanlanır →
+    "aracli_sistem" (araç devreye girince model başarısı SAYILMAZ; ana metrik araçsız)."""
     from nyxzos.cli.common import load_run
     from nyxzos.orchestrator.brain import mat_prompt, normalize_mat_output
     from nyxzos.orchestrator.representation import loaded_position_fn
@@ -675,8 +738,9 @@ def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str, reverse:
     pfn = position_coupling_fns(loaded.tokenizer, position_coupling)[1] if position_coupling else loaded_position_fn(loaded)
 
     T = loaded.model_config.max_seq_len
-    over = sum(1 + len(loaded.tokenizer.encode(mat_prompt(p["question"]))) + max_new_tokens > T for p in val)
-    prompts = [mat_prompt(p["question"]) for p in val]
+    pad_flags = [uses_scratchpad(p, mul_scratchpad) for p in val]
+    prompts = [scratchpad_prompt(p["question"]) if sp else mat_prompt(p["question"]) for p, sp in zip(val, pad_flags)]
+    over = sum(1 + len(loaded.tokenizer.encode(pr)) + max_new_tokens > T for pr in prompts)
     generation_started = time.perf_counter()
     if batch_size <= 1:
         from nyxzos.cli.chat import make_expert_callable
@@ -689,17 +753,88 @@ def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str, reverse:
                                             batch_size=batch_size, position_fn=pfn)
         effective_batch_size = min(batch_size, len(prompts)) if prompts else 0
     generation_seconds = time.perf_counter() - generation_started
-    answers, raw_log = iter(generated), []
+    answers, raw_log = iter(zip(generated, pad_flags)), []
+    final_lines: list[str] = []
 
     def ask(_q):
-        raw = next(answers)
+        raw, sp = next(answers)
         raw_log.append(raw)
-        return normalize_mat_output(unreverse_output(raw) if reverse else raw)
+        if sp:  # ara adımlar ters yazılı olabilir: önce son cevap satırı, sonra yalnız o satır geri çevrilir
+            line = scratchpad_answer_line(raw)
+            out = unreverse_output(line) if reverse else line
+        else:
+            out = normalize_mat_output(unreverse_output(raw) if reverse else raw)
+        final_lines.append(out)
+        return out
 
+    n_before = len(preds) if preds is not None else 0
     r = scored_eval(ask, val, set_name, preds, raw_log, extra)
+    if any(pad_flags):
+        rows = []
+        for i, (p, raw, sp) in enumerate(zip(val, generated, pad_flags)):
+            if not sp:
+                continue
+            st = step_accuracy(raw, mul_steps(p, mul_scratchpad, reverse_operands=reverse_operands,
+                                              reverse_answer=reverse))
+            rows.append(st)
+            if preds is not None and n_before + i < len(preds):
+                preds[n_before + i]["ara_adim"] = st
+        n_lines = sum(x["satir"] for x in rows)
+        r["ara_adim"] = {"mod": mul_scratchpad, "n": len(rows),
+                         "satir_dogrulugu_pct": 100 * sum(x["dogru_satir"] for x in rows) / n_lines if n_lines else None,
+                         "tum_adimlar_dogru_pct": 100 * sum(x["tum_adimlar"] for x in rows) / len(rows),
+                         "not": "yalnız son 'Cevap:' satırı puanlanır; ara adım ayrı rapor"}
+    if aracli:
+        r["aracli_sistem"] = evaluate_aracli_sistem(val, final_lines)
     # istem + üretim > max_seq_len: üretim sırasında bağlam soldan kırpılır → bu sorular adil değil
     return r | {"istem_tasan": over, "max_seq_len": T, "generation_seconds": generation_seconds,
                 "eval_batch_size": effective_batch_size}
+
+
+def evaluate_aracli_sistem(val: list[dict], model_lines: list[str]) -> dict:
+    """SİSTEM sonucu: Brain (tool_mode=arac, arith aracı) özgün soru metnini alır; Urania çağrısı yerine AYNI
+    sorunun önceden üretilmiş model cevabı verilir (ek üretim yok, aynı açgözlü çıktı). Araç ifadeyi
+    çözebiliyorsa yanlış/eksik model cevabının yerine geçer → bu doğruluk MODEL başarısı sayılmaz."""
+    from nyxzos.eval.math_verify import verify
+    from nyxzos.orchestrator.brain import Brain, mat_prompt
+
+    lookup = {mat_prompt(str(p.get("question_raw", p["question"]))): line for p, line in zip(val, model_lines)}
+    brain = Brain({"mat": lambda prompt, **kw: lookup.get(prompt, "")}, tool_mode="arac", chain=False)
+    ok = tool = 0
+    for p in val:
+        res = brain.answer(str(p.get("question_raw", p["question"])))
+        ok += bool(verify(str(res.get("answer", "")), str(p.get("raw_answer", p["answer"])), unit=p.get("unit"))
+                   .get("ok"))
+        tool += res.get("answer_source") == "tool"
+    n = len(val)
+    return {"correct": ok, "total": n, "accuracy_pct": 100 * ok / n if n else None, "arac_kullanildi_n": tool,
+            "arac_kullanildi": tool > 0, "model_basarisi_sayilmaz": True,
+            "not": "araçlı = sistem (Brain + arith aracı); ana metrik araçsız model sonucudur"}
+
+
+def heldout_aggregate(ayrik: dict) -> dict:
+    """Ayrık setlerin birleşik özeti: değer-ayrık (ANA metrik) ve şablon-ayrık AYRI; tür başına da. Araçlı sistem
+    sonucu varsa ayrı sütun (model başarısı sayılmaz)."""
+    def agg(items):
+        c = sum(v.get("correct", 0) for v in items)
+        n = sum(v.get("total", 0) for v in items)
+        out = {"correct": c, "total": n, "accuracy_pct": 100 * c / n if n else None}
+        ar = [v["aracli_sistem"] for v in items if "aracli_sistem" in v]
+        if ar:
+            ac, an = sum(a["correct"] for a in ar), sum(a["total"] for a in ar)
+            out["aracli_sistem_pct"] = 100 * ac / an if an else None
+        return out
+
+    deger = {k: v for k, v in ayrik.items() if not k.endswith("_sablon")}
+    sablon = {k: v for k, v in ayrik.items() if k.endswith("_sablon")}
+    by_kind: dict[str, dict] = {}
+    for kind in sorted({set_name_parts(k)[0] for k in ayrik}, key=lambda k: MAT_KINDS.index(k) if k in MAT_KINDS else 99):
+        by_kind[kind] = {"deger_ayrik": agg([v for k, v in deger.items() if set_name_parts(k)[0] == kind])}
+        sk = [v for k, v in sablon.items() if set_name_parts(k)[0] == kind]
+        if sk:
+            by_kind[kind]["sablon_ayrik"] = agg(sk)
+    return {"deger_ayrik_ana": agg(list(deger.values())), "sablon_ayrik": agg(list(sablon.values())) if sablon else None,
+            "tur": by_kind}
 
 
 def heldout_tur(name: str, max_digits: int) -> str:
@@ -717,7 +852,8 @@ def _set_sort_key(name: str):
 def evaluate_mat_sets(run_dir: Path, val: list[dict], heldout: dict, device: str,
                       max_digits: int, reverse: bool = False, preds: list | None = None,
                       extra: dict | None = None, position_coupling: dict | None = None,
-                      batch_size: int = 64) -> dict:
+                      batch_size: int = 64, mul_scratchpad: str = "none", reverse_operands: bool = False,
+                      aracli: bool = False) -> dict:
     """v0.4 val (geriye dönük) + ayrık setler ({ad: sorular}; eski {d: sorular} da kabul). max_new: en uzun
     beklenen cevap + pay. preds set adları: "v04_val", "d2".. (toplama), "sub_d2".. (diğer türler)."""
     from nyxzos.cli.common import load_run
@@ -727,9 +863,21 @@ def evaluate_mat_sets(run_dir: Path, val: list[dict], heldout: dict, device: str
     longest = max([len(str(p["answer"])) for items in [val, *heldout.values()] for p in items] + [max_digits + 1])
     kw = {"max_new_tokens": max(8, longest + 4), "loaded": loaded, "preds": preds, "extra": extra,
           "position_coupling": position_coupling, "batch_size": batch_size}
-    out = {"v04_val": evaluate_brain_aracsiz(run_dir, val, device, reverse, set_name="v04_val", **kw)}
+    if mul_scratchpad != "none" or aracli:
+        kw |= {"mul_scratchpad": mul_scratchpad, "reverse_operands": reverse_operands, "aracli": aracli}
+
+    def set_kw(items):
+        if mul_scratchpad == "none" or not any(uses_scratchpad(p, mul_scratchpad) for p in items):
+            return kw
+        need = max(len(loaded.tokenizer.encode("\n".join(mul_steps(p, mul_scratchpad, reverse_operands=reverse_operands,
+                                                                       reverse_answer=reverse))
+                                                + f"\nCevap: {p['answer']}")) for p in items
+                   if uses_scratchpad(p, mul_scratchpad))
+        return kw | {"max_new_tokens": max(kw["max_new_tokens"], need + 4)}
+
+    out = {"v04_val": evaluate_brain_aracsiz(run_dir, val, device, reverse, set_name="v04_val", **set_kw(val))}
     for name in sorted(heldout, key=_set_sort_key):
-        r = evaluate_brain_aracsiz(run_dir, heldout[name], device, reverse, set_name=name, **kw)
+        r = evaluate_brain_aracsiz(run_dir, heldout[name], device, reverse, set_name=name, **set_kw(heldout[name]))
         r["tur"] = heldout_tur(name, max_digits)
         r["islem"] = set_name_parts(name)[0]
         out[name] = r
@@ -754,14 +902,33 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
               reverse_operands: bool = False, nope: bool = False, kinds="add", answer_pad: bool = False,
               pad_random: int = 0, position_coupling: int | None = None,
               max_minutes: float | None = None, ckpt_avg: int | None = None, ema: float | None = None,
-              length_balanced: bool = False) -> dict:
+              length_balanced: bool = False, mul_scratchpad: str = "none", aracli: bool = True) -> dict:
     """... (V5.2 varyans azaltma) ckpt_avg K: eğitimin son ~%20'sinde eşit aralıklı K nesil saklanır, ağırlık
     ortalaması <out>/<tok>_ckptavg run'ına yazılıp AYNI setlerle ayrıca değerlendirilir. ema d: eğitim boyunca EMA
     gölgesi (<out>/<tok>_ema) ayrıca değerlendirilir. length_balanced: son müfredat aşaması her işlenen uzunluğundan
     EŞİT sayıda örnekle yeniden örneklenir (yerine koyarak, belirlenimci) ve eğitimde uzunluk başına cevap kaybı
     <out>/<tok>/uzunluk_kaybi.jsonl'a yazılır. Ana sonuç ("aracsiz", "ayrik") tek (son) modelindir; varyantlar
-    runs[tok]["varyantlar"] altında."""
+    runs[tok]["varyantlar"] altında.
+    mul_scratchpad (none|partial|full): çarpma hedefi ara adımlı (data.synth_math.mul_scratchpad_lines; kısmi
+    çarpımlar kaydırmalı, full'da birikimli toplamlar) — istem "Soru: q\n", yalnız son 'Cevap:' puanlanır, ara adım
+    doğruluğu ayrık setlerde "ara_adim". Position Coupling ile --reverse-operands ŞART: ara satırlar işaretçiden
+    önce olduğu için işlenen sayılır (operand_lsb) ve ters yazımda soldan i. rakam = 10^i → kısmi çarpım satırları
+    basamak değerine göre hizalanır. aracli: her ayrık set ayrıca SİSTEM (Brain + arith aracı) ile puanlanır
+    (model başarısı sayılmaz); runs[tok]["ozet_ayrik"] değer-ayrık (ana) ve şablon-ayrık birleşik özet."""
+    from nyxzos.data.synth_math import MUL_SCRATCHPAD_MODES
+
     kinds = parse_kinds(kinds)
+    if mul_scratchpad not in MUL_SCRATCHPAD_MODES:
+        raise ValueError(f"--mul-scratchpad {MUL_SCRATCHPAD_MODES} olmalı")
+    if mul_scratchpad != "none" and "mul" not in kinds:
+        raise ValueError("--mul-scratchpad yalnız çarpma (mul) türü seçiliyken anlamlı")
+    if mul_scratchpad != "none" and position_coupling is not None and not reverse_operands:
+        raise ValueError("--mul-scratchpad + --position-coupling --reverse-operands gerektirir (ara satırlar işlenen "
+                         "sayılır; yalnız birler-önce yazımda kısmi çarpım satırları basamak değerine hizalanır)")
+    if mul_scratchpad != "none" and (answer_pad or pad_random or pad_width):
+        raise ValueError("--mul-scratchpad dolgu seçenekleriyle (--answer-pad/--pad-random/--pad-width) birlikte "
+                         "kullanılmaz (ara satırlar kendi sabit genişliğini taşır)")
+    seq_len_explicit = seq_len is not None
     if ckpt_avg is not None and ckpt_avg < 2:
         raise ValueError("--ckpt-avg K ≥ 2 olmalı")
     pc_info = None
@@ -828,14 +995,46 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         train_stages = [[pad_add_problem(p, random.Random(seed * 1_000_003 + si * 100_003 + i).randint(0, pad_random)
                                          if pad_random else 0) for i, p in enumerate(st)]
                         for si, st in enumerate(train_stages)]
+    # özgün soru metni (araçlı sistem değerlendirmesi ve çarpma işlenenleri ters çevirmeden önce)
+    train_stages = [[p | {"question_raw": p["question"]} for p in st] for st in train_stages]
+    val = [p | {"question_raw": p["question"]} for p in val]
+    heldout = {d: [p | {"question_raw": p["question"]} for p in v] for d, v in heldout.items()}
     if reverse_answer:
         train_stages = [[p | {"answer": reverse_digits(p["answer"])} for p in st] for st in train_stages]
     if reverse_operands:  # çift kimlikleri/dışlama yukarıda orijinal yazımla hesaplandı
         train_stages = [[p | {"question": reverse_number_runs(p["question"])} for p in st] for st in train_stages]
         val = [p | {"question": reverse_number_runs(p["question"])} for p in val]
         heldout = {d: [p | {"question": reverse_number_runs(p["question"])} for p in v] for d, v in heldout.items()}
+    scratch = None
+    if mul_scratchpad != "none":
+        train_stages = [[p | {"steps_lines": mul_steps(p, mul_scratchpad, reverse_operands=reverse_operands,
+                                                       reverse_answer=reverse_answer)}
+                         if uses_scratchpad(p, mul_scratchpad) else p for p in st] for st in train_stages]
+
+        def text_len(p, answer):
+            steps = "\n".join(mul_steps(p, mul_scratchpad, reverse_operands=reverse_operands,
+                                         reverse_answer=reverse_answer))
+            return len(f"Soru: {p['question']}\n{steps}\nCevap: {answer}".encode("utf-8")) + 2
+
+        need = max([text_len(p, p["answer"]) for st in train_stages for p in st if uses_scratchpad(p, mul_scratchpad)]
+                   + [text_len(p, p["answer"]) for v in heldout.values() for p in v
+                      if uses_scratchpad(p, mul_scratchpad)] + [0])
+        need = -(-need // 32) * 32  # bayt ≥ token (BPE için üst sınır)
+        scratch = {"mod": mul_scratchpad, "gereken_seq_len": need, "seq_len_once": seq_len,
+                   "ornek": next((p["steps_lines"] for st in train_stages for p in st if p.get("steps_lines")), None),
+                   "konum": ("Position Coupling: ara satırlar işlenen (operand_lsb), ters yazımda basamak hizalı"
+                             if pc_info is not None else
+                             "Abacus: soldan rakam indeksi = basamak değeri (ters yazımda)" if abacus is not None
+                             else "RoPE (ek konum şeması yok)")}
+        if seq_len < need:
+            if seq_len_explicit:
+                scratch["uyari"] = f"--seq-len {seq_len} < gereken {need}: uzun problemler eğitimden atılır, " \
+                                   "değerlendirmede istem taşar (istem_tasan)"
+            else:
+                seq_len = need
+        scratch["seq_len"] = seq_len
     res: dict[str, Any] = {
-        "recipe": "mat_smoke", "kinds": list(kinds), "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı", "device": dev,
+        "recipe": "mat_smoke", "kinds": list(kinds), "mul_scratchpad": scratch, "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı", "device": dev,
         "arac_kullanildi": False, "steps": steps, "batch": batch, "seq_len": seq_len, "lr": lr,
         "n_per_stage": n_per_stage,
         "val": {"n": len(val), "families": sorted({p["family_id"] for p in val}), "kaynak": "v0.4 ile birebir",
@@ -886,7 +1085,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         elif kind == "bpe":
             from nyxzos.tokenizer import train_bpe
 
-            texts = [f"Soru: {p['question']}\nCevap: {p['answer']}" for st in train_stages for p in st]
+            texts = [f"Soru: {p['question']}\n" + "".join(f"{ln}\n" for ln in p.get("steps_lines") or ())
+                     + f"Cevap: {p['answer']}" for st in train_stages for p in st]
             tok = train_bpe(texts, bpe_vocab, out / "bpe_tok")
         else:
             raise ValueError(kind)
@@ -908,9 +1108,8 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         (rdir / "gosterim.json").write_text(json.dumps(  # run başına tam veri/gösterim meta verisi (eval-only)
             {"reverse_answer": reverse_answer, "reverse_operands": reverse_operands, "max_digits": max_digits,
              "pad_width": pad_width, "kinds": list(kinds), "answer_pad": answer_pad, "pad_random": pad_random,
-             "template_heldout_ids": {k: [4] for k in kinds if k in {"carry_add", "borrow_sub", "signed_add",
-                 "signed_sub", "signed_mul", "div_rem", "frac_add", "frac_sub", "frac_mul", "frac_simplify",
-                 "decimal", "paren", "algebra", "unit_conv", "geometry", "word2_tr", "word2"}},
+             "template_heldout_ids": {k: [4] for k in kinds if k in TEMPLATE_HELDOUT_KINDS},
+             "mul_scratchpad": mul_scratchpad,
              "abacus": abacus, "nope": nope, "seed": seed, "position_coupling": pc_info}) + "\n", encoding="utf-8")
         t1 = time.perf_counter()
         ab_kw = ({"abacus_digit_ids": digit_token_ids(tok), "abacus_positions": abacus_positions,
@@ -930,8 +1129,9 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
                      ema_decay=ema, ema_dir=(out / f"{kind}_ema") if ema else None, **ab_kw, **pc_kw)
         train_s = time.perf_counter() - t1
         preds: list = []
+        sp_kw = {"mul_scratchpad": mul_scratchpad, "reverse_operands": reverse_operands, "aracli": aracli}
         evs = evaluate_mat_sets(rdir, val, heldout, dev, max_digits, reverse_answer, preds=preds,
-                                extra={"run": kind}, position_coupling=pc_info)
+                                extra={"run": kind}, position_coupling=pc_info, **sp_kw)
         write_preds(out / "preds.jsonl", preds, append=kind != tok_kinds[0])
         variants: dict[str, Any] = {}
         extra_dirs = []
@@ -960,7 +1160,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
             shutil.copy(rdir / "gosterim.json", vdir / "gosterim.json")
             vpreds: list = []
             vev = evaluate_mat_sets(vdir, val, heldout, dev, max_digits, reverse_answer, preds=vpreds,
-                                    extra={"run": kind, "varyant": vname}, position_coupling=pc_info)
+                                    extra={"run": kind, "varyant": vname}, position_coupling=pc_info, **sp_kw)
             write_preds(out / f"preds_{vname}.jsonl", vpreds, append=kind != tok_kinds[0])
             variants[vname] = {**info, "run_dir": str(vdir), "aracsiz": vev["v04_val"],
                                "ayrik": {k: v for k, v in vev.items() if k != "v04_val"}}
@@ -971,6 +1171,7 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
                              "uzun_atilan": stream.dropped,
                              "eval_saniye": time.perf_counter() - t1 - train_s, "aracsiz": evs["v04_val"],
                              "ayrik": {k: v for k, v in evs.items() if k != "v04_val"},
+                             "ozet_ayrik": heldout_aggregate({k: v for k, v in evs.items() if k != "v04_val"}),
                              "varyantlar": variants,
                              **({"uzunluk_kaybi": hook.rows} if hook is not None else {})}
     res["toplam_saniye"] = time.perf_counter() - t0
@@ -1045,6 +1246,8 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
                    (set_name_parts(name)[0] in template_heldout_ids and
                     4 in template_heldout_ids[set_name_parts(name)[0]])}
     rev_ops = bool(from_meta("reverse_operands", None, False))
+    val = [p | {"question_raw": p["question"]} for p in val]
+    heldout = {d: [p | {"question_raw": p["question"]} for p in v] for d, v in heldout.items()}
     if rev_ops:
         val = [p | {"question": reverse_number_runs(p["question"])} for p in val]
         heldout = {d: [p | {"question": reverse_number_runs(p["question"])} for p in v] for d, v in heldout.items()}
@@ -1071,13 +1274,15 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
         rev = reverse if reverse is not None else bool(gmeta.get("reverse_answer"))
         pc = gmeta.get("position_coupling")  # eğitimdeki konum şeması değerlendirmede de (ofset 0)
         preds: list = []
+        scratch = gmeta.get("mul_scratchpad") or "none"  # eğitimdeki çarpma biçimi (ara adımlı istem)
         evs = evaluate_mat_sets(rdir, val, heldout, dev, md, rev, preds=preds, extra={"run": kind},
-                                position_coupling=pc)
+                                position_coupling=pc, mul_scratchpad=scratch, reverse_operands=rev_ops)
         write_preds(out / "preds.jsonl", preds, append=not first)
         first = False
         res["runs"][kind] = {"run_dir": str(rdir), "gosterim": "ters (E-EGT-71)" if rev else "normal",
                              "gosterim_kaynak": "argüman" if reverse is not None else (
                                  "gosterim.json" if g.is_file() else "varsayılan"),
+                             "mul_scratchpad": scratch,
                              "aracsiz": evs["v04_val"], "ayrik": {k: v for k, v in evs.items() if k != "v04_val"}}
     res["toplam_saniye"] = time.perf_counter() - t0
     (out / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -1476,7 +1681,7 @@ def _batched_greedy_replies(loaded, prompts: list[str], *, max_new_tokens: int,
     if batch_size < 1:
         raise ValueError("batch_size >= 1 olmalı")
     from nyxzos.cli.chat import decode_reply
-    from nyxzos.common.interfaces import BOS_ID, END_TURN_ID, PAD_ID
+    from nyxzos.common.interfaces import BOS_ID, END_TURN_ID, EOS_ID, PAD_ID
 
     tokenizer, model = loaded.tokenizer, loaded.model
     max_context = int(loaded.model_config.max_seq_len)
@@ -1519,7 +1724,7 @@ def _batched_greedy_replies(loaded, prompts: list[str], *, max_new_tokens: int,
                 for i, token in enumerate(next_ids.tolist()):
                     if bool(active[i]):
                         generated[i].append(token)
-                        if token == END_TURN_ID:
+                        if token in (END_TURN_ID, EOS_ID):  # decode_reply zaten <eos>'ta keser: çıktı aynı
                             active[i] = False
                 if not bool(active.any()):
                     break
@@ -1798,10 +2003,23 @@ def gaia_episode_preds(pred, episodes, horizons) -> list[dict]:
     return rows
 
 
+def _spearman(a, b) -> float | None:
+    """Sıra korelasyonu (bağlar ortalama sıra yerine kararlı argsort; küçük duman için yeterli)."""
+    if len(a) < 3:
+        return None
+    ra, rb = np.argsort(np.argsort(a)), np.argsort(np.argsort(b))
+    sa, sb = ra.std(), rb.std()
+    return float(((ra - ra.mean()) * (rb - rb.mean())).mean() / (sa * sb)) if sa and sb else None
+
+
 def gaia_smoke(out: Path, steps: int = 200, episodes: int = 60, ep_steps: int = 40, arch: str = "mlp",
-               horizons=(1, 5, 20), seed: int = 42, overwrite: bool = False) -> dict:
+               horizons=(1, 5, 20), seed: int = 42, overwrite: bool = False, residual: bool = False,
+               ensemble: int = 1, world_predict: int | None = None) -> dict:
     """Tek komut: nyxzos.world.gen → world_model train (steps = epoch) → eval.world_eval (sabit-hız ve
-    değişim-yok taban çizgileriyle 1/5/20 adım RMSE oranları; val bölümü, yoksa tümü). Çıktı: <out>/ozet.json."""
+    değişim-yok taban çizgileriyle 1/5/20 adım RMSE oranları; val bölümü, yoksa tümü). Çıktı: <out>/ozet.json.
+    V6: residual (analitik öncül + düzeltme; ozet'e yalnız-öncül rollout'u da yazılır), ensemble N (üyeler arası
+    std = belirsizlik; val geçişlerinde belirsizlik ↔ hata ilişkisi), world_predict=n → eval.world_predict
+    karşılaştırması (analitik referans + bu Gaia; görülen/görülmemiş koşul) <out>/world_predict.json."""
     from nyxzos.eval.world_eval import evaluate_world_model, load_predictor, load_world_episodes
     from nyxzos.world.gen import main as gen_main
     from nyxzos.world_model import load_transitions, train_world_model
@@ -1819,7 +2037,8 @@ def gaia_smoke(out: Path, steps: int = 200, episodes: int = 60, ep_steps: int = 
     tr = [t for t in allt if t.get("split", "train") == "train"]
     va = [t for t in allt if t.get("split") == "val"]
     log: list = []
-    wm = train_world_model(tr or allt, va, arch=arch, epochs=steps, seed=seed, out_dir=out / "gaia", log=log)
+    wm = train_world_model(tr or allt, va, arch=arch, epochs=steps, seed=seed, out_dir=out / "gaia", log=log,
+                           residual=residual, ensemble=ensemble)
     eps = load_world_episodes(data, split="val") or load_world_episodes(data)
     hz = [h for h in horizons if h <= ep_steps] or [1]
     pred, label = load_predictor(out / "gaia")
@@ -1832,7 +2051,28 @@ def gaia_smoke(out: Path, steps: int = 200, episodes: int = 60, ep_steps: int = 
             "train_loss": {"ilk": log[0]["loss"] if log else None, "son": log[-1]["loss"] if log else None},
             "horizons": hz, "preds": "preds.jsonl (bölüm × ufuk)", "rollout": ev.get("rollout", {}).get("overall", ev.get("rollout")),
             "surprise": ev.get("surprise", {}).get("summary", ev.get("surprise")),
-            "toplam_saniye": time.perf_counter() - t0}
+            "residual": bool(residual), "ensemble": int(ensemble)}
+    if residual:
+        from nyxzos.world_model import AnalyticStepPredictor
+
+        prior = evaluate_world_model(AnalyticStepPredictor(), eps, model_name="analitik_oncul", horizons=hz, seed=seed)
+        ozet["analitik_oncul_rollout"] = prior.get("rollout", {}).get("overall", prior.get("rollout"))
+    if ensemble > 1:
+        ref = va or tr or allt
+        err, unc = wm.errors(ref), wm.uncertainty(ref)
+        hi = unc > np.median(unc)
+        ozet["belirsizlik"] = {"n": len(unc), "ortalama": float(unc.mean()),
+                               "hata_yuksek_belirsizlik": float(err[hi].mean()) if hi.any() else None,
+                               "hata_dusuk_belirsizlik": float(err[~hi].mean()) if (~hi).any() else None,
+                               "spearman_hata": _spearman(err, unc)}
+    if world_predict:
+        from nyxzos.eval.world_predict import compare_world_predict
+
+        wp = compare_world_predict(["analitik", str(out / "gaia")], n=int(world_predict), seed=seed)
+        (out / "world_predict.json").write_text(json.dumps(wp, ensure_ascii=False, indent=1, default=str),
+                                                encoding="utf-8")
+        ozet["world_predict"] = wp["by_condition"]
+    ozet["toplam_saniye"] = time.perf_counter() - t0
     (out / "eval_world.json").write_text(json.dumps(ev, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     (out / "ozet.json").write_text(json.dumps(ozet, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     return ozet
@@ -1853,6 +2093,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--episodes", type=int, default=60, help="gaia_smoke: bölüm sayısı")
     ap.add_argument("--ep-steps", type=int, default=40, help="gaia_smoke: bölüm başına adım")
     ap.add_argument("--arch", default="mlp", choices=("mlp", "transformer"), help="gaia_smoke")
+    ap.add_argument("--residual", action="store_true", help="gaia_smoke: analitik öncül + öğrenilmiş düzeltme")
+    ap.add_argument("--ensemble", type=int, default=1, help="gaia_smoke: üye sayısı (belirsizlik = üye std)")
+    ap.add_argument("--world-predict", type=int, default=None, metavar="N",
+                    help="gaia_smoke: eval.world_predict karşılaştırması (N ≥ 300 sahne; analitik + bu Gaia)")
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--seq-len", type=int, default=None,
                     help="varsayılan 64 (mat_smoke'ta eski türler); yeni Urania türlerinde en uzun probleme göre")
@@ -1880,7 +2124,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--reverse-operands", action="store_true",
                     help="mat_smoke: sorudaki sayılar ters (en düşük basamak önce; --abacus ile önerilir)")
     ap.add_argument("--kinds", default="add",
-                    help="mat_smoke: işlem türleri, virgüllü: add,sub,mul,div,mixed veya all (varsayılan add)")
+                    help="mat_smoke: işlem türleri, virgüllü: add,sub,mul,div,mixed, all veya genel (karışık "
+                         "müfredat: " + ",".join(GENERAL_MAT_KINDS) + ") (varsayılan add)")
+    ap.add_argument("--mul-scratchpad", default="none", choices=("none", "partial", "full"),
+                    help="mat_smoke: çarpma ara adımlı hedef (kısmi çarpımlar kaydırmalı; full: + birikimli toplamlar); "
+                         "yalnız son 'Cevap:' puanlanır, ara adım doğruluğu ayrı")
+    ap.add_argument("--no-aracli", action="store_true",
+                    help="mat_smoke: araçlı SİSTEM (Brain + arith) değerlendirmesini atla (varsayılan: ayrı raporlanır)")
     ap.add_argument("--answer-pad", action="store_true",
                     help="mat_smoke (toplama): eğitim cevabını en uzun işlenen+1 haneye sıfırla doldur (durma = indeks)")
     ap.add_argument("--pad-random", type=int, default=0, metavar="P",
@@ -1940,7 +2190,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.recipe == "gaia_smoke":
         r = gaia_smoke(a.out, steps=a.steps or 200, episodes=a.episodes, ep_steps=a.ep_steps, arch=a.arch,
-                       overwrite=a.overwrite)
+                       overwrite=a.overwrite, residual=a.residual, ensemble=a.ensemble,
+                       world_predict=a.world_predict)
         print(json.dumps({"horizons": r["horizons"], "ozet": str(a.out / "ozet.json")}, ensure_ascii=False))
         return 0
     if a.recipe == "dil_sft_smoke":
@@ -1967,7 +2218,7 @@ def main(argv: list[str] | None = None) -> int:
                     pad_width=a.pad_width, abacus=a.abacus, abacus_positions=a.abacus_positions,
                     reverse_operands=a.reverse_operands, nope=a.nope, kinds=a.kinds, answer_pad=a.answer_pad,
                     pad_random=a.pad_random, position_coupling=a.position_coupling, ckpt_avg=a.ckpt_avg, ema=a.ema,
-                    length_balanced=a.length_balanced)
+                    length_balanced=a.length_balanced, mul_scratchpad=a.mul_scratchpad, aracli=not a.no_aracli)
     print(json.dumps({k: {"acc": v["aracsiz"]["accuracy_pct"], "params": v["params"],
                           **{d: r["accuracy_pct"] for d, r in v["ayrik"].items()}} for k, v in res["runs"].items()}
                      | {"baseline_majority": res["baseline_majority"]["accuracy_pct"], "v04": 8.8,

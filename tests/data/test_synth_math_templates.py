@@ -55,6 +55,9 @@ def _expected(row):
         value = {"mul_sub": a * b - c, "mul_add": a * b + c,
                  "add_mul": (a + b) * c, "sub_mul": (a - b) * c}[row["subkind"]]
         return str(value)
+    if kind == "percent":
+        part = Fraction(p["x"] * p["p"], 100)
+        return _fraction_text({"pay": part, "artis": p["x"] + part, "indirim": p["x"] - part}[p["sub"]])
     raise AssertionError(kind)
 
 

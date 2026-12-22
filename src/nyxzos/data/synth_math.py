@@ -16,7 +16,7 @@ DEFAULT_KINDS: tuple[str, ...] = ("add", "sub", "mul", "div", "mixed", "word_tr"
 V5_KINDS: tuple[str, ...] = (
     "carry_add", "borrow_sub", "signed_add", "signed_sub", "signed_mul", "div_rem",
     "frac_add", "frac_sub", "frac_mul", "frac_simplify", "decimal", "paren", "algebra",
-    "unit_conv", "geometry", "word2_tr",
+    "unit_conv", "geometry", "word2_tr", "percent",
 )
 VALID_KINDS: frozenset[str] = frozenset((*DEFAULT_KINDS, *V5_KINDS))
 
@@ -673,6 +673,78 @@ def _gen_decimal(rng: random.Random, max_digits: int) -> dict[str, Any]:
             "family_id": family}
 
 
+def _gen_percent(rng: random.Random, max_digits: int) -> dict[str, Any]:
+    """Yüzde: pay (x'in %p'si), artış (x, %p artınca), indirim (x TL, %p indirimle). Cevap tam sayı (x 20'nin katı,
+    p 5'in katı → x·p/100 tam). Şablon 4 şablon-ayrık değerlendirme içindir (diğer V5 aileleriyle aynı sözleşme)."""
+    p = rng.choice((5, 10, 15, 20, 25, 30, 40, 50, 60, 75))
+    x = 20 * rng.randint(1, max(1, min(499, (10 ** max(2, max_digits) - 1) // 20)))
+    sub = rng.choice(("pay", "artis", "indirim"))
+    part = x * p // 100
+    answer = part if sub == "pay" else (x + part if sub == "artis" else x - part)
+    template = rng.randrange(5)
+    # Sayılara ek gelmez (ünlü uyumu hatası olmasın: "%10'u" / "%40'ı"); oran "%p" veya "yüzde p".
+    if sub == "pay":
+        question = (f"{x} sayısının yüzde {p} kadarı kaçtır?" if template == 0 else
+                    f"Yüzde {p} oranında {x} sayısından ne kadar pay düşer?" if template == 1 else
+                    f"{x} kişilik bir grubun yüzde {p} kadarı kaç kişidir?" if template == 2 else
+                    f"{x} değeri için %{p} pay kaç eder?" if template == 3 else
+                    f"%{p} oranı {x} sayısına uygulanırsa pay kaç olur?")
+    elif sub == "artis":
+        question = (f"{x} sayısı %{p} artırılırsa kaç olur?" if template == 0 else
+                    f"%{p} zamdan sonra {x} TL fiyatlı ürün kaç TL olur?" if template == 1 else
+                    f"{x} değeri yüzde {p} büyürse yeni değer nedir?" if template == 2 else
+                    f"{x} sayısına kendisinin yüzde {p} kadarı eklenirse sonuç kaçtır?" if template == 3 else
+                    f"Yüzde {p} artışla {x} kaç olur?")
+    else:
+        question = (f"{x} sayısı %{p} azaltılırsa kaç olur?" if template == 0 else
+                    f"%{p} indirimden sonra {x} TL fiyatlı ürün kaç TL olur?" if template == 1 else
+                    f"{x} değeri yüzde {p} küçülürse yeni değer nedir?" if template == 2 else
+                    f"{x} sayısından kendisinin yüzde {p} kadarı çıkarılırsa sonuç kaçtır?" if template == 3 else
+                    f"Yüzde {p} indirimle {x} kaç olur?")
+    return {"question": question, "answer": str(answer), "raw_answer": str(answer), "unit": None, "kind": "percent",
+            "origin": "programatik", "params": {"x": x, "p": p, "sub": sub}, "template_id": template,
+            "family_id": _family("percent", template, sub, f"d{_ndigits(x)}")}
+
+
+MUL_SCRATCHPAD_MODES: tuple[str, ...] = ("none", "partial", "full")
+
+
+def mul_scratchpad_lines(a: int, b: int, mode: str, *, reverse_operands: bool = False,
+                         reverse_answer: bool = False) -> list[str]:
+    """Çarpma ara adımları (a × b, çarpan b'nin basamakları birler basamağından başlayarak):
+      partial: "kısmi: A × d = P" — P = a·d·10^j, j kaydırma SIFIRLA yazılır, genişlik len(a)+1+j (sabit);
+      full: + "toplam: S + P = S'" satırları (birikimli toplam, genişlik len(a)+1+j).
+    A soruda göründüğü yönde (reverse_operands → ters); P/S cevap yönünde (reverse_answer → ters, birler önce).
+    Ters yazımda kaydırma = baştaki sıfırlar → her satırda soldan i. rakam = 10^i basamağı: Position Coupling
+    (operand_lsb) ve Abacus (soldan rakam indeksi) satırları basamak değerine göre KENDİLİĞİNDEN hizalar.
+    Satır etiketleri rakam içermez (konum kimliği almasın)."""
+    if mode not in MUL_SCRATCHPAD_MODES:
+        raise ValueError(f"mul scratchpad {MUL_SCRATCHPAD_MODES} olmalı: {mode!r}")
+    if mode == "none":
+        return []
+    if a < 0 or b < 0:
+        raise ValueError("mul scratchpad yalnız negatif olmayan tam sayılar için")
+    la = len(str(a))
+    shown_a = str(a)[::-1] if reverse_operands else str(a)
+
+    def num(value: int, width: int) -> str:
+        txt = str(value).zfill(width)
+        return txt[::-1] if reverse_answer else txt
+
+    lines, partials = [], []
+    for j, ch in enumerate(reversed(str(b))):
+        d, width = int(ch), la + 1 + j
+        value = a * d * 10 ** j
+        partials.append((value, width))
+        lines.append(f"kısmi: {shown_a} × {d} = {num(value, width)}")
+    if mode == "full":
+        total, tw = partials[0]
+        for value, width in partials[1:]:
+            lines.append(f"toplam: {num(total, tw)} + {num(value, width)} = {num(total + value, width)}")
+            total, tw = total + value, width
+    return lines
+
+
 def _gen_paren(rng: random.Random, max_digits: int) -> dict[str, Any]:
     a, b, c = (_rand_int_digits(rng, max_digits) for _ in range(3))
     subtract = bool(rng.randrange(2))
@@ -789,6 +861,7 @@ _GENERATORS = {
     "unit_conv": _gen_unit_conv,
     "geometry": _gen_geometry,
     "word2_tr": _gen_word2_tr,
+    "percent": _gen_percent,
 }
 
 

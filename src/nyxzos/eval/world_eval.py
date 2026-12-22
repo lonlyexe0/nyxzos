@@ -150,6 +150,11 @@ class WorldModelAdapter:
         self._wm = world_model
         self.name = name
 
+    @property
+    def last_std(self):
+        """Ensemble Gaia: son tahminin üyeler arası std'si (k, 4) — yoksa None (eval.world_predict belirsizliği)."""
+        return getattr(self._wm, "last_std", None) if getattr(self._wm.cfg, "ensemble", 1) > 1 else None
+
     def predict(self, state: Mapping[str, Any], action: Mapping[str, Any]) -> dict[str, Any]:
         from nyxzos.world_model.core import DYN, encode_state
 
