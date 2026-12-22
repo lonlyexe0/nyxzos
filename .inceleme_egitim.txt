@@ -1,18 +1,53 @@
-- [P1] Bölme sorularının tamamında cevap anahtarı yanlış — `src/nyxzos/eval/dialog_gen.py:87`  
-- [P1] Eski Parquet checkpoint'lerinden devam etmek bozuluyor — `src/nyxzos/data/parquet_filter.py:80`  
-- [P1] Fizik zincirinde doğru cevaplar birim hatası alıyor — `src/nyxzos/eval/chain.py:107`  
-- [P1] Öğretmen verisi insan üretimi olarak etiketlenebiliyor — `src/nyxzos/data/sft_mix.py:600`  
-- [P1] SFT değerlendirme sızıntısı filtresi gerçek eşleşmeleri kaçırıyor — `src/nyxzos/data/sft_mix.py:537`  
-- [P1] Urania özel seed ile eğitildiğinde eval-only ayrık sınavı değişiyor — `src/nyxzos/train/recipes.py:736`  
-- [P2] Araç kullanımı eksik raporlanıyor — `src/nyxzos/eval/run.py:105`  
-- [P2] Cümle tamamlama referansları anlamsız eşleşmeler üretiyor — `src/nyxzos/eval/dialog_gen.py:73`  
-- [P2] Dil bilgisi cevap anahtarında hatalı ünsüz yumuşaması var — `src/nyxzos/eval/dialog_gen.py:51`  
-- [P2] Eval üreticisi 100 üzerindeki kategori boyutlarında çöküyor — `src/nyxzos/eval/dialog_gen.py:44`  
-- [P2] Fizik soru üreticisi büyük `--n` değerlerinde sonsuz döngüye giriyor — `src/nyxzos/eval/chain.py:24`  
-- [P2] Parquet veri raporu eğitimdeki tekilleştirme ayarlarını yok sayıyor — `src/nyxzos/data/report.py:55`  
-- [P2] Seed karşılaştırması farklı sınavları aynı deney gibi birleştiriyor — `src/nyxzos/eval/seeds.py:56`  
-- [P2] Sentetik SFT kategori kotaları çalışmıyor — `src/nyxzos/data/sft_mix.py:512`  
-- [P2] Sistem başarı ve hata sayaçları farklı paydalardan geliyor — `src/nyxzos/eval/suite.py:113`  
-- [P2] Tekrarlanan sınavlar birleşik Wilson aralığını gereğinden daraltabiliyor — `src/nyxzos/eval/seeds.py:71`  
+`b477c24..b313216` arasındaki `src` değişikliklerinde **5 P1 ve 9 P2** buldum.
 
-[exited with code 0]
+## P1 — Ciddi doğruluk hataları
+
+- [P1] DDP süre sınırında kilitlenebilir — `src/nyxzos/train/loop.py:592–595,610,748`  
+  Son tarih paylaşılıyor ancak durma kararını her rank bağımsız veriyor. Rank 0 doğrulama veya checkpoint yazarken diğer rank sonraki adıma geçebilir. Bir taraf `all_gather_object`, diğeri `all_reduce` bekler. Durma kararı her adımda ortak alınmalı.
+
+- [P1] Yükleme doğrulaması farklı checkpoint’i başarılı sayabilir — `src/nyxzos/train/v4_continue.py:216–221`  
+  Aynı adımdaki herhangi bir sağlam uzak arşiv yeterli kabul ediliyor. Yerel son neslin içeriğiyle karşılaştırma yapılmıyor. Yeniden eğitim sonrası aynı adımda farklı ağırlıklar varsa ve yeni yükleme başarısız olursa CLI başarı dönebilir. Bu hata normal `train` CLI’sını da etkiliyor.
+
+- [P1] Gaia düşüş tahmin ettiğinde Brain çöker — `src/nyxzos/orchestrator/brain.py:902–904`  
+  `GaiaPredictor` yalnızca `adim` ve `train_dt` ayrıntılarını üretiyor. Brain ise `masadan_duser=True` olduğunda zorunlu olarak `inis_zamani` ve `inis_x` okuyor. Sonuç `KeyError`. Bırakma senaryosunda da eksik iniş zamanı yanlışlıkla `0,00 s` gösteriliyor.
+
+- [P1] Growth-check sıfır öğrenme oranlı sağlam checkpoint’i reddeder — `src/nyxzos/growth/check.py:99–107`  
+  WSD'nin varsayılan son öğrenme oranı sıfır. Aktarılan optimizer bu değeri koruduğu için deneme adımı yeni `w2` sütunlarını güncellemiyor. Ardından `w1/w3` gradyan kontrolü başarısız oluyor. Sağlam büyüme yanlışlıkla `KALDI` alıyor.
+
+- [P1] DDP resume sırasında ortak log dosyasında yarış var — `src/nyxzos/train/loop.py:522–524`  
+  `_archive_stale_log()` bütün rank’lerde çalışıyor. Kesintiden kalan kayıtlar varsa aynı `.jsonl.tmp` dosyasını yazıp `os.replace()` çağırıyorlar. Resume `FileNotFoundError` ile kesilebilir veya log kaybı oluşabilir. Arşivleme de rank 0 ile sınırlandırılmalı.
+
+## P2 — Diğer doğruluk sorunları
+
+- [P2] DDP toplam token sayısını eksik kaydediyor — `src/nyxzos/train/loop.py:625,663–665`  
+  `tokens_seen` yalnızca yerel batch üzerinden artıyor. Dört GPU'da gerçek tüketimin dörtte biri checkpoint'e yazılıyor.
+
+- [P2] DDP doğrulaması yalnızca rank 0 veri bölümünü ölçüyor — `src/nyxzos/train/__main__.py:217,485–498`  
+  Val akışı rank’lere bölünüyor ancak `loop.py:700` yalnızca rank 0 üzerinde değerlendirme yapıyor. Diğer bölümler ölçülmüyor. GPU sayısı değişince değerlendirme örneklemi de değişiyor.
+
+- [P2] Parquet akışında büyük bellek regresyonu — `src/nyxzos/data/parquet_stream.py:187`  
+  `shuffle=False` yolunda önceden tembel `range` kullanılırken artık bütün satır numaraları listeye dönüştürülüyor. Büyük V4 veri kümelerinde tek süreçte bile ciddi RAM tüketimi yaratır. Doğrudan `range(...)` yeterli.
+
+- [P2] Growth-check eşdeğer tokenizer hash’lerini reddediyor — `src/nyxzos/growth/check.py:51–52`  
+  Checkpoint hash’i doğrudan `ShardStream` içine veriliyor. Aynı BPE'nin eski ham dosya hash’i ile yeni içerik hash’i farklıysa geçerli val shard reddedilir. `--text-file` yolunda ise tokenizer kimliği hiç doğrulanmıyor.
+
+- [P2] Unity protokolü geçersiz sahneyi kabul ediyor — `src/nyxzos/world/protocol.py:124–128`  
+  `scene=None` doğrulamadan geçiyor ve ortam `_reset()` sırasında çöküyor. Bunu salt okunur Python kontrolüyle doğruladım.
+
+- [P2] Episode doğrulaması yanlış mesaj türünü kabul ediyor — `src/nyxzos/world/protocol.py:142–144`  
+  `observation` alanına geçerli bir `reward` mesajı konulabiliyor. Farklı `episode_id` ve deney kimlikleri de kabul ediliyor. Bunu da doğruladım.
+
+- [P2] Eski veya yinelenen Unity eylemleri tekrar uygulanabiliyor — `src/nyxzos/world/fake_env.py:129–135`  
+  Yalnızca `episode_id` kontrol ediliyor. `step` ve `experiment_id` kontrol edilmediğinden tekrar gönderilen eylem fizik durumunu ikinci kez değiştirebilir.
+
+- [P2] Gaia zaman örneklemesi simülasyonla kayabiliyor — `src/nyxzos/world_model/loop.py:175–177,212–214`  
+  Tahmin en yakın eğitim adımından alınırken simülatör her beklemeyi kendi fizik adımına yuvarlıyor. Örneğin fizik adımı `0,02 s` ve örnekleme `0,05 s` olduğunda zaman farkı birikiyor. Yanlış RMSE ve sahte beklenmeyen olay üretilebilir.
+
+- [P2] Araç kullanım bilgisi canlı yanıtta görünmüyor — `src/nyxzos/ui/server.py:856–857`  
+  Araçlar veritabanına kaydediliyor ancak SSE `done` mesajına eklenmiyor. `app.js:2178–2182` de yalnızca mesaj kimliğini ve hızı alıyor. Araç satırı sohbet yeniden yüklenince görünür.
+
+## Kapsam notu
+
+Tokenizer'ın temel `hash_match` düzeltmesi bu diff'in başlangıcında zaten mevcut. `eval.dialog` run dizini yolundaki sayaç ve yeniden tohumlama değişikliğinde ayrıca ciddi bir hata saptamadım.
+
+İnceleme salt okunur tamamlandı. Dosya değiştirmedim. Torch gerektiren testleri ve eğitimleri çalıştırmadım. İki protokol hatasını doğrudan doğruladım, diğer bulgular statik kod incelemesine dayanıyor.

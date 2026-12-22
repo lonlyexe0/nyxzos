@@ -216,7 +216,7 @@ def _atomic_json(path: Path, value: dict[str, Any]) -> None:
 
 @torch.no_grad()
 def _evaluate(model, val_stream, val_state0, n_batches: int, device: str, autocast) -> float | None:
-    """Her değerlendirmede aynı val batch'leri (akış başlangıç durumuna geri sarılır)."""
+    """Her rank'in val shard'ını ölç, DDP'de loss toplamı/hedef sayısını global birleştir."""
     if val_stream is None:
         return None
     val_stream.load_state_dict(val_state0)
@@ -232,7 +232,20 @@ def _evaluate(model, val_stream, val_state0, n_batches: int, device: str, autoca
         total += float(loss) * n  # ortalama × geçerli hedef = toplam CE
         count += n
     model.train()
+    if torch.distributed.is_available() and torch.distributed.is_initialized():
+        aggregate = torch.tensor([total, count], dtype=torch.float64, device=device)
+        torch.distributed.all_reduce(aggregate, op=torch.distributed.ReduceOp.SUM)
+        total, count = float(aggregate[0].item()), int(aggregate[1].item())
     return total / count if count else None  # geçerli hedef başına gerçek ortalama
+
+
+def _distributed_any(flag: bool, device: str) -> bool:
+    """Bir rank süre sınırına ulaştıysa tüm rank'lerin aynı checkpoint/çıkış yoluna girmesini sağla."""
+    if not (torch.distributed.is_available() and torch.distributed.is_initialized()):
+        return bool(flag)
+    value = torch.tensor(int(bool(flag)), dtype=torch.int32, device=device)
+    torch.distributed.all_reduce(value, op=torch.distributed.ReduceOp.MAX)
+    return bool(value.item())
 
 
 def random_position_kwargs(batches, k: int, mode: str, seed: int, step: int) -> list[dict]:
@@ -528,7 +541,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     if stop_after is not None and stop_after < 0:
         raise ValueError("stop_after negatif olamaz")
     log_path = out / "log.jsonl"
-    if ckpt is not None:
+    if ckpt is not None and rank == 0:
         _archive_stale_log(log_path, step)
     log_fh = open(log_path, "a", encoding="utf-8") if rank == 0 else None
     if ckpt is not None and rank == 0:
@@ -586,10 +599,9 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
 
     if step == 0 and val_loss_first is None:
         rng_state = capture_rng()  # val ölçümü eğitim RNG'sini etkilemesin
-        val_loss_first = (_evaluate(model, val_stream, val_state0, train_cfg.eval_batches, device, autocast)
-                          if rank == 0 else None)
+        val_loss_first = _evaluate(model, val_stream, val_state0, train_cfg.eval_batches, device, autocast)
         restore_rng(rng_state)
-        if val_loss_first is not None:
+        if rank == 0 and val_loss_first is not None:
             log({"step": 0, "val_loss": val_loss_first})
 
     model.train()
@@ -617,7 +629,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             ).start()
             on_checkpoint = owned_uploader.on_checkpoint
         while step < train_cfg.total_steps and stop_after != 0:
-            if deadline_at is not None and time.monotonic() >= deadline_at:
+            deadline_due = deadline_at is not None and time.monotonic() >= deadline_at
+            if deadline_at is not None and _distributed_any(deadline_due, device):
                 if last_saved != step:
                     checkpoint()
                     last_saved = step
@@ -633,6 +646,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 with profiler.measure("data_wait"):
                     batches = [stream.next_batch() for _ in range(train_cfg.grad_accum)]
                 step_tokens = sum(x.numel() for x, _ in batches)
+                global_step_tokens = step_tokens * world_size
                 pos_kw = (random_position_kwargs(batches, rand_pos_offset, rand_pos_mode, train_cfg.seed, step)
                           if rand_pos_offset > 0 else None)
                 if position_fn is not None:
@@ -672,9 +686,9 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
                 continue
-            tok_count += step_tokens
-            tokens_seen += step_tokens
-            timed_tokens_seen += step_tokens
+            tok_count += global_step_tokens
+            tokens_seen += global_step_tokens
+            timed_tokens_seen += global_step_tokens
             if n_valid == 0:
                 # tamamen maskeli adım: optimizer (momentum/weight decay) ve adım sayacı ilerlemez
                 optimizer.zero_grad(set_to_none=True)
@@ -689,7 +703,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                     torch.nn.utils.clip_grad_norm_(model.parameters(), train_cfg.grad_clip)
                 optimizer.step()
                 optimizer.zero_grad(set_to_none=True)
-            timer.stop(step_tokens)
+            timer.stop(global_step_tokens)
             step += 1
             done_here += 1
             last_loss = loss_val
@@ -709,12 +723,13 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 tok_count, t_mark = 0, now
             validation_due = bool((train_cfg.eval_every and step % train_cfg.eval_every == 0)
                                   or step == train_cfg.total_steps)
-            if rank == 0 and val_stream is not None and validation_due:
+            if val_stream is not None and validation_due:
                 rng_state = capture_rng()
                 with profiler.measure("validation", gpu=True):
                     last_val = _evaluate(model, val_stream, val_state0, train_cfg.eval_batches, device, autocast)
                 restore_rng(rng_state)
-                log({"step": step, "val_loss": last_val})
+                if rank == 0:
+                    log({"step": step, "val_loss": last_val})
             if rank == 0 and growth_trial_hook is not None and validation_due:
                 response = growth_trial_hook({"step": step, "model": model, "optimizer": optimizer,
                                               "model_config": model_cfg, "train_config": train_cfg,
@@ -756,12 +771,6 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 if last_saved != step:
                     checkpoint()
                     last_saved = step
-                break
-            if deadline_at is not None and time.monotonic() >= deadline_at:
-                if last_saved != step:
-                    checkpoint()
-                    last_saved = step
-                deadline_reached = True
                 break
     finally:
         if rank == 0 and last_profile_step != step:
