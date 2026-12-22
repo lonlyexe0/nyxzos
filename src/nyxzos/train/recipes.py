@@ -2257,7 +2257,7 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
         val_family = val_family[:val_limit]
         val_composite = val_composite[:val_limit]
     assert not ({t["family_id"] for t in train_t} & {t["family_id"] for t in val_family})
-    held_compositions = {t.get("composition_id") for t in val_composite}
+    held_compositions = {t.get("composition_id") for t in val_composite} - {None}  # kimliksiz görev: denetim dışı
     assert not held_compositions.intersection(t.get("composition_id") for t in train_t)
     assert not any(t.get("template_holdout") or t.get("value_holdout") for t in train_t)
     # Üç ayrık sınama: değer (aynı şablon), şablon (aynı aile), aile (hiç görülmemiş).
