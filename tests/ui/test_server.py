@@ -90,6 +90,59 @@ def test_request_body_and_text_length_limits(tmp_path):
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
 
+def test_feedback_is_saved_for_assistant_and_stats_are_grouped_by_expert(tmp_path):
+    class ToolBrain:
+        def answer(self, text):
+            return {"answer": "Cevap: 84", "speaker": "Urania", "speaker_key": "mat",
+                    "route": ["mat"], "verified": True, "status": "dogrulandi",
+                    "tool": {"name": "arith", "expression": "12*7", "value": 84}}
+
+    app, thread, base = start(tmp_path, brain_factory=ToolBrain)
+    try:
+        chat_id = json.loads(request(base + "/api/chats", "POST", {})[2])["id"]
+        status, _, stream = request(base + f"/api/chats/{chat_id}/messages", "POST", {"content": "12 × 7 kaç?"})
+        assert status == 200
+        done = json.loads(next(line[6:] for line in stream.decode().splitlines() if line.startswith("data: ") and "message_id" in line))
+        message_id = done["message_id"]
+        messages = json.loads(request(base + f"/api/chats/{chat_id}/messages")[2])
+        answer = next(message for message in messages if message["role"] == "assistant")
+        assert answer["tools"] == ["arith"]
+        assert answer["status"] == "dogrulandi"
+
+        assert request(base + f"/api/chats/{chat_id}/messages/{message_id}/feedback", "POST",
+                       {"rating": "up", "note": "Açık ve doğru."})[0] == 200
+        stats = json.loads(request(base + "/api/stats")[2])
+        feedback = stats["by_expert"]["Urania"]["feedback"]
+        assert feedback == {"up": 1, "down": 0, "total": 1, "positive_rate": 1.0}
+        saved = json.loads(request(base + f"/api/chats/{chat_id}/messages")[2])
+        assert next(message for message in saved if message["id"] == message_id)["feedback"] == {
+            "rating": "up", "note": "Açık ve doğru.", "approved_for_training": False}
+        assert request(base + f"/api/chats/{chat_id}/messages/{message_id}/feedback", "POST",
+                       {"rating": "sideways"})[0] == 400
+        assert request(base + f"/api/chats/{chat_id}/messages/{message_id}/feedback", "POST",
+                       {"rating": []})[0] == 400
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_feedback_rejects_user_message_and_is_not_a_training_record(tmp_path):
+    app, thread, base = start(tmp_path)
+    try:
+        chat_id = json.loads(request(base + "/api/chats", "POST", {})[2])["id"]
+        request(base + f"/api/chats/{chat_id}/messages", "POST", {"content": "selam"})
+        messages = json.loads(request(base + f"/api/chats/{chat_id}/messages")[2])
+        user_message = next(message for message in messages if message["role"] == "user")
+        status, _, _ = request(base + f"/api/chats/{chat_id}/messages/{user_message['id']}/feedback",
+                               "POST", {"rating": "down"})
+        assert status == 404
+        tables = {row[0] for row in app.store.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "feedback" in tables
+        row = app.store.db.execute("SELECT approved_for_training FROM feedback").fetchone()
+        assert row is None  # kullanıcı mesajı için kayıt açılmaz
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
 def test_chat_donation_requires_consent_masks_pii_and_separates_origins(tmp_path, monkeypatch):
     from nyxzos.collect import donations
 

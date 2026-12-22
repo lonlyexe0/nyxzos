@@ -74,6 +74,7 @@
     const allowedAttrs = new Set([
       "type", "class", "data-action", "data-id", "title", "aria-label", "aria-expanded",
       "aria-pressed", "placeholder", "value", "style", "id", "for", "disabled",
+      "data-rating", "data-feedback-note",
     ]);
     const decode = (value) => String(value)
       .replace(/&amp;/g, "&")
@@ -314,6 +315,7 @@
             verified: true,
             status: "dogrulandi",
             route: ["mat"],
+            tools: ["arith"],
             created_at: nowIso(),
           },
         ],
@@ -484,6 +486,12 @@
       },
       async getMessages(id) {
         return (state.messages[id] || []).map((m) => Object.assign({}, m));
+      },
+      async submitFeedback(chatId, messageId, rating, note) {
+        const message = (state.messages[chatId] || []).find((item) => item.id === messageId && item.role === "assistant");
+        if (!message) throw new Error("Asistan mesajı bulunamadı");
+        message.feedback = { rating, note: note || "", approved_for_training: false };
+        return Object.assign({ ok: true }, message.feedback);
       },
       async streamMessage(id, content, handlers, signal) {
         const list = state.messages[id] || (state.messages[id] = []);
@@ -734,6 +742,14 @@
       getMessages(id) {
         return jsonFetch("/api/chats/" + encodeURIComponent(id) + "/messages");
       },
+      submitFeedback(chatId, messageId, rating, note) {
+        return jsonFetch("/api/chats/" + encodeURIComponent(chatId) + "/messages/" +
+          encodeURIComponent(messageId) + "/feedback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rating: rating, note: note || "" }),
+        });
+      },
       async streamMessage(id, content, handlers, signal) {
         const res = await fetch("/api/chats/" + encodeURIComponent(id) + "/messages", {
           method: "POST",
@@ -815,6 +831,7 @@
     chatFilter: "",
     currentChatId: null,
     messages: [],
+    feedbackDrafts: {},
     stats: {
       chats: 0,
       messages: 0,
@@ -1050,6 +1067,8 @@
           if (stCounts.dogrulandi) detailParts.push("dogr:" + stCounts.dogrulandi);
           if (stCounts.aracla_hesaplandi) detailParts.push("arac:" + stCounts.aracla_hesaplandi);
           if (stCounts.dogrulanamadi) detailParts.push("uyari:" + stCounts.dogrulanamadi);
+          const fb = (info && info.feedback) || {};
+          if (Number(fb.total || 0) > 0) detailParts.push("👍:" + Math.round(Number(fb.positive_rate || 0) * 100) + "%");
           const detailStr = detailParts.length ? " (" + detailParts.join(" ") + ")" : "";
           const tail = " " + bar + " " + ans + " (" + pct + "%)" + detailStr;
           const plain = "  " + tag + tail;
@@ -1701,6 +1720,12 @@
           F(" ~ " + role + " " + ".".repeat(dots)) +
           (badgeTxt ? ' <span class="' + badgeCls + '">' + esc(badgeTxt) + "</span>" : "");
         rows.push([hdrHtml, 1 + visLen(leftPlain) + 1 + dots + visLen(rightPlain)]);
+        if (Array.isArray(m.tools) && m.tools.length) {
+          const toolText = "araclar: " + m.tools.join(", ");
+          for (const line of wrapText(toolText, innerBw)) {
+            rows.push([" " + '<span class="tool">' + esc(line) + "</span>", 1 + visLen(line)]);
+          }
+        }
       }
 
       const topEdge = "." + "-".repeat(bw) + ".";
@@ -1725,6 +1750,21 @@
       }
 
       rows.push([" " + F(botEdge), 1 + visLen(botEdge)]);
+      if (m.role === "assistant" && m.id && !m._streaming) {
+        const saved = m.feedback;
+        const note = saved ? "" : (appState.feedbackDrafts[m.id] || "");
+        const feedbackText = saved
+          ? "geri bildirim: " + (saved.rating === "up" ? "👍" : "👎") + (saved.note ? " · not kaydedildi" : "")
+          : "geri bildirim: " +
+            B("[👍]", "message:feedback", ' data-id="' + esc(m.id) + '" data-rating="up" aria-label="Yanit olumlu"') + " " +
+            B("[👎]", "message:feedback", ' data-id="' + esc(m.id) + '" data-rating="down" aria-label="Yanit olumsuz"') + " " +
+            '<label class="sr-only" for="feedback-note-' + esc(m.id) + '">Istege bagli kisa geri bildirim notu</label>' +
+            '<input id="feedback-note-' + esc(m.id) + '" class="ascii-input" type="text" data-feedback-note="' +
+            esc(m.id) + '" aria-label="Istege bagli geri bildirim notu" maxlength="500" value="' + esc(note) +
+            '" placeholder="istege bagli not" style="width:20ch">';
+        const feedbackWidth = visLen(feedbackText.replace(/<[^>]*>/g, ""));
+        rows.push([" " + feedbackText, Math.min(innerBw + 1, feedbackWidth + 1)]);
+      }
     }
 
     return rows;
@@ -2175,7 +2215,21 @@
     const action = btn.dataset.action;
     const id = btn.dataset.id;
 
-    if (action === "panel:stats") {
+    if (action === "message:feedback") {
+      const message = appState.messages.find((item) => item.id === id && item.role === "assistant");
+      if (!message || !appState.currentChatId) return;
+      try {
+        const saved = await api.submitFeedback(appState.currentChatId, id, btn.dataset.rating,
+          appState.feedbackDrafts[id] || "");
+        message.feedback = { rating: saved.rating, note: saved.note || "", approved_for_training: false };
+        delete appState.feedbackDrafts[id];
+        appState.bannerErr = null;
+        await refreshStats();
+      } catch (err) {
+        appState.bannerErr = "geri bildirim kaydedilemedi (" + err.message + ")";
+      }
+      renderAll();
+    } else if (action === "panel:stats") {
       appState.activePanel = appState.activePanel === "stats" ? null : "stats";
       if (appState.activePanel === "stats") await refreshStats();
       renderAll();
@@ -2488,6 +2542,9 @@
     if (ev.target && ev.target.id === "memory-kind") appState.memoryKind = ev.target.value;
     if (ev.target && ev.target.id === "memory-edit-text") appState.memoryEditText = ev.target.value;
     if (ev.target && ev.target.id === "memory-edit-confidence") appState.memoryEditConfidence = ev.target.value;
+    if (ev.target && ev.target.dataset && ev.target.dataset.feedbackNote) {
+      appState.feedbackDrafts[ev.target.dataset.feedbackNote] = ev.target.value;
+    }
   });
 
   nxEl.addEventListener("focusout", (ev) => {

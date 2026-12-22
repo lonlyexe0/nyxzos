@@ -112,7 +112,8 @@ def test_app_js_api_routes_and_sse_events_match_ui_contract():
     js = APP_JS.read_text(encoding="utf-8")
 
     # Sözleşmedeki ana API yolları hem ui/__init__.py'de hem app.js'de mevcut olmalı
-    for route_re in (r"/api/chats", r"/api/stats", r"/api/settings", r"/api/memory", r"/api/curiosity", r"text/event-stream"):
+    for route_re in (r"/api/chats", r"/api/stats", r"/api/settings", r"/api/memory", r"/api/curiosity",
+                     r"/feedback", r"text/event-stream"):
         assert re.search(route_re, contract), f"Sözleşmede eksik: {route_re}"
         assert re.search(route_re, js), f"app.js içinde eksik: {route_re}"
 
@@ -128,6 +129,19 @@ def test_app_js_api_routes_and_sse_events_match_ui_contract():
     assert re.search(r'jsonFetch\("/api/memory\?"\s*\+\s*params\.toString\(\)\)', js)
     assert re.search(r'jsonFetch\("/api/memory/"\s*\+\s*encodeURIComponent\(id\),\s*\{\s*method:\s*"DELETE"\s*\}\)', js)
     assert re.search(r'jsonFetch\("/api/curiosity"\)', js)
+
+
+def test_feedback_controls_and_tool_line_are_part_of_chat_message_rendering():
+    js = APP_JS.read_text(encoding="utf-8")
+    contract = UI_INIT.read_text(encoding="utf-8")
+    assert "/feedback" in js
+    assert 'data-action="message:feedback"' in js or '"message:feedback"' in js
+    assert "tools" in js and "feedback" in js
+    assert "aria-label" in js
+    assert "araclar: " in js
+    assert "dogrulandi" in js and "aracla_hesaplandi" in js and "dogrulanamadi" in js
+    assert "messages/<mid>/feedback" in contract
+    assert "positive_rate" in js
 
 
 def test_mnemosyne_and_pandora_panels_use_contract_endpoints_and_ascii_layout():

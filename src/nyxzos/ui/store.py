@@ -38,8 +38,14 @@ class Store:
         CREATE TABLE IF NOT EXISTS messages(
           id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
           role TEXT NOT NULL CHECK(role IN ('user','assistant')), content TEXT NOT NULL,
-          speaker TEXT, speaker_key TEXT, verified INTEGER, route TEXT, status TEXT, tok_s REAL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+          speaker TEXT, speaker_key TEXT, verified INTEGER, route TEXT, status TEXT, tok_s REAL,
+          tools TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         CREATE INDEX IF NOT EXISTS messages_chat_idx ON messages(chat_id, created_at);
+        CREATE TABLE IF NOT EXISTS feedback(
+          message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+          rating TEXT NOT NULL CHECK(rating IN ('up','down')), note TEXT NOT NULL DEFAULT '',
+          approved_for_training INTEGER NOT NULL DEFAULT 0 CHECK(approved_for_training IN (0,1)),
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
         # Backward-compatible migrations for databases created by earlier UI versions.
@@ -48,6 +54,8 @@ class Store:
             self.db.execute("ALTER TABLE messages ADD COLUMN status TEXT")
         if "tok_s" not in columns:
             self.db.execute("ALTER TABLE messages ADD COLUMN tok_s REAL")
+        if "tools" not in columns:
+            self.db.execute("ALTER TABLE messages ADD COLUMN tools TEXT NOT NULL DEFAULT '[]'")
         defaults = DEFAULT_SETTINGS | (initial_settings or {})
         for key, value in defaults.items():
             self.db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (key, json.dumps(value)))
@@ -95,14 +103,20 @@ class Store:
             item = dict(row)
             item["verified"] = None if item["verified"] is None else bool(item["verified"])
             item["route"] = json.loads(item["route"]) if item["route"] else []
+            item["tools"] = json.loads(item["tools"]) if item.get("tools") else []
+            feedback = self.db.execute("SELECT rating,note,approved_for_training FROM feedback WHERE message_id=?",
+                                       (item["id"],)).fetchone()
+            item["feedback"] = (None if feedback is None else {
+                "rating": feedback["rating"], "note": feedback["note"],
+                "approved_for_training": bool(feedback["approved_for_training"])})
             out.append(item)
         return out
 
     @_serialized
-    def add_message(self, chat_id: str, role: str, content: str, *, speaker=None, speaker_key=None, verified=None, route=None, status=None, tok_s=None) -> str:
+    def add_message(self, chat_id: str, role: str, content: str, *, speaker=None, speaker_key=None, verified=None, route=None, status=None, tok_s=None, tools=None) -> str:
         mid = str(uuid.uuid4())
-        self.db.execute("INSERT INTO messages(id,chat_id,role,content,speaker,speaker_key,verified,route,status,tok_s) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                        (mid, chat_id, role, content, speaker, speaker_key, None if verified is None else int(verified), json.dumps(route or [], ensure_ascii=False), status, tok_s))
+        self.db.execute("INSERT INTO messages(id,chat_id,role,content,speaker,speaker_key,verified,route,status,tok_s,tools) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (mid, chat_id, role, content, speaker, speaker_key, None if verified is None else int(verified), json.dumps(route or [], ensure_ascii=False), status, tok_s, json.dumps(tools or [], ensure_ascii=False)))
         if role == "user":
             self.db.execute("UPDATE chats SET title=CASE WHEN title='Yeni sohbet' THEN ? ELSE title END,updated_at=CURRENT_TIMESTAMP WHERE id=?",
                             (content[:40], chat_id))
@@ -110,6 +124,17 @@ class Store:
             self.db.execute("UPDATE chats SET updated_at=CURRENT_TIMESTAMP WHERE id=?", (chat_id,))
         self.db.commit()
         return mid
+
+    @_serialized
+    def save_feedback(self, chat_id: str, message_id: str, rating: str, note: str = "") -> bool:
+        row = self.db.execute("SELECT role FROM messages WHERE id=? AND chat_id=?", (message_id, chat_id)).fetchone()
+        if row is None or row["role"] != "assistant":
+            return False
+        self.db.execute("INSERT INTO feedback(message_id,rating,note,approved_for_training) VALUES(?,?,?,0) "
+                        "ON CONFLICT(message_id) DO UPDATE SET rating=excluded.rating,note=excluded.note,"
+                        "approved_for_training=0,created_at=CURRENT_TIMESTAMP", (message_id, rating, note))
+        self.db.commit()
+        return True
 
     @_serialized
     def stats(self) -> dict[str, Any]:
@@ -120,6 +145,17 @@ class Store:
             item["answers"] += row["n"]
             if row["status"] in item["status"]:
                 item["status"][row["status"]] += row["n"]
+        for row in self.db.execute("SELECT m.speaker, f.rating, count(*) AS n FROM feedback f "
+                                   "JOIN messages m ON m.id=f.message_id GROUP BY m.speaker,f.rating"):
+            name = row["speaker"] or "Nyx"
+            item = by_expert.setdefault(name, {"answers": 0, "status": {"dogrulandi": 0,
+                                     "aracla_hesaplandi": 0, "dogrulanamadi": 0}})
+            item.setdefault("feedback", {"up": 0, "down": 0, "total": 0, "positive_rate": 0.0})
+            item["feedback"][row["rating"]] = int(row["n"])
+        for item in by_expert.values():
+            counts = item.setdefault("feedback", {"up": 0, "down": 0, "total": 0, "positive_rate": 0.0})
+            counts["total"] = counts["up"] + counts["down"]
+            counts["positive_rate"] = (counts["up"] / counts["total"]) if counts["total"] else 0.0
         today = self.db.execute("SELECT count(*) FROM messages WHERE date(created_at)=date('now')").fetchone()[0]
         avg = self.db.execute("SELECT avg(tok_s) FROM (SELECT tok_s FROM messages WHERE role='assistant' AND tok_s IS NOT NULL ORDER BY rowid DESC LIMIT 20)").fetchone()[0]
         return {"chats": self.db.execute("SELECT count(*) FROM chats").fetchone()[0],

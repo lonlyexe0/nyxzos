@@ -631,6 +631,17 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 if not isinstance(content,str) or not content.strip(): return self._json(400,{"error":"content metin olmalı"})
                 if len(content) > 20_000: return self._json(400,{"error":"content en fazla 20.000 karakter olabilir"})
                 return self._stream(cid,content)
+            if len(parts)==6 and parts[0]=="api" and parts[1]=="chats" and parts[3]=="messages" and parts[5]=="feedback":
+                cid, mid = parts[2], parts[4]
+                if not store.get_chat(cid): return self._json(404,{"error":"Sohbet bulunamadı"})
+                rating, note = data.get("rating"), data.get("note", "")
+                if not isinstance(rating, str) or rating not in {"up", "down"}:
+                    return self._json(400,{"error":"rating 'up' veya 'down' olmalı"})
+                if not isinstance(note, str): return self._json(400,{"error":"note metin olmalı"})
+                if len(note) > 500: return self._json(400,{"error":"note en fazla 500 karakter olabilir"})
+                if not store.save_feedback(cid, mid, rating, note.strip()):
+                    return self._json(404,{"error":"Asistan mesajı bulunamadı"})
+                return self._json(200,{"ok":True,"rating":rating,"note":note.strip(),"approved_for_training":False})
             if len(parts)==4 and parts[0]=="api" and parts[1]=="chats" and parts[3]=="donate":
                 return self._donate_chat(parts[2], data)
             return self._json(404,{"error":"Bulunamadı"})
@@ -741,7 +752,7 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 for i in range(0,len(answer),24): emit("token",{"text":answer[i:i+24]})
                 elapsed=time.monotonic()-start
                 tok_s=len(answer.split())/elapsed if elapsed else 0
-                mid=store.add_message(cid,"assistant",answer,speaker=speaker,speaker_key=key,verified=result.get("verified"),route=route,status=status,tok_s=tok_s)
+                mid=store.add_message(cid,"assistant",answer,speaker=speaker,speaker_key=key,verified=result.get("verified"),route=route,status=status,tok_s=tok_s,tools=self._tool_names(result))
                 emit("done",{"message_id":mid,"tok_s":tok_s,"elapsed_s":elapsed})
             except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):
                 return
@@ -841,7 +852,8 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                     token_count = len([e for e in []])
                 tok_s = token_count / elapsed if elapsed else 0.0
                 mid = store.add_message(cid, "assistant", visible, speaker=speaker, speaker_key=key,
-                                        verified=verified, route=route, status=status, tok_s=tok_s)
+                                        verified=verified, route=route, status=status, tok_s=tok_s,
+                                        tools=self._tool_names(result))
                 emit("done", {"message_id": mid, "tok_s": tok_s, "elapsed_s": elapsed})
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 close = getattr(events, "close", None)
@@ -865,6 +877,22 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             if result.get("verified") is True: return "dogrulandi"
             if result.get("verified") is False or result.get("fallback") or result.get("intent")=="not_yet": return "dogrulanamadi" if result.get("intent")!="not_yet" else "henuz_egitilmedi"
             return None
+        def _tool_names(self, result):
+            names = []
+            tools = result.get("tools_used", [])
+            if isinstance(tools, str): tools = [tools]
+            if isinstance(tools, (list, tuple)):
+                for item in tools:
+                    name = item.get("name") if isinstance(item, dict) else item
+                    if isinstance(name, str) and name.strip(): names.append(name.strip())
+            tool = result.get("tool")
+            if isinstance(tool, dict) and isinstance(tool.get("name"), str): names.append(tool["name"])
+            verification = result.get("verification")
+            if isinstance(verification, dict) and isinstance(verification.get("arac"), dict):
+                name = verification["arac"].get("name")
+                if isinstance(name, str): names.append(name)
+            if isinstance(result.get("code_run"), dict): names.append("pyrun")
+            return list(dict.fromkeys(names))
         def _memory_command(self,text):
             if memory_path is None:
                 return "Bellek kapalı; brain config memory_db içermiyor.", "bellek"
