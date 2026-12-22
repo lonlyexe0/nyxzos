@@ -120,6 +120,87 @@ def plan_summary(plan: dict) -> dict:
         "question_count": len(plan["questions"])}
 
 
+# ------------------------------------------------------------------ başlangıç kaynağı (depo ↔ yerel)
+def _step_of(gen) -> int:
+    return int(json.loads((Path(gen) / "state.json").read_text(encoding="utf-8"))["step"])
+
+
+def resolve_start(run: Path, upload_dir: Path | None, upload_run: str, tok_dir: Path | None,
+                  restore_root: Path | None = None) -> tuple[Path, str]:
+    """Colab'da her oturum boş VM: yerel run yoksa/eskiyse depodaki en yeni DOĞRULANMIŞ V5 nesli kurulur.
+    - depo adımı > yerel adım (veya yerel yok) → restore_latest(depo → run); tokenizer/ yoksa --tok'tan, LATEST yazılır.
+      Restore edilemezse ve yerel V4 eski biçimdeyse SystemExit (depoda daha ileri kayıt varken ASLA v4-reset yok).
+    - depo adımı < yerel adım → yerel kullanılır, uyarı.
+    restore_root verilirse (--dry-plan) depo oraya açılır, run dizinine dokunulmaz. Dönen: (nesil, kaynak açıklaması)."""
+    import shutil
+    import warnings
+
+    from nyxzos.train.checkpoint import latest_checkpoint
+    from nyxzos.train.loop import is_v4_legacy_data_state
+
+    local = latest_checkpoint(run)
+    local_step = _step_of(local) if local is not None else -1
+    local_state = json.loads((local / "state.json").read_text(encoding="utf-8")) if local is not None else {}
+    local_v4 = is_v4_legacy_data_state((local_state.get("data_state") or {}).get("train"))
+    local_desc = (f"V4 arşivi ({local_step})" if local_v4 else f"yerel V5 (adım {local_step})") if local else None
+    if upload_dir is None:
+        if local is None:
+            raise SystemExit(f"geçerli checkpoint yok: {run} (ve --upload-dir verilmedi)")
+        return local, local_desc
+    from nyxzos.train.upload import LocalDirBackend, list_records, restore_latest
+
+    backend = LocalDirBackend(upload_dir)
+    recs = list_records(backend, upload_run)
+    remote_step = max((int(r["step"]) for r in recs if "step" in r), default=-1)
+    if remote_step > local_step:
+        dest = Path(restore_root) if restore_root is not None else Path(run)
+        got = restore_latest(backend, upload_run, dest, require_optimizer=True)
+        if got is None or int(got["step"]) <= local_step:
+            raise SystemExit(f"depoda adım {remote_step} kaydı var ama doğrulanmış V5 nesli kurulamadı "
+                             f"({(got or {}).get('skipped') or 'kayıt geçersiz'}); "
+                             + ("V4 eski durumundan yeniden başlatılmadı (tekrar eğitim riski)." if local_v4 else
+                                "yerel checkpoint daha eski; başlatılmadı."))
+        gen = Path(got["path"])
+        if restore_root is None:
+            if not (Path(run) / "tokenizer" / "tokenizer.json").is_file():
+                if tok_dir is None:
+                    raise SystemExit("depodan kurulan run'da tokenizer/ yok: --tok verin")
+                shutil.copytree(tok_dir, Path(run) / "tokenizer", dirs_exist_ok=True)
+            tmp = Path(run) / ".LATEST.tmp"
+            tmp.write_text(gen.name + "\n", encoding="utf-8")
+            tmp.replace(Path(run) / "LATEST")
+        return gen, f"depo (adım {got['step']})" + (f" | {local_desc}" if local_desc else "")
+    if local is None:
+        raise SystemExit(f"ne yerel checkpoint ne depoda kayıt var: {run}, run={upload_run}")
+    if 0 <= remote_step < local_step:
+        warnings.warn(f"depodaki en yeni adım ({remote_step}) yerelden ({local_step}) eski: yerel kullanılıyor",
+                      stacklevel=2)
+    return local, local_desc + (f" | depo (adım {remote_step})" if remote_step >= 0 else " | depo boş")
+
+
+def _tr_int(n: int) -> str:
+    return f"{int(n):,}".replace(",", ".")
+
+
+def plan_lines(state: dict, summary: dict) -> list[str]:
+    """--dry-plan insan okunur satırları: kaynak, başlangıç dosyası + dosya içi konum, V4 token notu."""
+    lines = [f"kaynak: {summary.get('kaynak')}"]
+    tr = (state.get("data_state") or {}).get("train") or {}
+    if tr.get("kind") == "parquet":
+        srcs = tr.get("sources") or []
+        i = int(tr.get("file_index", 0))
+        name = Path(srcs[i]["path"]).name if i < len(srcs) else "?"
+        lines.append(f"başlangıç: {name} (row group {tr.get('row_group')}, satır {tr.get('row')}); "
+                     f"tüketilen batch {tr.get('consumed_batches')}")
+    elif "first_remaining" in summary:
+        lines.append(f"başlangıç: {summary['first_remaining']} (row group 0, satır 0); "
+                     f"atlanan son V4 dosyası {summary['last_file']}")
+    v4_tokens = summary.get("v4_tokens") or ((state.get("meta") or {}).get("data_resume") or {}).get("v4_tokens")
+    if v4_tokens:
+        lines.append(f"V4'ün gördüğü {_tr_int(v4_tokens)} token tekrar edilmez")
+    return lines
+
+
 # ------------------------------------------------------------------ eğitim
 def v5_train_config(saved: dict, *, total_steps: int, max_minutes: float | None):
     from nyxzos.common.config import TrainConfig
@@ -153,14 +234,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-plan", action="store_true", help="yalnız planı yazdır, eğitme")
     a = ap.parse_args(argv)
 
+    import tempfile
+
     from nyxzos.common.interfaces import load_tokenizer
     from nyxzos.train.checkpoint import latest_checkpoint
     from nyxzos.train.loop import is_v4_legacy_data_state, model_config_from_dict
 
-    gen = latest_checkpoint(a.run)
-    if gen is None:
-        raise SystemExit(f"geçerli checkpoint yok: {a.run}")
-    state = json.loads((gen / "state.json").read_text(encoding="utf-8"))
+    tmp = tempfile.TemporaryDirectory(prefix="v4c-plan-") if a.dry_plan else None
+    try:
+        gen, source = resolve_start(a.run, a.upload_dir, a.upload_run or a.run.name, a.tok,
+                                    restore_root=Path(tmp.name) if tmp else None)
+        state = json.loads((gen / "state.json").read_text(encoding="utf-8"))
+    finally:
+        if tmp is not None:
+            tmp.cleanup()
     tok = load_tokenizer(a.tok or a.run / "tokenizer")
     if state.get("tokenizer_hash") and state["tokenizer_hash"] != tok.hash:
         raise SystemExit("tokenizer hash'i checkpoint ile uyuşmuyor")
@@ -175,10 +262,17 @@ def main(argv: list[str] | None = None) -> int:
         if not train_state or train_state.get("kind") != "parquet":
             raise SystemExit("checkpoint ne V4 eski durumu ne V5 parquet durumu taşıyor")
         files = [Path(s["path"]) for s in train_state["sources"]]
-        questions = json.loads(bench_file.read_text(encoding="utf-8")) if bench_file.is_file() else \
-            load_v4_questions(a.benchmark_file)
+        # yeni VM'de run dizini depodan kurulur; soru dosyası yoksa --benchmark-file'dan yeniden bölünür
+        questions = load_v4_questions(a.benchmark_file) if a.benchmark_file else (
+            json.loads(bench_file.read_text(encoding="utf-8")) if bench_file.is_file() else [])
+        if train_state.get("benchmark_paths") and not questions:
+            raise SystemExit("checkpoint sızıntı filtresi sınav sorularıyla kuruldu: --benchmark-file verin "
+                             "(filtre sürümü checkpoint'le eşleşmeli)")
         summary = {"resume": "v5-parquet", "remaining_count": len(files), "step": int(state["step"]),
                    "data_resume": (state.get("meta") or {}).get("data_resume")}
+    summary["kaynak"] = source
+    for line in plan_lines(state, summary):
+        print(line)
     print(json.dumps(summary, ensure_ascii=False, indent=1, default=str))
     if a.dry_plan:
         return 0
