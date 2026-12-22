@@ -158,9 +158,29 @@ def test_generate_max_new_is_a_hard_upper_bound_in_implementation():
 def test_model_summary_only_reports_loaded_parameters_and_distinguishes_demo_source():
     source = (ROOT / "src/nyxzos/ui/__main__.py").read_text(encoding="utf-8")
     assert "sum(int(param.numel()) for param in loaded.model.parameters())" in source
-    assert 'source = "demo"' in source
-    assert 'source = "içe aktarılmış V4"' in source
     assert '"demo (eğitilmemiş)" if run.name.casefold() == "demo" else "eğitilmemiş"' in source
+    # kaynak etiketi davranışı (kaynak metni değil): demo / V4 arşivi / V5 deposu / yerel
+    import json as _json
+    import tempfile
+
+    from nyxzos.ui.__main__ import _model_provenance
+
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        demo = base / "demo"
+        demo.mkdir()
+        assert _model_provenance(demo, {}) == "demo"
+        v4 = base / "kalliope_v4"
+        v4.mkdir()
+        (v4 / "import.json").write_text(_json.dumps({"archive_sha256": "ab" * 32, "source_name": "nyx-v4-A.tar"}))
+        assert _model_provenance(v4, {}) == "V4 arşivi"
+        v5 = base / "kalliope_v5_25000"
+        v5.mkdir()
+        (v5 / "import.json").write_text(_json.dumps({"archive_sha256": "cd" * 32, "source_name": "ckpt-00025000-x.tar"}))
+        assert _model_provenance(v5, {}) == "V5 deposu"
+        local = base / "yerel"
+        local.mkdir()
+        assert _model_provenance(local, {}) == "yerel model"
 
 
 def test_ui_handles_bounded_body_and_repeated_small_requests(tmp_path: Path):
