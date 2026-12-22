@@ -27,6 +27,14 @@ def test_education_panel_renders_expert_history_sources_and_latest_eval_metadata
     assert 'item.command' in js and 'item.date' in js
 
 
+def test_education_panel_exposes_training_diagnostics_and_empty_values():
+    js = APP_JS.read_text(encoding="utf-8")
+    for metric in ("grad_norm", "lr", "tok_s", "peak_mem_mb", "data_wait_s", "compute_s",
+                   "checkpoint_write_s", "upload_s", "data_sources", "growth_events"):
+        assert metric in js
+    assert "veri yok" in js
+
+
 def test_index_loads_style_and_app_relatively_and_server_serves_them(tmp_path: Path):
     html = INDEX_HTML.read_text(encoding="utf-8")
 

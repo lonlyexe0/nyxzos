@@ -421,13 +421,15 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 except (OSError, ValueError):
                     upload = {"status": "okunamadı"}
                 break
+        data_state = state.get("data_state") if isinstance(state.get("data_state"), dict) else {}
         return {"name": rel, "model_name": meta.get("model_name") or meta.get("name") or run_dir.name,
                 "params": params, "step": step, "total_tokens": tokens,
                 "last_checkpoint": checkpoint_time, "schema_version": state.get("schema_version", meta.get("schema_version")),
                 "meta": meta, "source": source, "latest": latest, "upload": upload,
                 "model_config": model_cfg, "training_config": state.get("train_config") or meta.get("training_config") or {},
                 "parent": state.get("parent") or meta.get("parent"),
-                "growth_history": state.get("growth_history") or meta.get("growth_history") or []}
+                "growth_history": state.get("growth_history") or meta.get("growth_history") or [],
+                "data_state": data_state}
 
     def _list_runs():
         found = {}
@@ -450,7 +452,12 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
         return [found[key] for key in sorted(found)]
 
     def _run_series(run_dir, keys, limit):
-        allowed = {"step", "elapsed_s", "loss", "val_loss", "lr", "grad_norm", "tok_s", "peak_mem_mb", "profil"}
+        phase_keys = {"data_wait_s": "data_wait", "compute_s": "compute", "optimizer_s": "optimizer",
+                      "validation_s": "validation", "checkpoint_prepare_s": "checkpoint_prepare",
+                      "checkpoint_write_s": "checkpoint_write", "upload_enqueue_s": "upload_enqueue",
+                      "resume_s": "resume", "model_load_s": "model_load"}
+        allowed = {"step", "elapsed_s", "loss", "val_loss", "lr", "grad_norm", "tok_s", "peak_mem_mb", "profil",
+                   "cpu_util_pct", "upload_s", *phase_keys}
         requested = [key for key in keys if key in allowed]
         records = []
         try:
@@ -500,6 +507,13 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                     value = nested.get("end_to_end_tok_s")
                 elif key == "peak_mem_mb" and value is None:
                     value = nested.get("gpu_run_peak_allocated_mb", nested.get("gpu_max_allocated_mb"))
+                elif key in phase_keys:
+                    phases = nested.get("phase_seconds") if isinstance(nested.get("phase_seconds"), dict) else {}
+                    value = phases.get(phase_keys[key])
+                elif key == "cpu_util_pct" and value is None:
+                    value = nested.get("cpu_util_pct")
+                elif key == "upload_s":
+                    value = None
                 elif key == "profil" and row.get("event") == "profil":
                     profile_rows.append({"step": row.get("step"), "values": nested})
                     continue
@@ -516,6 +530,29 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             ] if limit > 1 else [profile_rows[-1]]
 
         info = _run_info(run_dir)
+        upload = info.get("upload") or {}
+        upload_seconds = next((upload.get(field) for field in
+            ("son_yukleme_suresi_s", "checkpoint_upload_seconds", "upload_seconds", "upload_duration_s")
+            if isinstance(upload.get(field), (int, float)) and not isinstance(upload.get(field), bool)), None)
+        if "upload_s" in requested and upload_seconds is not None:
+            step = upload.get("son_adim", upload.get("step"))
+            series["upload_s"] = [{"step": step, "value": upload_seconds}]
+        data_state = info.get("data_state") or {}
+        train_data = data_state.get("train") if isinstance(data_state.get("train"), dict) else data_state
+        source_consumption = train_data.get("source_consumption") if isinstance(train_data, dict) else None
+        if not isinstance(source_consumption, dict) and isinstance(train_data, dict):
+            names, streams = train_data.get("names"), train_data.get("streams")
+            if isinstance(names, list) and isinstance(streams, list):
+                combined = {}
+                for name, stream in zip(names, streams):
+                    consumed = stream.get("source_consumption") if isinstance(stream, dict) else None
+                    if isinstance(consumed, dict):
+                        for source, count in consumed.items():
+                            if isinstance(count, (int, float)) and not isinstance(count, bool):
+                                combined[source] = combined.get(source, 0) + count
+                    elif isinstance(consumed, (int, float)) and not isinstance(consumed, bool):
+                        combined[str(name)] = combined.get(str(name), 0) + consumed
+                source_consumption = combined or None
         train_cfg = info.get("training_config") or {}
         target_steps = train_cfg.get("total_steps")
         speed_steps_s = None
@@ -552,7 +589,11 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             pass
         return {"run": info["name"], "series": series, "eta": eta_text, "eta_seconds": eta_seconds,
                 "steps_per_second": speed_steps_s,
-                "cost_estimate": cost}
+                "cost_estimate": cost, "growth_events": info.get("growth_history") or [],
+                "data_sources": source_consumption if isinstance(source_consumption, dict) and source_consumption else None,
+                "upload": {"last_upload": upload.get("son_yukleme_zamani", upload.get("last_upload")),
+                           "last_verified": upload.get("son_dogrulama_zamani", upload.get("verified")),
+                           "duration_s": upload_seconds}}
 
     def _expert_snapshot():
         """Cache live availability and optional per-run metadata from Brain config."""

@@ -830,16 +830,22 @@ def _write_run_fixture(root, name="kalliope"):
         "meta": {"git_commit": "abc123", "dataset_id": "fixture", "dataset_version": "v2",
                  "data_resume": {"shard": 2}, "hardware_profile": "a100_40"},
         "growth_history": [{"step": 2, "kind": "width_growth", "accepted": True}],
+        "data_state": {"train": {"kind": "weighted_parquet", "names": ["tr", "en"],
+            "streams": [{"source_consumption": {"tr_docs": 12}},
+                        {"source_consumption": {"en_docs": 3}}]}},
     }), encoding="utf-8")
     (run / "log.jsonl").write_text("\n".join([
         json.dumps({"step": 1, "loss": 2.0, "val_loss": 2.2, "lr": 0.001, "grad_norm": 1.2}),
         json.dumps({"event": "profil", "step": 1, "end_to_end_wall_s": 10, "end_to_end_tok_s": 40,
-                    "gpu_run_peak_allocated_mb": 100}),
+                    "gpu_run_peak_allocated_mb": 100,
+                    "phase_seconds": {"data_wait": 0.7, "compute": 2.1, "validation": 0.4}}),
         json.dumps({"step": 2, "loss": 1.5, "val_loss": 1.8}),
         json.dumps({"event": "profil", "step": 3, "end_to_end_wall_s": 12, "end_to_end_tok_s": 60,
-                    "gpu_run_peak_allocated_mb": 110}),
+                    "gpu_run_peak_allocated_mb": 110,
+                    "phase_seconds": {"data_wait": 0.3, "compute": 2.4, "validation": 0.5}}),
     ]) + "\n", encoding="utf-8")
-    (run / "upload_status.json").write_text(json.dumps({"son_yukleme_zamani": "today", "son_dogrulama_zamani": "verified"}))
+    (run / "upload_status.json").write_text(json.dumps({"son_yukleme_zamani": "today",
+        "son_dogrulama_zamani": "verified", "son_yukleme_suresi_s": 3.5}))
     (run / "eval_report.json").write_text(json.dumps({"expert": "dil", "metrics": {"accuracy_pct": 72.0}}))
     (run / "math_suite.json").write_text(json.dumps({"expert": "dil", "created_at": "2026-12-21T12:00:00Z",
         "command": "python -m nyxzos.eval.math_suite --runs kalliope", "metrics": {"accuracy_pct": 75.0}}))
@@ -868,10 +874,16 @@ def test_runs_series_and_experts_endpoints_read_real_fixture_data(tmp_path, monk
         assert row["params"] == 4208 and row["source"] == "eğitilmiş"
         assert row["meta"]["dataset_id"] == "fixture" and row["upload"]["son_dogrulama_zamani"] == "verified"
 
-        series = json.loads(request(base + "/api/runs/kalliope/series?keys=loss,val_loss,tok_s,peak_mem_mb,profil&limit=2")[2])
+        series = json.loads(request(base + "/api/runs/kalliope/series?keys=loss,val_loss,lr,grad_norm,tok_s,peak_mem_mb,data_wait_s,compute_s,validation_s,upload_s,profil&limit=2")[2])
         assert len(series["series"]["loss"]) == 2
         assert series["series"]["tok_s"][-1]["value"] == 60
         assert series["series"]["peak_mem_mb"][-1]["value"] == 110
+        assert series["series"]["data_wait_s"][-1]["value"] == 0.3
+        assert series["series"]["compute_s"][-1]["value"] == 2.4
+        assert series["series"]["validation_s"][-1]["value"] == 0.5
+        assert series["series"]["upload_s"][-1]["value"] == 3.5
+        assert series["data_sources"] == {"tr_docs": 12, "en_docs": 3}
+        assert series["growth_events"][0]["kind"] == "width_growth"
         assert series["eta_seconds"] == 2 and isinstance(series["cost_estimate"], str)
         monkeypatch.setenv("NYXZOS_HOURLY_CREDIT", "2.5")
         priced = json.loads(request(base + "/api/runs/kalliope/series?keys=tok_s")[2])
@@ -892,6 +904,24 @@ def test_runs_series_and_experts_endpoints_read_real_fixture_data(tmp_path, monk
         math_eval = next(item for item in dil["eval_results"] if item["kind"] == "math_suite")
         assert math_eval["date"] == "2026-12-21T12:00:00Z"
         assert math_eval["command"].startswith("python -m nyxzos.eval.math_suite")
+    finally:
+        app.shutdown(); thread.join(); app.server_close(); app.store.close()
+
+
+def test_run_series_reports_missing_consumption_and_upload_duration_as_empty(tmp_path):
+    run = _write_run_fixture(tmp_path / "runs")
+    generation = run / "gen-00000003"
+    state = json.loads((generation / "state.json").read_text(encoding="utf-8"))
+    state.pop("data_state", None)
+    (generation / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    (run / "upload_status.json").write_text(json.dumps({"son_yukleme_zamani": "today"}), encoding="utf-8")
+    app, thread, base = start(tmp_path, lambda: type("Brain", (), {"answer": lambda self, text: {"answer": "ok"}})())
+    try:
+        response = json.loads(request(base + "/api/runs/kalliope/series?keys=upload_s,data_wait_s")[2])
+        assert response["data_sources"] is None
+        assert response["upload"]["duration_s"] is None
+        assert response["series"]["upload_s"] == []
+        assert response["series"]["data_wait_s"]
     finally:
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
