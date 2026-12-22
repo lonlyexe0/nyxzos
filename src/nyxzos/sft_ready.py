@@ -144,6 +144,29 @@ def inspect(*, pilot: Path, parent: Path, config_path: Path = DEFAULT_CONFIG,
     replay_path = Path(replay_spec).expanduser() if replay_spec and not str(replay_spec).startswith("${") else None
     replay_exists = bool(replay_path and replay_path.is_dir() and
                          (any(replay_path.rglob("*.parquet")) or (replay_path / "index.json").is_file()))
+    replay_manifest: dict[str, Any] = {}
+    replay_manifest_error = None
+    if replay_path and (replay_path / "replay_pool.json").is_file():
+        try:
+            loaded_manifest = json.loads((replay_path / "replay_pool.json").read_text(encoding="utf-8"))
+            if isinstance(loaded_manifest, dict):
+                replay_manifest = loaded_manifest
+            else:
+                replay_manifest_error = "replay_pool.json nesne değil"
+        except (OSError, ValueError) as exc:
+            replay_manifest_error = f"replay_pool.json okunamadı: {exc}"
+    replay_complete = replay_manifest.get("complete") if "complete" in replay_manifest else None
+    replay_warning = None
+    if replay_complete is False:
+        actual = replay_manifest.get("actual_tokens", "?")
+        requested = replay_manifest.get("requested_tokens", "?")
+        if isinstance(actual, int) and isinstance(requested, int):
+            replay_warning = ("replay havuzu hedef token sayısına ulaşmadı "
+                              f"({actual:,}/{requested:,})")
+        else:
+            replay_warning = f"replay havuzu hedef token sayısına ulaşmadı ({actual}/{requested})"
+    elif replay_manifest_error:
+        replay_warning = replay_manifest_error
     state, parent_error = _parent_state(parent)
     parent_hash = (state or {}).get("tokenizer_hash")
     tokenizer_path_value = _expand(config.get("tokenizer"))
@@ -221,6 +244,9 @@ def inspect(*, pilot: Path, parent: Path, config_path: Path = DEFAULT_CONFIG,
                                                                   "error": leak_error},
             "replay": {"path": str(replay_path) if replay_path else None, "exists": replay_exists,
                        "ratio": replay_ratio,
+                       "complete": replay_complete, "actual_tokens": replay_manifest.get("actual_tokens"),
+                       "requested_tokens": replay_manifest.get("requested_tokens"),
+                       "warning": replay_warning,
                        "command": 'python -m nyxzos data replay-pool --parquet "$NYXZOS_REPLAY_SOURCE" '
                                   '--tokens <hedef_token> --out "$NYXZOS_SFT_REPLAY_DATA"'},
             "parent": {"path": str(parent), "exists": state is not None, "error": parent_error,
@@ -257,6 +283,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Replay havuzu: {'var' if replay['exists'] else 'yok'} · oran {replay['ratio']:.0%}")
     if not replay["exists"]:
         print("Üretim komutu: " + replay["command"])
+    if replay.get("warning"):
+        print("UYARI: " + replay["warning"])
     print(f"Ebeveyn: {report['parent']['path']} · adım {report['parent']['step'] or 'veri yok'} · "
           f"tokenizer uyumu {report['tokenizer']['match'] if report['tokenizer']['match'] is not None else 'doğrulanamadı'}")
     estimate = report["estimate"]

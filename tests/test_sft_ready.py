@@ -63,6 +63,30 @@ def test_inspect_reports_ready_counts_quotas_replay_parent_and_estimate(tmp_path
     assert report["estimate"]["seconds"] > 0 and report["estimate"]["hardware_profile"] == "fixture"
 
 
+def test_incomplete_replay_manifest_is_warning_not_blocker(tmp_path, monkeypatch, capsys):
+    pilot, parent, cfg, hw, data = _setup(tmp_path)
+    monkeypatch.setenv("NYXZOS_SFT_DATA_DIR", str(data))
+    replay = tmp_path / "replay"
+    (replay / "replay_pool.parquet").write_bytes(b"fixture")
+    (replay / "replay_pool.json").write_text(json.dumps({
+        "complete": False, "requested_tokens": 2_000_000, "actual_tokens": 1_250_000,
+    }), encoding="utf-8")
+    config = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    config["sft"]["replay_data"] = str(replay)
+    cfg.write_text(yaml.safe_dump(config), encoding="utf-8")
+    rows = [_record(f"g{i}", "gundelik") for i in range(3)] + [_record("m0", "mantik")]
+    (pilot / "pilot.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+
+    report = sft_ready.inspect(pilot=pilot, parent=parent, config_path=cfg, hw_path=hw)
+    assert report["status"] == "HAZIR"
+    assert report["replay"]["exists"] is True and report["replay"]["complete"] is False
+    assert "1,250,000/2,000,000" in report["replay"]["warning"]
+    assert not any("replay" in issue.lower() for issue in report["missing"])
+
+    assert sft_ready.main(["--pilot", str(pilot), "--parent", str(parent), "--config", str(cfg), "--hw", str(hw)]) == 0
+    assert "UYARI" in capsys.readouterr().out
+
+
 def test_inspect_blocks_pii_eval_leakage_quota_replay_parent_and_tokenizer_mismatches(tmp_path, monkeypatch):
     pilot, parent, cfg, hw, data = _setup(tmp_path)
     monkeypatch.setenv("NYXZOS_SFT_DATA_DIR", str(data))

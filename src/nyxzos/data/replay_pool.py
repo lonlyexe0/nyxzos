@@ -22,6 +22,33 @@ from nyxzos.data.leakage import (
 from nyxzos.data.parquet_filter import ParquetDocumentFilter, ParquetFilterConfig
 
 _TOKEN_RE = re.compile(r"\w+|[^\w\s]", re.UNICODE)
+
+
+class _ByteReplayTokenizer:
+    """Torch-free equivalent of the public ByteTokenizer for this data CLI."""
+
+    hash = "byte-v1"
+
+    def encode(self, text: str) -> list[int]:
+        return [9 + byte for byte in text.encode("utf-8")]
+
+
+def _load_replay_tokenizer(directory: str | Path) -> Any:
+    path = Path(directory) / "tokenizer.json"
+    try:
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Tokenizer metadata okunamadı: {path}: {exc}") from exc
+    if not isinstance(metadata, dict):
+        raise ValueError(f"Tokenizer metadata nesne değil: {path}")
+    if metadata.get("kind") == "byte":
+        if metadata.get("vocab_size") not in (None, 265):
+            raise ValueError("Byte tokenizer vocab_size 265 olmalı")
+        return _ByteReplayTokenizer()
+    from nyxzos.tokenizer import load
+    return load(directory)
+
+
 def _identity(path: Path) -> dict[str, Any]:
     size = path.stat().st_size
     digest = hashlib.sha256()
@@ -249,6 +276,7 @@ def extract_replay_pool(
     _pq.write_table(_pa.table({"text": texts}), tmp_parquet)
     os.replace(tmp_parquet, parquet_path)
     pool_hash = hashlib.sha256(pool_path.read_bytes()).hexdigest()
+    parquet_hash = hashlib.sha256(parquet_path.read_bytes()).hexdigest()
     filter_version = document_filter.version
     report = {
         "schema_version": "nyxzos-replay-pool/1", "seed": int(seed), "requested_tokens": int(tokens),
@@ -257,6 +285,7 @@ def extract_replay_pool(
         "benchmark_files": benchmark_identities,
         "validation_files": validation_identities,
         "filter_version": filter_version, "pool_sha256": pool_hash,
+        "parquet_sha256": parquet_hash, "parquet_rows": len(selected),
         "content_hashes": sorted(seen_hashes), "filtered": filtered_counts,
         "complete": total_tokens >= tokens,
     }
@@ -288,15 +317,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="eval_v5 veya başka sınav JSONL/JSON/TXT/hashes.txt yolları; varsayılan repo eval_v5")
     parser.add_argument("--validation", nargs="*", default=[], help="Val belge/parquet yolları (havuzdan çıkarılır)")
     parser.add_argument("--validation-text-column", default="text")
-    parser.add_argument("--tokenizer", default=None, help="İsteğe bağlı BPE tokenizer dizini; yoksa token tahmini kullanılır")
+    parser.add_argument("--tokenizer", default=None, help="İsteğe bağlı byte veya BPE tokenizer dizini; yoksa token tahmini kullanılır")
     parser.add_argument("--min-chars", type=int, default=20)
     parser.add_argument("--min-words", type=int, default=3)
     parser.add_argument("--dedup-capacity", type=int, default=1_000_000)
     args = parser.parse_args(argv)
     tokenizer = None
     if args.tokenizer:
-        from nyxzos.tokenizer import load
-        tokenizer = load(args.tokenizer)
+        tokenizer = _load_replay_tokenizer(args.tokenizer)
     report = extract_replay_pool(
         args.parquet, args.tokens, args.out, seed=args.seed, text_column=args.text_column,
         id_column=args.id_column, source_column=args.source_column, split_column=args.split_column,
