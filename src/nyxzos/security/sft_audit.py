@@ -6,6 +6,7 @@ Kullanım:
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -630,6 +631,7 @@ def audit_leakage_sft(
     repo_root: Path = REPO_ROOT,
     sample_limit: int = 20,
     extra_suites: dict[str, list[str]] | None = None,
+    extra_hash_files: Sequence[str | Path] = (),
 ) -> dict[str, Any]:
     """Mevcut audit-leakage (hash/13-gram/canary) + bağımsız 8-gram Jaccard sızıntı denetimi."""
     suites, hash_files, exam_filter, exam_loaded = _load_reference_suites(
@@ -637,6 +639,12 @@ def audit_leakage_sft(
         include_hephaistos=include_hephaistos,
         exam_dir=exam_dir,
     )
+    for extra_hf in extra_hash_files:
+        extra_path = Path(extra_hf).expanduser()
+        if not extra_path.is_file():
+            raise FileNotFoundError(f"Ek değerlendirme hash dosyası bulunamadı: {extra_path}")
+        if extra_path.resolve() not in {hf.resolve() for hf in hash_files}:
+            hash_files.append(extra_path)
     if extra_suites:
         for name, texts in extra_suites.items():
             suites.setdefault(name, []).extend(texts)
@@ -656,11 +664,32 @@ def audit_leakage_sft(
                 encoding="utf-8",
             )
             eval_files.append(p)
+        # `.jsonl.gz` veya bellek içi satırlar için canonical_audit_leakage'a düz JSONL sun
+        plain_paths: list[Path] = []
+        needs_materialization = (not jsonl_paths and bool(records)) or any(
+            Path(p).suffix.lower() == ".gz" for p in jsonl_paths
+        )
+        if needs_materialization and records:
+            mat_path = tmp_root / "sft_records.jsonl"
+            mat_path.write_text(
+                "".join(
+                    json.dumps(
+                        {k: v for k, v in rec.items() if not str(k).startswith("_audit_")},
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                    for rec in records
+                ),
+                encoding="utf-8",
+            )
+            plain_paths = [mat_path]
+        elif jsonl_paths:
+            plain_paths = list(jsonl_paths)
         producer_files: dict[str, Any] = {
             "synth_math": None,
             "synth_physics": None,
             "code_tasks": None,
-            "sft_mix": list(jsonl_paths) if jsonl_paths else None,
+            "sft_mix": plain_paths if plain_paths else None,
         }
         canonical_report = canonical_audit_leakage(
             hash_files=hash_files,
@@ -673,7 +702,10 @@ def audit_leakage_sft(
     eval_v5_hashes: set[str] = set()
     for hf in hash_files:
         for raw in hf.read_text(encoding="utf-8").splitlines():
-            v = raw.strip().lower()
+            stripped = raw.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            v = stripped.split(maxsplit=1)[0].lower()
             if len(v) == 64 and all(ch in "0123456789abcdef" for ch in v):
                 eval_v5_hashes.add(v)
 
@@ -976,7 +1008,7 @@ def audit_provenance(
                     by_kind_examples[k].append({"id": rid, "detail": issue["detail"]})
                     seen_kinds_for_rec.add(k)
 
-    # batch.json bütünlük kontrolü
+    # batch.json / package.json bütünlük kontrolü
     for manifest_path, records_path in batch_manifests:
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -985,7 +1017,7 @@ def audit_provenance(
             by_kind_ids["batch_manifest_mismatch"].append(str(manifest_path))
             by_kind_examples["batch_manifest_mismatch"].append({"id": str(manifest_path), "detail": f"okunamadı: {exc}"})
             continue
-        expected_sha = manifest.get("records_sha256")
+        expected_sha = manifest.get("records_sha256") or manifest.get("sha256")
         if expected_sha and records_path.is_file():
             actual_sha = hashlib.sha256(records_path.read_bytes()).hexdigest()
             if actual_sha != expected_sha:
@@ -993,17 +1025,19 @@ def audit_provenance(
                 by_kind_ids["batch_manifest_mismatch"].append(manifest_path.parent.name)
                 by_kind_examples["batch_manifest_mismatch"].append({
                     "id": manifest_path.parent.name,
-                    "detail": f"records_sha256 uyuşmuyor ({actual_sha[:12]} != {str(expected_sha)[:12]})",
+                    "detail": f"sha256 uyuşmuyor ({actual_sha[:12]} != {str(expected_sha)[:12]})",
                 })
-        expected_n = manifest.get("generated")
+        expected_n = manifest.get("generated") if "generated" in manifest else manifest.get("records")
         if isinstance(expected_n, int) and records_path.is_file():
-            actual_n = sum(1 for ln in records_path.read_text(encoding="utf-8").splitlines() if ln.strip())
+            opener = gzip.open if records_path.suffix.lower() == ".gz" else open
+            with opener(records_path, "rt", encoding="utf-8") as fh:
+                actual_n = sum(1 for ln in fh if ln.strip())
             if actual_n != expected_n:
                 counts["batch_manifest_mismatch"] += 1
                 by_kind_ids["batch_manifest_mismatch"].append(manifest_path.parent.name)
                 by_kind_examples["batch_manifest_mismatch"].append({
                     "id": manifest_path.parent.name,
-                    "detail": f"generated={expected_n} ama satır sayısı={actual_n}",
+                    "detail": f"kayıt sayısı={expected_n} ama dosya satırı={actual_n}",
                 })
 
     total_issues = sum(counts.values())
@@ -1501,10 +1535,24 @@ def audit_content_safety(records: Sequence[dict[str, Any]], *, sample_limit: int
 # Yükleyici, Birleştirici ve CLI
 # ---------------------------------------------------------------------------
 
+def _is_jsonl_path(path: Path) -> bool:
+    name = path.name.lower()
+    return name.endswith((".jsonl", ".ndjson", ".jsonl.gz", ".ndjson.gz"))
+
+
+def _attach_sidecar_manifests(path: Path, manifests: list[tuple[Path, Path]]) -> None:
+    batch_sidecar = path.parent / "batch.json"
+    if batch_sidecar.is_file() and path.name == "conversations.jsonl":
+        manifests.append((batch_sidecar, path))
+    pkg_sidecar = path.parent / "package.json"
+    if pkg_sidecar.is_file() and path.name in {"sft_training.jsonl.gz", "sft_training.jsonl", "package.jsonl"}:
+        manifests.append((pkg_sidecar, path))
+
+
 def load_sft_records(
     paths: Sequence[str | Path],
 ) -> tuple[list[dict[str, Any]], list[Path], list[dict[str, str]], list[tuple[Path, Path]]]:
-    """Dosya ve dizinlerden tüm JSONL/NDJSON SFT kayıtlarını deterministik sırada yükler."""
+    """Dosya ve dizinlerden tüm JSONL/NDJSON(.gz) SFT kayıtlarını deterministik sırada yükler."""
     jsonl_paths: list[Path] = []
     batch_manifests: list[tuple[Path, Path]] = []
     seen_files: set[Path] = set()
@@ -1518,19 +1566,15 @@ def load_sft_records(
             if resolved not in seen_files:
                 seen_files.add(resolved)
                 jsonl_paths.append(p)
-                sidecar = p.parent / "batch.json"
-                if sidecar.is_file():
-                    batch_manifests.append((sidecar, p))
+                _attach_sidecar_manifests(p, batch_manifests)
         elif p.is_dir():
             for child in sorted(p.rglob("*")):
-                if child.is_file() and child.suffix.lower() in {".jsonl", ".ndjson"}:
+                if child.is_file() and _is_jsonl_path(child):
                     resolved = child.resolve()
                     if resolved not in seen_files:
                         seen_files.add(resolved)
                         jsonl_paths.append(child)
-                        sidecar = child.parent / "batch.json"
-                        if sidecar.is_file() and child.name == "conversations.jsonl":
-                            batch_manifests.append((sidecar, child))
+                        _attach_sidecar_manifests(child, batch_manifests)
         else:
             raise ValueError(f"Desteklenmeyen veri yolu: {p}")
 
@@ -1538,23 +1582,27 @@ def load_sft_records(
     parse_errors: list[dict[str, str]] = []
 
     for jpath in jsonl_paths:
-        with jpath.open("r", encoding="utf-8") as fh:
-            for line_no, line in enumerate(fh, 1):
-                if not line.strip():
-                    continue
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError as exc:
-                    parse_errors.append({"file": str(jpath), "line": str(line_no), "error": str(exc)})
-                    continue
-                if not isinstance(obj, dict):
-                    parse_errors.append({"file": str(jpath), "line": str(line_no), "error": "JSON nesnesi değil"})
-                    continue
-                rec = dict(obj)
-                rec["_audit_file"] = str(jpath)
-                rec["_audit_line"] = line_no
-                rec["_audit_id"] = str(obj.get("id") or f"{jpath.name}:{line_no}")
-                records.append(rec)
+        opener = gzip.open if jpath.suffix.lower() == ".gz" else open
+        try:
+            with opener(jpath, "rt", encoding="utf-8") as fh:
+                for line_no, line in enumerate(fh, 1):
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError as exc:
+                        parse_errors.append({"file": str(jpath), "line": str(line_no), "error": str(exc)})
+                        continue
+                    if not isinstance(obj, dict):
+                        parse_errors.append({"file": str(jpath), "line": str(line_no), "error": "JSON nesnesi değil"})
+                        continue
+                    rec = dict(obj)
+                    rec["_audit_file"] = str(jpath)
+                    rec["_audit_line"] = line_no
+                    rec["_audit_id"] = str(obj.get("id") or f"{jpath.name}:{line_no}")
+                    records.append(rec)
+        except (OSError, EOFError, UnicodeDecodeError) as exc:
+            parse_errors.append({"file": str(jpath), "line": "0", "error": f"dosya okunamadı: {exc}"})
 
     return records, jsonl_paths, parse_errors, batch_manifests
 
@@ -1571,6 +1619,7 @@ def audit_records(
     repo_root: Path = REPO_ROOT,
     sample_limit: int = 20,
     extra_suites: dict[str, list[str]] | None = None,
+    extra_hash_files: Sequence[str | Path] = (),
 ) -> dict[str, Any]:
     """Bellekteki SFT kayıtları üzerinde 4 boyutlu tam denetim çalıştırır."""
     pii = audit_pii(records, sample_limit=sample_limit)
@@ -1583,6 +1632,7 @@ def audit_records(
         repo_root=repo_root,
         sample_limit=sample_limit,
         extra_suites=extra_suites,
+        extra_hash_files=extra_hash_files,
     )
     provenance = audit_provenance(records, batch_manifests=batch_manifests, sample_limit=sample_limit)
     content = audit_content_safety(records, sample_limit=sample_limit)
@@ -1618,6 +1668,7 @@ def audit_sft_paths(
     repo_root: Path = REPO_ROOT,
     sample_limit: int = 20,
     extra_suites: dict[str, list[str]] | None = None,
+    extra_hash_files: Sequence[str | Path] = (),
 ) -> dict[str, Any]:
     """Verilen dosya/dizinlerdeki tüm SFT verilerini 4 boyutta denetler."""
     records, jsonl_paths, parse_errors, batch_manifests = load_sft_records(paths)
@@ -1632,7 +1683,125 @@ def audit_sft_paths(
         repo_root=repo_root,
         sample_limit=sample_limit,
         extra_suites=extra_suites,
+        extra_hash_files=extra_hash_files,
     )
+
+
+class SftAuditGateError(ValueError):
+    """`sft-package` son güvenlik/uyum kapısı başarısız olduğunda fırlatılır."""
+
+    def __init__(self, message: str, *, gate_result: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.gate_result = gate_result
+
+
+def gate_sft_package(
+    rows_or_path: Sequence[dict[str, Any]] | str | Path,
+    *,
+    eval_hash_path: str | Path | None = None,
+    exam_dir: str | Path | None = None,
+    jaccard_threshold: float = 0.25,
+    include_hephaistos: bool = True,
+    raise_on_fail: bool = True,
+    sample_limit: int = 20,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    """`sft-package` son kapı sözleşmesi: bellek içi son satırlar veya paket dizini/dosyasını denetler.
+
+    Başarısız olursa (varsayılan `raise_on_fail=True`) `SftAuditGateError` (ValueError alt sınıfı)
+    fırlatır; başarılı olursa `{"passed": True, "summary": {...}, "report": {...}}` döndürür.
+    `summary` doğrudan `package.json["sft_audit"]` içine gömülecek kompakt JSON sözlüğüdür.
+    """
+    extra_hashes: tuple[str | Path, ...] = (eval_hash_path,) if eval_hash_path is not None else ()
+    if isinstance(rows_or_path, (str, Path)):
+        report = audit_sft_paths(
+            [rows_or_path],
+            jaccard_threshold=jaccard_threshold,
+            include_hephaistos=include_hephaistos,
+            exam_dir=exam_dir,
+            repo_root=repo_root,
+            sample_limit=sample_limit,
+            extra_hash_files=extra_hashes,
+        )
+    else:
+        normalized_rows: list[dict[str, Any]] = []
+        for idx, row in enumerate(rows_or_path, 1):
+            if not isinstance(row, dict):
+                raise ValueError(f"SFT paket satırı dict olmalı (satır {idx})")
+            rec = dict(row)
+            rec.setdefault("_audit_file", "<sft-package>")
+            rec.setdefault("_audit_line", idx)
+            rec.setdefault("_audit_id", str(row.get("id") or f"sft-package:{idx}"))
+            normalized_rows.append(rec)
+        report = audit_records(
+            normalized_rows,
+            jaccard_threshold=jaccard_threshold,
+            include_hephaistos=include_hephaistos,
+            exam_dir=exam_dir,
+            repo_root=repo_root,
+            sample_limit=sample_limit,
+            extra_hash_files=extra_hashes,
+        )
+
+    pii = report["pii"]
+    leak = report["leakage"]
+    prov = report["provenance"]
+    cont = report["content_safety"]
+    j8 = leak["jaccard_8gram"]
+
+    leak_ids: list[str] = []
+    for suite_ids in leak["ngram13_sample_ids_by_suite"].values():
+        leak_ids.extend(suite_ids)
+    for suite_ids in j8["sample_ids_by_suite"].values():
+        leak_ids.extend(suite_ids)
+    leak_ids = list(dict.fromkeys(leak_ids))[:sample_limit]
+
+    summary = {
+        "schema_version": "nyxzos-sft-audit-gate/1",
+        "passed": bool(report["passed"]),
+        "total_records": int(report["total_records"]),
+        "exam_dir_loaded": bool(leak["exam_dir_loaded"]),
+        "counts": {
+            "parse_errors": len(report["parse_errors"]),
+            "pii": int(pii["affected_records"]),
+            "leakage_canonical": int(leak["canonical_audit_leakage"]["matches"]),
+            "leakage_13gram": int(leak["ngram13_total_matches"]),
+            "leakage_8gram_jaccard": int(j8["total_matches"]),
+            "provenance": int(prov["total_issues"]),
+            "content_safety": int(cont["total_issues"]),
+        },
+        "tool_verified_checks": dict(cont["tool_verified_checks"]),
+        "sample_ids": {
+            "pii": list(pii["sample_ids"][:sample_limit]),
+            "leakage": leak_ids,
+            "provenance": list(prov["sample_ids"][:sample_limit]),
+            "content_safety": list(cont["sample_ids"][:sample_limit]),
+        },
+    }
+    result = {"passed": summary["passed"], "summary": summary, "report": report}
+
+    if raise_on_fail and not summary["passed"]:
+        reasons: list[str] = []
+        if summary["counts"]["parse_errors"]:
+            reasons.append(f"parse_errors={summary['counts']['parse_errors']}")
+        if summary["counts"]["pii"]:
+            reasons.append(f"pii={summary['counts']['pii']} ({','.join(summary['sample_ids']['pii'][:3])})")
+        leak_sum = (
+            summary["counts"]["leakage_canonical"]
+            + summary["counts"]["leakage_13gram"]
+            + summary["counts"]["leakage_8gram_jaccard"]
+        )
+        if leak_sum:
+            reasons.append(f"sizinti={leak_sum} ({','.join(summary['sample_ids']['leakage'][:3])})")
+        if summary["counts"]["provenance"]:
+            reasons.append(f"lisans_kaynak={summary['counts']['provenance']} ({','.join(summary['sample_ids']['provenance'][:3])})")
+        if summary["counts"]["content_safety"]:
+            reasons.append(f"icerik_olgu={summary['counts']['content_safety']} ({','.join(summary['sample_ids']['content_safety'][:3])})")
+        raise SftAuditGateError(
+            "SFT paket son güvenlik/uyum kapısı reddetti: " + "; ".join(reasons),
+            gate_result=result,
+        )
+    return result
 
 
 def format_report_table(report: dict[str, Any], *, max_ids: int = 5) -> str:
@@ -1717,6 +1886,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--jaccard-threshold", type=float, default=0.25, help="8-gram Jaccard sızıntı eşiği (varsayılan: 0.25)")
     parser.add_argument("--sample-ids", type=int, default=10, help="Raporda kategori başına saklanacak örnek ID sayısı")
     parser.add_argument("--exam-dir", type=Path, help="İsteğe bağlı sınav dizini (yoksa NYXZOS_EXAM_DIR kullanılır)")
+    parser.add_argument("--eval-hashes", action="append", type=Path, default=[], help="Ek SHA-256 sınav/eval hash dosyası")
     parser.add_argument("--no-hephaistos", action="store_true", help="Hephaistos test aileleri taramasını atla")
     args = parser.parse_args(argv)
 
@@ -1732,6 +1902,7 @@ def main(argv: list[str] | None = None) -> int:
             include_hephaistos=not args.no_hephaistos,
             exam_dir=args.exam_dir,
             sample_limit=args.sample_ids,
+            extra_hash_files=tuple(args.eval_hashes),
         )
     except (FileNotFoundError, ValueError) as exc:
         print(f"Hata: {exc}", file=sys.stderr)

@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from nyxzos.data.leakage import GSM8K_CANARY_GUID
+from nyxzos.security import SftAuditGateError, gate_sft_package
 from nyxzos.security.sft_audit import (
     audit_content_safety,
     audit_leakage_sft,
@@ -411,3 +412,161 @@ def test_cli_clean_and_dirty_exit_codes_and_json_report(tmp_path: Path, capsys: 
 
     # Var olmayan yol çıkış kodu 2 verir
     assert main(["--data", str(tmp_path / "yok")]) == 2
+
+
+# ---------------------------------------------------------------------------
+# 6. sft-package son kapı sözleşmesi (`gate_sft_package`) testleri
+# ---------------------------------------------------------------------------
+
+def test_gate_sft_package_passes_clean_rows_and_built_gzip_package(tmp_path: Path):
+    import gzip
+
+    clean_rows = [
+        _make_record("pkg-ok-1", "12 + 8 işleminin yalnız sonucunu kısa biçimde yaz.", "Sonuç: 20."),
+        _make_record("pkg-ok-2", "200 cm kaç metredir?", "100 cm = 1 m olduğundan 200 cm = 2 m."),
+    ]
+    # 1) Bellek içi son satırlar üzerinde kapı (sft_package._validate_final / build_sft_package çağrısı)
+    in_mem = gate_sft_package(clean_rows, include_hephaistos=False)
+    assert in_mem["passed"] is True
+    assert in_mem["summary"]["schema_version"] == "nyxzos-sft-audit-gate/1"
+    assert in_mem["summary"]["total_records"] == 2
+    assert all(v == 0 for v in in_mem["summary"]["counts"].values())
+    assert in_mem["summary"]["tool_verified_checks"]["math"] >= 1
+    assert in_mem["summary"]["tool_verified_checks"]["unit"] >= 1
+
+    # 2) Paketlenmiş dizin (`sft_training.jsonl.gz` + `package.json`) üzerinde kapı + CLI
+    pkg_dir = tmp_path / "sft_pkg"
+    pkg_dir.mkdir()
+    gz_path = pkg_dir / "sft_training.jsonl.gz"
+    with gzip.open(gz_path, "wt", encoding="utf-8") as fh:
+        for row in clean_rows:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    pkg_sha = hashlib.sha256(gz_path.read_bytes()).hexdigest()
+    (pkg_dir / "package.json").write_text(
+        json.dumps({"schema_version": "nyxzos-sft-package/1", "file": gz_path.name,
+                    "sha256": pkg_sha, "records": len(clean_rows)}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    on_disk = gate_sft_package(pkg_dir, include_hephaistos=False)
+    assert on_disk["passed"] is True
+    assert on_disk["summary"]["total_records"] == 2
+    assert main(["--data", str(pkg_dir), "--no-hephaistos"]) == 0
+
+
+def test_gate_sft_package_blocks_pii_model_origin_eval_hash_factual_and_tampered_manifest(tmp_path: Path):
+    import gzip
+    from nyxzos.data.leakage import normalize_for_leakage_tr
+
+    # 1) Yasak model-taslak kökeni + adres PII + hatalı matematik kapıdan geçmemeli
+    bad_rows = [
+        _make_record("pkg-bad-model", "Merhaba.", "Merhaba!", yazar_turu="model-taslak", origin="model-taslak"),
+        _make_record("pkg-bad-addr", "Adresim Atatürk Mah. Cumhuriyet Cad. No:12 Daire:4 Ankara.", "Tamam."),
+        _make_record("pkg-bad-math", "14 × 12 kaçtır?", "Hesap: 14 × 12 = 170."),
+    ]
+    with pytest.raises(SftAuditGateError) as exc_info:
+        gate_sft_package(bad_rows, include_hephaistos=False)
+    err = exc_info.value
+    assert isinstance(err, ValueError)
+    summary = err.gate_result["summary"]
+    assert summary["passed"] is False
+    assert summary["counts"]["pii"] == 1
+    assert summary["counts"]["provenance"] >= 1
+    assert summary["counts"]["content_safety"] == 1
+    assert "pkg-bad-addr" in summary["sample_ids"]["pii"]
+    assert "pkg-bad-model" in summary["sample_ids"]["provenance"]
+    assert "pkg-bad-math" in summary["sample_ids"]["content_safety"]
+
+    # 2) Ek eval_hash_path eşleşmesi kapı tarafından reddedilmeli
+    leaked_prompt = "Bu özel değerlendirme istemi kesinlikle eğitim paketine girmemelidir."
+    hash_file = tmp_path / "extra_hashes.txt"
+    hash_file.write_text(
+        hashlib.sha256(normalize_for_leakage_tr(leaked_prompt).encode("utf-8")).hexdigest() + "\n",
+        encoding="utf-8",
+    )
+    leaked_res = gate_sft_package(
+        [_make_record("pkg-bad-hash", leaked_prompt, "Yanıt metni.")],
+        eval_hash_path=hash_file,
+        include_hephaistos=False,
+        raise_on_fail=False,
+    )
+    assert leaked_res["passed"] is False
+    assert leaked_res["summary"]["counts"]["leakage_canonical"] >= 1
+    assert "pkg-bad-hash" in leaked_res["summary"]["sample_ids"]["leakage"]
+
+    # 3) Bozulmuş package.json SHA-256 reddedilmeli
+    pkg_dir = tmp_path / "tampered_pkg"
+    pkg_dir.mkdir()
+    gz_path = pkg_dir / "sft_training.jsonl.gz"
+    with gzip.open(gz_path, "wt", encoding="utf-8") as fh:
+        fh.write(json.dumps(_make_record("pkg-tamper-1"), ensure_ascii=False) + "\n")
+    (pkg_dir / "package.json").write_text(
+        json.dumps({"schema_version": "nyxzos-sft-package/1", "file": gz_path.name,
+                    "sha256": "0" * 64, "records": 1}),
+        encoding="utf-8",
+    )
+    with pytest.raises(SftAuditGateError):
+        gate_sft_package(pkg_dir, include_hephaistos=False)
+
+
+def test_gate_sft_package_integrates_with_build_sft_package_output(tmp_path: Path):
+    """`build_sft_package` çıktısı doğrudan `gate_sft_package` son kapısından geçer."""
+    from nyxzos.data.sft_package import build_sft_package
+
+    batch_dir = tmp_path / "batch_ok"
+    batch_dir.mkdir()
+    rows = [
+        _make_record(
+            f"b-{i}",
+            user=f"Kısa soru {i}: 10 + {i} kaçtır?",
+            assistant=f"Hesap: 10 + {i} = {10 + i}. Sonuç: {10 + i}.",
+            kategori="matematik-aciklama",
+            mix_kategori="matematik-aciklama",
+            producer_category="matematik-aciklama",
+            family_id=f"mat:t{i}",
+            human_onayi=True,
+            insan_onayi=True,
+            parti_orneklem_onayi=True,
+            review_label="parti_orneklem_onayi",
+            onaylayan="sahip",
+            meta={
+                "source": "NYXZOS programatik Türkçe SFT üreticisi",
+                "license": "CC0-1.0",
+                "family_id": f"mat:t{i}",
+                "human_onayi": True,
+                "review": {"status": "approved", "label": "parti_orneklem_onayi", "reviewer": "sahip"},
+            },
+        )
+        for i in range(6)
+    ]
+    _write_jsonl(batch_dir / "conversations.jsonl", rows)
+    (batch_dir / "batch.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "nyxzos-sft-gen-batch/1",
+                "batch_id": "batch_ok",
+                "producer_version": "test-v3",
+                "generated": 6,
+                "records_file": "conversations.jsonl",
+                "review_status": "approved",
+                "review_label": "parti_orneklem_onayi",
+                "reviewer": "sahip",
+                "reviewed_at": "2026-12-22T00:00:00Z",
+                "review_sample_ids": ["b-0"],
+                "source_counts": {"nyxzos-sft-gen": 6},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    pilot = tmp_path / "pilot.jsonl"
+    pilot.write_text("", encoding="utf-8")
+    out_dir = tmp_path / "built_pkg"
+    build_sft_package([batch_dir], pilot, out_dir, val_ratio=0.2)
+
+    gate = gate_sft_package(out_dir, include_hephaistos=False)
+    assert gate["passed"] is True
+    assert gate["summary"]["total_records"] == 6
+    assert gate["summary"]["tool_verified_checks"]["math"] == 6
+
+
