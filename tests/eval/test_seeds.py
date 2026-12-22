@@ -51,6 +51,17 @@ def test_seeds_rejects_different_settings(tmp_path):
         summarize_runs([tmp_path / "a", tmp_path / "b"])
 
 
+def test_seeds_allows_budget_fitted_step_counts_and_reports_each_run_steps(tmp_path):
+    _run(tmp_path / "a", 1, 4)
+    _run(tmp_path / "b", 2, 6)
+    for path, steps in ((tmp_path / "a", 100), (tmp_path / "b", 97)):
+        data = json.loads((path / "results.json").read_text())
+        data["steps"] = steps
+        (path / "results.json").write_text(json.dumps(data))
+    report = summarize_runs([tmp_path / "a", tmp_path / "b"])
+    assert [row["steps"] for row in report["runs"]] == [100, 97]
+
+
 def test_seeds_rejects_different_or_missing_exam_identity(tmp_path):
     _run(tmp_path / "a", 1, 4)
     _run(tmp_path / "b", 2, 6, evaluation_id="exam-sha256-b")

@@ -100,9 +100,10 @@ def test_hephaistos_has_four_turkish_templates_per_family_and_three_disjoint_hel
 
 
 def test_short_hephaistos_smoke_still_gets_marked_family_and_template_validation():
-    tasks = [_make_task(index, seed=21) for index in range(60)]
+    tasks = generate_tasks(60, seed=21)
     train, values, templates, families, _ = split_tasks_v5(tasks)
-    assert train and templates and families
+    assert train and values and templates and families
+    assert len(values) >= 2
     assert not any(task["template_holdout"] or task["value_holdout"] for task in train)
 
 

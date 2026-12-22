@@ -92,11 +92,7 @@ def test_seeded_fake_recipe_runs_sequentially_and_writes_eval_summary(tmp_path, 
     def run_or_fake_eval(command, **kwargs):
         if "nyxzos.eval.seeds" in command:
             calls.append(command)
-            output = Path(command[command.index("--out") + 1])
-            output.write_text(json.dumps({"metrics": {"byte/d2": {
-                "n_runs": 3, "mean_pct": 30.0, "std_pct": 5.0, "min_pct": 20.0, "max_pct": 40.0,
-                "seed_based_95_pct": [17.0, 43.0]}}}), encoding="utf-8")
-            return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+            return real_run(command, **kwargs)
         return real_run(command, **kwargs)
 
     monkeypatch.setattr(run_exp.subprocess, "run", run_or_fake_eval)
@@ -112,6 +108,8 @@ def test_seeded_fake_recipe_runs_sequentially_and_writes_eval_summary(tmp_path, 
     summary = (runs / "E17.summary.txt").read_text(encoding="utf-8").strip()
     assert summary.startswith("E17 seeds=1234,2,3") and "byte/d2=" in summary
     assert len(calls) == 1 and calls[0][calls[0].index("-m") + 1] == "nyxzos.eval.seeds"
+    run_paths = calls[0][calls[0].index("--runs") + 1:calls[0].index("--out")]
+    assert run_paths == [str(runs / f"E17_seed_{seed}" / "results.json") for seed in [1234, 2, 3]]
     report = json.loads((runs / "E17.seeds.json").read_text(encoding="utf-8"))
     assert report["metrics"]["byte/d2"]["n_runs"] == 3
     assert not (runs / ".exp.lock").exists()
