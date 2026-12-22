@@ -184,6 +184,13 @@ def test_sft_pilot_panel_uses_review_api_and_exposes_real_record_fields():
     assert "_atomic_write" in store and "os.replace(tmp, path)" in store
 
 
+def test_sft_batch_view_uses_api_and_shows_random_sample_metadata():
+    js = APP_JS.read_text(encoding="utf-8")
+    for token in ("/api/sft-batches", "sft-batch:approve", "sft-batch:reject", "sft-batch:sample-next",
+                  "review_rate", "producer_version", "lint_summary", "parti_orneklem_onayi"):
+        assert token in js
+
+
 def test_review_pool_panel_uses_data_contract_and_has_sft_export():
     js = APP_JS.read_text(encoding="utf-8")
     for token in ("/api/review-pool", "panel:review-pool", "review-pool:approve", "review-pool:edit",

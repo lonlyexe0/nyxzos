@@ -108,6 +108,47 @@ def test_inspect_blocks_pii_eval_leakage_quota_replay_parent_and_tokenizer_misma
     assert report["category_missing"]["gundelik"] == 2 and report["category_missing"]["mantik"] == 1
 
 
+def test_inspect_counts_approved_batches_and_maps_generator_categories_to_quotas(tmp_path, monkeypatch):
+    pilot, parent, cfg, hw, data = _setup(tmp_path)
+    monkeypatch.setenv("NYXZOS_SFT_DATA_DIR", str(data))
+    config = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    config["sft"]["min_approved_records"] = 6
+    config["sft"]["category_quotas"] = {"matematik-aciklama": 1, "soru-cevap": 3,
+                                         "belirsizlik": 1, "diger": 1}
+    cfg.write_text(yaml.safe_dump(config), encoding="utf-8")
+    batch_root = tmp_path / "batches"
+    batch = batch_root / "batch_abc"
+    batch.mkdir(parents=True)
+    categories = ["birim-donusumu", "dil-bilgisi", "tarih-saat", "kibar-ret", "aciklama-isteme", "yeni-kategori"]
+    batch_rows = []
+    for index, category in enumerate(categories):
+        batch_rows.append({"id": f"batch-row-{index}", "producer_category": category,
+                           "human_onayi": True, "parti_orneklem_onayi": True,
+                           "kisisel_veri_temizlendi": True,
+                           "messages": [{"role": "user", "content": f"Benzersiz parti sorusu {index} konusudur."},
+                                        {"role": "assistant", "content": f"Benzersiz yanit {index}."}],
+                           "meta": {"review": {"status": "approved"}}})
+    (batch / "conversations.jsonl").write_text("".join(json.dumps(row, ensure_ascii=False) + "\n"
+                                                   for row in batch_rows), encoding="utf-8")
+    (batch / "batch.json").write_text(json.dumps({"batch_id": "batch_abc", "records_file": "conversations.jsonl",
+        "review_status": "approved", "review_label": "parti_orneklem_onayi", "review_rate": 0.1}), encoding="utf-8")
+    report = sft_ready.inspect(pilot=pilot, batches=batch_root, parent=parent, config_path=cfg, hw_path=hw)
+    assert report["approved"] == 6
+    assert report["batches"]["approved_batches"] == 1 and report["batches"]["approved_records"] == 6
+    assert report["category_counts"] == {"matematik-aciklama": 1, "soru-cevap": 3,
+                                          "belirsizlik": 1, "diger": 1}
+    assert report["category_missing"] == {}
+
+
+def test_generator_category_aliases_match_sft_mix_and_unknown_uses_diger_quota():
+    from nyxzos.data.sft_mix import _infer_category
+
+    expected = {"birim-donusumu": "matematik-aciklama", "dil-bilgisi": "soru-cevap",
+                "tarih-saat": "soru-cevap", "kibar-ret": "belirsizlik",
+                "aciklama-isteme": "soru-cevap", "uydurma-kategori": "diger"}
+    assert {name: _infer_category({"producer_category": name, "kategori": name}) for name in expected} == expected
+
+
 def test_cli_exit_code_and_router_are_torch_free(tmp_path, monkeypatch, capsys):
     pilot, parent, cfg, hw, data = _setup(tmp_path)
     monkeypatch.setenv("NYXZOS_SFT_DATA_DIR", str(data))

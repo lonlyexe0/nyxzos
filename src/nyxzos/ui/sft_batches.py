@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,6 +52,62 @@ class SftBatchStore:
             rows.append(value)
         return rows
 
+    @staticmethod
+    def _atomic_json(path: Path, value: dict[str, Any]) -> None:
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            with temporary.open("w", encoding="utf-8", newline="\n") as stream:
+                stream.write(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+            fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    @staticmethod
+    def _atomic_records(path: Path, rows: list[dict[str, Any]]) -> None:
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            with temporary.open("w", encoding="utf-8", newline="\n") as stream:
+                for row in rows:
+                    stream.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+            fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    @staticmethod
+    def _backup(path: Path, manifest: dict[str, Any]) -> str:
+        versions = manifest.get("record_versions", [])
+        if not isinstance(versions, list):
+            versions = []
+        version = len(versions) + 1
+        backup = path.with_name(f"{path.name}.v{version:03d}.bak")
+        if backup.exists():
+            raise FileExistsError(f"SFT parti yedeği zaten var: {backup.name}")
+        temp = backup.with_name(f".{backup.name}.{os.getpid()}.tmp")
+        try:
+            shutil.copyfile(path, temp)
+            with temp.open("rb") as stream:
+                os.fsync(stream.fileno())
+            os.replace(temp, backup)
+        finally:
+            temp.unlink(missing_ok=True)
+        versions.append({"version": version, "file": backup.name, "kind": "before_batch_review"})
+        manifest["record_versions"] = versions
+        return backup.name
+
     def payload(self) -> dict[str, Any]:
         with self._lock:
             batches = []
@@ -96,26 +153,27 @@ class SftBatchStore:
                 for row in rows:
                     row["human_onayi"] = True
                     row["insan_onayi"] = True
+                    row["parti_orneklem_onayi"] = True
+                    row["review_label"] = "parti_orneklem_onayi"
+                    row["onaylayan"] = reviewer.strip()
+                    row["onay_zamani"] = now
                     meta = row.setdefault("meta", {})
                     meta["human_onayi"] = True
-                    meta["review"] = {"status": "approved", "label": "parti örneklem onayı",
+                    meta["review"] = {"status": "approved", "label": "parti_orneklem_onayi",
                                       "reviewer": reviewer.strip(), "reviewed_at": now,
                                       "sample_ids": manifest.get("review_sample_ids", []),
                                       "sample_rate": manifest.get("review_rate")}
                 records_path = directory / str(manifest.get("records_file", "conversations.jsonl"))
                 if records_path.is_symlink() or not records_path.resolve().is_relative_to(directory.resolve()):
                     raise ValueError("SFT parti kayıt yolu geçersiz")
-                temporary = records_path.with_name(f".{records_path.name}.{os.getpid()}.tmp")
-                with temporary.open("w", encoding="utf-8", newline="\n") as stream:
-                    for row in rows:
-                        stream.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.replace(temporary, records_path)
+                backup_name = self._backup(records_path, manifest)
+                self._atomic_records(records_path, rows)
+            else:
+                backup_name = None
             manifest.update({"review_status": "approved" if action == "approve" else "rejected",
                              "reviewer": reviewer.strip(), "reviewed_at": now, "review_note": note.strip(),
-                             "review_label": "parti örneklem onayı" if action == "approve" else "parti reddi"})
-            temp_manifest = manifest_path.with_name(f".{manifest_path.name}.{os.getpid()}.tmp")
-            temp_manifest.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            os.replace(temp_manifest, manifest_path)
-            return {"manifest": manifest, "approved_records": len(rows) if action == "approve" else 0}
+                             "review_label": "parti_orneklem_onayi" if action == "approve" else "parti_reddi",
+                             "approved_records": len(rows) if action == "approve" else 0})
+            self._atomic_json(manifest_path, manifest)
+            return {"manifest": manifest, "approved_records": len(rows) if action == "approve" else 0,
+                    "backup": backup_name}

@@ -60,12 +60,18 @@ _ORIGIN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
 DEFAULT_FIXTURE_PATH = Path(__file__).resolve().parents[3] / "tests" / "data" / "fixtures" / "chat_tiny.jsonl"
 MIX_CATEGORIES = frozenset({
     "gundelik", "soru-cevap", "cok-turlu", "mantik", "matematik-aciklama",
-    "talimat", "hata-duzeltme", "belirsizlik", "baglam-hatirlama", "deyim",
+    "talimat", "hata-duzeltme", "belirsizlik", "baglam-hatirlama", "deyim", "diger",
 })
 _CATEGORY_TO_PILOT = {
-    "belirsizlik": "bilmiyorum", "baglam-hatirlama": "baglam-hatirlama",
+    "belirsizlik": "bilmiyorum", "baglam-hatirlama": "baglam-hatirlama", "diger": "gundelik",
 }
-_CATEGORY_ALIASES = {"bilmiyorum": "belirsizlik", "aciklama-isteme": "soru-cevap"}
+_CATEGORY_ALIASES = {
+    "bilmiyorum": "belirsizlik", "aciklama-isteme": "soru-cevap",
+    "birim-donusumu": "matematik-aciklama", "unit-conversion": "matematik-aciklama",
+    "dil-bilgisi": "soru-cevap", "language-knowledge": "soru-cevap",
+    "tarih-saat": "soru-cevap", "date-time": "soru-cevap",
+    "kibar-ret": "belirsizlik", "polite-refusal": "belirsizlik",
+}
 
 
 def _approved_model_origin(record: dict[str, Any]) -> bool:
@@ -92,7 +98,7 @@ def _infer_category(row: dict[str, Any]) -> str:
     requested = str(row.get("mix_kategori", meta.get("mix_kategori", row.get("kategori", "gundelik"))))
     requested = _CATEGORY_ALIASES.get(requested, requested)
     if requested not in MIX_CATEGORIES:
-        requested = "gundelik"
+        requested = "diger"
     return requested
 
 
