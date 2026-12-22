@@ -254,8 +254,19 @@ def heldout_set_name(kind: str, d: int) -> str:
 
 
 def set_name_parts(name: str) -> tuple[str, int]:
-    kind, _, d = name.rpartition("d")
+    base = name.removesuffix("_sablon")
+    kind, _, d = base.rpartition("d")
     return (kind.rstrip("_") or "add"), int(d)
+
+
+def _math_template_id(problem: dict) -> int | None:
+    if "template_id" in problem:
+        try:
+            return int(problem["template_id"])
+        except (TypeError, ValueError):
+            return None
+    m = re.search(r":t(\d+):", str(problem.get("family_id", "")))
+    return int(m.group(1)) if m else None
 
 
 def heldout_sets_by_kind(kinds=("add",), digits=(2, 3, 4, 5), n: int = 500, seed: int = 2,
@@ -272,9 +283,13 @@ def heldout_sets_by_kind(kinds=("add",), digits=(2, 3, 4, 5), n: int = 500, seed
             continue
         natural = kind in NATURAL_HELDOUT_KINDS
         for d in ((0,) if natural else digits):
-            got, seen, k, stale = [], set(), 0, 0
-            while len(got) < n:
-                before = len(got)
+            got, seen, template_got, template_seen, all_seen, k, stale = [], set(), [], set(), set(), 0, 0
+            # V5 türlerinde 0..3 eğitim şablonlarıdır; 4 ayrı şablon-genelleme setidir.
+            has_template_holdout = kind in {"carry_add", "borrow_sub", "signed_add", "signed_sub", "signed_mul",
+                                            "div_rem", "frac_add", "frac_sub", "frac_mul", "frac_simplify",
+                                            "decimal", "paren", "algebra", "unit_conv", "geometry", "word2_tr"}
+            while len(got) < n or (has_template_holdout and len(template_got) < n):
+                before = (len(got), len(template_got))
                 base = seed * 1000 + d * 100 + k + _KIND_SEED[kind] * 100_000
                 if natural:
                     cands = gen_math(max(400, 4 * n), base, natural_max_digits, pad_width, (kind,))
@@ -293,23 +308,32 @@ def heldout_sets_by_kind(kinds=("add",), digits=(2, 3, 4, 5), n: int = 500, seed
                     if not natural and not _heldout_ok(p, d):
                         continue
                     valid += 1
-                    if key in seen:
+                    template_id = _math_template_id(p)
+                    target, target_seen = ((template_got, template_seen) if has_template_holdout and template_id == 4
+                                           else (got, seen))
+                    if len(target) >= n:
                         continue
-                    seen.add(key)
-                    got.append(p)
-                    if len(got) == n:
+                    if (has_template_holdout and template_id is None) or key in all_seen:
+                        continue
+                    target_seen.add(key)
+                    all_seen.add(key)
+                    target.append(p)
+                    if len(got) >= n and (not has_template_holdout or len(template_got) >= n):
                         break
                 k += 1
                 # tükenme = uygun adaylar geldi ama hepsi tekrar (seyrek süzgeç tükenme sayılmaz)
-                stale = stale + 1 if (valid > 0 and len(got) == before) else 0
+                stale = stale + 1 if (valid > 0 and (len(got), len(template_got)) == before) else 0
                 if k > 50 and not got:
                     raise RuntimeError(f"heldout: {kind} {d} basamakta problem üretilemedi")
                 if stale >= 3 or k > 50:
                     # küçük uzay (ör. 2 basamaklı bölme ~birkaç yüz çift): hepsini ayırmak eğitimden o yapıyı
                     # tamamen çıkarırdı → gözlenen benzersiz kümenin en fazla ¼'ü ayrılır
                     got = got[:max(1, len(got) // 4)]
+                    template_got = template_got[:max(1, len(template_got) // 4)] if template_got else []
                     break
             out[heldout_set_name(kind, d)] = got
+            if has_template_holdout and template_got:
+                out[heldout_set_name(kind, d) + "_sablon"] = template_got
     return out
 
 
@@ -337,7 +361,8 @@ def stage_digits_and_fracs(max_digits: int) -> tuple[list[int], list[float]]:
 
 
 def curriculum_problems(n_per_stage: int, val: list[dict], seed: int = 100, max_digits: int = 3,
-                        banned_pairs: set | None = None, pad_width: int | None = None, kinds=("add",)
+                        banned_pairs: set | None = None, pad_width: int | None = None, kinds=("add",),
+                        banned_templates: set[tuple[str, int]] | None = None
                         ) -> list[list[dict]]:
     """Aşama i: max_digits=i+1, kinds (synth_math sırayla döner). Çıkarılanlar: val aileleri ve soruları +
     banned_pairs: toplamada sırasız çift (operand_pair) veya problem_key kimlikleri."""
@@ -346,10 +371,12 @@ def curriculum_problems(n_per_stage: int, val: list[dict], seed: int = 100, max_
     banned_fams = {p["family_id"] for p in val}
     banned_q = {p["question"] for p in val}
     banned_pairs = banned_pairs or set()
+    banned_templates = banned_templates or set()
     stages = []
     for i, digits in enumerate(stage_digits_and_fracs(max_digits)[0]):
         ps = gen_math(n_per_stage * 3, seed + i, digits, pad_width, kinds)
-        ps = [p for p in ps if p["family_id"] not in banned_fams and p["question"] not in banned_q
+        ps = [p for p in ps if (p.get("kind", "add"), _math_template_id(p)) not in banned_templates
+              and p["family_id"] not in banned_fams and p["question"] not in banned_q
               and problem_key(p) not in banned_pairs and (p.get("kind", "add") != "add"
                                                          or operand_pair(p) not in banned_pairs)]
         stages.append(ps[:n_per_stage])
@@ -584,6 +611,8 @@ def evaluate_brain_aracsiz(run_dir: Path, val: list[dict], device: str, reverse:
 
 
 def heldout_tur(name: str, max_digits: int) -> str:
+    if name.endswith("_sablon"):
+        return "sablon_genellemesi"
     kind, d = set_name_parts(name)
     return "uzunluk_genellemesi" if d > trained_max_digits(kind, max_digits) else "gorulmemis_cift"
 
@@ -666,9 +695,12 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
                                    natural_max_digits=max_digits)
     banned_pairs = {problem_key(p) for items in heldout.values() for p in items}
     banned_pairs |= {operand_pair(p) for items in heldout.values() for p in items if p.get("kind", "add") == "add"}
+    banned_templates = {(p.get("kind"), _math_template_id(p)) for name, items in heldout.items()
+                        if name.endswith("_sablon") for p in items if _math_template_id(p) is not None}
     # Keep the historical curriculum seed (100) at the default recipe seed (1234).
-    stages = curriculum_problems(n_per_stage, val, seed=curriculum_seed(seed), max_digits=max_digits, banned_pairs=banned_pairs,
-                                 pad_width=pad_width, kinds=kinds)
+    stages = curriculum_problems(n_per_stage, val, seed=curriculum_seed(seed), max_digits=max_digits,
+                                 banned_pairs=banned_pairs, pad_width=pad_width, kinds=kinds,
+                                 banned_templates=banned_templates)
     assert not ({p["family_id"] for p in val} & {p["family_id"] for st in stages for p in st})
     assert not (banned_pairs & {problem_key(p) for st in stages for p in st})
     digits, fracs = stage_digits_and_fracs(max_digits)
@@ -702,8 +734,14 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
                 "metrik": "aile-ayrık ama çift-ayrık değil (aynı işlenen çifti başka şablonla eğitimde) — "
                           "ezber/geriye dönük karşılaştırma metriği; genelleme için ayrık setler (d2+)"},
         "heldout": {name: {"n": len(items), "tur": heldout_tur(name, max_digits), "islem": set_name_parts(name)[0],
+                           "metrik": "sablon_ayrik" if name.endswith("_sablon") else "deger_ayrik",
                            "cift_ayrik": True,
-                           "kaynak": "işlenen kümesi eğitimden çıkarıldı (toplama/çarpmada sırasız)"}
+                           "ana_metrik": not name.endswith("_sablon"),
+                           "sablon_ayrik": name.endswith("_sablon"),
+                           "sablon_id": (4 if name.endswith("_sablon") else None),
+                           "kaynak": ("şablon 4 eğitim filtresinden çıkarıldı; dört eğitim şablonundan farklı işlenenler"
+                                      if name.endswith("_sablon") else
+                                      "eğitimdeki dört şablonun tamamında farklı işlenenler; ana değer-ayrık metrik")}
                     for name, items in sorted(heldout.items(), key=lambda kv: _set_sort_key(kv[0]))},
         "seed": seed, "max_digits": max_digits, "gosterim": "ters (E-EGT-71)" if reverse_answer else "normal",
         "pad_width": pad_width, "reverse_operands": reverse_operands, "nope": nope,
@@ -720,7 +758,11 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
                                "kadar değiştirir; göreli mesafe çeşitliliği için rand_pos_mode='sorted'"}
                      if rand_pos_offset and rand_pos_mode == "offset" else {})},
         "train": {"stages": [{"max_digits": d, "n": len(st), "batches": b,
-                              "kinds": dict(collections.Counter(p.get("kind", "add") for p in st))}
+                              "kinds": dict(collections.Counter(p.get("kind", "add") for p in st)),
+                              "template_ids": {kind: sorted({_math_template_id(p) for p in st
+                                                             if p.get("kind") == kind and
+                                                             _math_template_id(p) is not None})
+                                               for kind in kinds}}
                              for d, st, b in zip(digits, stages, per_stage)]},
         "v04_referans": V04_REF, "baseline_majority": majority_baseline(val, stages), "preds": "preds.jsonl",
         "runs": {},
@@ -752,6 +794,9 @@ def mat_smoke(out: Path, tok_kinds: list[str], steps: int = 1500, batch: int = 6
         (rdir / "gosterim.json").write_text(json.dumps(  # run başına tam veri/gösterim meta verisi (eval-only)
             {"reverse_answer": reverse_answer, "reverse_operands": reverse_operands, "max_digits": max_digits,
              "pad_width": pad_width, "kinds": list(kinds), "answer_pad": answer_pad, "pad_random": pad_random,
+             "template_heldout_ids": {k: [4] for k in kinds if k in {"carry_add", "borrow_sub", "signed_add",
+                 "signed_sub", "signed_mul", "div_rem", "frac_add", "frac_sub", "frac_mul", "frac_simplify",
+                 "decimal", "paren", "algebra", "unit_conv", "geometry", "word2_tr"}},
              "abacus": abacus, "nope": nope, "seed": seed, "position_coupling": pc_info}) + "\n", encoding="utf-8")
         t1 = time.perf_counter()
         ab_kw = ({"abacus_digit_ids": digit_token_ids(tok), "abacus_positions": abacus_positions,
@@ -836,6 +881,15 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
     pw = from_meta("pad_width", pad_width, None)
     kinds = parse_kinds(from_meta("kinds", kinds, ["add"]))
     heldout = heldout_sets_by_kind(kinds, hd, heldout_n, pad_width=pw, natural_max_digits=md)
+    template_heldout_ids = from_meta("template_heldout_ids", None, None)
+    if not isinstance(template_heldout_ids, dict):
+        # Eski run'ların eğitim filtresi bilinmiyor; şablon-ayrık skor uydurma.
+        heldout = {name: items for name, items in heldout.items() if not name.endswith("_sablon")}
+    else:
+        heldout = {name: items for name, items in heldout.items()
+                   if not name.endswith("_sablon") or
+                   (set_name_parts(name)[0] in template_heldout_ids and
+                    4 in template_heldout_ids[set_name_parts(name)[0]])}
     rev_ops = bool(from_meta("reverse_operands", None, False))
     if rev_ops:
         val = [p | {"question": reverse_number_runs(p["question"])} for p in val]
@@ -851,6 +905,9 @@ def mat_eval_only(run: Path, out: Path, max_digits: int | None = None, reverse: 
                            "meta_belirsiz": sorted(k for k, v in meta_src.items() if v.startswith("varsayılan")),
                            "val": {"n": len(val), "kaynak": "v0.4 ile birebir", "cift_ayrik": False},
                            "heldout": {name: {"n": len(v), "tur": heldout_tur(name, md), "cift_ayrik": True,
+                                              "metrik": "sablon_ayrik" if name.endswith("_sablon") else "deger_ayrik",
+                                              "ana_metrik": not name.endswith("_sablon"),
+                                              "sablon_ayrik": name.endswith("_sablon"),
                                               "islem": set_name_parts(name)[0]} for name, v in heldout.items()},
                            "preds": "preds.jsonl", "runs": {}}
     first = True
