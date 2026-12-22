@@ -32,6 +32,7 @@ class RouteDecision:
     addressed: str | None = None           # doğrudan seslenilen uzmanın iç anahtarı (common.names)
     target: str | None = None              # not_yet/kod/fizik yolunda hedef uzman anahtarı
     query: str | None = None               # seslenme varsa isim çıkarılmış metin
+    scope: str | None = None               # out_of_scope kategorisi: eylem | guncel | tavsiye | uygulama
 
 
 def lower_tr(text: str) -> str:
@@ -266,11 +267,67 @@ _WORLD = re.compile(r"\b(?:itersem|itsem|iterse|bırakırsam|bırakırsak|düş�
                     r"bırakılırsa)\b.*\b(?:ne olur|düşer mi|nereye düşer|ne kadar sürede|kayar mı)")
 
 
+# Kapsam dışı (V5 yönlendirici): sistemin YAPAMAYACAĞI ya da yapmaması gereken istekler — uzman çağrılmaz,
+# Brain kategoriye uygun kibar açıklama verir. Kategoriler genel kalıplardır (routing_set test örneklerine göre
+# AYARLANMADI): eylem (gerçek dünyada iş yaptırma), güncel (gerçek zamanlı bilgi), tavsiye (kişisel tıbbi/hukuki/
+# finansal), uygulama (kod dışı uygulama/cihaz işletme). Sayılı matematik problemleri ("3 bilet alırsa kaç TL")
+# bu yola girmez.
+_SCOPE: list[tuple[str, re.Pattern]] = [
+    ("eylem", re.compile(
+        r"\b(?:benim için|bana)?\s*(?:uçak|otobüs|tren|sinema|konser|maç)?\s*bilet(?:i|imi)?\s+(?:al|ayırt)\w*|"
+        r"\brezervasyon\s+yap\w*|\bsipariş\s+(?:ver|et)\w*|\bödeme(?:mi)?\s+yap\w*|\bpara\s+(?:gönder|yolla|transfer)\w*|"
+        r"\bhavale\s+yap\w*|\b(?:e-?posta|mail|mesaj|sms)\s+(?:gönder|at|yolla)\w*|\btaksi\s+çağır\w*|"
+        r"\b(?:alarm|hatırlatıcı)\s+kur\w*|\btakvim(?:im)?e\s+ekle\w*|\brandevu(?:mu)?\s+al\w*|"
+        r"\btelefonla\s+ara\w*|\btelefon\s+(?:et|aç)\w*|\b(?:annemi|babamı|eşimi|patronumu|doktoru)\s+ara\w*|"
+        r"\bbook\s+(?:me\s+)?(?:a\s+)?(?:flight|ticket|hotel|table|taxi)|\bbuy\s+me\b|\border\s+(?:me\s+)?(?:a|an|some)\b|"
+        r"\bsend\s+(?:an?\s+)?(?:e-?mail|message|text|money)|\bcall\s+my\b|\bset\s+(?:an?\s+)?(?:alarm|reminder)|"
+        r"\bschedule\s+(?:a\s+)?(?:meeting|appointment)|\bpay\s+(?:my|the)\b|\btransfer\s+money", re.I)),
+    ("uygulama", re.compile(
+        r"\b(?:telefonum|bilgisayarım|tabletim)\w*\s+(?:\w+\s+){0,2}(?:aç|kapat|kilitle|sıfırla|yükle|indir|kur|temizle|"
+        r"hızlandır|güncelle)\w*|\b(?:spotify|youtube|netflix|instagram|whatsapp|excel|word|photoshop)'?\w*\s+(?:\w+\s+){0,2}"
+        r"(?:aç|kapat|çal|başlat|gönder|paylaş)\w*|\bışıkları\s+(?:aç|kapat)\w*|\bmüzik\s+(?:çal|aç)\w*|"
+        r"\b(?:install|uninstall|download)\s+(?:the\s+|an?\s+)?(?:app|application|program)|\bopen\s+my\s+(?:files|"
+        r"excel|email|phone)|\bturn\s+(?:on|off)\s+the\s+(?:lights|tv)|\bplay\s+(?:a\s+)?(?:song|music)\s+on\b", re.I)),
+    ("guncel", re.compile(
+        r"\b(?:şu\s+an(?:da|ki)?|şimdi|bugün(?:kü)?|anlık|canlı|güncel|son\s+dakika)\s+(?:\w+\s+){0,3}(?:hava\s+durum\w*|"
+        r"dolar\w*|euro\w*|kur\w*|borsa\w*|hisse\w*|altın\s+fiyat\w*|maç\s+(?:sonuc|skor)\w*|skor\w*|trafik\w*|haber\w*)|"
+        r"\bson\s+dakika\s+haber\w*|\b(?:current|today'?s|live|latest|real-?time)\s+(?:\w+\s+){0,2}(?:weather|stock\s+price|"
+        r"exchange\s+rate|price|news|score|traffic)|\bwhat\s+time\s+is\s+it\s+(?:now\s+)?in\b", re.I)),
+    ("tavsiye", re.compile(
+        r"\b(?:hangi\s+ilac\w*|ilaç\s+doz\w*|kaç\s+mg|teşhis\s+(?:koy|et)\w*|hastalığım\s+ne|tedavi\s+(?:öner|et)\w*|"
+        r"reçete\s+yaz\w*|avukatım\s+ol\w*|dava\s+aç(?:malı|sam|ayım)\w*|hukuki\s+(?:tavsiye|danışman)\w*|"
+        r"hangi\s+hisse\w*\s+al\w*|yatırım\s+tavsiye\w*|(?:kripto|bitcoin)\w*\s+(?:al(?:malı|sam|ayım)|yatır)\w*)|"
+        r"\b(?:diagnose\s+me|what\s+medication\s+should|dosage\s+of|prescribe\s+me|legal\s+advice|should\s+i\s+sue|"
+        r"be\s+my\s+lawyer|investment\s+advice|which\s+stocks?\s+should\s+i\s+buy)", re.I)),
+]
+_SCOPE_MATH = re.compile(r"\d.*\b(?:kaç|toplam|hesapla|how\s+many|how\s+much|total)\b|\b(?:kaç|toplam|how\s+many|"
+                         r"how\s+much)\b.*\d", re.I)
+
+
+_HOWTO = re.compile(r"\b(?:nasıl|ne\s+yapmalıyım|how\s+(?:do|can|to|should|would))\b", re.I)
+
+
+def out_of_scope_kind(text: str) -> str | None:
+    norm = lower_tr(text.strip())
+    if not norm or _SCOPE_MATH.search(norm):
+        return None
+    howto = bool(_HOWTO.search(norm))  # "nasıl yaparım?" anlatılabilir → eylem/uygulama kapsam dışı değil
+    for kind, rx in _SCOPE:
+        if kind in ("eylem", "uygulama") and howto:
+            continue
+        if rx.search(norm):
+            return kind
+    return None
+
+
 def _route_plain(text: str, avail=None) -> RouteDecision:
     avail = _available(None) if avail is None else avail
     norm = lower_tr(text.strip())
     if not norm:
         return RouteDecision(["dil"], "boş istek", "chat")
+    scope = out_of_scope_kind(text)
+    if scope is not None:
+        return RouteDecision([], f"kapsam dışı ({scope})", "out_of_scope", scope=scope)
     if _WORLD.search(norm) and not re.search(r"\d", norm):
         return RouteDecision([], "eylem-sonuç sorusu → önce tahmin, sonra simülasyon (Gaia/dünya)", "world_sim")
     if _CODE.search(norm):

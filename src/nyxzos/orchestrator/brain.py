@@ -116,6 +116,23 @@ UNSURE = "Emin değilim: matematik sonucu doğrulanamadı."
 UNVERIFIED_NOTE = "[doğrulanamadı]"
 OUT_OF_SCOPE = "Bu konuda (ör. kod) henüz bir uzmanım yok; emin değilim."
 PANDORA_NOTE = "Bilmiyorum; araştırma kuyruğuna aldım."
+SCOPE_MESSAGES = {  # kapsam dışı (router.out_of_scope_kind): kibar açıklama, uzman çağrılmaz
+    ("eylem", "tr"): "Bunu senin yerine yapamam: dış hizmetlerde işlem yapma (bilet, sipariş, ödeme, mesaj, arama) "
+                     "yetkim yok. İstersen nasıl yapacağını adım adım anlatabilirim.",
+    ("eylem", "en"): "I can't do that for you: I have no access to external services (tickets, orders, payments, "
+                     "messages, calls). I can explain the steps if you like.",
+    ("uygulama", "tr"): "Cihazlarını ya da uygulamalarını yönetemem (açma, kurma, çalma, kapatma). İstersen nasıl "
+                        "yapılacağını anlatabilirim.",
+    ("uygulama", "en"): "I can't operate your devices or apps. I can explain how to do it if you like.",
+    ("guncel", "tr"): "Gerçek zamanlı bilgiye (anlık hava, kur, borsa, skor, son dakika haberleri) erişimim yok; "
+                      "bunun için güncel bir kaynağa bakmalısın.",
+    ("guncel", "en"): "I don't have access to real-time information (live weather, prices, scores, breaking news); "
+                      "please check a current source.",
+    ("tavsiye", "tr"): "Kişisel tıbbi, hukuki ya da yatırım tavsiyesi veremem; bu konuda bir uzmana (doktor, avukat, "
+                       "lisanslı danışman) başvurmalısın. Genel bilgi istersen anlatabilirim.",
+    ("tavsiye", "en"): "I can't give personal medical, legal or investment advice; please consult a qualified "
+                       "professional. I can share general information if that helps.",
+}
 SHORT_MAX_NEW = 48  # persona length=short: sohbet üretim üst sınırı
 _STATUS_RANK = {"dogrulandi": 3, "aracla_hesaplandi": 2, None: 1, "dogrulanamadi": 0, "henuz_egitilmedi": 0}
 
@@ -473,7 +490,10 @@ class Brain:
             elif dec.intent == "clarify":
                 res["answer"] = dec.clarify_question
             elif dec.intent == "out_of_scope":
-                res["answer"] = OUT_OF_SCOPE
+                kind = getattr(dec, "scope", None)
+                res["answer"] = SCOPE_MESSAGES.get((kind, _lang(text)), SCOPE_MESSAGES.get((kind, "tr"), OUT_OF_SCOPE))
+                if kind:
+                    res["out_of_scope"] = kind
             elif dec.intent == "world_sim":
                 self._world_answer(text, res)
             elif dec.intent in ("code", "expert"):  # kod (veya kayıtlı başka) uzmanı

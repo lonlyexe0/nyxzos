@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| Tur 29: üretimde KV önbelleği (generate/generate_stream + toplu sola dolgulu açgözlü üretim) | claude | mimari | bitti | model/transformer.py, train/recipes.py (_batched_greedy_replies, egitim) |
+| Tur 30: yönlendirici kapsam dışı tespiti (eylem/güncel/tavsiye/uygulama → out_of_scope + kibar açıklama) | claude | mimari | bitti | orchestrator/router.py, orchestrator/brain.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
@@ -15,6 +15,7 @@ Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania
 - [VERİ] Brain sohbet isteminde `persona.summary()` sonucunu tek noktada sisteme eklesin; konuşma tercihleri persona API'sinden okunabilsin.
 - [VERİ → lider] `python -m nyxzos audit-leakage` komutu için `src/nyxzos/__main__.py` COMMAND_MODULES'a `audit-leakage: nyxzos.data.audit_leakage` yönlendirmesi ekle; veri modülü hazır.
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
+- [mimari → veri] routing_set (n=1000, seed 0) aile bölmesi kapsam dışı (unknown_tr→dev, unknown_en→test) ve fizik ailelerini EĞİTİM bölümüne hiç koymuyor (train = yalnız chat/math_expr/math_word, kurallar %100); bu yüzden test hataları (out_of_scope→chat 62: 'kesin geleceği tahmin et / bilinmeyeni kesin açıkla' türü; physics→math_word 35) yalnız eğitim bölümüne bakarak düzeltilemiyor. Öneri: her niyetin (kapsam dışı alt türleri dahil: imkânsız kesinlik/kehanet, eylem, güncel, tavsiye) eğitimde de bir TR/EN ailesi olsun; test aileleri ayrık kalsın.
 - [mimari → egitim] `train/recipes._batched_greedy_replies` KV önbelleğiyle (use_cache=True varsayılan; pencere kayınca/önek konumları değişince yeniden kurulur; çıktı birebir aynı, Urania 128 soru 0,60 → 0,12 sn CPU).
 - [mimari → veri] Ölçek denetimi: `data/parquet_stream.py`'de (1) karıştırma numpy permütasyonu (order_version 2), (2) dedup anahtarları 64 bit özet (dedup_format 2), (3) dosyalar tembel açılıyor (LRU ≤ 8, close()). Eski state'ler (sürüm alanı yok) AYNI sıra ve tam anahtarlarla sürer; test_shuffle_permutation_is_built_once_per_epoch numpy sayımına güncellendi.
 - [mimari → egitim] f4fd21e sonrası `evaluate_brain_aracsiz` artık Brain.answer'dan geçmiyor (toplu açgözlü üretim + aynı puanlama); docstring/recipes başlığı hâlâ "Brain(tool_mode=aracsiz) yolu" diyor. Puan aynı kalıyor ama `output` alanı Brain metni değil (ör. boş üretimde Brain "Emin değilim" der, eval '' yazar). tests/orchestrator/test_urania_brain.py tam metin yerine puanlayıcının tahminini karşılaştıracak şekilde güncellendi.
