@@ -17,6 +17,8 @@
     trial.py: GrowthPolicy (otomatik sınır max_params=118M=K2), growth_levels(cfg) -> K0/K1/K2,
         GrowthTrialController(policy, eval_fn|val_batches, train_batches) — train(growth_trial_hook=ctl);
         mode="tandem" için loop her adımda ctl.on_train_step(step, batches, lr, pos_kw) çağırmalı
+    check.py: python -m nyxzos growth-check --run R --val-shards D [--device cuda] → aday matrisi (+256/+512 × ffn_split)
+        FP32/BF16/TF32, gerekçeli tolerans önerisi, moment aktarımı, gradyan akışı, JSON rapor
     diagnose.DECISION_ORDER: veri bozuk → sayısal → LR → aşırı öğrenme → tekrar/çeşitlilik → yanlış uzman → kapasite
 """
 from nyxzos.growth.ops import add_layers, widen_ffn  # noqa: E402,F401
