@@ -12,6 +12,13 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_sft_sonrasi_usage_line_is_ascii_for_colab_terminal():
+    text = (ROOT / "scripts" / "sft_sonrasi.sh").read_text(encoding="utf-8")
+    usage = next(line for line in text.splitlines() if line.startswith("# Usage:"))
+    assert usage.isascii()
+    assert "atlandı (uzman yok)" in text
+
+
 def _tiny_run(path: Path) -> Path:
     import torch
     from nyxzos.common.config import ModelConfig, to_dict
@@ -39,7 +46,7 @@ def test_sft_sonrasi_smoke_with_fixture_tiny_runs(tmp_path):
     base = _tiny_run(tmp_path / "base")
     sft = _tiny_run(tmp_path / "sft")
     brain_cfg = tmp_path / "brain.yaml"
-    brain_cfg.write_text(json.dumps({"dil_run": str(base), "mat_run": str(base), "tool_mode": "aracsiz",
+    brain_cfg.write_text(json.dumps({"dil_run": str(base), "mat_run": str(tmp_path / "missing-mat"), "tool_mode": "aracsiz",
                                      "generation": {"max_new_tokens": 4, "temperature": 0.0}}),
                          encoding="utf-8")
     env = os.environ.copy()
@@ -56,3 +63,7 @@ def test_sft_sonrasi_smoke_with_fixture_tiny_runs(tmp_path):
     assert report["recommendation"]["decision"] in {"accept", "review", "rollback"}
     assert report["forgetting"]["val_ppl"]["ratio"] == pytest.approx(1.0)
     assert len(report["brain_scenarios"]) == 6
+    by_name = {item["scenario"]: item for item in report["brain_scenarios"]}
+    assert by_name["baskent"]["status"] == "atlandı (uzman yok)"
+    assert by_name["fizik_zinciri"]["status"] == "atlandı (uzman yok)"
+    assert by_name["selam"]["status"] == "tamam"

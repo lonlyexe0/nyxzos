@@ -282,16 +282,23 @@ def _make_brain(run: str | Path, abstain: dict | None = None, device: str = "aut
         if gate is not None:
             brain.uncertainty = gate  # dil uzmanı skor döndürmüyorsa yalnız kural sinyalleri kullanılır
         return brain
-    from nyxzos.cli.chat import make_expert_callable
+    from nyxzos.cli.chat import chat_mode, make_dil_expert_callable, make_expert_callable
     from nyxzos.cli.common import load_run
     from nyxzos.orchestrator import Brain
 
     loaded = load_run(path, device=device)
     # sabit tohum her çağrıda: aynı ağırlık + aynı istem → aynı cevap (karşılaştırma tekrarlanabilir);
     # bütçe gerçek tokenizer ile sayılır (yoksa Brain UTF-8 bayt sayar → Türkçe çıktı yanlışlıkla bütçeyi aşar)
-    fn = make_expert_callable(loaded, max_new_tokens=256, temperature=0.7, repetition_penalty=1.15,
-                              no_repeat_ngram_size=4, top_p=0.9, seed=0, reseed_each_call=True,
-                              return_scores=gate is not None)
+    if chat_mode(getattr(loaded, "state", None))["sft"]:
+        # SFT was trained on data.sft.format_chat; evaluate it through the exact dil wrapper,
+        # which adds role IDs and uses the same turn-ending rules as inference.
+        fn = make_dil_expert_callable(loaded, max_new_tokens=256, temperature=0.7,
+                                      repetition_penalty=1.15, no_repeat_ngram_size=4,
+                                      top_p=0.9, seed=0, return_scores=gate is not None)
+    else:
+        fn = make_expert_callable(loaded, max_new_tokens=256, temperature=0.7, repetition_penalty=1.15,
+                                  no_repeat_ngram_size=4, top_p=0.9, seed=0, reseed_each_call=True,
+                                  return_scores=gate is not None)
     return Brain({"dil": fn}, token_counter={"dil": lambda text: len(loaded.tokenizer.encode(text))},
                  uncertainty=gate)
 

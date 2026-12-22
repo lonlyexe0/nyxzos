@@ -10,6 +10,38 @@ _SPEC.loader.exec_module(_FORGETTING)
 compare_package_metrics = _FORGETTING.compare_package_metrics
 
 
+def test_small_n_single_question_drop_with_overlapping_wilson_intervals_is_review_not_rollback():
+    from nyxzos.eval.suite import rate_with_wilson
+
+    before_ci = rate_with_wilson(20, 20)["wilson_95_pct"]
+    after_ci = rate_with_wilson(19, 20)["wilson_95_pct"]
+    before = {"scores": {"math:d4": 100.0}, "wilson": {"math:d4": before_ci},
+              "sample_sizes": {"math:d4": 20}}
+    after = {"scores": {"math:d4": 95.0}, "wilson": {"math:d4": after_ci},
+             "sample_sizes": {"math:d4": 20}}
+    report = compare_package_metrics(before, after)
+    assert report["decision"] == "review"
+    assert report["rollback_blocked_by_wilson_overlap"] is False  # point drop is exactly 5 pp
+    assert report["uncertain_metrics"] == ["math:d4"]
+    assert report["small_sample_metrics"] == [{"metric": "math:d4", "before_n": 20, "after_n": 20}]
+    assert any("belirsiz/inceleme" in warning for warning in report["warnings"])
+
+
+def test_large_point_drop_rolls_back_only_when_wilson_decline_is_separated():
+    from nyxzos.eval.suite import rate_with_wilson
+
+    before_ci = rate_with_wilson(3000, 3000)["wilson_95_pct"]
+    after_ci = rate_with_wilson(2800, 3000)["wilson_95_pct"]
+    before = {"scores": {"math:d4": 100.0}, "wilson": {"math:d4": before_ci},
+              "sample_sizes": {"math:d4": 3000}}
+    after = {"scores": {"math:d4": 2800 / 30}, "wilson": {"math:d4": after_ci},
+             "sample_sizes": {"math:d4": 3000}}
+    assert compare_package_metrics(before, after)["decision"] == "rollback"
+    after["wilson"]["math:d4"] = [0.0, 100.0]
+    report = compare_package_metrics(before, after)
+    assert report["decision"] == "review" and report["rollback_blocked_by_wilson_overlap"] is True
+
+
 def test_forgetting_package_reports_gain_retention_ppl_repeat_and_wilson():
     before = {"scores": {"dialog:mantik": 80.0, "math:d2": 90.0},
               "wilson": {"dialog:mantik": [75.0, 85.0], "math:d2": [85.0, 94.0]},
@@ -23,7 +55,7 @@ def test_forgetting_package_reports_gain_retention_ppl_repeat_and_wilson():
     assert report["wilson_comparison"]["math:d2"]["delta_conservative_pp"] == [-10.0, 8.0]
     assert report["val_ppl"]["ratio"] == 1.02
     assert math.isclose(report["repetition"]["delta_pp"], 0.5)
-    assert report["decision"] in {"review", "rollback"}
+    assert report["decision"] == "accept"  # one-point drop remains within policy; overlapping CIs do not invent a rollback
 
 
 def test_forgetting_rejects_missing_old_metric():
