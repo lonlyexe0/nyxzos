@@ -13,6 +13,7 @@ Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania
 ## İstekler (ortak sözleşme değişikliği)
 
 - [VERİ] Brain sohbet isteminde `persona.summary()` sonucunu tek noktada sisteme eklesin; konuşma tercihleri persona API'sinden okunabilsin.
+- [VERİ → lider] `python -m nyxzos audit-leakage` komutu için `src/nyxzos/__main__.py` COMMAND_MODULES'a `audit-leakage: nyxzos.data.audit_leakage` yönlendirmesi ekle; veri modülü hazır.
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
 - [mimari → veri] Ölçek denetimi: `data/parquet_stream.py`'de (1) karıştırma numpy permütasyonu (order_version 2), (2) dedup anahtarları 64 bit özet (dedup_format 2), (3) dosyalar tembel açılıyor (LRU ≤ 8, close()). Eski state'ler (sürüm alanı yok) AYNI sıra ve tam anahtarlarla sürer; test_shuffle_permutation_is_built_once_per_epoch numpy sayımına güncellendi.
 - [mimari → egitim] f4fd21e sonrası `evaluate_brain_aracsiz` artık Brain.answer'dan geçmiyor (toplu açgözlü üretim + aynı puanlama); docstring/recipes başlığı hâlâ "Brain(tool_mode=aracsiz) yolu" diyor. Puan aynı kalıyor ama `output` alanı Brain metni değil (ör. boş üretimde Brain "Emin değilim" der, eval '' yazar). tests/orchestrator/test_urania_brain.py tam metin yerine puanlayıcının tahminini karşılaştıracak şekilde güncellendi.

@@ -12,6 +12,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from nyxzos.data.replay_pool import main as replay_main
 
         return replay_main(args[1:])
+    if args and args[0] == "audit-leakage":
+        from nyxzos.data.audit_leakage import main as audit_main
+
+        return audit_main(args[1:])
     # Preserve the existing prepare CLI for all prior invocations.
     from nyxzos.data.prepare import main as prepare_main
 
