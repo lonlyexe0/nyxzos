@@ -70,7 +70,7 @@ _CATEGORY_ALIASES = {"bilmiyorum": "belirsizlik", "aciklama-isteme": "soru-cevap
 def _approved_model_origin(record: dict[str, Any]) -> bool:
     meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
     review = meta.get("review") if isinstance(meta.get("review"), dict) else {}
-    return bool(record.get("human_onayi") is True or meta.get("human_onayi") is True
+    return bool(any(record.get(k) is True or meta.get(k) is True for k in ("human_onayi", "insan_onayi"))
                 or (review.get("status") == "approved" and meta.get("consent") is True))
 
 
