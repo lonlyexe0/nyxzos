@@ -1,5 +1,6 @@
 """mat_smoke tarifinin çok kısa sürümü ve veri/akış özellikleri (CPU)."""
 import json
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -27,6 +28,44 @@ def test_recipe_seed_defaults_keep_legacy_data_and_alternate_seeds_change_it():
     assert curriculum_problems(40, val, seed=101) != curriculum_problems(40, val, seed=100)
     assert heldout_sets_by_kind(("add",), (2,), n=12) == heldout_sets_by_kind(("add",), (2,), n=12, seed=2)
     assert heldout_sets_by_kind(("add",), (2,), n=12, seed=3) != heldout_sets_by_kind(("add",), (2,), n=12, seed=2)
+
+
+def test_batched_greedy_eval_matches_single_generation_with_left_padding_and_eos():
+    from nyxzos.common.config import ModelConfig
+    from nyxzos.common.interfaces import BOS_ID, END_TURN_ID
+    from nyxzos.model import Transformer, generate
+    from nyxzos.train.recipes import _batched_greedy_replies
+
+    torch.manual_seed(901)
+    cfg = ModelConfig(vocab_size=265, d_model=16, n_layers=1, n_heads=2, d_ff=32, max_seq_len=48, dropout=0.0)
+    model = Transformer(cfg).eval()
+    tok = ByteTokenizer()
+    loaded = SimpleNamespace(model=model, tokenizer=tok, model_config=cfg, device=torch.device("cpu"))
+    prompts = ["2+3", "A longer prompt: 123 - 7?", "x"]
+    from nyxzos.cli.chat import decode_reply
+    expected = []
+    for prompt in prompts:
+        ids = [BOS_ID] + tok.encode(prompt)
+        x = torch.tensor([ids], dtype=torch.long)
+        out = generate(model, x, max_new_tokens=10, temperature=0.0, eos_id=END_TURN_ID)
+        expected.append(decode_reply(tok, out[0, len(ids):].tolist()))
+    actual = _batched_greedy_replies(loaded, prompts, max_new_tokens=10, batch_size=3)
+    assert actual == expected
+
+    # A model that immediately emits END_TURN must stop each row on that token.
+    class EndModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.cfg = cfg
+
+        def forward(self, ids, **_kwargs):
+            logits = torch.zeros((*ids.shape, cfg.vocab_size), device=ids.device)
+            logits[..., END_TURN_ID] = 1
+            return logits, None
+
+    stopped_loaded = SimpleNamespace(model=EndModel(), tokenizer=tok, model_config=cfg, device=torch.device("cpu"))
+    stopped = _batched_greedy_replies(stopped_loaded, prompts, max_new_tokens=10, batch_size=3)
+    assert stopped == [""] * len(prompts)
 
 
 def test_answer_only_mask_and_stage_switch():
