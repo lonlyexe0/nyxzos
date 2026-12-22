@@ -18,7 +18,8 @@ class _TinyLM(torch.nn.Module):
         logits = self.proj(x)
         if y is None:
             return logits, None
-        loss = torch.nn.functional.cross_entropy(logits.reshape(-1, 2), y.reshape(-1))
+        # Transformer training/evaluation ignores PAD_ID=0 targets.
+        loss = torch.nn.functional.cross_entropy(logits.reshape(-1, 2), y.reshape(-1), ignore_index=0)
         return logits, loss
 
 
@@ -64,7 +65,11 @@ def test_two_process_gloo_matches_single_process_accumulated_update(tmp_path):
     mp.spawn(_ddp_worker, args=(init_file, initial, x, y, result_file), nprocs=2, join=True)
     distributed = torch.load(result_file, map_location="cpu", weights_only=True)
     assert distributed["loss"] == pytest.approx(single_loss, abs=1e-7)
-    expected_val = torch.nn.functional.cross_entropy(reference.proj(x[:2]), y[:2].reshape(-1)).item()
+    # The two validation ranks receive labels [PAD, 1], so only the second target
+    # contributes to the token-weighted global validation mean.
+    expected_val = torch.nn.functional.cross_entropy(
+        reference.proj(x[:2]), y[:2].reshape(-1), ignore_index=0
+    ).item()
     assert distributed["val_loss"] == pytest.approx(expected_val, abs=1e-7)
     assert distributed["stop_any"] is True
     for name, value in reference.state_dict().items():
