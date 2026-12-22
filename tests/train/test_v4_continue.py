@@ -31,7 +31,11 @@ def _doc(rng):
     return " ".join(rng.choice(WORDS) for _ in range(rng.randint(90, 140))).capitalize() + "."
 
 
-def _fixture(tmp_path):
+def _fixture(tmp_path, step=None, eval_every=None, growth_policy=None):
+    step = STEP if step is None else step
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    tc = V4_TC if eval_every is None else TrainConfig(**{**to_dict(V4_TC), "betas": tuple(V4_TC.betas),
+                                                          "eval_every": eval_every})
     data = tmp_path / "veri"
     data.mkdir()
     rng = random.Random(0)
@@ -52,21 +56,23 @@ def _fixture(tmp_path):
     from nyxzos.model import Transformer
 
     model = Transformer(MCFG)
-    opt = make_optimizer(model, V4_TC)
+    opt = make_optimizer(model, tc)
     x = torch.randint(0, 265, (2, 17))
     for _ in range(2):
         model(x[:, :-1], x[:, 1:])[1].backward()
         opt.step()
         opt.zero_grad(set_to_none=True)
     run = tmp_path / "kalliope_v4_devam"
-    state = {"step": STEP, "model_config": to_dict(MCFG), "train_config": to_dict(V4_TC),
-             "data_state": {"train": {"source": identity, "batches": STEP * 2, "digest": "ab" * 32}, "val0": val0},
+    state = {"step": step, "model_config": to_dict(MCFG), "train_config": to_dict(tc),
+             "data_state": {"train": {"source": identity, "batches": step * 2, "digest": "ab" * 32}, "val0": val0},
              "tokenizer_hash": TOK.hash, "growth_history": [], "val_loss_last": 5.0}
+    if growth_policy is not None:
+        state["growth_policy"] = growth_policy
     save_checkpoint(run, model, opt, state)
     TOK.save(run / "tokenizer")
     logs = [tmp_path / "oturum1.log", tmp_path / "oturum2.log"]
     logs[0].write_text("Okunuyor 001_00000.parquet\nKayıt 20\n", encoding="utf-8")
-    logs[1].write_text("Okunuyor 001_00000.parquet\nKayıt 30\nOkunuyor 002_00000.parquet\nKayıt 40\n",
+    logs[1].write_text(f"Okunuyor 001_00000.parquet\nKayıt 30\nOkunuyor 002_00000.parquet\nKayıt {step}\n",
                        encoding="utf-8")
     return {"data": data, "bench": bench, "run": run, "logs": logs, "val": tmp_path / "val", "state": state}
 
@@ -244,3 +250,72 @@ def test_store_behind_local_warns_and_uses_local(tmp_path, capsys):
     with pytest.warns(UserWarning, match="yerelden"):
         assert main(_args(fx, "--dry-plan", "--upload-dir", str(store), "--upload-run", "r")) == 0
     assert "kaynak: yerel V5 (adım 44) | depo (adım 42)" in capsys.readouterr().out
+
+
+
+# ------------------------------------------------------------------ --growth, --eval-suite-every, tahmin
+EVAL_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "eval_v5"
+
+
+def _model_bytes(run):
+    return (latest_checkpoint(run) / "model.safetensors").read_bytes()
+
+
+def test_flags_off_is_byte_identical(tmp_path):
+    a = _fixture(tmp_path / "a")
+    b = _fixture(tmp_path / "b")
+    assert main(_args(a, "--stop-after", "2")) == 0
+    assert main(_args(b, "--stop-after", "2", "--eval-suite-every", "0")) == 0
+    assert _model_bytes(a["run"]) == _model_bytes(b["run"])
+    assert not (b["run"] / "growth_trials.jsonl").exists() and not (b["run"] / "eval_suite").exists()
+
+
+def test_growth_on_runs_trial_and_continues(tmp_path, monkeypatch):
+    import nyxzos.growth.trial as tr
+
+    # plato kuralı tests/growth'ta; burada kablolama: gerçek val kaybı plato penceresini bozmasın
+    monkeypatch.setattr(tr, "is_plateau", lambda recent, policy: True)
+    fx = _fixture(tmp_path, step=600, eval_every=2, growth_policy={"recent": [4.0] * 4, "retry": 0})
+    assert main(_args(fx, "--stop-after", "4", "--growth", "--growth-trial-steps", "2")) == 0
+    events = [json.loads(x)["event"] for x in (fx["run"] / "growth_trials.jsonl").read_text().splitlines()]
+    assert events[0] == "growth_trial" and events[1] in ("growth_accepted", "growth_rejected")
+    st = json.loads((latest_checkpoint(fx["run"]) / "state.json").read_text())
+    assert st["step"] == 604  # ret/kabul eğitimi durdurmadı
+    grown = bool(st["growth_history"])
+    assert (events[1] == "growth_accepted") == grown
+    assert st["model_config"]["d_ff"] == (64 + 256 if grown else 64)
+    assert json.loads((fx["run"] / "growth_policy.json").read_text())["retry"] == 602 + 2000
+
+
+def test_eval_suite_hook_same_subset_logged_and_uploaded(tmp_path):
+    fx = _fixture(tmp_path, eval_every=2)
+    store = tmp_path / "depo"
+    assert main(_args(fx, "--stop-after", "4", "--eval-suite-every", "2", "--eval-suite-dir", str(EVAL_DIR),
+                      "--eval-max-new", "4", "--upload-dir", str(store), "--upload-run", "r")) == 0
+    reps = [json.loads((fx["run"] / "eval_suite" / f"step-{s}.json").read_text()) for s in (42, 44)]
+    assert reps[0]["subset_id"] == reps[1]["subset_id"] and reps[0]["n"] == 50  # 10 kategori × 5, sabit
+    assert [r["id"] for r in reps[0]["results"]] == [r["id"] for r in reps[1]["results"]]
+    assert reps[0]["val_ppl"] is not None and "f1" in reps[0]["overall"] and set(reps[0]["by_category"]) >= {
+        "gunluk_sohbet", "bilmedigini_ifade"}
+    log = [json.loads(x) for x in (fx["run"] / "log.jsonl").read_text().splitlines() if '"eval_suite"' in x]
+    assert [r["step"] for r in log] == [42, 44] and all(r["event"] == "eval_suite" for r in log)
+    assert (store / "r" / "files" / "eval_suite" / "step-44.json").is_file()
+    with pytest.raises(SystemExit, match="katı"):
+        main(_args(fx, "--stop-after", "1", "--eval-suite-every", "3"))
+
+
+def test_dry_plan_estimate_lines(tmp_path, capsys, monkeypatch):
+    from nyxzos.train.v4_continue import estimate_lines
+
+    fx = _fixture(tmp_path)
+    assert main(_args(fx, "--dry-plan")) == 0
+    assert "tahmini süre: bilinmiyor" in capsys.readouterr().out
+    hw = tmp_path / "a100.yaml"
+    hw.write_text("name: a100_80\nhourly_credits_env: TEST_KREDI\n", encoding="utf-8")
+    monkeypatch.setenv("TEST_KREDI", "10")
+    assert main(_args(fx, "--dry-plan", "--hw-profile", str(hw), "--step-ms", "900", "--max-minutes", "55")) == 0
+    out = capsys.readouterr().out
+    assert "tahmini süre: 24960 adım × 900 ms = 6.24 saat; ≈7 oturum × 55 dk (a100_80)" in out
+    assert "tahmini kredi: 62.4 (TEST_KREDI=10/saat)" in out
+    assert estimate_lines(100, None, {"name": "x", "hourly_credits_env": "YOK_ENV"}, None)[0].startswith(
+        "tahmini süre: bilinmiyor")

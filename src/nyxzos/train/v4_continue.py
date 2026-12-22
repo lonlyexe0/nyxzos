@@ -201,6 +201,71 @@ def plan_lines(state: dict, summary: dict) -> list[str]:
     return lines
 
 
+# ------------------------------------------------------------------ süre / kredi tahmini
+def measured_step_ms(run: Path, last: int = 50) -> float | None:
+    """Run günlüğündeki (log.jsonl) son ölçülmüş step_time_ms değerlerinin medyanı; yoksa None."""
+    import statistics
+
+    f = Path(run) / "log.jsonl"
+    if not f.is_file():
+        return None
+    vals = []
+    for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        v = r.get("step_time_ms") if isinstance(r, dict) else None
+        if isinstance(v, (int, float)) and v > 0:
+            vals.append(float(v))
+    return statistics.median(vals[-last:]) if vals else None
+
+
+def estimate_lines(remaining_steps: int, step_ms: float | None, hw: dict, max_minutes: float | None) -> list[str]:
+    """Kalan adım × adım süresi → saat, oturum sayısı ve (hw profilindeki env değişkeni tanımlıysa) kredi."""
+    import math
+    import os
+
+    if step_ms is None:
+        step_ms = hw.get("expected_step_ms")
+    name = hw.get("name", "hw profili yok")
+    if not step_ms:
+        return [f"tahmini süre: bilinmiyor (ölçülmüş/beklenen adım süresi yok; {remaining_steps} adım kaldı, {name})",
+                "tahmini kredi: bilinmiyor"]
+    hours = remaining_steps * float(step_ms) / 3.6e6
+    sess = f"; ≈{math.ceil(hours * 60 / max_minutes)} oturum × {max_minutes:g} dk" if max_minutes else ""
+    lines = [f"tahmini süre: {remaining_steps} adım × {float(step_ms):.0f} ms = {hours:.2f} saat{sess} ({name})"]
+    env = hw.get("hourly_credits_env")
+    rate = os.environ.get(env) if env else None
+    try:
+        lines.append(f"tahmini kredi: {hours * float(rate):.1f} ({env}={rate}/saat)" if rate else
+                     f"tahmini kredi: bilinmiyor ({env or 'hourly_credits_env'} tanımsız)")
+    except ValueError:
+        lines.append(f"tahmini kredi: bilinmiyor ({env}={rate!r} sayı değil)")
+    return lines
+
+
+def _growth_controller(a, state: dict, tc, tok, files, bench_file, val):
+    """V4 state'teki growth_policy (recent, retry) ile GrowthTrialController (inline mod, otomatik sınır 118M).
+    Sonda batch'leri kalan dosyaların SONUNDAN okunur (ana imlecten uzak; yalnız sonda kopyaları eğitilir)."""
+    from nyxzos.data.parquet_stream import ParquetStream
+    from nyxzos.growth.trial import GrowthPolicy, GrowthTrialController, val_batches_from_stream
+
+    probe = ParquetStream(list(files)[::-1], tok, tc.micro_batch, tc.seq_len, seed=tc.seed + 7,
+                          filter_config=dict(V4_FILTER), benchmark_paths=[bench_file] if bench_file else [])
+    vb = None
+    if val is not None:
+        v0 = (state.get("data_state") or {}).get("val0")
+        if v0:
+            val.load_state_dict(v0)
+        vb = val_batches_from_stream(val, max(1, tc.eval_batches))
+    if not vb:
+        vb = [probe.next_batch() for _ in range(2)]
+    return GrowthTrialController(GrowthPolicy(trial_steps=a.growth_trial_steps), val_batches=vb,
+                                 train_batches=lambda: [probe.next_batch() for _ in range(tc.grad_accum)],
+                                 state={"growth_policy": dict(state.get("growth_policy") or {})}, out_dir=a.run)
+
+
 # ------------------------------------------------------------------ eğitim
 def v5_train_config(saved: dict, *, total_steps: int, max_minutes: float | None):
     from nyxzos.common.config import TrainConfig
@@ -232,6 +297,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--device", default=None)
     ap.add_argument("--stop-after", type=int, default=None, help="bu oturumda en çok N adım (test/duman)")
     ap.add_argument("--dry-plan", action="store_true", help="yalnız planı yazdır, eğitme")
+    ap.add_argument("--growth", action="store_true", help="otomatik büyüme denemesi (varsayılan KAPALI; sınır 118M)")
+    ap.add_argument("--growth-trial-steps", type=int, default=100, help="büyüme denemesi sonda adımı")
+    ap.add_argument("--eval-suite-every", type=int, default=0,
+                    help="her N adımda sabit değerlendirme alt kümesi (0 = kapalı; Colab önerisi 2500)")
+    ap.add_argument("--eval-suite-dir", type=Path, default=Path("tests/fixtures/eval_v5"))
+    ap.add_argument("--eval-suite-per-category", type=int, default=5)
+    ap.add_argument("--eval-max-new", type=int, default=48)
+    ap.add_argument("--step-ms", type=float, default=None, help="tahmin için adım süresi (ms); yoksa run günlüğünden")
     a = ap.parse_args(argv)
 
     import tempfile
@@ -273,19 +346,27 @@ def main(argv: list[str] | None = None) -> int:
     summary["kaynak"] = source
     for line in plan_lines(state, summary):
         print(line)
+    from nyxzos.common.config import load_yaml
+
+    hw_raw = load_yaml(a.hw_profile) if a.hw_profile is not None else {}
+    for line in estimate_lines(max(0, a.total_steps - int(state["step"])),
+                               a.step_ms if a.step_ms is not None else measured_step_ms(a.run), hw_raw,
+                               a.max_minutes):
+        print(line)
     print(json.dumps(summary, ensure_ascii=False, indent=1, default=str))
     if a.dry_plan:
         return 0
 
-    from nyxzos.common.config import load_yaml
     from nyxzos.data.parquet_stream import ParquetStream
     from nyxzos.train.loop import train
 
     tc = v5_train_config(state.get("train_config") or {}, total_steps=a.total_steps, max_minutes=a.max_minutes)
-    if a.hw_profile is not None:
-        hw = load_yaml(a.hw_profile)
+    if hw_raw:
         keys = ("micro_batch", "grad_accum", "dtype", "device", "gradient_checkpointing", "torch_compile")
-        tc = replace(tc, **{k: hw[k] for k in keys if k in hw})
+        tc = replace(tc, **{k: hw_raw[k] for k in keys if k in hw_raw})
+    if a.eval_suite_every and (not tc.eval_every or a.eval_suite_every % tc.eval_every):
+        raise SystemExit(f"--eval-suite-every ({a.eval_suite_every}) eval_every'nin ({tc.eval_every}) katı olmalı "
+                         "(kanca doğrulama adımlarında çalışır)")
     if a.device is not None:
         tc = replace(tc, device=a.device)
     if questions:
@@ -310,10 +391,22 @@ def main(argv: list[str] | None = None) -> int:
 
         uploader = CheckpointUploader(LocalDirBackend(a.upload_dir), a.upload_run or a.run.name,
                                       status_path=a.run / "upload_status.json").start()
+    hooks = []
+    if a.growth:
+        hooks.append(_growth_controller(a, state, tc, tok, files, bench_file if questions else None, val))
+    if a.eval_suite_every:
+        from nyxzos.train.eval_suite import EvalSuiteHook
+
+        hooks.append(EvalSuiteHook(a.eval_suite_dir, tok, every=a.eval_suite_every,
+                                   per_category=a.eval_suite_per_category, max_new=a.eval_max_new,
+                                   uploader=uploader))
+    from nyxzos.train.eval_suite import chain_hooks
+
     try:
         res = train(model_config_from_dict(state["model_config"]), tc, stream, a.run, val_stream=val,
                     tokenizer_hash=tok.hash, resume=True, stop_after=a.stop_after, legacy_data_state="v4-reset",
-                    run_meta=run_meta, on_checkpoint=uploader.on_checkpoint if uploader else None)
+                    run_meta=run_meta, on_checkpoint=uploader.on_checkpoint if uploader else None,
+                    growth_trial_hook=chain_hooks(*hooks))
     finally:
         if uploader is not None:
             uploader.close(final=latest_checkpoint(a.run), timeout=600)
