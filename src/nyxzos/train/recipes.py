@@ -1177,7 +1177,12 @@ def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 12
         split = split_physics_v5(pool, value_n=heldout_n, topic_heldout=heldout_topic_names, seed=7)
         heldout_full = split["heldout"]
         val_sets = {name: items for name, items in heldout_full.items()}
-        stage_kinds = atlas_stages(exclude=heldout_topic_names)
+        available = set(selected_topics) - set(heldout_topic_names)
+        if not available:
+            raise ValueError("--topics içinde eğitimde kalacak en az bir konu olmalı")
+        raw_stage_kinds = atlas_stages(exclude=heldout_topic_names)
+        stage_kinds = tuple(tuple(kind for kind in kinds if kind in available) or tuple(sorted(available))
+                            for kinds in raw_stage_kinds)
         stages = []
         for kinds in stage_kinds:
             stage = [p for p in split["train"] if p["kind"] in kinds]
@@ -1205,6 +1210,12 @@ def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 12
         stages = [[p | {"steps_lines": build_physics_steps(p, steps_format)} for p in st] for st in stages]
     tok = train_bpe([format_physics_text(p, steps_format=steps_format) for st in stages for p in st], bpe_vocab,
                     out / "bpe_tok")
+    if seq_len is None:
+        # V5 topic prompts can include longer descriptions and derivations. Size the context
+        # from the actual encoded curriculum, with a small margin and a hard memory ceiling.
+        longest = max((len(tok.encode(format_physics_text(p, steps_format=steps_format))) + 1
+                       for st in stages for p in st), default=ATLAS_SEQ_LEN[steps_format])
+        seq_len = min(512, max(ATLAS_SEQ_LEN[steps_format], longest + 16))
     mcfg = ModelConfig(vocab_size=tok.vocab_size, d_model=d_model, n_layers=n_layers, n_heads=n_heads, d_ff=d_ff,
                        max_seq_len=seq_len)
     n_params = param_count(mcfg)
@@ -1639,7 +1650,8 @@ def main(argv: list[str] | None = None) -> int:
         selected_topics = None if a.topics is None else tuple(t.strip() for t in a.topics.split(",") if t.strip())
         r = atlas_smoke(a.out, steps=a.steps or 1500, batch=a.batch, n_per_stage=a.n_per_stage, device=a.device,
                         val_limit=a.val_limit, overwrite=a.overwrite, steps_format=a.steps_format,
-                        seq_len=ATLAS_SEQ_LEN[a.steps_format], heldout_topics=topics, topics=selected_topics,
+                        seq_len=(None if selected_topics is not None else ATLAS_SEQ_LEN[a.steps_format]),
+                        heldout_topics=topics, topics=selected_topics,
                         heldout_n=a.atlas_heldout_n)
         print(json.dumps({k: v["accuracy_pct"] for k, v in r["aracsiz"].items()}
                          | {"heldout_topics": r["heldout_topics"], "params": r["params"],

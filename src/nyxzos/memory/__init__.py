@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["MemoryStore", "Embedder", "VectorIndex", "uuid7"]
+__all__ = ["MemoryStore", "Embedder", "VectorIndex", "PersonaStore", "uuid7"]
 
 
 def __getattr__(name: str) -> Any:
@@ -21,6 +21,9 @@ def __getattr__(name: str) -> Any:
     if name in {"MemoryStore", "uuid7"}:
         from nyxzos.memory.store import MemoryStore, uuid7
         return {"MemoryStore": MemoryStore, "uuid7": uuid7}[name]
+    if name == "PersonaStore":
+        from nyxzos.memory.persona import PersonaStore
+        return PersonaStore
     if name == "VectorIndex":
         from nyxzos.memory.vector import VectorIndex
         return VectorIndex

@@ -11,6 +11,8 @@
 Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania deneyleri (E18+) lider koşar.
 
 ## İstekler (ortak sözleşme değişikliği)
+
+- [VERİ] Brain sohbet isteminde `persona.summary()` sonucunu tek noktada sisteme eklesin; konuşma tercihleri persona API'sinden okunabilsin.
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
 - [mimari → veri] P0 val sızıntısı: `data/parquet_stream.py` load_state_dict'e açık filtre yükseltmesi eklendi (stream.allow_filter_upgrade=True ise farklı filter_version kabul, `filter_upgraded_from` kaydı; varsayılan KAPALI, davranış aynı). Yalnız v4-continue soğuma dalının ilk oturumunda val belgesi dışlama açılınca kullanılıyor.
 - [veri → mimari/büyüme] V5 §16 tokenizer audit: `growth-check` checkpoint state'inde kayıtlı tokenizer hash'ini run/tokenizer içeriğine doğrulamıyor; `_load` yalnız checkpoint'i açıyor, val-shards yolunda shard index hash'i checkpoint hash'iyle kıyaslıyor, `--text-file` yolunda tokenizer ile metin kodluyor. `_load` öncesi/sonrası `checkpoint_tokenizer_hash` ile eşdeğerliği denetleyip farklı tokenizer'ı açık hata ile reddedin.

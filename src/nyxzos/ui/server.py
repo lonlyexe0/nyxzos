@@ -134,6 +134,8 @@ class PayloadTooLarge(ValueError):
 def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=None, runs_root=None, runs_dirs=None):
     initial_settings = {"router": "rules"} | (getattr(brain_factory, "ui_settings", None) or {})
     store = Store(db_path, initial_settings=initial_settings)
+    from nyxzos.memory.persona import PersonaStore
+    persona = PersonaStore(db_path)
     memory_path=getattr(brain_factory,"memory_db_path",None)
     donation_path = Path(donation_path or getattr(
         brain_factory, "donation_path", Path(db_path).parent / "bagis.jsonl"
@@ -735,6 +737,14 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                     return self._json(400, {"error": str(exc)})
                 except Exception as exc:
                     return self._json(500, {"error": f"Bellek okunamadı: {exc}"})
+            if path == "/api/persona":
+                try:
+                    payload = persona.get()
+                    payload["history"] = persona.history()
+                    payload["summary"] = persona.summary()
+                    return self._json(200, payload)
+                except Exception as exc:
+                    return self._json(500, {"error": f"Persona okunamadı: {exc}"})
             if path == "/api/curiosity":
                 try:
                     brain = configured_brain()
@@ -846,6 +856,18 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             try: data=self._body()
             except PayloadTooLarge as e: return self._json(413,{"error":str(e)})
             except ValueError as e: return self._json(400,{"error":str(e)})
+            if path == "/api/persona/rollback":
+                if not isinstance(data, dict) or set(data) - {"version"}:
+                    return self._json(400, {"error": "yalnız isteğe bağlı version alanı kabul edilir"})
+                try:
+                    result = persona.rollback(data.get("version"))
+                    result["history"] = persona.history()
+                    result["summary"] = persona.summary()
+                    return self._json(200, result)
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                except Exception as exc:
+                    return self._json(500, {"error": f"Persona geri alınamadı: {exc}"})
             if path == "/api/human-eval/import":
                 try:
                     source_name, items, mode = _human_eval_import(data)
@@ -915,6 +937,32 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             return self._json(200,{"ok":True}) if store.delete_chat(parts[2]) else self._json(404,{"error":"Sohbet bulunamadı"})
         def do_PATCH(self):
             parts = urlsplit(self.path).path.strip("/").split("/")
+            if parts == ["api", "persona"]:
+                try:
+                    data = self._body()
+                except PayloadTooLarge as exc:
+                    return self._json(413, {"error": str(exc)})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                if not isinstance(data, dict):
+                    return self._json(400, {"error": "JSON nesnesi gerekli"})
+                explicit = data.pop("explicit", False)
+                if not isinstance(explicit, bool):
+                    return self._json(400, {"error": "explicit boolean olmalı"})
+                source = data.pop("source", None)
+                if source is not None and not isinstance(source, str):
+                    return self._json(400, {"error": "source metin olmalı"})
+                try:
+                    result = persona.update(data, explicit=explicit, source=source)
+                    result["history"] = persona.history()
+                    result["summary"] = persona.summary()
+                    return self._json(200, result)
+                except (TypeError, ValueError) as exc:
+                    return self._json(400, {"error": str(exc)})
+                except Exception as exc:
+                    return self._json(500, {"error": f"Persona güncellenemedi: {exc}"})
+            if parts == ["api", "persona", "rollback"]:
+                return self._json(405, {"error": "geri alma POST ile yapılır"})
             if len(parts) == 3 and parts[:2] == ["api", "chats"]:
                 try:
                     data = self._body()
@@ -1182,6 +1230,12 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
     class LocalServer(ThreadingHTTPServer):
         daemon_threads=True
         allow_reuse_address=True
+        def server_close(self):
+            try:
+                super().server_close()
+            finally:
+                persona.close()
     server=LocalServer(("127.0.0.1",port),Handler)
     server.store=store
+    server.persona=persona
     return server
