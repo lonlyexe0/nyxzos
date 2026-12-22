@@ -7,7 +7,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from nyxzos.common.interfaces import ByteTokenizer
-from nyxzos.data.parquet_stream import ParquetStream
+from nyxzos.data.parquet_stream import ParquetStream, WeightedParquetStream
 
 
 def _source(path, texts=None):
@@ -126,3 +126,54 @@ def test_null_document_ids_are_not_collapsed_by_dedup(tmp_path):
     stream = ParquetStream(path, tok, 1, 2, dedup_capacity=10)
     _batch(stream)
     assert tok.encoded[:2] == ["a", "b"]
+
+
+def _mix_file(path, prefix, n=20):
+    texts = [f"{prefix} belge numarası {i} için yeterli sözcük içeren Türkçe içerik." * 2 for i in range(n)]
+    table = pa.table({"text": texts, "document_id": [f"{prefix}-{i}" for i in range(n)]})
+    pq.write_table(table, path, row_group_size=5)
+    return path
+
+
+def test_weighted_mix_is_deterministic_resumable_and_reports_per_source_consumption(tmp_path):
+    a = _mix_file(tmp_path / "tr.parquet", "tr")
+    b = _mix_file(tmp_path / "en.parquet", "en")
+    specs = [{"name": "tr", "ratio": 0.7, "paths": [a]}, {"name": "en", "ratio": 0.3, "paths": [b]}]
+    full = WeightedParquetStream(specs, ByteTokenizer(), 1, 8, seed=7)
+    full_batches = [_batch(full) for _ in range(20)]
+    assert full.source_batch_counts == {"tr": 14, "en": 6}
+    assert full.source_consumption[str(a.resolve())] > full.source_consumption[str(b.resolve())]
+    assert full.accepted_documents_by_source["tr"] > 0 and full.accepted_documents_by_source["en"] > 0
+
+    first = WeightedParquetStream(specs, ByteTokenizer(), 1, 8, seed=7)
+    prefix = [_batch(first) for _ in range(9)]
+    state = first.state_dict()
+    resumed = WeightedParquetStream(specs, ByteTokenizer(), 1, 8, seed=999, state=state)
+    suffix = [_batch(resumed) for _ in range(11)]
+    assert prefix + suffix == full_batches
+    assert resumed.source_batch_counts == full.source_batch_counts
+
+
+def test_weighted_mix_warns_and_tracks_epoch_when_source_repeats(tmp_path):
+    path = _mix_file(tmp_path / "tiny.parquet", "tiny", n=1)
+    stream = WeightedParquetStream([{"name": "tiny", "ratio": 1, "paths": [path]}], ByteTokenizer(), 1, 32)
+    with pytest.warns(RuntimeWarning, match="epoch"):
+        for _ in range(7):
+            stream.next_batch()
+    assert stream.source_epochs["tiny"] >= 1
+    assert stream.warnings and "tükendi" in stream.warnings[0]
+
+
+def test_data_report_counts_unique_documents_and_encoded_tokens(tmp_path):
+    from nyxzos.data.parquet_filter import ParquetDocumentFilter
+    from nyxzos.data.report import scan_source
+
+    path = _mix_file(tmp_path / "report.parquet", "report", n=2)
+    table = pq.read_table(path)
+    duplicated = pa.concat_tables([table, table])
+    pq.write_table(duplicated, path)
+    report = scan_source("fixture", [path], ByteTokenizer(), ParquetDocumentFilter({}))
+    assert report["rows"] == 4
+    assert report["unique_documents"] == 2
+    assert report["duplicates"] == 2
+    assert report["tokens"] > 2

@@ -11,7 +11,7 @@ from nyxzos.common.config import ModelConfig, TrainConfig
 from nyxzos.common.interfaces import ByteTokenizer
 from nyxzos.data.parquet_stream import ParquetStream
 from nyxzos.train import latest_checkpoint, load_checkpoint, train
-from nyxzos.train.__main__ import parquet_split_paths, restore_parquet_resume_settings
+from nyxzos.train.__main__ import configured_parquet_sources, parquet_split_paths, restore_parquet_resume_settings
 from nyxzos.model import Transformer
 
 
@@ -136,3 +136,50 @@ def test_parquet_split_paths_rejects_unlabeled_files_in_a_partitioned_tree(tmp_p
     (tmp_path / "mystery.parquet").touch()
     with pytest.raises(SystemExit, match="kapsamı belirsiz"):
         parquet_split_paths(tmp_path)
+
+
+def test_configured_parquet_sources_resolves_weighted_sources_and_validation(tmp_path):
+    root = tmp_path / "datasets"
+    specs = []
+    for name, weight in (("tr_general", 0.7), ("en", 0.3)):
+        for split in ("train", "validation", "test"):
+            folder = root / name / split
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "part.parquet").touch()
+        specs.append({"name": name, "path": name, "ratio": weight})
+    train_sources, val_sources = configured_parquet_sources(root, specs)
+    assert [(source["name"], source["ratio"]) for source in train_sources] == [("tr_general", 0.7), ("en", 0.3)]
+    assert all(path.parts[-2] == "train" for source in train_sources for path in source["paths"])
+    assert all(path.parts[-2] == "validation" for source in val_sources for path in source["paths"])
+    assert all(path.parts[-2] != "test" for source in train_sources + val_sources for path in source["paths"])
+
+
+def test_train_config_routes_weighted_parquet_sources(tmp_path, monkeypatch, capsys):
+    import nyxzos.data.parquet_stream as parquet_module
+    import nyxzos.train.__main__ as cli
+
+    root = tmp_path / "dataset"
+    for name in ("tr_general", "en"):
+        folder = root / name / "train"
+        folder.mkdir(parents=True)
+        (folder / "part.parquet").write_bytes(b"fixture")
+    tok_dir = tmp_path / "tokenizer"
+    tok_dir.mkdir()
+    config = tmp_path / "weighted.yaml"
+    config.write_text(
+        f"""model:\n  vocab_size: 265\n  d_model: 16\n  n_layers: 1\n  n_heads: 2\n  d_ff: 32\n  max_seq_len: 8\ntraining:\n  seq_len: 8\n  micro_batch: 1\n  total_steps: 1\n  device: cpu\ndata:\n  path: {root}\n  format: parquet\n  sources:\n    - name: tr_general\n      path: tr_general\n      ratio: 0.7\n    - name: en\n      path: en\n      ratio: 0.3\ntokenizer: {tok_dir}\nout: {tmp_path / 'run'}\n""",
+        encoding="utf-8",
+    )
+    captured = {}
+
+    class StubMix:
+        def __init__(self, sources, tokenizer, batch, seq_len, **kwargs):
+            captured["sources"] = sources
+
+    monkeypatch.setattr(parquet_module, "WeightedParquetStream", StubMix)
+    monkeypatch.setattr(cli, "_find_tokenizer", lambda *args: ByteTokenizer())
+    monkeypatch.setattr(cli, "_save_tokenizer_safely", lambda *args, **kwargs: "byte-v1")
+    monkeypatch.setattr(cli, "train", lambda *args, **kwargs: {"step": 1})
+    assert cli.main(["--config", str(config)]) == 0
+    assert [(x["name"], x["ratio"]) for x in captured["sources"]] == [("tr_general", 0.7), ("en", 0.3)]
+    assert '"data_kind": "parquet"' in capsys.readouterr().out
