@@ -221,8 +221,11 @@ def make_expert_callable(
     top_p: float = 1.0,
     min_new_tokens: int = 0,
     seed: int | None = None,
+    reseed_each_call: bool = False,
 ) -> Callable[[str], str]:
-    """Yüklenmiş bir run'ı `Brain` uzman arayüzüne (`Callable[[str], str]`) sarar."""
+    """Yüklenmiş bir run'ı `Brain` uzman arayüzüne (`Callable[[str], str]`) sarar.
+    reseed_each_call=True (seed verilmişse): her çağrı aynı tohumdan başlar → aynı istem, aynı ağırlık = aynı
+    cevap (değerlendirme/karşılaştırma); varsayılan kapalı (sohbette ardışık örnekleme sürer)."""
     eff_top_k = top_k if (top_k is not None and top_k > 0) else None
     default_max_new, default_temperature = max_new_tokens, temperature
     default_repetition_penalty = float(repetition_penalty)
@@ -260,7 +263,7 @@ def make_expert_callable(
             temperature=temp,
             top_k=k,
             eos_id=END_TURN_ID,
-            generator=gen,
+            generator=(make_generator(seed, loaded.device) if reseed_each_call and seed is not None else gen),
             **gen_options,
         )
         new_ids = out[0, idx.size(1) :].tolist()
