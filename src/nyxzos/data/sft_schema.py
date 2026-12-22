@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 VALID_ROLES = frozenset({"system", "user", "assistant"})
-PILOT_AUTHOR_KINDS = frozenset({"insan", "ogretmen", "model-taslak", "programatik"})
+PILOT_AUTHOR_KINDS = frozenset({"insan", "insan_kitle", "ogretmen", "model-taslak", "programatik"})
 PILOT_CATEGORIES = frozenset({
     "gundelik", "soru-cevap", "bilmiyorum", "cok-turlu", "aciklama-isteme",
     "mantik", "matematik-aciklama", "talimat", "hata-duzeltme", "baglam-hatirlama", "deyim",

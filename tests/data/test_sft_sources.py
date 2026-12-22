@@ -46,7 +46,7 @@ def test_oasst_local_loader_keeps_only_turkish_human_paths_and_masks_pii(tmp_pat
     loaded, report = load_sft_source_records("openassistant_oasst1_tr", path)
     assert len(loaded) == 1
     row = loaded[0]
-    assert row["yazar_turu"] == "insan" and row["human_onayi"] is False
+    assert row["yazar_turu"] == "insan_kitle" and row["human_onayi"] is False
     assert row["lisans"] == "Apache-2.0" and row["meta"]["family_id"] == "openassistant_oasst1_tr:tree-human"
     assert row["messages"] == [{"role": "user", "content": "Merhaba, nasılsın?"},
                                {"role": "assistant", "content": "İyiyim, teşekkür ederim."}]
@@ -57,3 +57,21 @@ def test_oasst_local_loader_keeps_only_turkish_human_paths_and_masks_pii(tmp_pat
         eval_filter=LeakageFilter(["Merhaba, nasılsın? İyiyim, teşekkür ederim."]),
     )
     assert rejected == [] and leak_report["leakage_rejected"] == 1
+
+
+def test_oasst_loader_removes_near_duplicate_paths(tmp_path):
+    path = tmp_path / "near.parquet"
+    rows = []
+    long_answer = " ".join(f"kelime{index}" for index in range(120))
+    for index, punctuation in enumerate(("?", "!")):
+        rows.extend((
+            {"message_id": f"u{index}", "parent_id": None, "message_tree_id": f"tree-{index}",
+             "text": f"{long_answer} Bir yürüyüş planı için hangi hazırlıkları yapmalıyım{punctuation}", "role": "prompter",
+             "lang": "tr", "deleted": False, "synthetic": False, "review_result": True},
+            {"message_id": f"a{index}", "parent_id": f"u{index}", "message_tree_id": f"tree-{index}",
+             "text": long_answer, "role": "assistant",
+             "lang": "tr", "deleted": False, "synthetic": False, "review_result": True},
+        ))
+    pq.write_table(pa.Table.from_pylist(rows), path)
+    loaded, report = load_sft_source_records("openassistant_oasst1_tr", path)
+    assert len(loaded) == 1 and report["near_duplicates"] == 1

@@ -15,6 +15,8 @@ def test_sft_gen_builds_diverse_linted_5000_record_batch(tmp_path):
     assert set(manifest["category_counts"]) == set(CATEGORIES)
     assert manifest["template_counts"] == {category: 20 for category in CATEGORIES}
     assert max(manifest["category_counts"].values()) - min(manifest["category_counts"].values()) <= 1
+    assert {"mantik", "cok-turlu", "deyim"}.issubset(CATEGORIES)
+    assert all(manifest["template_counts"][category] >= 20 for category in ("mantik", "cok-turlu", "deyim"))
     assert manifest["near_duplicate_ratio"] < 0.05
     assert manifest["lint_counts"] == {"geçti": 5000, "uyarı": 0, "hata": 0}
     assert all(row["yazar_turu"] == "programatik" and row["human_onayi"] is False for row in records)
@@ -23,6 +25,16 @@ def test_sft_gen_builds_diverse_linted_5000_record_batch(tmp_path):
     assert all(GSM8K_CANARY_GUID not in json.dumps(row, ensure_ascii=False) for row in records)
     context = next(row for row in records if row["producer_category"] == "baglam-hatirlama")
     assert len(context["messages"]) == 4
+    long_context = next(row for row in records if row["producer_category"] == "cok-turlu")
+    assert 3 <= len(long_context["messages"]) // 2 <= 5
+    assert long_context["messages"][-1]["role"] == "assistant"
+    assert long_context["messages"][-1]["content"].rsplit(": ", 1)[-1].rstrip(".") in \
+        long_context["messages"][0]["content"] + long_context["messages"][1]["content"]
+    logic_rows = [row for row in records if row["producer_category"] == "mantik"]
+    assert logic_rows and all("çık" in row["messages"][-1]["content"].casefold()
+                              or "sıra:" in row["messages"][-1]["content"].casefold()
+                              or "evet" in row["messages"][-1]["content"].casefold()
+                              for row in logic_rows)
 
     output = tmp_path / "batch_001"
     saved = write_batch(output, 55, seed=6)
@@ -44,3 +56,17 @@ def test_sft_gen_excludes_eval_text_hash_and_has_dry_plan(tmp_path, capsys):
     assert main(["--n", "5000", "--out", str(tmp_path / "unused"), "--dry-plan"]) == 0
     plan = json.loads(capsys.readouterr().out)
     assert plan["status"] == "dry_plan" and plan["review_sample"] == 150
+
+
+def test_sft_batch_report_aggregates_categories_and_review_state(tmp_path, capsys):
+    from nyxzos.data.sft_gen import aggregate_report, main, write_batch
+
+    write_batch(tmp_path / "batch_a", 14, seed=12)
+    write_batch(tmp_path / "batch_b", 14, seed=13)
+    report = aggregate_report(tmp_path)
+    assert report["batch_count"] == 2 and report["total_records"] == 28
+    assert sum(report["category_counts"].values()) == 28
+    assert report["human_approval_required"] is True
+    assert main(["--report"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert "category_balance" in printed and "batches" in printed
