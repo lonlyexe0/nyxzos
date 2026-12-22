@@ -91,3 +91,24 @@ def test_batched_left_padding_cached_equals_uncached(tmp_path):
         assert a == b
     single = [_batched_greedy_replies(L, [p], max_new_tokens=30, batch_size=1, use_cache=True)[0] for p in prompts]
     assert single == _batched_greedy_replies(L, prompts, max_new_tokens=30, batch_size=4, use_cache=True)
+
+
+@pytest.mark.parametrize("variant", ["nope", "pc", "abacus", "pc_abacus"])
+def test_batched_cached_generation_matches_single_callable_all_position_variants(variant):
+    from types import SimpleNamespace
+
+    from nyxzos.cli.chat import make_expert_callable
+    from nyxzos.train.recipes import _batched_greedy_replies
+
+    model = _model("abacus" if variant in {"abacus", "pc_abacus"} else "rope")
+    if variant == "nope":
+        model.disable_rope()
+    position_fn = _pc() if variant in {"pc", "pc_abacus"} else None
+    loaded = SimpleNamespace(model=model, tokenizer=TOK, model_config=CFG, device=torch.device("cpu"))
+    prompts = ["Soru: 1 + 2\nCevap:", "Soru: 4567 + 89\nCevap:", "Soru: 9 + 8\nCevap:"]
+    single = make_expert_callable(loaded, max_new_tokens=8, temperature=0.0, top_k=None, seed=0,
+                                  position_fn=position_fn, auto_positions=False)
+    expected = [single(prompt) for prompt in prompts]
+    actual = _batched_greedy_replies(loaded, prompts, max_new_tokens=8, batch_size=3,
+                                     position_fn=position_fn, use_cache=True)
+    assert actual == expected
