@@ -1144,7 +1144,7 @@ def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 12
                 device: str = "auto", lr: float = 2e-3, seed: int = 1234, stage_fracs=(0.2, 0.4, 0.4),
                 bpe_vocab: int = 512, d_model: int = 256, n_layers: int = 6, n_heads: int = 8, d_ff: int = 672,
                 n_val_pool: int = 20000, val_limit: int | None = None, overwrite: bool = False,
-                steps_format: str = "none", heldout_topics=None) -> dict:
+                steps_format: str = "none", heldout_topics=None, topics=None, heldout_n: int = 500) -> dict:
     """Atlas (fizik) duman tarifi — mat_smoke ile aynı yapı: synth_physics verisi (birim zorunlu,
     'Cevap: <değer> <birim>'), BPE (rakam tek token), müfredat (tek adımlı formüller → çok adımlı →
     tüm türler; atlas_stages), yalnız-cevap kaybı. İki val (E13): konu_ici = eğitimde olan türlerin görülmemiş
@@ -1155,7 +1155,7 @@ def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 12
     steps_format (synth_physics): none → "Cevap:" doğrudan; short|full → model önce ara adımları
     (Dönüşüm/Formül/Hesap) yazar, sonra "Cevap:"; istem "Soru: q\n", değerlendirmede ilk "Cevap:" satırı."""
     from nyxzos.data.synth_physics import (VALID_KINDS, VALID_STEPS_FORMATS, build_physics_steps,
-                                           format_physics_text, generate_physics_problems)
+                                           format_physics_text, generate_physics_problems, split_physics_v5)
 
     if steps_format not in VALID_STEPS_FORMATS:
         raise ValueError(f"steps_format {VALID_STEPS_FORMATS} içinde olmalı: {steps_format!r}")
@@ -1163,22 +1163,44 @@ def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 12
 
     out = prepare_output_dir(out, "atlas_smoke", overwrite)
     t0 = time.perf_counter()
-    topics = tuple(default_heldout_topics() if heldout_topics is None else heldout_topics)
-    bad = [t for t in topics if t not in VALID_KINDS]
+    selected_topics = tuple(sorted(VALID_KINDS) if topics is None else topics)
+    default_held = tuple(t for t in default_heldout_topics() if t in selected_topics)
+    heldout_topic_names = tuple(default_held if heldout_topics is None else heldout_topics)
+    bad = [t for t in (*selected_topics, *heldout_topic_names) if t not in VALID_KINDS]
     if bad:
         raise ValueError(f"bilinmeyen fizik türü: {bad} (geçerli: {sorted(VALID_KINDS)})")
-    pool = generate_physics_problems(n_val_pool, seed=7)
-    val_in_full, val_out_full = split_atlas_val(pool, topics, seed=7)
-    banned = {p["family_id"] for p in val_in_full}  # dışlama TAM val'den (kısaltmadan önce)
-    val_in, val_out = limit_proportional(val_in_full, val_out_full, val_limit)
-    stage_kinds = atlas_stages(exclude=topics)
-    stages = []
-    for i, kinds in enumerate(stage_kinds):
-        ps = [p for p in generate_physics_problems(n_per_stage * 2, seed=seed + i, kinds=kinds)
-              if p["family_id"] not in banned]
-        stages.append(ps[:n_per_stage])
+    if not set(heldout_topic_names) <= set(selected_topics):
+        raise ValueError("heldout_topics, --topics seçiminin içinde olmalı")
+    v5_mode = topics is not None
+    if v5_mode:
+        pool = [p for p in generate_physics_problems(n_val_pool, seed=7) if p["kind"] in selected_topics]
+        split = split_physics_v5(pool, value_n=heldout_n, topic_heldout=heldout_topic_names, seed=7)
+        heldout_full = split["heldout"]
+        val_sets = {name: items for name, items in heldout_full.items()}
+        stage_kinds = atlas_stages(exclude=heldout_topic_names)
+        stages = []
+        for kinds in stage_kinds:
+            stage = [p for p in split["train"] if p["kind"] in kinds]
+            stages.append(stage[:n_per_stage])
+        val_in_full = val_sets["deger_ayrik"] + val_sets["sablon_ayrik"]
+        val_out_full = val_sets["konu_ayrik"]
+    else:
+        pool = generate_physics_problems(n_val_pool, seed=7)
+        val_in_full, val_out_full = split_atlas_val(pool, heldout_topic_names, seed=7)
+        val_in, val_out = limit_proportional(val_in_full, val_out_full, val_limit)
+        val_sets = {"konu_ici": val_in, "konu_disi": val_out}
+        banned = {p["family_id"] for p in val_in_full}  # dışlama TAM val'den (kısaltmadan önce)
+        stage_kinds = atlas_stages(exclude=heldout_topic_names)
+        stages = []
+        for i, kinds in enumerate(stage_kinds):
+            ps = [p for p in generate_physics_problems(n_per_stage * 2, seed=seed + i, kinds=kinds)
+                  if p["family_id"] not in banned]
+            stages.append(ps[:n_per_stage])
+    if v5_mode:
+        val_sets = {name: items[:val_limit] if val_limit else items for name, items in val_sets.items()}
     train_kinds = {p["kind"] for st in stages for p in st}
-    assert not (train_kinds & set(topics)) and not (banned & {p["family_id"] for st in stages for p in st})
+    banned = set() if v5_mode else banned
+    assert not (train_kinds & set(heldout_topic_names)) and not (banned & {p["family_id"] for st in stages for p in st})
     if steps_format != "none":
         stages = [[p | {"steps_lines": build_physics_steps(p, steps_format)} for p in st] for st in stages]
     tok = train_bpe([format_physics_text(p, steps_format=steps_format) for st in stages for p in st], bpe_vocab,
@@ -1203,7 +1225,7 @@ def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 12
     mx = 16 if steps_format == "none" else seq_len * 3 // 4
     evs = {name: evaluate_expert_aracsiz(rdir, items, dev, steps_format=steps_format, preds=preds,
                                          max_new_tokens=mx, set_name=name)
-           for name, items in (("konu_ici", val_in), ("konu_disi", val_out)) if items}
+           for name, items in val_sets.items() if items}
     write_preds(out / "preds.jsonl", preds)
     by_topic: dict = {}
     for r in preds:
@@ -1216,6 +1238,8 @@ def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 12
     def maj(items):
         k = sum((p["answer"], p["unit"]) == (ma, mu) for p in items)
         return {"cevap": f"{ma} {mu}", "correct": k, "total": len(items), "accuracy_pct": 100 * k / max(len(items), 1)}
+    baselines = ({name: maj(items) for name, items in val_sets.items()} if v5_mode else
+                 {"konu_ici": maj(val_in), "konu_disi": maj(val_out)})
     ozet = {"recipe": "atlas_smoke", "label": "[ÖLÇÜLDÜ] — bu koşunun gerçek çıktısı (yalnız lider koşar)",
             "device": dev, "params": n_params, "vocab": tok.vocab_size, "steps": steps,
             "steps_format": steps_format, "seq_len": seq_len, "preds": "preds.jsonl",
@@ -1223,17 +1247,21 @@ def atlas_smoke(out: Path, steps: int = 1500, batch: int = 64, seq_len: int = 12
                       "stages": [{"kinds": list(k), "n": len(st), "uzun_atilan": d, "batches": b}
                                  for k, st, d, b in zip(stage_kinds, stages, stream.dropped,
                                                         (b1, b2 - b1, steps - b2))]},
-            "heldout_topics": list(topics),
-            "val": {"konu_ici": {"n": len(val_in), "n_tam": len(val_in_full),
+            "heldout_topics": list(heldout_topic_names), "topics": list(selected_topics),
+            "heldout_metrics": split.get("metrics") if v5_mode else None,
+            "val": ({name: {"n": len(items), "n_tam": len(heldout_full[name]),
+                            "metric": split["metrics"][name]["label"]}
+                     for name, items in val_sets.items()} if v5_mode else {
+                     "konu_ici": {"n": len(val_in), "n_tam": len(val_in_full),
                                  "families": len({p["family_id"] for p in val_in}),
                                  "kaynak": "eğitimdeki türler, görülmemiş aileler (şablon/dil/alt tür/sayı)"},
-                    "konu_disi": {"n": len(val_out), "n_tam": len(val_out_full), "topics": list(topics),
+                    "konu_disi": {"n": len(val_out), "n_tam": len(val_out_full), "topics": list(heldout_topic_names),
                                   "kaynak": "tür tamamen eğitim dışı"},
-                    "val_limit": val_limit, "limit_dagitimi": "orantılı"},
+                    "val_limit": val_limit, "limit_dagitimi": "orantılı"}),
             "train_loss_son": summ["train_loss"], "aracsiz": evs,
             "konu_bazinda": {s: {k: {"correct": c, "total": t} for k, (c, t) in sorted(d.items())}
                              for s, d in by_topic.items()},
-            "baseline_majority": {"konu_ici": maj(val_in), "konu_disi": maj(val_out)},
+            "baseline_majority": baselines,
             "toplam_saniye": time.perf_counter() - t0}
     (out / "ozet.json").write_text(json.dumps(ozet, ensure_ascii=False, indent=1), encoding="utf-8")
     return ozet
@@ -1592,6 +1620,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--n-tasks", type=int, default=3000, help="hephaistos_smoke: code_tasks görev sayısı")
     ap.add_argument("--heldout-topics", default=None,
                     help="atlas_smoke: konu dışı val türleri, virgüllü (varsayılan 2 belirlenimci tür; none = yok)")
+    ap.add_argument("--topics", default=None,
+                    help="atlas_smoke: kullanılacak synth_physics türleri, virgüllü (verilmezse eski E8/E13 kapsamı)")
+    ap.add_argument("--atlas-heldout-n", type=int, default=500,
+                    help="atlas_smoke: değer-ayrık ana heldout'da tür başına problem sayısı")
     ap.add_argument("--heldout-n", type=int, default=500, help="mat_smoke: ayrık set başına soru (2-5 basamak)")
     a = ap.parse_args(argv)
     kinds = ["byte", "bpe"] if a.tok == "both" else [a.tok]
@@ -1604,9 +1636,11 @@ def main(argv: list[str] | None = None) -> int:
         topics = None if a.heldout_topics is None else (
             () if a.heldout_topics.strip().lower() == "none"
             else tuple(t.strip() for t in a.heldout_topics.split(",") if t.strip()))
+        selected_topics = None if a.topics is None else tuple(t.strip() for t in a.topics.split(",") if t.strip())
         r = atlas_smoke(a.out, steps=a.steps or 1500, batch=a.batch, n_per_stage=a.n_per_stage, device=a.device,
                         val_limit=a.val_limit, overwrite=a.overwrite, steps_format=a.steps_format,
-                        seq_len=ATLAS_SEQ_LEN[a.steps_format], heldout_topics=topics)
+                        seq_len=ATLAS_SEQ_LEN[a.steps_format], heldout_topics=topics, topics=selected_topics,
+                        heldout_n=a.atlas_heldout_n)
         print(json.dumps({k: v["accuracy_pct"] for k, v in r["aracsiz"].items()}
                          | {"heldout_topics": r["heldout_topics"], "params": r["params"],
                             "ozet": str(a.out / "ozet.json")}, ensure_ascii=False))

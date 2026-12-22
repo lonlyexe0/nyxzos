@@ -165,6 +165,22 @@ def test_atlas_smoke_steps_format_short(tmp_path):
     assert rc == 0 and oz["heldout_topics"] == [] and set(oz["aracsiz"]) == {"konu_ici"}
 
 
+def test_atlas_topics_v5_reports_three_heldout_metrics(tmp_path):
+    rc = main(["atlas_smoke", "--out", str(tmp_path / "topics"), "--steps", "1", "--batch", "2",
+               "--n-per-stage", "30", "--val-limit", "2", "--device", "cpu", "--steps-format", "short",
+               "--topics", "buoyancy,friction", "--heldout-topics", "buoyancy", "--atlas-heldout-n", "4"])
+    assert rc == 0
+    oz = json.loads((tmp_path / "topics" / "ozet.json").read_text())
+    assert oz["steps_format"] == "short" and oz["topics"] == ["buoyancy", "friction"]
+    assert oz["heldout_topics"] == ["buoyancy"]
+    assert set(oz["heldout_metrics"]) == {"deger_ayrik", "sablon_ayrik", "konu_ayrik"}
+    assert oz["heldout_metrics"]["deger_ayrik"]["label"] == "ana_metrik"
+    assert oz["heldout_metrics"]["sablon_ayrik"]["label"] == "ayri_sablon_genellemesi"
+    assert oz["heldout_metrics"]["konu_ayrik"]["topics"] == ["buoyancy"]
+    assert oz["train"]["kinds"] == ["friction"]
+    assert set(oz["aracsiz"]) == {"deger_ayrik", "sablon_ayrik", "konu_ayrik"}
+
+
 def test_encode_problem_with_steps_masks_prompt_only():
     tok = ByteTokenizer()
     p = {"question": "F?", "answer": "6", "unit": "N", "steps_lines": ["Hesap: 2·3 = 6"]}
