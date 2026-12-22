@@ -143,7 +143,8 @@ def test_large_validation_uses_bounded_full_hashes_and_sampled_ngrams_under_one_
     assert report["validation_rows_scanned"] == count
     assert report["validation_hash_full_count"] == count
     assert report["validation_hash_bytes"] <= 2 * 1024 * 1024
-    assert report["validation_rss_peak_bytes"] <= 512 * 1024 * 1024
+    # süreç ömrü tepesi (pytest'in tüm testleri) değil, taramanın kendi bellek büyümesi
+    assert report["validation_rss_growth_bytes"] <= 512 * 1024 * 1024
     assert report["validation_scan_seconds"] < 60
     assert report["validation_ngram_sample_size"] == 37
     assert report["filtered"]["validation_exact"] == 1

@@ -182,6 +182,7 @@ def _load_validation_hashes(paths: Iterable[str | Path], *, text_column: str, ma
     valid_texts = 0
     hash_written = 0
     started = time.monotonic()
+    rss_before = _rss_peak_bytes()  # ru_maxrss süreç ömrü tepesidir → taramanın kendi büyümesi ayrıca raporlanır
     last_progress = started
     for raw in _iter_validation_rows(files, text_column):
         rows_read += 1
@@ -240,7 +241,8 @@ def _load_validation_hashes(paths: Iterable[str | Path], *, text_column: str, ma
     return hashes, sample, {"rows_read": rows_read, "valid_texts": valid_texts,
                             "hash_bytes": hashes.buffer_info()[1] * 8,
                             "scan_seconds": time.monotonic() - started,
-                            "rss_peak_bytes": _rss_peak_bytes()}
+                            "rss_peak_bytes": _rss_peak_bytes(),
+                            "rss_growth_bytes": max(0, _rss_peak_bytes() - rss_before)}
 
 
 def _default_eval_paths() -> list[Path]:
@@ -445,6 +447,7 @@ def extract_replay_pool(
         "validation_hash_max_bytes": int(validation_hash_max_mb * 1024 * 1024),
         "validation_scan_seconds": validation_stats["scan_seconds"],
         "validation_rss_peak_bytes": validation_stats["rss_peak_bytes"],
+        "validation_rss_growth_bytes": validation_stats.get("rss_growth_bytes", 0),
         "validation_ngram_sample_size": len(validation_sample),
         "validation_ngram_sample_seed": int(seed),
         "filter_version": filter_version, "pool_sha256": pool_hash,
