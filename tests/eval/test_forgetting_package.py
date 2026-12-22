@@ -27,6 +27,16 @@ def test_small_n_single_question_drop_with_overlapping_wilson_intervals_is_revie
     assert any("belirsiz/inceleme" in warning for warning in report["warnings"])
 
 
+def test_default_small_sample_gate_matches_conservative_power_plan():
+    before = {"scores": {"math:d2": 90.0}, "wilson": {"math:d2": [87.0, 92.0]},
+              "sample_sizes": {"math:d2": 1000}}
+    after = {"scores": {"math:d2": 90.0}, "wilson": {"math:d2": [87.0, 92.0]},
+             "sample_sizes": {"math:d2": 1000}}
+    report = compare_package_metrics(before, after)
+    assert report["thresholds"]["small_sample_warning_n"] == 1570
+    assert report["thresholds"]["sample_size_power"]["n_per_checkpoint"] == 1570
+
+
 def test_large_point_drop_rolls_back_only_when_wilson_decline_is_separated():
     from nyxzos.eval.suite import rate_with_wilson
 

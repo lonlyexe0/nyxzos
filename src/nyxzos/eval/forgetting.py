@@ -18,7 +18,13 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
     """Aynı sabit paketin skorlarını, kategori bazlı düşüş ve belirsizlikle karşılaştır."""
     limits = {"accept_max_drop": ACCEPT_MAX_DROP, "review_max_drop": REVIEW_MAX_DROP,
               "max_ppl_ratio": 1.10, "max_repeat_increase_pp": 2.0,
-              "small_sample_warning_n": 300}
+              # Conservative independent two-rate normal approximation: p=.5,
+              # delta=.05, alpha=.05, power=.80 gives n=1570 per checkpoint.
+              # Paired comparisons may use fewer only after discordance is estimated.
+              "small_sample_warning_n": 1570,
+              "sample_size_power": {"method": "independent_two_proportions_normal_approximation",
+                                    "delta_pp": 5, "alpha": 0.05, "power": 0.80,
+                                    "assumed_rate": 0.5, "n_per_checkpoint": 1570}}
     limits.update(thresholds or {})
     if not isinstance(before.get("scores"), dict) or not before["scores"]:
         raise ValueError("önceki değerlendirmede karşılaştırılacak skor yok")
