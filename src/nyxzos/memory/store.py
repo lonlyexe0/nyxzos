@@ -157,6 +157,8 @@ class MemoryStore:
             self._init_db()
             if self._hybrid:
                 self._sync_vector_index()
+            # Idempotent startup sweep; UI also invokes this once every 24 hours.
+            self.apply_retention_policy(short_term_ttl_ms=self._configured_short_ttl_ms())
         except Exception:
             self.close()
             raise
@@ -218,6 +220,17 @@ class MemoryStore:
                 if column not in existing_columns:
                     self._conn.execute(f"ALTER TABLE records ADD COLUMN {column} {sql_type}")
             self._conn.execute("CREATE INDEX IF NOT EXISTS idx_records_namespace_kind ON records(namespace, kind, created_at DESC)")
+            self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS retention_archive (id TEXT PRIMARY KEY, namespace TEXT NOT NULL, "
+                "archived_at INTEGER NOT NULL, record_json TEXT NOT NULL)"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_retention_archive_namespace ON retention_archive(namespace, archived_at DESC)"
+            )
+            self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS retention_maintenance (run_day TEXT PRIMARY KEY, ran_at INTEGER NOT NULL, "
+                "short_ttl_ms INTEGER NOT NULL, deleted_count INTEGER NOT NULL, archived_count INTEGER NOT NULL)"
+            )
             self._conn.execute(
                 """
                 CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
@@ -932,6 +945,97 @@ class MemoryStore:
                 stream.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
         os.replace(temp, target)
         return len(output)
+
+    @staticmethod
+    def _configured_short_ttl_ms() -> int:
+        raw = os.environ.get("NYXZOS_MEMORY_SHORT_TTL_DAYS", "30")
+        try:
+            days = float(raw)
+        except ValueError as exc:
+            raise ValueError("NYXZOS_MEMORY_SHORT_TTL_DAYS geçerli pozitif gün sayısı olmalı") from exc
+        if not math.isfinite(days) or days <= 0 or days > 36500:
+            raise ValueError("NYXZOS_MEMORY_SHORT_TTL_DAYS 0..36500 aralığında olmalı")
+        return int(days * 86_400_000)
+
+    def apply_retention_policy(self, *, short_term_ttl_ms: int | None = None,
+                               now_ms: int | None = None) -> dict[str, Any]:
+        """Günlük idempotent saklama taraması; kısa süreli kayıtları siler, süreli arşivleri saklar.
+
+        ``retention_policy`` değerleri ``delete_after_expiry``/``delete`` veya
+        ``archive_after_expiry``/``archive`` olabilir. ``kisa_sureli`` türü env TTL'ine tabidir.
+        """
+        ttl = self._configured_short_ttl_ms() if short_term_ttl_ms is None else short_term_ttl_ms
+        if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl <= 0:
+            raise ValueError("short_term_ttl_ms pozitif tamsayı olmalı")
+        now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        run_day = time.strftime("%Y-%m-%d", time.localtime(now / 1000))
+        with self._lock:
+            prior = self._conn.execute(
+                "SELECT deleted_count,archived_count FROM retention_maintenance WHERE run_day=?", (run_day,)
+            ).fetchone()
+            if prior is not None:
+                return {"run_day": run_day, "deleted": int(prior[0]), "archived": int(prior[1]), "skipped": True}
+            cutoff = now - ttl
+            rows = self._conn.execute(
+                "SELECT * FROM records WHERE tombstoned_at IS NULL AND ((kind='kisa_sureli' AND created_at<=?) "
+                "OR (retention_until IS NOT NULL AND retention_until<=? AND retention_policy IN "
+                "('delete_after_expiry','delete','archive_after_expiry','archive'))) ORDER BY created_at",
+                (cutoff, now),
+            ).fetchall()
+            deleted = archived = 0
+            for row in rows:
+                policy = str(row["retention_policy"] or "keep")
+                should_archive = policy in {"archive_after_expiry", "archive"}
+                if should_archive:
+                    snapshot = {key: row[key] for key in row.keys()}
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO retention_archive(id,namespace,archived_at,record_json) VALUES(?,?,?,?)",
+                        (row["id"], row["namespace"], now, json.dumps(snapshot, ensure_ascii=False)),
+                    )
+                    archived += 1
+                if self.delete(str(row["id"])):
+                    deleted += 1
+            with self._tx():
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO retention_maintenance(run_day,ran_at,short_ttl_ms,deleted_count,archived_count) "
+                    "VALUES(?,?,?,?,?)", (run_day, now, ttl, deleted, archived)
+                )
+            return {"run_day": run_day, "deleted": deleted, "archived": archived, "skipped": False}
+
+    def export_namespace(self, namespace: str = "user") -> list[dict[str, Any]]:
+        """Dışa aktarılabilir aktif ve arşivlenmiş kayıtları tek namespace ile sınırlar."""
+        if namespace not in _NAMESPACES:
+            raise ValueError("namespace user veya research olmalı")
+        active = self.list_records(namespace=namespace, limit=100_000)
+        with self._lock:
+            archived_rows = self._conn.execute(
+                "SELECT record_json,archived_at FROM retention_archive WHERE namespace=? ORDER BY archived_at DESC LIMIT 100000",
+                (namespace,),
+            ).fetchall()
+        archived = []
+        for row in archived_rows:
+            record = json.loads(row["record_json"])
+            record["archived"] = True
+            record["archived_at"] = int(row["archived_at"])
+            archived.append(record)
+        return [*active, *archived]
+
+    def wipe_namespace(self, namespace: str = "user") -> dict[str, int]:
+        """Namespace kayıtlarını kalıcı siler; araştırma/user sınırını hiçbir zaman aşmaz."""
+        if namespace not in _NAMESPACES:
+            raise ValueError("namespace user veya research olmalı")
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM records WHERE namespace=? AND tombstoned_at IS NULL", (namespace,)
+            ).fetchall()
+            archived = self._conn.execute(
+                "SELECT COUNT(*) FROM retention_archive WHERE namespace=?", (namespace,)
+            ).fetchone()[0]
+            deleted = sum(1 for row in rows if self.delete(str(row["id"])))
+            with self._tx():
+                self._conn.execute("DELETE FROM retention_archive WHERE namespace=?", (namespace,))
+            self.purge()
+            return {"deleted": deleted, "archived_deleted": int(archived)}
 
     def expire_retained(self, *, now_ms: int | None = None) -> int:
         """Süresi dolmuş ve silme politikası seçilmiş kayıtları tombstone kuyruğuna al."""

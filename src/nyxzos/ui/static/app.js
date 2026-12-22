@@ -814,6 +814,17 @@
       deleteMemory(id) {
         return jsonFetch("/api/memory/" + encodeURIComponent(id), { method: "DELETE" });
       },
+      prepareMemoryWipe() {
+        return jsonFetch("/api/memory/wipe/prepare", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+        });
+      },
+      wipeMemory(confirmationToken, confirmText) {
+        return jsonFetch("/api/memory/wipe", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirmation_token: confirmationToken, confirm_text: confirmText }),
+        });
+      },
       getCuriosity() {
         return jsonFetch("/api/curiosity");
       },
@@ -913,6 +924,9 @@
     memoryEditText: "",
     memoryEditConfidence: "0.25",
     memoryEditStatus: "dogrulanmadi",
+    memoryWipeStep: 0,
+    memoryWipeToken: null,
+    memoryWipeText: "",
     donationAlias: "",
     donationTopic: "",
     donationConsent: false,
@@ -1363,6 +1377,23 @@
       rows.push(renderPanelRow('<span class="n">' + esc(title) + "</span>" + " ".repeat(headGap) + headBtns,
         visLen(title) + headGap + headBtnsLen, W));
       rows.push(F("+" + "-".repeat(W - 2) + "+"));
+      const privacyActions = B("[ Kullanici bellegini disari aktar ]", "memory:export") + " " + B("[ Kullanici bellegini tumunu sil ]", "memory:wipe");
+      rows.push(renderPanelRow(privacyActions, visLen("[ Kullanici bellegini disari aktar ] [ Kullanici bellegini tumunu sil ]"), W));
+      if (appState.memoryWipeStep === 1) {
+        const warning = "UYARI: user namespace kayitlari geri alinamaz bicimde silinecek.";
+        rows.push(renderPanelRow('<span class="err">' + esc(warning) + "</span>", visLen(warning), W));
+        const next = B("[ Vazgec ]", "memory:wipe-cancel") + " " + B("[ Devam ]", "memory:wipe-prepare");
+        rows.push(renderPanelRow(next, visLen("[ Vazgec ] [ Devam ]"), W));
+      } else if (appState.memoryWipeStep === 2) {
+        const warning = "Kalici silme icin KULLANICI HAFIZASINI SIL yazin:";
+        const wipeInput = '<label class="sr-only" for="memory-wipe-text">Kalıcı silme onay metni</label>' +
+          '<input id="memory-wipe-text" class="ascii-input panel-search" type="text" aria-label="Kalici silme onay metni" value="' +
+          esc(appState.memoryWipeText) + '" style="width:' + Math.max(12, Math.min(inner - 3, 32)) + 'ch">';
+        rows.push(renderPanelRow('<span class="err">' + esc(warning) + "</span>", visLen(warning), W));
+        rows.push(renderPanelRow(wipeInput, Math.min(inner, 32), W));
+        const finalButtons = B("[ Vazgec ]", "memory:wipe-cancel") + " " + B("[ Kalici sil ]", "memory:wipe-final");
+        rows.push(renderPanelRow(finalButtons, visLen("[ Vazgec ] [ Kalici sil ]"), W));
+      }
 
       const searchLabel = "ara: ";
       const searchWidth = Math.max(8, Math.min(32, inner - visLen(searchLabel) - 12));
@@ -2826,6 +2857,51 @@
       renderAll();
     } else if (action === "memory:refresh") {
       await refreshMemory();
+    } else if (action === "memory:export") {
+      window.location.assign("/api/memory/export");
+    } else if (action === "memory:wipe") {
+      appState.memoryWipeStep = 1;
+      appState.memoryWipeToken = null;
+      appState.memoryWipeText = "";
+      appState.panelError = null;
+      renderPanel();
+    } else if (action === "memory:wipe-cancel") {
+      appState.memoryWipeStep = 0;
+      appState.memoryWipeToken = null;
+      appState.memoryWipeText = "";
+      appState.panelNotice = null;
+      appState.panelError = null;
+      renderPanel();
+    } else if (action === "memory:wipe-prepare") {
+      try {
+        const prepared = await api.prepareMemoryWipe();
+        appState.memoryWipeToken = prepared.confirmation_token;
+        appState.memoryWipeStep = 2;
+        appState.panelNotice = prepared.warning;
+        appState.panelError = null;
+      } catch (err) {
+        appState.panelError = "silme onayi hazirlanamadi: " + err.message;
+      }
+      renderPanel();
+    } else if (action === "memory:wipe-final") {
+      try {
+        if (appState.memoryWipeText !== "KULLANICI HAFIZASINI SIL") {
+          throw new Error("Onay metnini aynen yazin.");
+        }
+        if (!appState.memoryWipeToken) throw new Error("Onay belirteci yok; silme adimini yeniden baslatin.");
+        await api.wipeMemory(appState.memoryWipeToken, appState.memoryWipeText);
+        appState.memoryWipeStep = 0;
+        appState.memoryWipeToken = null;
+        appState.memoryWipeText = "";
+        appState.memoryRecords = [];
+        appState.memoryQuery = "";
+        appState.memoryKind = "";
+        appState.panelNotice = "Kullanici bellegi kalici silindi.";
+        await refreshStats();
+      } catch (err) {
+        appState.panelError = "bellek silinemedi: " + err.message;
+      }
+      renderAll();
     } else if (action === "memory:search") {
       const search = document.getElementById("memory-query");
       await refreshMemory(search ? search.value : appState.memoryQuery);
@@ -3202,6 +3278,7 @@
     if (ev.target && ev.target.id === "memory-kind") appState.memoryKind = ev.target.value;
     if (ev.target && ev.target.id === "memory-edit-text") appState.memoryEditText = ev.target.value;
     if (ev.target && ev.target.id === "memory-edit-confidence") appState.memoryEditConfidence = ev.target.value;
+    if (ev.target && ev.target.id === "memory-wipe-text") appState.memoryWipeText = ev.target.value;
     if (ev.target && ev.target.dataset && ev.target.dataset.feedbackNote) {
       appState.feedbackDrafts[ev.target.dataset.feedbackNote] = ev.target.value;
     }
