@@ -96,8 +96,11 @@ def _copy_tokenizer(src_run: Path, dst_run: Path, expected_hash: str) -> None:
     src = src_run / "tokenizer"
     if not (src / "tokenizer.json").is_file():
         return
-    h = load_tokenizer(src).hash
-    if expected_hash and h != expected_hash:
+    from nyxzos.common.interfaces import tokenizer_hash_matches
+
+    src_tok = load_tokenizer(src)
+    h = src_tok.hash
+    if expected_hash and not tokenizer_hash_matches(src_tok, expected_hash):
         raise ValueError(f"kaynak tokenizer hash'i ({h}) checkpoint ile ({expected_hash}) uyuşmuyor")
     dst_run.mkdir(parents=True, exist_ok=True)
     shutil.copytree(src, dst_run / "tokenizer", dirs_exist_ok=True)

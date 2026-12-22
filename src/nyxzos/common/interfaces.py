@@ -153,3 +153,26 @@ def iter_texts(paths: list[str | Path]) -> Iterator[str]:
                 buf = []
         if buf:
             yield "\n".join(buf)
+
+
+def tokenizer_hash_matches(tokenizer, saved_hash) -> bool:
+    """Kayıtlı tokenizer kimliği bu tokenizer'a mı ait? Birebir eşitlik veya tokenizer'ın tanıdığı eşdeğer kimlik
+    (BPE: ham dosya SHA-256'sı / sürümden bağımsız içerik hash'i — tokenizers sürümü değişince kanonik JSON hash'i
+    değişir). Kayıt yoksa True. Farklı tokenizer yine False."""
+    if not saved_hash:
+        return True
+    saved = str(saved_hash).lower()
+    if saved == str(getattr(tokenizer, "hash", "")).lower():
+        return True
+    match = getattr(tokenizer, "hash_match", None)
+    return bool(callable(match) and match(saved))
+
+
+def checkpoint_tokenizer_hash(tokenizer, saved_hash) -> str:
+    """Kayıtla uyumluysa kayıtlı kimliği (checkpoint/shard/kimlik hesapları aynı dizeyi görsün), değilse ValueError."""
+    if not saved_hash:
+        return str(getattr(tokenizer, "hash", ""))
+    if not tokenizer_hash_matches(tokenizer, saved_hash):
+        raise ValueError(f"tokenizer hash'i checkpoint ile uyuşmuyor (kayıtlı {str(saved_hash)[:12]}…, "
+                         f"yüklenen {str(getattr(tokenizer, 'hash', ''))[:12]}…)")
+    return str(saved_hash)

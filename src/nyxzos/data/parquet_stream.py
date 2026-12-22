@@ -307,8 +307,12 @@ class ParquetStream:
         if len(saved_sources) != len(self.paths) or not all(
                 _identity_matches(path, saved) for path, saved in zip(self.paths, saved_sources)):
             raise ValueError("Parquet kaynak dosyası değişmiş (yol/boyut/SHA-256 uyuşmuyor)")
-        if state.get("tokenizer_hash", "") != self.tokenizer_hash:
+        from nyxzos.common.interfaces import tokenizer_hash_matches
+
+        saved_tok = state.get("tokenizer_hash", "")
+        if saved_tok != self.tokenizer_hash and not tokenizer_hash_matches(self.tokenizer, saved_tok):
             raise ValueError("Resume tokenizer hash uyuşmazlığı")
+        self.tokenizer_hash = saved_tok or self.tokenizer_hash  # kayıttaki kimlik korunur
         if (state.get("text_column") != self.text_column or state.get("id_column") != self.id_column
                 or state.get("source_column", "source") != self.source_column):
             raise ValueError("Resume Parquet sütunları uyuşmuyor")

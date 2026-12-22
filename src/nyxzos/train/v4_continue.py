@@ -88,7 +88,10 @@ def plan_v4_continuation(data_dir, exclude: Sequence[str] = V4_EXCLUDE, log_path
     if not files:
         raise SystemExit(f"parquet dosyası yok: {data_dir}")
     questions = load_v4_questions(benchmark_paths)
-    identity = v4_source_identity(files, questions, str(getattr(tokenizer, "hash", "")))
+    from nyxzos.common.interfaces import checkpoint_tokenizer_hash
+
+    # V4 kimliği V4'ün gördüğü tokenizer dizesiyle (= checkpoint kaydı) hesaplanır, bu sürümün kanonik hash'iyle değil
+    identity = v4_source_identity(files, questions, checkpoint_tokenizer_hash(tokenizer, state.get("tokenizer_hash")))
     if identity != legacy["source"]:
         raise SystemExit("V4 kaynak kimliği uyuşmuyor: dosya listesi/boyutları, sınav soruları veya tokenizer V4 ile "
                          f"aynı değil (hesaplanan {identity[:16]}…, kayıtlı {str(legacy['source'])[:16]}…; "
@@ -322,8 +325,12 @@ def main(argv: list[str] | None = None) -> int:
         if tmp is not None:
             tmp.cleanup()
     tok = load_tokenizer(a.tok or a.run / "tokenizer")
-    if state.get("tokenizer_hash") and state["tokenizer_hash"] != tok.hash:
-        raise SystemExit("tokenizer hash'i checkpoint ile uyuşmuyor")
+    from nyxzos.common.interfaces import checkpoint_tokenizer_hash
+
+    try:  # gerçek V4: kayıt = ham dosya hash'i, tok.hash = bu tokenizers sürümünün kanonik hash'i → hash_match
+        ckpt_hash = checkpoint_tokenizer_hash(tok, state.get("tokenizer_hash"))
+    except ValueError as e:
+        raise SystemExit(str(e)) from e
     exclude = tuple(a.exclude) if a.exclude else V4_EXCLUDE
     train_state = (state.get("data_state") or {}).get("train")
     bench_file = a.run / "v4_benchmark_questions.json"
@@ -373,12 +380,13 @@ def main(argv: list[str] | None = None) -> int:
         bench_file.write_text(json.dumps(questions, ensure_ascii=False), encoding="utf-8")
     stream = ParquetStream(files, tok, tc.micro_batch, tc.seq_len, seed=tc.seed, filter_config=dict(V4_FILTER),
                            benchmark_paths=[bench_file] if questions else [])
+    stream.tokenizer_hash = ckpt_hash  # akış durumu checkpoint'teki tokenizer kimliğini taşısın
     val = None
     if a.val_shards is not None:
         from nyxzos.data import ShardStream
 
         val = ShardStream(a.val_shards, tc.micro_batch, tc.seq_len, split="val", seed=V4_VAL_SEED,
-                          tokenizer_hash=tok.hash)
+                          tokenizer_hash=ckpt_hash)
     run_meta: dict[str, Any] = {"dataset_id": "v4-parquet-continue"}
     if is_v4_legacy_data_state(train_state):
         run_meta["data_resume"] = {"start_after_file": summary["last_file"],
@@ -404,7 +412,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         res = train(model_config_from_dict(state["model_config"]), tc, stream, a.run, val_stream=val,
-                    tokenizer_hash=tok.hash, resume=True, stop_after=a.stop_after, legacy_data_state="v4-reset",
+                    tokenizer_hash=ckpt_hash, resume=True, stop_after=a.stop_after, legacy_data_state="v4-reset",
                     run_meta=run_meta, on_checkpoint=uploader.on_checkpoint if uploader else None,
                     growth_trial_hook=chain_hooks(*hooks))
     finally:
