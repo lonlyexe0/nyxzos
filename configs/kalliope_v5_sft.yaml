@@ -38,6 +38,8 @@ dataset_version: ${NYXZOS_DATASET_VERSION:-v1}
 sft:
   max_epochs: 3
   min_approved_records: 100
+  replay_ratio: 0.20
+  replay_data: ${NYXZOS_SFT_REPLAY_DATA}  # Türkçe metinli, train/val klasörlü Parquet dizini; yol kodda tutulmaz
   category_quotas:
     gundelik: 25
     soru-cevap: 15

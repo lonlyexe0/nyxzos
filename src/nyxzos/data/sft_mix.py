@@ -222,7 +222,8 @@ def _load_jsonl_source(
                         continue
                 if require_approved:
                     review = meta_raw.get("review") if isinstance(meta_raw.get("review"), dict) else {}
-                    if not (obj.get("human_onayi") is True or meta_raw.get("human_onayi") is True
+                    if not (obj.get("human_onayi") is True or obj.get("insan_onayi") is True
+                            or meta_raw.get("human_onayi") is True or meta_raw.get("insan_onayi") is True
                             or review.get("status") == "approved"):
                         rejected["unapproved_donation"] += 1
                         continue
