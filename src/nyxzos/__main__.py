@@ -16,6 +16,7 @@ COMMAND_MODULES = {
     "evaluate": "nyxzos.eval.lm",
     "eval": "nyxzos.eval.run",
     "profile": "nyxzos.train.profile",
+    "stage-plan": "nyxzos.stage_plan",
     "collect": "nyxzos.collect.__main__",
     "world": "nyxzos.world.gen",
     "tokenizer": "nyxzos.tokenizer.train",
