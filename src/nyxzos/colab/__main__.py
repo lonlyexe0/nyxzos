@@ -294,7 +294,17 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
     if pilot:
         from nyxzos.data.sft import load_sft_pilot
 
-        load_sft_pilot(pilot)  # şema + kişisel veri bayrağı doğrulanmadan eğitime girmez
+        records = load_sft_pilot(pilot)  # şema + kişisel veri bayrağı doğrulanmadan eğitime girmez
+        approved = [r for r in records if r.get("insan_onayi") is True]  # onaysız model taslağı eğitime GİRMEZ
+        print(f"SFT pilot: {len(approved)}/{len(records)} kayıt insan onaylı; onaysızlar atlandı", flush=True)
+        pilot = []
+        if approved:
+            import json as _json
+
+            approved_path = ctx.step_out / "sft_pilot_onayli.jsonl"
+            approved_path.write_text("".join(_json.dumps(r, ensure_ascii=False) + "\n" for r in approved),
+                                     encoding="utf-8")
+            pilot = [approved_path]
     prepare_sft_main(["--input", str(train_jsonl), *map(str, pilot), "--tok", str(tok), "--out", str(shards),
                       "--val-ratio", "0.05", "--seed", "1234"])
     overrides = None
