@@ -39,6 +39,8 @@ class ShardStream:
         *,
         tokenizer_hash: str | None = None,
         verify_hashes: bool = True,
+        rank: int = 0,
+        world_size: int = 1,
     ) -> None:
         if batch_size < 1 or seq_len < 1:
             raise ValueError("batch_size ve seq_len >= 1 olmalı")
@@ -48,6 +50,9 @@ class ShardStream:
         self.T = int(seq_len)
         self.split = str(split)
         self.seed = int(seed)
+        self.rank, self.world_size = int(rank), int(world_size)
+        if self.world_size < 1 or not 0 <= self.rank < self.world_size:
+            raise ValueError("rank/world_size geçersiz")
 
         index_path = self.shard_dir / "index.json"
         if not index_path.is_file():
@@ -125,6 +130,10 @@ class ShardStream:
             )
 
         self.n_windows = (self.total_tokens - 1) // self.T
+        self.windows_per_rank = self.n_windows // self.world_size
+        if self.windows_per_rank < 1:
+            raise ValueError("rank başına en az bir shard penceresi olmalı")
+        self.distributed_windows = self.windows_per_rank * self.world_size
         self.epoch = 0
         self.pos = 0
         self._order = self._perm()
@@ -160,11 +169,12 @@ class ShardStream:
         xs: list[torch.Tensor] = []
         ys: list[torch.Tensor] = []
         for _ in range(self.B):
-            if self.pos >= self.n_windows:
+            if self.pos >= self.windows_per_rank:
                 self.epoch += 1
                 self.pos = 0
                 self._order = self._perm()
-            start = int(self._order[self.pos]) * self.T
+            global_pos = self.rank + self.pos * self.world_size
+            start = int(self._order[global_pos]) * self.T
             self.pos += 1
             chunk = torch.from_numpy(self._read_slice(start, self.T + 1))
             xs.append(chunk[:-1])
@@ -181,6 +191,8 @@ class ShardStream:
             "batch_size": self.B,
             "seq_len": self.T,
             "n_windows": self.n_windows,
+            "rank": self.rank,
+            "world_size": self.world_size,
             "tokenizer_hash": self.tokenizer_hash,
             "index_sha256": self.index_sha256,
         }
@@ -194,6 +206,8 @@ class ShardStream:
             )
         if state.get("split") != self.split:
             raise ValueError(f"Resume split uyuşmazlığı: durum {state.get('split')!r} != akış {self.split!r}")
+        if int(state.get("rank", 0)) != self.rank or int(state.get("world_size", 1)) != self.world_size:
+            raise ValueError("Resume shard rank/world_size uyuşmazlığı")
         if state.get("seq_len") is not None and int(state["seq_len"]) != self.T:
             raise ValueError(f"Resume seq_len uyuşmazlığı: durum {state['seq_len']} != akış {self.T}")
         if state.get("index_sha256") is not None and state["index_sha256"] != self.index_sha256:
@@ -201,5 +215,7 @@ class ShardStream:
 
         self.epoch = int(state["epoch"])
         self.pos = int(state["pos"])
+        if self.epoch < 0 or not 0 <= self.pos <= self.windows_per_rank:
+            raise ValueError("Resume shard imleci rank bölümünün dışında")
         self.seed = int(state["seed"])
         self._order = self._perm()

@@ -114,6 +114,42 @@ def pick_device(name: str = "auto") -> str:
     return "cpu"
 
 
+def distributed_env() -> tuple[int, int, int]:
+    """Torchrun rank/world/local rank; ordinary Python remains the exact single-rank path."""
+    world = int(os.environ.get("WORLD_SIZE", "1"))
+    rank = int(os.environ.get("RANK", "0"))
+    local = int(os.environ.get("LOCAL_RANK", str(rank)))
+    if world < 1 or not 0 <= rank < world or local < 0:
+        raise ValueError("torchrun RANK/WORLD_SIZE/LOCAL_RANK ortamı geçersiz")
+    return rank, world, local
+
+
+def init_distributed(device: str = "auto") -> bool:
+    """Başlatılmış process group'u koru; yeni group açıldıysa True döndür."""
+    rank, world, local = distributed_env()
+    if world <= 1:
+        return False
+    import torch.distributed as dist
+
+    if dist.is_initialized():
+        if dist.get_rank() != rank or dist.get_world_size() != world:
+            raise RuntimeError("mevcut process group torchrun rank/world_size ile uyuşmuyor")
+        return False
+    selected = pick_device(device)
+    if selected.startswith("cuda"):
+        torch.cuda.set_device(local)
+        backend = "nccl"
+    else:
+        backend = "gloo"
+    dist.init_process_group(backend=backend, rank=rank, world_size=world)
+    return True
+
+
+def wrap_fsdp(model: torch.nn.Module, *args, **kwargs):
+    """FSDP/checkpoint sharding extension point; deliberately unavailable in this release."""
+    raise NotImplementedError("FSDP ve sharded checkpoint henüz desteklenmiyor; yalnız DDP kullanılabilir")
+
+
 def make_optimizer(model: torch.nn.Module, cfg: TrainConfig) -> torch.optim.AdamW:
     """Weight decay yalnız 2B ağırlık matrislerine (gömme dahil); normlar decay'siz."""
     decay = [p for _, p in model.named_parameters() if p.dim() >= 2]
@@ -226,17 +262,34 @@ def accumulate_step(model, batches, device: str, autocast, pos_kwargs: list[dict
     → (None, 0). pos_kwargs: mikro-batch başına model konum argümanları (yoksa konum 0'dan)."""
     counts = [int((y != PAD_ID).sum()) for _, y in batches]
     total_n = sum(counts)
-    if total_n == 0:
+    distributed = hasattr(model, "no_sync") and torch.distributed.is_available() and torch.distributed.is_initialized()
+    world = torch.distributed.get_world_size() if distributed else 1
+    global_n = total_n
+    if distributed:
+        count_tensor = torch.tensor(total_n, dtype=torch.long, device=device)
+        torch.distributed.all_reduce(count_tensor, op=torch.distributed.ReduceOp.SUM)
+        global_n = int(count_tensor.item())
+    if global_n == 0:
         return None, 0
     loss_total = 0.0
     for i, ((x, y), n) in enumerate(zip(batches, counts)):
-        if n == 0:
+        if n == 0 and not distributed:
             continue
         kw = pos_kwargs[i] if pos_kwargs else {}
-        with autocast or nullcontext():
-            _, loss = model(x.to(device), y.to(device), **kw)
-        (loss * (n / total_n)).backward()
+        sync_context = model.no_sync() if distributed and i < len(batches) - 1 else nullcontext()
+        with sync_context:
+            with autocast or nullcontext():
+                if n == 0:
+                    logits, _ = model(x.to(device), **kw)
+                    loss = logits.float().sum() * 0.0
+                else:
+                    _, loss = model(x.to(device), y.to(device), **kw)
+            (loss * (n * world / global_n if distributed else n / total_n)).backward()
         loss_total += float(loss.detach()) * n
+    if distributed:
+        value = torch.tensor(loss_total, dtype=torch.float64, device=device)
+        torch.distributed.all_reduce(value, op=torch.distributed.ReduceOp.SUM)
+        return float(value.item()) / global_n, global_n
     return loss_total / total_n, total_n
 
 
@@ -265,18 +318,26 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     yazılır; devamda verilmezse (None) kayıttan geri yüklenir, kayıttan farklı verilirse ValueError (sessiz
     dağılım değişimi yerine). Kayıt yoksa (eski checkpoint) varsayılan 0 / "offset"."""
     out = Path(out_dir)
+    rank, world_size, local_rank = distributed_env()
+    init_distributed(train_cfg.device)
+    distributed = world_size > 1
+    if distributed and growth_trial_hook is not None:
+        raise NotImplementedError("growth_trial_hook ile DDP birleştirmesi bu sürümde desteklenmiyor")
     if init_from is not None:
         guard_parent_run(out, init_from)  # taban içinde dizin bile oluşturulmaz
     out.mkdir(parents=True, exist_ok=True)
-    profiler = PhaseProfiler(train_cfg.device if train_cfg.device != "auto" else pick_device("auto"))
+    device = pick_device(train_cfg.device)
+    if distributed and device.startswith("cuda"):
+        torch.cuda.set_device(local_rank)
+        device = f"cuda:{local_rank}"
+    profiler = PhaseProfiler(device)
     for phase, seconds in (setup_metrics or {}).items():
         profiler.add_time(phase, seconds)
     setup_elapsed = sum(max(0.0, float(seconds)) for seconds in (setup_metrics or {}).values())
     profiler.started -= setup_elapsed
     session_started = profiler.started
-    device = pick_device(train_cfg.device)
     use_bf16 = train_cfg.dtype == "bfloat16"
-    if use_bf16 and device != "cuda":
+    if use_bf16 and not device.startswith("cuda"):
         raise ValueError("bfloat16 yalnız cuda'da destekleniyor (ASSUMPTIONS §6, TrainConfig.dtype)")
     autocast = torch.autocast("cuda", dtype=torch.bfloat16) if use_bf16 else nullcontext()
 
@@ -347,6 +408,13 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     if train_cfg.torch_compile:
         enable_torch_compile(model)
     optimizer = make_optimizer(model, train_cfg)
+    train_model = model
+    if distributed:
+        from torch.nn.parallel import DistributedDataParallel
+
+        train_model = DistributedDataParallel(model,
+                                              device_ids=[local_rank] if device.startswith("cuda") else None,
+                                              output_device=local_rank if device.startswith("cuda") else None)
 
     step = 0
     tokens_seen = 0
@@ -366,6 +434,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             "step", "model_config", "train_config", "data_state", "rng", "tokenizer_hash",
             "tokens_seen", "timed_tokens_seen", "schema_version", "meta", "growth_history", "parent", "val_loss_first",
             "val_loss_last", "train_loss", "train_options", "params", "optimizer", "wall_seconds_seen",
+            "distributed_state",
         }
         preserved_state_fields = {k: v for k, v in st.items() if k not in known_state_fields}
         if tokenizer_hash and st.get("tokenizer_hash") and st["tokenizer_hash"] != tokenizer_hash:
@@ -388,6 +457,15 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         prior_wall_seconds = max(0.0, float(st.get("wall_seconds_seen", 0.0)))
         profiler.started -= prior_wall_seconds
         data_state = st.get("data_state") or {}
+        if distributed:
+            distributed_state = st.get("distributed_state") or {}
+            rank_states = distributed_state.get("ranks") or []
+            if int(distributed_state.get("world_size", -1)) != world_size or len(rank_states) != world_size:
+                raise ValueError("DDP resume world_size checkpoint ile uyuşmuyor; veri sırası korunamaz")
+            rank_state = rank_states[rank]
+            data_state = {"train": rank_state["train"], "val0": rank_state.get("val0")}
+        elif st.get("distributed_state"):
+            raise ValueError("DDP checkpoint tek süreçte sürdürülemez; aynı torchrun world_size ile devam edin")
         if is_v4_legacy_data_state(data_state.get("train")):
             # V4 Prefetch imleci ({source, batches, digest}; kind yok) V5 akışına SESSİZCE yüklenmez.
             if legacy_data_state is None:
@@ -408,7 +486,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         parent = st.get("parent")
         val_loss_first = st.get("val_loss_first")
         last_val, last_loss = st.get("val_loss_last"), st.get("train_loss")
-        restore_rng(st.get("rng") or {})
+        restore_rng((rank_state.get("rng") if distributed else st.get("rng")) or {})
         profiler.add_time("resume", time.perf_counter() - resume_started)
 
     supplied_meta = dict(run_meta or {})
@@ -443,11 +521,13 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     log_path = out / "log.jsonl"
     if ckpt is not None:
         _archive_stale_log(log_path, step)
-    log_fh = open(log_path, "a", encoding="utf-8")
-    if ckpt is not None:
+    log_fh = open(log_path, "a", encoding="utf-8") if rank == 0 else None
+    if ckpt is not None and rank == 0:
         log_fh.write(json.dumps({"step": step, "event": "resume"}) + "\n")
 
     def log(rec: dict[str, Any]) -> None:
+        if rank != 0:
+            return
         log_fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
         log_fh.flush()
 
@@ -478,7 +558,15 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                               "torch_compile": train_cfg.torch_compile},
             "params": model_param_counts(model),
         }
+        if distributed:
+            local_state = {"rank": rank, "train": stream.state_dict(), "val0": val_state0, "rng": capture_rng()}
+            rank_states: list[Any] = [None] * world_size
+            torch.distributed.all_gather_object(rank_states, local_state)
+            if rank == 0:
+                state["distributed_state"] = {"world_size": world_size, "ranks": rank_states}
         state.update({k: v for k, v in extra.items() if k not in _CORE_STATE_KEYS})
+        if rank != 0:
+            return out / f"{CKPT_PREFIX}{step:08d}"
         with profiler.measure("checkpoint_write"):
             saved_path = save_checkpoint(out, model, optimizer, state)
         if on_checkpoint is not None:
@@ -488,7 +576,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
 
     if step == 0 and val_loss_first is None:
         rng_state = capture_rng()  # val ölçümü eğitim RNG'sini etkilemesin
-        val_loss_first = _evaluate(model, val_stream, val_state0, train_cfg.eval_batches, device, autocast)
+        val_loss_first = (_evaluate(model, val_stream, val_state0, train_cfg.eval_batches, device, autocast)
+                          if rank == 0 else None)
         restore_rng(rng_state)
         if val_loss_first is not None:
             log({"step": 0, "val_loss": val_loss_first})
@@ -500,11 +589,15 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     last_saved = -1
     deadline_at = (time.monotonic() + train_cfg.max_minutes * 60.0
                    if train_cfg.max_minutes is not None else None)
+    if distributed and deadline_at is not None:
+        deadlines = [deadline_at if rank == 0 else None]
+        torch.distributed.broadcast_object_list(deadlines, src=0)
+        deadline_at = float(deadlines[0])
     deadline_reached = False
     skipped, skipped_run = 0, 0
     last_profile_step = None
     try:
-        if on_checkpoint is None and os.environ.get("NYXZOS_UPLOAD_DIR"):
+        if rank == 0 and on_checkpoint is None and os.environ.get("NYXZOS_UPLOAD_DIR"):
             from nyxzos.train.upload import CheckpointUploader, LocalDirBackend
 
             owned_uploader = CheckpointUploader(
@@ -536,10 +629,12 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                     ab = abacus_offset_kwargs(batches, abacus_rand_offset, train_cfg.seed, step)
                     pos_kw = [a | b for a, b in zip(pos_kw, ab)] if pos_kw else ab
                 with profiler.measure("compute", gpu=True):
-                    loss_val, n_valid = accumulate_step(model, batches, device, autocast, pos_kw)
+                    loss_val, n_valid = accumulate_step(train_model, batches, device, autocast, pos_kw)
             except RuntimeError as exc:
                 is_oom = "out of memory" in str(exc).lower()
                 stream_batch = getattr(stream, "B", None)
+                if distributed:
+                    raise RuntimeError("DDP adım hatası; tüm rank'lerde batch'i geri alın; OOM fallback DDP'de yok") from exc
                 if not (is_oom and train_cfg.oom_fallback and retry_state is not None
                         and stream_batch is not None and int(stream_batch) > 1 and int(stream_batch) % 2 == 0):
                     raise
@@ -602,13 +697,13 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 tok_count, t_mark = 0, now
             validation_due = bool((train_cfg.eval_every and step % train_cfg.eval_every == 0)
                                   or step == train_cfg.total_steps)
-            if val_stream is not None and validation_due:
+            if rank == 0 and val_stream is not None and validation_due:
                 rng_state = capture_rng()
                 with profiler.measure("validation", gpu=True):
                     last_val = _evaluate(model, val_stream, val_state0, train_cfg.eval_batches, device, autocast)
                 restore_rng(rng_state)
                 log({"step": step, "val_loss": last_val})
-            if growth_trial_hook is not None and validation_due:
+            if rank == 0 and growth_trial_hook is not None and validation_due:
                 response = growth_trial_hook({"step": step, "model": model, "optimizer": optimizer,
                                               "model_config": model_cfg, "train_config": train_cfg,
                                               "train_loss": last_loss, "val_loss": last_val,
@@ -634,11 +729,11 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             if (train_cfg.ckpt_every and step % train_cfg.ckpt_every == 0) or step == train_cfg.total_steps:
                 checkpoint()
                 last_saved = step
-            if train_cfg.milestone_every and step % train_cfg.milestone_every == 0:
+            if rank == 0 and train_cfg.milestone_every and step % train_cfg.milestone_every == 0:
                 report = {"schema_version": 1, "step": step, "loss": last_loss, "val_loss": last_val,
                           "tokens_seen": tokens_seen, "run_meta": meta, "created_at": time.time()}
                 _atomic_json(out / f"report-{step}.json", report)
-            if train_cfg.profile_every and step % train_cfg.profile_every == 0:
+            if rank == 0 and train_cfg.profile_every and step % train_cfg.profile_every == 0:
                 uploader = getattr(on_checkpoint, "__self__", None)
                 status_fn = getattr(uploader, "status", None)
                 log(profiler.snapshot(step=step, tokens_seen=tokens_seen,
@@ -657,14 +752,15 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 deadline_reached = True
                 break
     finally:
-        if last_profile_step != step:
+        if rank == 0 and last_profile_step != step:
             uploader = getattr(on_checkpoint, "__self__", None)
             status_fn = getattr(uploader, "status", None)
             log(profiler.snapshot(step=step, tokens_seen=tokens_seen,
                                   timed_tokens_seen=timed_tokens_seen,
                                   upload_status=status_fn() if callable(status_fn) else None))
-        log_fh.close()
-        if owned_uploader is not None:
+        if log_fh is not None:
+            log_fh.close()
+        if owned_uploader is not None and rank == 0:
             owned_uploader.close(final=latest_checkpoint(out), timeout=600)
 
     return {"step": step, "n_params": model.num_params(), "growth_events": len(growth_history),

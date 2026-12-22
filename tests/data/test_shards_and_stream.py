@@ -109,6 +109,27 @@ def test_shard_stream_resume_epoch_boundary_and_integrity(tmp_path: Path):
         ShardStream(tmp_path / "shards", batch_size=2, seq_len=16, split="train")
 
 
+def test_shard_stream_rank_partitions_are_disjoint_and_resume_rank_local(tmp_path: Path):
+    tok = ByteTokenizer()
+    write_shards([f"doc {i} " + ("x" * 80) for i in range(30)], tok, tmp_path / "ranked",
+                 shard_tokens=100, split="train")
+    streams = [ShardStream(tmp_path / "ranked", 1, 8, seed=31, rank=r, world_size=2)
+               for r in range(2)]
+    rank_windows = [set(map(int, stream._order[stream.rank:stream.distributed_windows:stream.world_size]))
+                    for stream in streams]
+    assert rank_windows[0].isdisjoint(rank_windows[1])
+    assert rank_windows[0] | rank_windows[1] == set(map(int, streams[0]._order[:streams[0].distributed_windows]))
+    streams[1].next_batch()
+    saved = json.loads(json.dumps(streams[1].state_dict()))
+    expected = streams[1].next_batch()
+    resumed = ShardStream(tmp_path / "ranked", 1, 8, seed=0, rank=1, world_size=2)
+    resumed.load_state_dict(saved)
+    actual = resumed.next_batch()
+    assert torch.equal(expected[0], actual[0]) and torch.equal(expected[1], actual[1])
+    with pytest.raises(ValueError, match="rank/world_size"):
+        ShardStream(tmp_path / "ranked", 1, 8, rank=0, world_size=2).load_state_dict(saved)
+
+
 def test_prepare_pipeline_end_to_end_with_bpe_and_cli(tmp_path: Path):
     raw_docs = [p.strip() for p in (FIXTURES / "sample_docs.txt").read_text(encoding="utf-8").split("\n\n") if p.strip()]
     clean_docs = [d for d in raw_docs if "5ce678a9-ae2a-4d04-b94e-deb3572b457d" not in d]
