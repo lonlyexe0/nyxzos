@@ -17,6 +17,7 @@
     python -m nyxzos.eval.world --data runs/world_val.jsonl --model baseline
     python -m nyxzos.eval.error_analysis --report runs/eval_report.json
     python -m nyxzos.eval.exp_report --id E5 --name '...' --cmd '...' --result results.json
+    python -m nyxzos.eval.sft_diversity --data data/sft_gen/batch_001 [data/sft_pilot]
 """
 from nyxzos.eval.answer import parse_answer  # noqa: F401
 from nyxzos.eval.error_analysis import (  # noqa: F401
