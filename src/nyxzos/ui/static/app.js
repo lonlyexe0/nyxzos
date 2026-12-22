@@ -70,11 +70,11 @@
   // Metinler HTML olarak yorumlanmaz; her metin düğümüne textContent atanır.
   function appendSafeMarkup(container, markup) {
     const stack = [container];
-    const allowedTags = new Set(["span", "button", "input", "label"]);
+    const allowedTags = new Set(["span", "button", "input", "label", "div", "details", "summary", "pre"]);
     const allowedAttrs = new Set([
       "type", "class", "data-action", "data-id", "title", "aria-label", "aria-expanded",
       "aria-pressed", "placeholder", "value", "style", "id", "for", "disabled",
-      "data-rating", "data-feedback-note",
+      "data-rating", "data-feedback-note", "data-code",
     ]);
     const decode = (value) => String(value)
       .replace(/&amp;/g, "&")
@@ -1622,6 +1622,13 @@
           (expert.params == null ? "param veri yok" : formatParams(expert.params)) + " | adim " +
           (latest.step ?? "veri yok") + " | " + (expert.source || "veri yok");
         for (const part of wrapText(line, inner)) rows.push(renderPanelRow(esc(part), visLen(part), W));
+        if (expert.key === "kod" || expert.name === "Hephaistos") {
+          const metric = expert.last_pass_at_1;
+          const passLine = "  son pass@1: " + (metric && typeof metric.pct === "number"
+            ? metric.pct + "% · " + (metric.set || "set veri yok") + " · " + (metric.date || metric.file || "tarih veri yok")
+            : "veri yok");
+          for (const part of wrapText(passLine, inner)) rows.push(renderPanelRow('<span class="m">' + esc(part) + "</span>", visLen(part), W));
+        }
         const history = expert.training_history || {};
         const parentText = Array.isArray(history.parent_chain) && history.parent_chain.length
           ? history.parent_chain.map((item) => item.run + " (" + (item.step ?? "?") + " adim)").join(" <- ") : "veri yok";
@@ -2000,6 +2007,42 @@
   }
 
   // ------------------------------------------------------------------ sağ kolon (ASCII mesaj balonları)
+  function renderCodeBlock(content, codeRun, width) {
+    const match = String(content || "").match(/```(?:python|py)\s*\n([\s\S]*?)```/i);
+    if (!match) return null;
+    const code = match[1].replace(/\n$/, "");
+    const lines = code.split("\n");
+    const boxWidth = Math.max(12, Math.min(width - 2, Math.max(12, ...lines.map(visLen)) + 2));
+    const title = "+" + "-".repeat(boxWidth - 2) + "+";
+    const box = ['<div class="code-frame" role="region" aria-label="Python kodu">',
+      '<div class="code-frame-line">' + esc(title) + "</div>",
+      '<div class="code-frame-line">| ' + esc(padRight("python", boxWidth - 4)) + " |</div>",
+      '<div class="code-frame-line">' + esc(title) + "</div>"];
+    for (const line of lines) {
+      for (const part of wrapText(line, boxWidth - 4)) {
+        box.push('<div class="code-frame-line">| ' + esc(padRight(part, boxWidth - 4)) + " |</div>");
+      }
+    }
+    box.push('<div class="code-frame-line">' + esc("+" + "-".repeat(boxWidth - 2) + "+") + "</div></div>");
+    box.push(B("[kodu kopyala]", "code:copy", ' data-code="' + esc(code) + '" aria-label="Python kodunu kopyala"'));
+    if (codeRun && typeof codeRun === "object") {
+      const ok = codeRun.ok === true;
+      box.push('<span class="code-badge ' + (ok ? "ok" : "err") + '">' +
+        (ok ? "sandbox'ta çalıştırıldı ✓" : "doğrulanamadı ✗") + "</span>");
+      const output = [codeRun.stdout, codeRun.stderr].filter((value) => typeof value === "string" && value.trim())
+        .map((value) => value.slice(0, 1200)).join("\n");
+      const attempts = Array.isArray(codeRun.attempt_results) ? codeRun.attempt_results : [];
+      const lastAttempt = attempts.length ? attempts[attempts.length - 1] : null;
+      const shortOutput = output || (lastAttempt && lastAttempt.error) || "çıktı yok";
+      box.push('<details class="code-run-details"><summary>çalıştırma çıktısı / hata</summary><pre>' +
+        esc(shortOutput.slice(0, 1600)) + "</pre></details>");
+    }
+    const before = content.slice(0, match.index).trim();
+    const after = content.slice(match.index + match[0].length).trim();
+    return {html: (before ? '<div class="code-context">' + esc(before) + "</div>" : "") + box.join("") +
+      (after ? '<div class="code-context">' + esc(after) + "</div>" : ""), code};
+  }
+
   function buildRightColumn() {
     const R = appState.R;
     const bw = Math.max(24, R - 4); // '.---.' toplam bw+2; başında ' ' ve sonunda ' ' ile <= R
@@ -2037,6 +2080,10 @@
           badgeTxt = STATUS_BADGES[m.status].text;
           badgeCls = STATUS_BADGES[m.status].cls;
         }
+        if (!m._streaming && m.code_run && typeof m.code_run === "object") {
+          badgeTxt = m.code_run.ok === true ? "sandbox'ta çalıştırıldı ✓" : "doğrulanamadı ✗";
+          badgeCls = m.code_run.ok === true ? "ok" : "err";
+        }
         const leftPlain = "[" + spk + "] ~ " + role;
         const rightPlain = badgeTxt ? " " + badgeTxt : "";
         const dots = Math.max(2, bw + 2 - visLen(leftPlain) - visLen(rightPlain) - 1);
@@ -2062,8 +2109,12 @@
       const bodyText = m._error
         ? "[HATA] " + m._error
         : (m.content || "") + (m._streaming ? "_" : "");
-      const wrapped = wrapText(bodyText, innerBw);
-      for (const wl of wrapped) {
+      const codeBlock = m.role === "assistant" && !m._streaming && !m._error
+        ? renderCodeBlock(bodyText, m.code_run, innerBw) : null;
+      const wrapped = codeBlock ? null : wrapText(bodyText, innerBw);
+      if (codeBlock) {
+        rows.push([" " + codeBlock.html, 1 + innerBw]);
+      } else for (const wl of wrapped) {
         const padded = padRight(wl, innerBw);
         let textHtml;
         if (m._error) {
@@ -2707,6 +2758,7 @@
             if ("verified" in meta) assistMsg.verified = meta.verified;
             if ("status" in meta) assistMsg.status = meta.status;
             if (Array.isArray(meta.tools)) assistMsg.tools = meta.tools;
+            if (meta.code_run && typeof meta.code_run === "object") assistMsg.code_run = meta.code_run;
             appState.activeSpeaker = assistMsg.speaker || "Nyx";
             renderBody();
             renderFooter();
@@ -2735,6 +2787,7 @@
             if (meta && "verified" in meta) assistMsg.verified = meta.verified;
             if (meta && "status" in meta) assistMsg.status = meta.status;
             if (meta && Array.isArray(meta.tools)) assistMsg.tools = meta.tools;
+            if (meta && meta.code_run && typeof meta.code_run === "object") assistMsg.code_run = meta.code_run;
             assistMsg._streaming = false;
             appState.activeSpeaker = assistMsg.speaker || "Nyx";
             renderBody();
@@ -2779,6 +2832,21 @@
     if (!btn) return;
     const action = btn.dataset.action;
     const id = btn.dataset.id;
+
+    if (action === "code:copy") {
+      const code = btn.dataset.code || "";
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(code);
+        else {
+          const field = document.createElement("textarea");
+          field.value = code; field.setAttribute("readonly", ""); document.body.appendChild(field);
+          field.select(); document.execCommand("copy"); field.remove();
+        }
+        appState.bannerErr = null;
+      } catch (_err) { appState.bannerErr = "kod panoya kopyalanamadi"; }
+      renderFooter();
+      return;
+    }
 
     if (action === "message:research") {
       const idx = appState.messages.findIndex((item) => item.id === id && item.role === "assistant");

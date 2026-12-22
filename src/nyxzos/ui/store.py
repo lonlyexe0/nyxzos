@@ -40,7 +40,7 @@ class Store:
           id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
           role TEXT NOT NULL CHECK(role IN ('user','assistant')), content TEXT NOT NULL,
           speaker TEXT, speaker_key TEXT, verified INTEGER, route TEXT, status TEXT, tok_s REAL,
-          tools TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+          tools TEXT NOT NULL DEFAULT '[]', code_run TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         CREATE INDEX IF NOT EXISTS messages_chat_idx ON messages(chat_id, created_at);
         CREATE TABLE IF NOT EXISTS feedback(
           message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
@@ -67,6 +67,8 @@ class Store:
             self.db.execute("ALTER TABLE messages ADD COLUMN tok_s REAL")
         if "tools" not in columns:
             self.db.execute("ALTER TABLE messages ADD COLUMN tools TEXT NOT NULL DEFAULT '[]'")
+        if "code_run" not in columns:
+            self.db.execute("ALTER TABLE messages ADD COLUMN code_run TEXT")
         defaults = DEFAULT_SETTINGS | (initial_settings or {})
         for key, value in defaults.items():
             self.db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (key, json.dumps(value)))
@@ -115,6 +117,7 @@ class Store:
             item["verified"] = None if item["verified"] is None else bool(item["verified"])
             item["route"] = json.loads(item["route"]) if item["route"] else []
             item["tools"] = json.loads(item["tools"]) if item.get("tools") else []
+            item["code_run"] = json.loads(item["code_run"]) if item.get("code_run") else None
             feedback = self.db.execute("SELECT rating,note,approved_for_training FROM feedback WHERE message_id=?",
                                        (item["id"],)).fetchone()
             item["feedback"] = (None if feedback is None else {
@@ -124,10 +127,11 @@ class Store:
         return out
 
     @_serialized
-    def add_message(self, chat_id: str, role: str, content: str, *, speaker=None, speaker_key=None, verified=None, route=None, status=None, tok_s=None, tools=None) -> str:
+    def add_message(self, chat_id: str, role: str, content: str, *, speaker=None, speaker_key=None, verified=None, route=None, status=None, tok_s=None, tools=None, code_run=None) -> str:
         mid = str(uuid.uuid4())
-        self.db.execute("INSERT INTO messages(id,chat_id,role,content,speaker,speaker_key,verified,route,status,tok_s,tools) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                        (mid, chat_id, role, content, speaker, speaker_key, None if verified is None else int(verified), json.dumps(route or [], ensure_ascii=False), status, tok_s, json.dumps(tools or [], ensure_ascii=False)))
+        self.db.execute("INSERT INTO messages(id,chat_id,role,content,speaker,speaker_key,verified,route,status,tok_s,tools,code_run) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (mid, chat_id, role, content, speaker, speaker_key, None if verified is None else int(verified), json.dumps(route or [], ensure_ascii=False), status, tok_s, json.dumps(tools or [], ensure_ascii=False),
+                         json.dumps(code_run, ensure_ascii=False) if isinstance(code_run, dict) else None))
         if role == "user":
             self.db.execute("UPDATE chats SET title=CASE WHEN title='Yeni sohbet' THEN ? ELSE title END,updated_at=CURRENT_TIMESTAMP WHERE id=?",
                             (content[:40], chat_id))

@@ -720,6 +720,38 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 "data_sources": {key: info.get("meta", {}).get(key) for key in ("dataset_id", "dataset_version", "data_resume")
                                  if info.get("meta", {}).get(key) is not None}}
 
+    def _last_code_pass_at_1(run_dir):
+        """Read the newest Hephaistos pass@1 metric from a run summary, if present."""
+        if run_dir is None or not any(run_dir.is_relative_to(root) for root in runs_roots):
+            return None
+        candidates = [run_dir / "ozet.json", run_dir.parent / "ozet.json"]
+        found = []
+        for path in dict.fromkeys(p.resolve() for p in candidates):
+            if not path.is_file() or not any(path.is_relative_to(root) for root in runs_roots):
+                continue
+            try:
+                if path.stat().st_size > 2_000_000:
+                    continue
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            stack = [payload]
+            while stack:
+                current = stack.pop()
+                if not isinstance(current, dict):
+                    continue
+                value = current.get("pass_at_1_pct")
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    found.append((path.stat().st_mtime, {"pct": value,
+                        "set": current.get("set") or current.get("split") or "veri yok",
+                        "file": path.relative_to(_root_for_run(path)).as_posix(),
+                        "date": payload.get("timestamp") or payload.get("created_at") or payload.get("date")}))
+                    break
+                stack.extend(value for value in current.values() if isinstance(value, dict))
+        return max(found, key=lambda item: item[0])[1] if found else None
+
     def _experts_data():
         ready, details = _expert_snapshot()
         experts = []
@@ -735,6 +767,7 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                             "training_history": _expert_history(safe_path, info),
                             "source": info.get("source", "veri yok"),
                             "eval_results": _expert_evaluations(key, safe_path) if safe_path is not None else [],
+                            "last_pass_at_1": _last_code_pass_at_1(safe_path) if key == "kod" else None,
                             "known_gaps": detail.get("notes") or "veri yok"})
         return experts
 
@@ -1310,11 +1343,12 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 key=result.get("speaker_key") or (route[-1] if route else "brain")
                 speaker=result.get("speaker") or DISPLAY_NAMES.get(key,key)
                 status=self._status(result)
-                emit("meta",{"speaker":speaker,"speaker_key":key,"route":route,"verified":result.get("verified"),"tool_mode":store.settings()["tool_mode"],"status":status})
+                emit("meta",{"speaker":speaker,"speaker_key":key,"route":route,"verified":result.get("verified"),"tool_mode":store.settings()["tool_mode"],"status":status,
+                             "code_run": result.get("code_run") if isinstance(result.get("code_run"), dict) else None})
                 for i in range(0,len(answer),24): emit("token",{"text":answer[i:i+24]})
                 elapsed=time.monotonic()-start
                 tok_s=len(answer.split())/elapsed if elapsed else 0
-                mid=store.add_message(cid,"assistant",answer,speaker=speaker,speaker_key=key,verified=result.get("verified"),route=route,status=status,tok_s=tok_s,tools=self._tool_names(result))
+                mid=store.add_message(cid,"assistant",answer,speaker=speaker,speaker_key=key,verified=result.get("verified"),route=route,status=status,tok_s=tok_s,tools=self._tool_names(result),code_run=result.get("code_run"))
                 emit("done",{"message_id":mid,"tok_s":tok_s,"elapsed_s":elapsed})
             except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):
                 return
@@ -1418,7 +1452,8 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 tok_s = token_count / elapsed if elapsed else 0.0
                 mid = store.add_message(cid, "assistant", visible, speaker=speaker, speaker_key=key,
                                         verified=verified, route=route, status=status, tok_s=tok_s,
-                                        tools=self._tool_names(result))
+                                        tools=self._tool_names(result),
+                                        code_run=result.get("code_run") if isinstance(result, dict) else None)
                 emit("done", {"message_id": mid, "tok_s": tok_s, "elapsed_s": elapsed})
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 close = getattr(events, "close", None)
@@ -1431,7 +1466,8 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             return {"speaker": event.get("speaker") or DISPLAY_NAMES.get(key, key),
                     "speaker_key": key, "route": event.get("route", []),
                     "verified": event.get("verified"), "tool_mode": store.settings()["tool_mode"],
-                    "status": self._status(event), "tools": event.get("tools", self._tool_names(event))}
+                    "status": self._status(event), "tools": event.get("tools", self._tool_names(event)),
+                    "code_run": event.get("code_run") if isinstance(event.get("code_run"), dict) else None}
 
         def _status(self,result):
             if "status" in result:

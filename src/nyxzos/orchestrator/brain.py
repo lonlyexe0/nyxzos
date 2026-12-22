@@ -814,7 +814,11 @@ class Brain:
                "timeout_s": self.code_timeout, "memory_limit_mb": 512, "attempts": len(attempts),
                "attempt_results": attempts}
         if final_result is not None:
-            run.update({key: final_result.get(key) for key in ("ok", "tests_passed", "timed_out", "returncode")})
+            run.update({key: final_result.get(key) for key in
+                        ("ok", "tests_passed", "timed_out", "returncode", "stdout", "stderr")})
+            # Keep persisted/UI-visible execution diagnostics bounded.
+            run["stdout"] = str(run.get("stdout") or "")[:4000]
+            run["stderr"] = str(run.get("stderr") or "")[:4000]
         res["code_run"] = run
         if attempts and attempts[-1]["ok"]:
             res["verified"] = True if final_kind == "user" else None

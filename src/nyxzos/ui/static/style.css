@@ -203,3 +203,36 @@ button.b:disabled:focus-visible {
   white-space: nowrap;
   border: none;
 }
+
+.code-frame {
+  display: block;
+  white-space: pre;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--text-primary);
+}
+
+.code-frame-line {
+  white-space: pre;
+  line-height: inherit;
+}
+
+.code-context {
+  white-space: pre-wrap;
+}
+
+.code-badge {
+  display: inline-block;
+  margin-inline: 0.5ch;
+  font-weight: 600;
+}
+
+.code-run-details {
+  white-space: normal;
+}
+
+.code-run-details pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
