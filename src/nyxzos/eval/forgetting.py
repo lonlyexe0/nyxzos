@@ -168,8 +168,6 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if comparison["accepted"] else 1
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
 
 
 def _to_finite_decimal(val: float, label: str) -> Decimal:
@@ -253,3 +251,7 @@ def forgetting_decision(
             "review_max_drop": review_max_drop,
         },
     }
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
