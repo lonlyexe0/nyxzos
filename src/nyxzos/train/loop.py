@@ -298,7 +298,9 @@ def accumulate_step(model, batches, device: str, autocast, pos_kwargs: list[dict
     → (None, 0). pos_kwargs: mikro-batch başına model konum argümanları (yoksa konum 0'dan)."""
     counts = [int((y != PAD_ID).sum()) for _, y in batches]
     total_n = sum(counts)
-    distributed = hasattr(model, "no_sync") and torch.distributed.is_available() and torch.distributed.is_initialized()
+    fsdp_sync = hasattr(model, "set_requires_gradient_sync")  # FSDP2 (fully_shard) kökü
+    distributed = (hasattr(model, "no_sync") or fsdp_sync) and torch.distributed.is_available() and \
+        torch.distributed.is_initialized()
     world = torch.distributed.get_world_size() if distributed else 1
     global_n = total_n
     if distributed:
@@ -312,7 +314,12 @@ def accumulate_step(model, batches, device: str, autocast, pos_kwargs: list[dict
         if n == 0 and not distributed:
             continue
         kw = pos_kwargs[i] if pos_kwargs else {}
-        sync_context = model.no_sync() if distributed and i < len(batches) - 1 else nullcontext()
+        last = i == len(batches) - 1
+        if fsdp_sync and distributed:  # ara mikro-batch'lerde reduce-scatter yok; son mikro-batch'te senkron
+            model.set_requires_gradient_sync(last)
+            sync_context = nullcontext()
+        else:
+            sync_context = model.no_sync() if distributed and not last else nullcontext()
         with sync_context:
             with autocast or nullcontext():
                 if n == 0:
@@ -338,7 +345,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
           growth_trial_hook=None, setup_metrics: dict[str, float] | None = None,
           legacy_data_state: str | None = None, extra_state=None, position_fn=None,
           position_info: dict | None = None, fresh: bool = False, divergence: str = "raise",
-          max_nonfinite_skips: int = 20, val_spike_factor: float | None = 1.5, max_rollbacks: int = 3) -> dict:
+          max_nonfinite_skips: int = 20, val_spike_factor: float | None = 1.5, max_rollbacks: int = 3,
+          fsdp: str | None = None, reshard: bool = False) -> dict:
     """init_from: ince ayar için ebeveyn run dizini veya gen-* nesli. Yalnız `out_dir`'de devam
     edilecek checkpoint YOKSA kullanılır: ağırlıklar (ve mimari) ebeveynden, optimizer/adım/veri
     imleci sıfırdan; state.json'a "parent" kaydı ve ebeveynin growth_history'si yazılır.
@@ -358,6 +366,16 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     out = Path(out_dir)
     rank, world_size, local_rank = distributed_env()
     init_distributed(train_cfg.device)
+    # fsdp: None (DDP / tek süreç — eski yollar birebir) | "full" (FULL_SHARD) | "grad_op" (SHARD_GRAD_OP); yalnız
+    # TEK MAKİNE çok GPU (torchrun). reshard=True: kayıttaki world_size farklıysa ağırlık/optimizer yeniden
+    # parçalanır, rank veri imleçleri SIFIRDAN başlar (eşlenemez; olay günlüğe yazılır).
+    if fsdp is not None:
+        from nyxzos.train.sharded import STRATEGIES
+
+        if fsdp not in STRATEGIES:
+            raise ValueError(f"fsdp {STRATEGIES} olmalı: {fsdp!r}")
+        if not (torch.distributed.is_available() and torch.distributed.is_initialized()):
+            raise ValueError("FSDP için torchrun ile başlatılmış süreç grubu gerekli (tek makine çok GPU)")
     distributed = world_size > 1
     if distributed and growth_trial_hook is not None:
         raise NotImplementedError("growth_trial_hook ile DDP birleştirmesi bu sürümde desteklenmiyor")
@@ -461,9 +479,14 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         enable_gradient_checkpointing(model)
     if train_cfg.torch_compile:
         enable_torch_compile(model)
+    if fsdp is not None:  # optimizer'dan ÖNCE: parametreler DTensor parçalarına dönüşür
+        from nyxzos.train.sharded import fsdp_wrap
+
+        fsdp_wrap(model, strategy=fsdp, mixed_bf16=train_cfg.dtype == "bfloat16" and device.startswith("cuda"),
+                  device_type="cuda" if device.startswith("cuda") else "cpu")
     optimizer = make_optimizer(model, train_cfg)
     train_model = model
-    if distributed:
+    if distributed and fsdp is None:
         from torch.nn.parallel import DistributedDataParallel
 
         train_model = DistributedDataParallel(model,
@@ -471,6 +494,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                                               output_device=local_rank if device.startswith("cuda") else None)
 
     step = 0
+    reshard_event = None
     tokens_seen = 0
     timed_tokens_seen = 0
     saved_meta: dict[str, Any] = {}
@@ -489,7 +513,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             "step", "model_config", "train_config", "data_state", "rng", "tokenizer_hash",
             "tokens_seen", "timed_tokens_seen", "schema_version", "meta", "growth_history", "parent", "val_loss_first",
             "val_loss_last", "train_loss", "train_options", "params", "optimizer", "wall_seconds_seen", "stability",
-            "distributed_state",
+            "distributed_state", "sharded", "consolidated_from",  # biçim meta'sı: yeni nesil kendi düzenini yazar
         }
         preserved_state_fields = {k: v for k, v in st.items() if k not in known_state_fields}
         if tokenizer_hash and st.get("tokenizer_hash") and st["tokenizer_hash"] != tokenizer_hash:
@@ -512,15 +536,24 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         prior_wall_seconds = max(0.0, float(st.get("wall_seconds_seen", 0.0)))
         profiler.started -= prior_wall_seconds
         data_state = st.get("data_state") or {}
-        if distributed:
+        saved_world = int((st.get("distributed_state") or {}).get("world_size", 1))
+        rank_state = None
+        if reshard and saved_world != world_size:
+            # world_size değişti: model/optimizer yukarıda yeniden parçalandı; rank veri imleçleri eşlenemez → sıfırdan
+            data_state = {}
+            reshard_event = {"event": "reshard", "from_world": saved_world, "to_world": world_size,
+                             "veri": "rank veri imleçleri sıfırdan (eşlenemez)"}
+        elif distributed:
             distributed_state = st.get("distributed_state") or {}
             rank_states = distributed_state.get("ranks") or []
             if int(distributed_state.get("world_size", -1)) != world_size or len(rank_states) != world_size:
-                raise ValueError("DDP resume world_size checkpoint ile uyuşmuyor; veri sırası korunamaz")
+                raise ValueError("DDP resume world_size checkpoint ile uyuşmuyor; veri sırası korunamaz "
+                                 "(FSDP'de reshard=True / --fsdp-reshard ile yeniden parçalanır)")
             rank_state = rank_states[rank]
             data_state = {"train": rank_state["train"], "val0": rank_state.get("val0")}
         elif st.get("distributed_state"):
-            raise ValueError("DDP checkpoint tek süreçte sürdürülemez; aynı torchrun world_size ile devam edin")
+            raise ValueError("DDP checkpoint tek süreçte sürdürülemez; aynı torchrun world_size ile devam edin "
+                             "(reshard=True ile ağırlık/optimizer tek sürece birleştirilir, veri imleci sıfırlanır)")
         if is_v4_legacy_data_state(data_state.get("train")):
             # V4 Prefetch imleci ({source, batches, digest}; kind yok) V5 akışına SESSİZCE yüklenmez.
             if legacy_data_state is None:
@@ -542,7 +575,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         stab.update({k: v for k, v in (st.get("stability") or {}).items() if k in stab})
         val_loss_first = st.get("val_loss_first")
         last_val, last_loss = st.get("val_loss_last"), st.get("train_loss")
-        restore_rng((rank_state.get("rng") if distributed else st.get("rng")) or {})
+        restore_rng(((rank_state or {}).get("rng") if distributed and rank_state is not None else st.get("rng")) or {})
         profiler.add_time("resume", time.perf_counter() - resume_started)
 
     supplied_meta = dict(run_meta or {})
@@ -580,6 +613,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     log_fh = open(log_path, "a", encoding="utf-8") if rank == 0 else None
     if ckpt is not None and rank == 0:
         log_fh.write(json.dumps({"step": step, "event": "resume"}) + "\n")
+        if reshard_event is not None:
+            log_fh.write(json.dumps({"step": step, **reshard_event}, ensure_ascii=False) + "\n")
 
     def log(rec: dict[str, Any]) -> None:
         if rank != 0:
@@ -623,6 +658,15 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
             if rank == 0:
                 state["distributed_state"] = {"world_size": world_size, "ranks": rank_states}
         state.update({k: v for k, v in extra.items() if k not in _CORE_STATE_KEYS})
+        if fsdp is not None:  # parçalı kayıt KOLEKTİF: her rank kendi parçasını yazar, rank0 yayımlar
+            from nyxzos.train.sharded import save_sharded
+
+            with profiler.measure("checkpoint_write"):
+                saved_path = save_sharded(out, model, optimizer, state)
+            if rank == 0 and on_checkpoint is not None:
+                with profiler.measure("upload_enqueue"):
+                    on_checkpoint(saved_path, state)
+            return saved_path
         if rank != 0:
             return out / f"{CKPT_PREFIX}{step:08d}"
         with profiler.measure("checkpoint_write"):
@@ -757,6 +801,8 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                 else:
                     gnorm = torch.linalg.vector_norm(torch.stack([q.grad.detach().float().norm() for q in params])) \
                         if params else torch.tensor(0.0)
+                if hasattr(gnorm, "full_tensor"):  # FSDP: DTensor toplam norm → tam değer
+                    gnorm = gnorm.full_tensor()
                 finite = math.isfinite(loss_val) and bool(torch.isfinite(gnorm))
                 if distributed:  # bir rank'te bile sonlu değilse HİÇBİR rank adım atmaz (rank'ler ayrışmaz)
                     finite = not _distributed_any(not finite, device)

@@ -42,13 +42,17 @@ def test_brain_aracsiz_matches_eval_only_predictions(pc_run):
     assert getattr(mat, "inner", mat).position_fn is not None  # checkpoint'ten OTOMATİK konum şeması
     assert len(preds) >= 20
     assert ev["runs"]["byte"]["ayrik"]["d2"]["eval_batch_size"] == 1  # batched path opt-in until exact parity
+    from nyxzos.eval.math_verify import verify
+
     for p in preds:
         q = reverse_number_runs(p["question"])  # eval-only soruyu ters çevirip kaydeder; Brain'e kullanıcı biçimi
-        got = brain.answer(q)["answer"]
-        if p["output"] == "":  # boş uzman çıktısı: Brain boş cevap vermez, belirsizliği açıkça söyler
-            assert got.startswith("Emin değilim"), (p, got)
-        else:
-            assert got == p["output"], p
+        r = brain.answer(q)
+        # eval-only (egitim f4fd21e) artık Brain.answer değil toplu açgözlü üretim + aynı puanlama kullanıyor; Brain'in
+        # son metin biçimi (ör. boş üretimde "Emin değilim") farklı olabilir → karşılaştırma uzmanın Brain'e verdiği
+        # cevaptan puanlayıcının ayrıştırdığı TAHMİN üzerinden (PC/Abacus/ters gösterim aynı uygulanıyor mu?)
+        mat_text = next((m["result"]["text"] for m in reversed(r["trace"])
+                         if m.get("kind") == "response" and m["expert"]["name"] == "mat"), "")
+        assert verify(mat_text, p["expected"], None).get("pred") == p["pred"], (p, mat_text)
 
 
 def test_batched_pc_abacus_generation_matches_single_callable(pc_run):

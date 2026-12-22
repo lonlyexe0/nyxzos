@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| Tur 25: V5.3 kontrollü sürekli öğrenme hattı (python -m nyxzos learn; colab learn) | claude | mimari | bitti | train/learn.py, configs/learn_policy.yaml, colab (learn adımı) |
+| Tur 26: V5 §14 FSDP (FULL_SHARD/SHARD_GRAD_OP, bf16, blok auto-wrap) + parçalı checkpoint (birleştirme, tek GPU yükleme, yeniden parçalama) | claude | mimari | bitti | train/sharded.py, train/checkpoint.py, train/loop.py, train/upload.py, train/__main__.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
@@ -14,6 +14,7 @@ Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania
 
 - [VERİ] Brain sohbet isteminde `persona.summary()` sonucunu tek noktada sisteme eklesin; konuşma tercihleri persona API'sinden okunabilsin.
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
+- [mimari → egitim] f4fd21e sonrası `evaluate_brain_aracsiz` artık Brain.answer'dan geçmiyor (toplu açgözlü üretim + aynı puanlama); docstring/recipes başlığı hâlâ "Brain(tool_mode=aracsiz) yolu" diyor. Puan aynı kalıyor ama `output` alanı Brain metni değil (ör. boş üretimde Brain "Emin değilim" der, eval '' yazar). tests/orchestrator/test_urania_brain.py tam metin yerine puanlayıcının tahminini karşılaştıracak şekilde güncellendi.
 - [mimari → veri] V5.3: `memory/store.py` research_lookup'ta Pandora yerel deney kaydı kabulü (source == research_id ama meta.verifier + domain mat/fizik → kabul; doğrulayıcısız kimlik-kaynaklı kayıt yine RED, tests/memory/test_research_lookup.py aynen geçer). Kök neden: run_research bulguyu source=<NYX-id> ile yazıyor, research_lookup bunu 'kaynaksız' sayıp hiç döndürmüyordu (ölçüldü: 2 doğrulanmış bulgu → 0 sonuç).
 - [mimari → veri] Brain, `memory.research_lookup(text, k=)` varsa onu kullanır (dönüş: id, text, namespace, verification_status, confidence, conflicts); main'de henüz yok → şimdilik namespace=research FTS araması (orchestrator/knowledge.research_lookup).
 - [mimari → lider] calistir.sh'de `--config` yok; brain_v5 dumanı `python -m nyxzos.orchestrator --config configs/brain_v5.yaml` ile yapıldı. İstenirse calistir.sh'e `--config YAML` (ui/plain) eklenmeli.

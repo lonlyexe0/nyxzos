@@ -303,6 +303,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--eval-suite-max-new", type=int, default=48)
     ap.add_argument("--sft-replay-data", type=Path, default=None,
                     help="SFT ile karıştırılacak düz Türkçe ön eğitim Parquet dizini")
+    ap.add_argument("--fsdp", choices=("full", "grad_op"), default=None,
+                    help="FSDP (torchrun, TEK makine çok GPU): full=FULL_SHARD, grad_op=SHARD_GRAD_OP; bf16 dtype → "
+                         "bf16 karışık hassasiyet; parçalı checkpoint. Verilmezse DDP/tek GPU yolu birebir")
+    ap.add_argument("--fsdp-reshard", action="store_true",
+                    help="kayıttaki world_size farklıysa ağırlık/optimizer'ı yeniden parçala (veri imleçleri sıfırlanır)")
     ap.add_argument("--sft-replay-ratio", type=float, default=0.0,
                     help="SFT batch'leri içindeki ön eğitim replay payı [0,1)")
     args = ap.parse_args(argv)
@@ -612,6 +617,7 @@ def main(argv: list[str] | None = None) -> int:
                         resume=not args.no_resume or args.resume_run is not None, init_from=parent_gen,
                         run_meta=run_meta, on_checkpoint=uploader.on_checkpoint if uploader else None,
                         setup_metrics=setup_metrics, fresh=args.fresh, divergence=args.divergence,
+                        fsdp=args.fsdp, reshard=args.fsdp_reshard,
                         growth_trial_hook=eval_suite_hook)
     finally:
         upload_ok = True
