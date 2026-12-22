@@ -2441,6 +2441,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("recipe", choices=["mat_smoke", "dil_sft_smoke", "atlas_smoke", "gaia_smoke", "hephaistos_smoke",
                                        "growth_smoke_v5"])
     ap.add_argument("--out", type=Path, default=None, help="varsayılan runs/<tarif>")
+    ap.add_argument("--config", type=Path, default=None, help="mat_smoke: YAML tarif ayarları (CLI argümanları öncelikli)")
     ap.add_argument("--tok", choices=["byte", "bpe", "both", "code-bpe"], default="both",
                     help="hephaistos_smoke: bpe (varsayılan) | code-bpe (girinti + anahtar sözcükler tek token)")
     ap.add_argument("--expert-iter", type=int, default=0, metavar="N",
@@ -2547,6 +2548,53 @@ def main(argv: list[str] | None = None) -> int:
                     help="atlas_smoke: değer-ayrık ana heldout'da tür başına problem sayısı")
     ap.add_argument("--heldout-n", type=int, default=500, help="mat_smoke: ayrık set başına soru (2-5 basamak)")
     a = ap.parse_args(argv)
+    if a.config is not None:
+        if a.recipe != "mat_smoke":
+            ap.error("--config yalnız mat_smoke için desteklenir")
+        try:
+            import yaml
+            config = yaml.safe_load(a.config.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            ap.error(f"mat_smoke config okunamadı: {exc}")
+        if not isinstance(config, dict) or config.get("recipe") != "mat_smoke":
+            ap.error("config kökünde recipe: mat_smoke olmalı")
+        training = config.get("training", {})
+        data = config.get("data", {})
+        representation = config.get("representation", {})
+        evaluation = config.get("evaluation", {})
+        for name, value in (("training", training), ("data", data),
+                            ("representation", representation), ("evaluation", evaluation)):
+            if not isinstance(value, dict):
+                ap.error(f"config.{name} nesne olmalı")
+        provided = {arg.split("=", 1)[0] for arg in argv if arg.startswith("--")}
+
+        def config_default(dest: str, option: str, value: Any) -> None:
+            if option not in provided and value is not None:
+                setattr(a, dest, value)
+
+        config_default("out", "--out", Path(config["out"]) if config.get("out") else None)
+        for key in ("steps", "batch", "seq_len", "n_per_stage", "seed", "device", "max_digits", "max_minutes"):
+            config_default(key, "--" + key.replace("_", "-"), training.get(key))
+        config_kinds = data.get("kinds")
+        if config_kinds is not None and "--kinds" not in provided:
+            if not isinstance(config_kinds, list) or not config_kinds:
+                ap.error("config.data.kinds boş olmayan liste olmalı")
+            a.kinds = ",".join(str(kind) for kind in config_kinds)
+        for key in ("heldout_n", "val_limit"):
+            config_default(key, "--" + key.replace("_", "-"), evaluation.get(key))
+        config_default("reverse_answer", "--reverse-answer", representation.get("reverse_answer"))
+        config_default("reverse_operands", "--reverse-operands", representation.get("reverse_operands"))
+        config_default("position_coupling", "--position-coupling", representation.get("position_coupling"))
+        scratchpads = data.get("scratchpads", {})
+        if not isinstance(scratchpads, dict):
+            ap.error("config.data.scratchpads nesne olmalı")
+        for kind, option in (("mul", "--mul-scratchpad"), ("div_rem", "--div-rem-scratchpad"),
+                             ("frac_add", "--frac-add-scratchpad"), ("percent", "--percent-scratchpad"),
+                             ("paren", "--paren-scratchpad"), ("algebra", "--algebra-scratchpad")):
+            config_default("mul_scratchpad" if kind == "mul" else f"{kind}_scratchpad", option,
+                           scratchpads.get(kind))
+        # Only the loader owns this bridge; the YAML's stage groups and ratios remain available for review.
+        a.urania_config = config
     kinds = ["byte", "bpe"] if a.tok == "both" else [a.tok]
     default_out = {"mat_smoke": "runs/mat_recipe", "dil_sft_smoke": "runs/dil_sft", "atlas_smoke": "runs/atlas_smoke",
                    "gaia_smoke": "runs/gaia_smoke", "hephaistos_smoke": "runs/hephaistos_smoke"}
@@ -2624,7 +2672,8 @@ def main(argv: list[str] | None = None) -> int:
                     pad_width=a.pad_width, abacus=a.abacus, abacus_positions=a.abacus_positions,
                     reverse_operands=a.reverse_operands, nope=a.nope, kinds=a.kinds, answer_pad=a.answer_pad,
                     pad_random=a.pad_random, position_coupling=a.position_coupling, ckpt_avg=a.ckpt_avg, ema=a.ema,
-                    length_balanced=a.length_balanced, mul_scratchpad=(a.mul_scratchpad + (":hiza" if a.mul_align else "")
+                    length_balanced=a.length_balanced, max_minutes=(a.max_minutes if a.config is not None else None),
+                    mul_scratchpad=(a.mul_scratchpad + (":hiza" if a.mul_align else "")
                                     if a.mul_scratchpad != "none" else a.mul_scratchpad),
                     aracli=not a.no_aracli, row_embed=a.row_embed,
                     mul_heldout_b=tuple(int(x) for x in a.mul_heldout_b.split(",") if x.strip()),
