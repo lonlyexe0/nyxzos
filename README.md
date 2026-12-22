@@ -1,10 +1,8 @@
 # NYXZOS
 
-> ⚠️ **Deneme aşamasında — araştırma prototipi (v1.1).** Bu depo bağımsız bir araştırma projesidir.
-> Yerelde (Apple Silicon M5 / CPU) yalnızca küçük deneme modelleri (≲20M parametre) ve küçük örnek
-> verilerle deneme yapılmıştır; bu duman modelleri anlamlı genel sohbet veya muhakeme kalitesi
-> **üretmez**. Gerçek ölçekli A100 eğitimi ve dış benchmark (GSM8K/MATH/AIME) sonuçları henüz
-> koşulmamıştır. Üretimde kullanmayın.
+> ⚠️ **Araştırma prototipi.** Yerel küçük duman modelleri anlamlı genel sohbet veya muhakeme kalitesi
+> **üretmez**. `./calistir.sh`, `runs/kalliope_v5_27500` varsa Kalliope V5'i yükler; aksi halde küçük
+> demo modeline döner. Üretimde kullanmayın.
 
 ## Proje nedir?
 
@@ -33,10 +31,10 @@ NYXZOS uzmanları Yunan mitolojisinden görünen adlar taşır (kod paket adlar�
 | Görünen ad | Görev | Durum |
 |---|---|---|
 | **Nyx** | Ana beyin: isteği anlar, uzmana yönlendirir, cevabı doğrular | çalışıyor (kural tabanlı v0) |
-| **Kalliope** | Dil uzmanı (Türkçe/İngilizce sohbet ve anlatım) | çalışıyor (küçük duman modeli) |
+| **Kalliope** | Dil uzmanı (Türkçe/İngilizce sohbet ve anlatım) | varsayılan V5 checkpoint'i (adım 27500) |
 | **Urania** | Matematik uzmanı | çalışıyor (küçük duman modeli + SymPy doğrulayıcı) |
-| **Atlas** | Fizik uzmanı | henüz eğitilmedi |
-| **Hephaistos** | Kodlama uzmanı | henüz eğitilmedi |
+| **Atlas** | Fizik uzmanı | küçük deney modeli (araçlı modda formül kütüphanesi) |
+| **Hephaistos** | Kodlama uzmanı | küçük deney modeli |
 | **Mnemosyne** | Bellek (`SQLite + FTS5`) | çalışıyor (SQLite + FTS5) |
 | **Pandora** | Merak (`0 GPU-saat`, devre kesicili) | çalışıyor (parametresiz) |
 | **Gaia** | Dünya modeli | henüz eğitilmedi |
@@ -74,7 +72,8 @@ python3 -m venv .venv
 
 ```bash
 ./calistir.sh test   # tüm birim testleri (pytest) + uçtan uca kesinti/devam duman testi
-./calistir.sh        # gerekirse küçük duman modelini eğitir (runs/demo) ve ana beyinle sohbet açar
+./calistir.sh        # V5 checkpoint varsa configs/brain_v5.yaml ile açar; yoksa runs/demo dumanını kullanır
+NYXZOS_DEMO=1 ./calistir.sh  # V5 yerine demo modelini seçer
 ./calistir.sh egit   # runs/demo duman modelini sıfırdan yeniden eğitir
 ./calistir.sh dur    # arka planda kalan eğitim süreçlerini durdurur
 ```
@@ -185,8 +184,8 @@ varsayılan olarak kapalıdır.
 python -m nyxzos.ui --config configs/brain_exp.yaml
 ```
 
-`./calistir.sh` varsayılan olarak `runs/demo` duman run'ını kullanır; Colab veya başka bir dil run'ını
-seçmek için `./calistir.sh --model <dil-run-yolu> [--mat <mat-run-yolu>]` kullanılır. Bu kısayol,
+`./calistir.sh` varsayılan olarak `configs/brain_v5.yaml` ile `runs/kalliope_v5_27500` run'ını açar;
+Colab veya başka bir dil run'ını seçmek için `./calistir.sh --model <dil-run-yolu> [--mat <mat-run-yolu>]` kullanılır. Bu kısayol,
 deney YAML'ını kullanmaz; birden fazla/özel uzmanı bağlamak için `python -m nyxzos.ui --config ...`
 yolunu tercih edin.
 
@@ -213,7 +212,6 @@ Mnemosyne belleği varsayılan olarak SQLite FTS5/BM25 aramasıyla çalışır. 
 kelime aramasını vektör benzerliğiyle birleştirir; bunun için açıkça yapılandırılmış bir embedder gerekir.
 Varsayılan kapalıdır. Hazır model ağırlığı otomatik yüklenmez.
 
-Gaia için düşük maliyetli 2D fizik ortamı hazırlanıyor. `python -m nyxzos.world.gen` komutu henüz mevcut değil;
-ortam ve üretim aracı yakında.
+Gaia'nın 2D fizik verisi `python -m nyxzos.world.gen --out runs/world.jsonl` ile üretilebilir.
 
 Web: https://nyxzos.com · İletişim: nyxzosco@nyxzos.com
