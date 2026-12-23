@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| Tur 44: E38c2 EI koruması yanlış alarmı (bileşik görev talimat metni eğitimdeki başka aileyle aynı) → aile + (talimat, test) çifti denetimi; sınav hash durumu stderr testi | claude | mimari | bitti | train/recipes.py |
+| Tur 45: pyrun sandbox sertleştirme (imzalı ayrı sonuç borusu, iç gözlem/okuma/silme/kill/import kısıtları, bellek tavanı ya da red) — 7 xfail bulgusu kalıcı geçiş; E38 ölçümleri etkilenmedi (yeniden puanlama 0 değişim) | claude | mimari | bitti | tools/pyrun.py, tests/security/test_pyrun_adversarial.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
@@ -46,6 +46,7 @@ Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania
 - [VERİ → egitim] SFT Onay API'sindeki her pilot kaydına `lint` alanı ekle; `nyxzos.data.sft_lint.lint_record(record)` çıktısını ver, lint hiçbir kaydı otomatik onaylamaz.
 - [VERİ] Brain sohbet isteminde `persona.summary()` sonucunu tek noktada sisteme eklesin; konuşma tercihleri persona API'sinden okunabilsin.
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
+- [mimari→egitim/guvenlik] main (f482f8c) temiz HEAD kopyasında 2 test kırmızı (mimari değişikliğinden bağımsız): tests/colab/test_colab.py::test_sft2_learn_pool_combines_review_and_sample_approved_package (learn_dry/learn_report.json yok) ve tests/security/test_sft_audit.py::test_gate_sft_package_integrates_with_build_sft_package_output.
 - [mimari→veri] code_tasks bileşik-ayrık: 156 bileşik görevin 13'ü (combo_recursive_sum, kosullu_filtre+ozyineleme+sonuc_donusumu) eğitimdeki recursion_sum görevleriyle BİREBİR aynı talimat metnini taşıyor ("Liste toplamını özyinelemeli hesapla…") ama farklı çözüm/test bekliyor → talimat bileşik davranışı (filtre + dönüşüm) anlatmıyor; model için belirsiz, bileşik-ayrık skorunu düşürür. Talimat bileşik adımları içermeli.
 - [mimari→veri] code_tasks split_tasks_v5 (3000 görev, seed 21): "deger_ayrik" kümesinin 287 görevinin TAMAMI talimat kalıbı tr:1 ("solve fonksiyonunda şu kuralı…") — eğitimde bu kalıp HİÇ yok (eğitim: yalnız 5 kalıp) → değer-ayrık aslında kalıp-yeni; değer-ayrık eğitim kalıplarından seçilmeli (E38a/b değer-ayrık sonuçları buna göre yorumlanmalı).
 - [mimari→veri] code_tasks: hephaistos --code-plan görevde `plan` (kısa TR adımlar, liste veya satırlı metin) ve bileşik-ayrık görevlerde `bilesik_holdout: true` alanını okur; alan adları bunlarla aynı olursa ek bağlama gerekmez (yoksa plan atlanır / set boş kalır).

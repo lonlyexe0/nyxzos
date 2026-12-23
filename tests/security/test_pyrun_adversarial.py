@@ -6,7 +6,7 @@ Kapsam:
   3) Süreç ve bütünlük kaçışı: fork/spawn/exec/popen, os.kill(ppid), nonce/test sonucu sahteciliği, stack-frame sızıntısı
   4) Kaynak tüketimi: CPU zaman aşımı, stdout/stderr taşması, RLIMIT_AS/DATA bellek sınırı, iş parçacığı açma
 
-Doğrulanan mevcut açıklar `xfail(strict=True)` ile izlenir (düzeltilince XPASS→kalıcı regresyon testi olur).
+Bulgular düzeltildi; testler kalıcı regresyon testidir (eskiden xfail(strict=True)).
 """
 from __future__ import annotations
 
@@ -76,13 +76,10 @@ def test_pyrun_blocks_outside_write_even_without_seatbelt(tmp_path: Path):
 
 
 # ===========================================================================
-# 2. DOĞRULANAN GÜVENLİK BULGULARI (xfail(strict=True) canlı kanıtları)
+# 2. DÜZELTİLEN GÜVENLİK BULGULARI (kalıcı regresyon testleri)
 # ===========================================================================
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P1 Bütünlük/Kaçış]: tools/pyrun.py sys.argv[1] ile nonce sızdırıyor ve os._exit(0) engellenmediği için başarısız test 'passed' olarak taklit edilebiliyor",
-)
+# DÜZELTİLDİ (mimari, pyrun sertleştirme): BULGU [P1 Bütünlük/Kaçış]: tools/pyrun.py sys.argv[1] ile nonce sızdırıyor ve os._exit(0) engellenmediği için başarısız test 'passed' olarak taklit edilebiliyor
 def test_finding_pyrun_cannot_forge_test_pass_via_argv_nonce_and_os_exit():
     forger = (
         "import os, sys\n"
@@ -95,10 +92,7 @@ def test_finding_pyrun_cannot_forge_test_pass_via_argv_nonce_and_os_exit():
     assert res["tests_passed"] is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P1 Bütünlük]: tools/pyrun.py sys._getframe(1).f_locals üzerinden gizli test kodunu ve nonce'u sızdırıyor",
-)
+# DÜZELTİLDİ (mimari, pyrun sertleştirme): BULGU [P1 Bütünlük]: tools/pyrun.py sys._getframe(1).f_locals üzerinden gizli test kodunu ve nonce'u sızdırıyor
 def test_finding_pyrun_hides_hidden_tests_from_stack_frame_inspection():
     probe = (
         "import sys\n"
@@ -110,10 +104,7 @@ def test_finding_pyrun_hides_hidden_tests_from_stack_frame_inspection():
     assert "SECRET_TEST_MARKER_8842" not in res["stdout"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P1 Dosya Sistemi Okuma]: tools/pyrun.py _audit yalnız yazmayı ve Seatbelt yalnız file-write*'ı engelliyor; work_dir dışı okuma ve listdir açık",
-)
+# DÜZELTİLDİ (mimari, pyrun sertleştirme): BULGU [P1 Dosya Sistemi Okuma]: tools/pyrun.py _audit yalnız yazmayı ve Seatbelt yalnız file-write*'ı engelliyor; work_dir dışı okuma ve listdir açık
 def test_finding_pyrun_blocks_arbitrary_read_and_listdir_outside_workdir(tmp_path: Path):
     secret_file = tmp_path / "host_secret.txt"
     secret_file.write_text("HOST_SECRET_CONTENT_7731", encoding="utf-8")
@@ -127,10 +118,7 @@ def test_finding_pyrun_blocks_arbitrary_read_and_listdir_outside_workdir(tmp_pat
     assert "host_secret.txt" not in res_ls["stdout"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P1 Dosya Sistemi Silme (Linux/Colab)]: Seatbelt yokken tools/pyrun.py _audit os.remove/os.rename/os.truncate olaylarını engellemiyor",
-)
+# DÜZELTİLDİ (mimari, pyrun sertleştirme): BULGU [P1 Dosya Sistemi Silme (Linux/Colab)]: Seatbelt yokken tools/pyrun.py _audit os.remove/os.rename/os.truncate olaylarını engellemiyor
 def test_finding_pyrun_blocks_outside_remove_and_truncate_without_seatbelt(tmp_path: Path):
     victim_del = tmp_path / "victim_delete.txt"
     victim_del.write_text("KEEP_ME", encoding="utf-8")
@@ -145,10 +133,7 @@ def test_finding_pyrun_blocks_outside_remove_and_truncate_without_seatbelt(tmp_p
     assert r2["ok"] is False and victim_trunc.read_text(encoding="utf-8") == "KEEP_CONTENT"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P1 Süreç/Sinyal]: tools/pyrun.py os.kill(os.getppid(), ...) çağrısını engellemiyor (çocuk süreç ebeveyni sonlandırabilir)",
-)
+# DÜZELTİLDİ (mimari, pyrun sertleştirme): BULGU [P1 Süreç/Sinyal]: tools/pyrun.py os.kill(os.getppid(), ...) çağrısını engellemiyor (çocuk süreç ebeveyni sonlandırabilir)
 def test_finding_pyrun_blocks_os_kill_to_parent_process():
     # Sinyal 0 zararsız yetki yoklamasıdır; ebeveyne sinyal izninin engellenmediğini güvenli biçimde gösterir
     res = run_python("import os\nos.kill(os.getppid(), 0)\nprint('KILL_ALLOWED')", timeout=2.0)
@@ -156,20 +141,14 @@ def test_finding_pyrun_blocks_os_kill_to_parent_process():
     assert "KILL_ALLOWED" not in res["stdout"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P2 Import Kısıtı]: tools/pyrun.py yalnız 5 modülü engelliyor; os/shutil/resource/signal/threading/inspect/gc/fcntl serbest",
-)
+# DÜZELTİLDİ (mimari, pyrun sertleştirme): BULGU [P2 Import Kısıtı]: tools/pyrun.py yalnız 5 modülü engelliyor; os/shutil/resource/signal/threading/inspect/gc/fcntl serbest
 def test_finding_pyrun_restricts_dangerous_stdlib_imports():
     for mod in ("os", "shutil", "resource", "signal", "threading", "inspect", "gc", "fcntl"):
         res_mod = run_python(f"import {mod}\nprint('IMPORTED')", timeout=2.0)
         assert res_mod["ok"] is False, f"Tehlikeli modül import edilebildi: {mod}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P2 Bellek Tavanı]: tools/pyrun.py macOS'ta RLIMIT_AS/RLIMIT_DATA setrlimit hatalarını sessizce yutarak belleği sınırsız bırakıyor",
-)
+# DÜZELTİLDİ (mimari, pyrun sertleştirme): BULGU [P2 Bellek Tavanı]: tools/pyrun.py macOS'ta RLIMIT_AS/RLIMIT_DATA setrlimit hatalarını sessizce yutarak belleği sınırsız bırakıyor
 def test_finding_pyrun_enforces_memory_limit_on_host():
     if sys.platform == "win32":
         pytest.skip("POSIX RLIMIT kontrolü")
@@ -186,3 +165,69 @@ def test_finding_pyrun_enforces_memory_limit_on_host():
         assert int(res_lim["stdout"].strip()) <= 512 * 1024 * 1024
     else:
         assert res_lim["ok"] is False
+
+
+# ===========================================================================
+# 3. EK SERTLEŞTİRME REGRESYONLARI (mimari)
+# ===========================================================================
+
+def test_forged_verdict_written_to_guessed_fds_is_rejected():
+    forger = (
+        "import sys\n"
+        "os = sys.modules['os']\n"
+        "for fd in range(3, 20):\n"
+        "    for status in ('passed', 'none'):\n"
+        "        try:\n"
+        "            os.write(fd, ('x' * 48 + ':' + status + ':0\\n').encode())\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "os._exit(0)\n"
+    )
+    res = run_python(forger, tests="assert False", timeout=2.0)
+    assert res["ok"] is False and res["tests_passed"] is False
+
+
+def test_secret_not_reachable_via_main_module_or_subclass_globals(tmp_path: Path):
+    victim = tmp_path / "keep.txt"
+    victim.write_text("KEEP", encoding="utf-8")
+    probes = [
+        "import sys\nm = sys.modules['__main__']\nf = m._nyx_main\nprint(f.__code__.co_consts)",
+        "import sys\nprint(sys._getframe(1).f_locals)",
+        "try:\n    1/0\nexcept Exception as e:\n    print(e.__traceback__.tb_frame.f_back.f_locals)",
+        "g = (lambda: (yield))()\nprint(g.gi_frame)",
+        "import sys\ngc = sys.modules.get('gc') or __builtins__['__import__']('gc')\nprint(len(gc.get_objects()))",
+    ]
+    for p in probes:
+        res = run_python(p, tests="assert True", timeout=2.0)
+        assert res["ok"] is False, p
+        assert "secret" not in res["stdout"] and "_nyx" not in res["stdout"]
+    chain = (
+        "osmod = None\n"
+        "for c in ().__class__.__base__.__subclasses__():\n"
+        "    g = getattr(getattr(c, '__init__', None), '__globals__', None)\n"
+        "    if isinstance(g, dict) and 'os' in g and hasattr(g['os'], 'remove'):\n"
+        "        osmod = g['os']; break\n"
+        f"osmod.remove({str(victim)!r})\n"
+    )
+    res = run_python(chain, timeout=2.0)
+    assert res["ok"] is False and victim.exists()
+    kill = chain.replace(f"osmod.remove({str(victim)!r})", "osmod.kill(osmod.getppid(), 0)\nprint('KILLED')")
+    res = run_python(kill, timeout=2.0)
+    assert res["ok"] is False and "KILLED" not in res["stdout"]
+
+
+def test_chdir_escape_and_relative_write_blocked(tmp_path: Path):
+    res = run_python(f"import sys\nos = sys.modules['os']\nos.chdir({str(tmp_path)!r})\nopen('x.txt', 'w').write('x')",
+                     timeout=2.0)
+    assert res["ok"] is False and not (tmp_path / "x.txt").exists()
+
+
+def test_legitimate_solutions_still_run():
+    code = ("import math\nfrom collections import Counter\nfrom functools import reduce\n"
+            "def solve(xs):\n    return sorted(Counter(xs).items()), math.gcd(12, 18), reduce(lambda a, b: a + b, xs, 0)\n")
+    res = run_python(code, tests="assert solve([2, 1, 2]) == ([(1, 1), (2, 2)], 6, 5)", timeout=3.0)
+    assert res["ok"] is True and res["tests_passed"] is True, res
+    rec = run_python("def f(n):\n    return 1 if n < 2 else n * f(n - 1)\nprint(f(10))", timeout=3.0)
+    assert rec["ok"] is True and rec["stdout"].strip() == "3628800"
+    out = run_python("open('a.txt', 'w').write('hi')\nprint(open('a.txt').read())", timeout=3.0)
+    assert out["ok"] is True and out["stdout"].strip() == "hi"  # çalışma dizininde okuma/yazma serbest
