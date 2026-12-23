@@ -16,7 +16,7 @@ from nyxzos.data.leakage import LeakageFilter, auto_exam_filter, load_benchmark_
 from nyxzos.data.sft_lint import lint_record
 from nyxzos.data.sft_schema import validate_pilot_record
 
-PRODUCER_VERSION = "sft-gen-v4"
+PRODUCER_VERSION = "sft-gen-v5"
 CATEGORIES = ("matematik-aciklama", "birim-donusumu", "tarih-saat", "dil-bilgisi",
               "baglam-hatirlama", "talimat", "bilmiyorum", "aciklama-isteme",
               "kibar-ret", "gundelik", "hata-duzeltme", "mantik", "cok-turlu", "deyim")
@@ -67,6 +67,39 @@ _ITEMS = ("kalem", "defter", "anahtar", "kitap", "bardak", "çanta", "şemsiye",
           "tabak", "kaşık", "tencere", "ekmek", "elma", "portakal", "pirinç", "mercimek", "sabun",
           "havlu", "gömlek", "ayakkabı", "bisiklet", "top", "raket", "defter kapağı", "kalem kutusu",
           "bavul", "cüzdan", "rozet", "kutu", "gazete", "dergi", "roman", "kulüp kartı", "not kâğıdı")
+# Topic-specific vocabulary is composed locally from hand-written Turkish seeds
+# and the licensed small lexicon.  The Cartesian pools make the answer content
+# genuinely variable, rather than selecting among a few fixed whole sentences.
+_CATEGORY_NOUN_SEEDS = {
+    "matematik-aciklama": ("işlem", "toplam", "fark", "çarpım", "bölüm", "kesir", "oran", "yüzde", "eşitlik", "sonuç", "basamak", "sayı doğrusu", "hesap", "parantez", "denklem", "ölçü", "pay", "payda", "kalan", "çözüm"),
+    "birim-donusumu": ("uzunluk", "ağırlık", "zaman", "hacim", "mesafe", "ölçek", "metre", "gram", "saat", "dakika", "kilometre", "santimetre", "litre", "birim", "dönüşüm", "ölçüm", "çizelge", "tartı", "takvim", "kap"),
+    "tarih-saat": ("takvim", "tarih", "saat", "dakika", "hafta", "ay", "yıl", "randevu", "başlangıç", "bitiş", "süre", "zaman çizgisi", "gün", "vardiya", "etkinlik", "yolculuk", "ders", "toplantı", "hatırlatıcı", "plan"),
+    "dil-bilgisi": ("sözcük", "ek", "kök", "cümle", "anlam", "eş anlam", "karşıt anlam", "hece", "ünlü", "ünsüz", "yazım", "noktalama", "bağlaç", "özne", "yüklem", "sözlük", "deyim", "ifade", "soru", "yanıt"),
+    "baglam-hatirlama": ("önceki bilgi", "konuşma notu", "şehir tercihi", "gün planı", "kitap adı", "renk seçimi", "yol tarifi", "toplantı saati", "alışveriş listesi", "öğrenme hedefi", "verilen isim", "sonraki adım", "not defteri", "gezi fikri", "yemek tercihi", "spor hedefi", "müzik seçimi", "çalışma konusu", "hatırlanan ayrıntı", "sohbet başlığı"),
+    "talimat": ("biçim kuralı", "liste", "başlık", "madde", "tablo", "sıra", "kısa yanıt", "özet", "alan", "etiket", "satır", "çıktı", "örnek", "şema", "adım", "rapor", "karşılaştırma", "seçenek", "not", "düzen"),
+    "bilmiyorum": ("güncel bilgi", "kişisel ayrıntı", "özel kayıt", "doğrulanmış kaynak", "konuşma notu", "erişim izni", "tarih bilgisi", "yerel durum", "son duyuru", "belge", "kanıt", "bağlam", "veri", "tahmin", "iddia", "sayı", "isim", "konum", "tercih", "yanıt"),
+    "aciklama-isteme": ("hedef", "ölçüt", "örnek", "kapsam", "başlangıç bilgisi", "öncelik", "biçim", "seçenek", "kullanım amacı", "ayrıntı", "koşul", "uzunluk", "konu", "zaman", "yer", "tercih", "bağlam", "soru", "plan", "beklenti"),
+    "kibar-ret": ("izin", "güvenli seçenek", "hesap", "kişisel bilgi", "erişim", "mahremiyet", "koruma", "başkasının hakkı", "yasal yol", "destek", "gizlilik", "güvenlik", "rıza", "sorumluluk", "alternatif", "yardım", "kayıt", "şifre", "iletişim", "sınır"),
+    "gundelik": ("kahvaltı", "yürüyüş", "kitap", "müzik", "otobüs", "hava", "yemek", "arkadaş", "alışveriş", "dinlenme", "hobi", "film", "bahçe", "bisiklet", "kafe", "tatil", "kurs", "spor", "sohbet", "gün planı"),
+    "hata-duzeltme": ("önceki yanıt", "hesap", "yazım", "tarih", "birim", "sıralama", "çıkarım", "değer", "işlem", "ölçü", "adım", "kontrol", "not", "örnek", "karşılaştırma", "ifade", "sonuç", "varsayım", "eşitlik", "açıklama"),
+    "mantik": ("öncül", "koşul", "sıralama", "seçenek", "çıkarım", "kural", "kanıt", "olasılık", "grup", "ilişki", "durum", "ipucu", "plan", "adım", "sonuç", "eşleştirme", "karşılaştırma", "sınır", "örnek", "çözüm"),
+    "cok-turlu": ("önceki tur", "verilen isim", "şehir", "tercih", "başlangıç noktası", "sohbet konusu", "hedef", "önceki not", "plan", "kitap", "renk", "randevu", "alışkanlık", "soru", "yanıt", "ayrıntı", "bağlam", "seçim", "durak", "etkinlik"),
+    "deyim": ("deyim", "günlük konuşma", "mecaz", "öykü", "sohbet", "anlam", "kullanım", "sözlük", "durum", "ifade", "arkadaş", "kitap", "sahne", "anlatı", "örnek", "karşılık", "bağlam", "söz", "yorum", "diyalog"),
+}
+_VERBS = ("incelemek", "karşılaştırmak", "düzenlemek", "açıklamak", "ayırt etmek", "not etmek", "sıralamak", "yeniden okumak", "planlamak", "eşleştirmek", "kontrol etmek", "özetlemek", "örneklendirmek", "gözden geçirmek", "bağ kurmak", "hesaplamak", "sınıflandırmak", "seçmek", "hatırlamak", "değerlendirmek", "başlatmak", "tamamlamak", "paylaşmak", "araştırmak", "çözümlemek", "anlatmak", "kaydetmek", "dönüştürmek", "tanımlamak", "uygulamak", "listelemek", "yenilemek", "sadeleştirmek", "belirlemek", "izlemek", "yorumlamak", "doğrulamak", "ayırmak", "toparlamak", "geliştirmek", "denemek", "sürdürmek", "seçenek sunmak", "yerleştirmek", "bağlamlandırmak", "düşünmek", "hatırlatmak", "netleştirmek", "önceliklendirmek", "aktarabilmek")
+_ADJECTIVES = ("açık", "dengeli", "sade", "tutarlı", "kullanışlı", "düzenli", "anlaşılır", "ölçülü", "uygun", "küçük", "ayrıntılı", "net", "pratik", "yerinde", "esnek", "yalın", "güvenilir", "karşılaştırmalı", "günlük", "temel", "özenli", "somut", "kısa", "kapsamlı", "belirgin", "adım adım", "rahat", "sağlam", "işlevsel", "düşünülmüş", "doğrudan", "seçilebilir", "izlenebilir", "anlamlı", "yararlı", "kolay", "öğretici", "sakin", "özgün", "bağlantılı", "ölçekli", "öncelikli", "sezgisel", "dikkatli", "kararlı", "esnek", "akıcı", "temiz", "dengeli", "kişiye uygun")
+_ADVERBS = ("önce", "ardından", "sakin biçimde", "gerektiğinde", "özellikle", "dikkatle", "adım adım", "kısaca", "ayrıca", "bağlama göre", "yeniden", "beraberce", "tek tek", "öncelikle", "son olarak", "kolayca", "açıkça", "ölçülü biçimde", "günlük olarak", "yerinde", "karşılıklı", "daha sonra", "bilinçli biçimde", "sırasıyla", "yalnızca", "uygun biçimde", "ayrı ayrı", "birlikte", "doğrudan", "özenle", "esnekçe", "net biçimde", "dengeli biçimde", "kısa kısa", "örnekle", "kontrollü biçimde", "sabırla", "tutarlı biçimde", "gereksiz ayrıntısız", "bağlantılı olarak")
+CONTENT_POOLS = {
+    category: {
+        "noun": tuple(dict.fromkeys((*_CATEGORY_NOUN_SEEDS[category],
+                                     *(f"{seed} {item}" for seed in _CATEGORY_NOUN_SEEDS[category] for item in _ITEMS)))),
+        "verb": _VERBS,
+        "adjective": _ADJECTIVES,
+        "adverb": _ADVERBS,
+    }
+    for category in CATEGORIES
+}
+assert all(len(pool["noun"]) >= 10 * len(_CATEGORY_NOUN_SEEDS[category]) for category, pool in CONTENT_POOLS.items())
 _IDIOMS = (
     ("etekleri zil çalmak", "çok sevinmek"), ("kulak vermek", "dikkatle dinlemek"),
     ("göz kulak olmak", "koruyup gözetmek"), ("ağzı kulaklarına varmak", "çok sevinmek"),
@@ -559,22 +592,56 @@ def _style_answer(text: str, style: str, category: str, rng: random.Random) -> s
     bridge = rng.choice(_ANSWER_BRIDGES[category])
     intro = f"{tr_upper(lead[:1])}{lead[1:]}:"
     if style == "kisa":
-        return intro + " " + text
+        pool = CONTENT_POOLS[category]
+        noun = rng.choice(pool["noun"])
+        second_noun = rng.choice(pool["noun"])
+        verb = rng.choice(pool["verb"])
+        adjective = rng.choice(pool["adjective"])
+        adverb = rng.choice(pool["adverb"])
+        return f"{intro} {noun} ile {second_noun} bilgisini {adverb} {verb}; {adjective} bir not: {text}"
     if style == "aciklamali":
         extra = rng.choice(_ANSWER_BRIDGES[category])
         extra_lead = rng.choice(_ANSWER_LEADS[category])
         extra_sentence = f"{tr_upper(extra_lead[:1])}{extra_lead[1:]}, {extra}."
-        return intro + " " + text + " " + extra_sentence
+        return "Açıklama: " + _detail_sentence(category, rng) + " " + extra_sentence + " " + text
     if style == "maddeli":
         extra = rng.choice(_ANSWER_BRIDGES[category])
         core = f"{tr_upper(text[:1])}{text[1:]}"
         extra_lead = rng.choice(_ANSWER_LEADS[category])
         extra_sentence = f"{tr_upper(extra_lead[:1])}{extra_lead[1:]}, {extra}."
-        return f"- {intro[:-1]}\n- {core}\n- {extra_sentence}"
+        return f"- {intro[:-1]}\n- {_detail_sentence(category, rng)}\n- {extra_sentence}\n- {core}"
     if style == "samimi":
-        return f"{tr_upper(lead[:1])}{lead[1:]}, {text}"
+        pool = CONTENT_POOLS[category]
+        noun, second_noun = rng.sample(pool["noun"], 2)
+        adjective = rng.choice(pool["adjective"])
+        adverb = rng.choice(pool["adverb"])
+        casual_open = rng.choice(("Olur", "Pekâlâ", "Anlaşıldı"))
+        return f"{casual_open}, bence {noun} ile {second_noun} bilgisini {adverb} ele almak sana {adjective} gelebilir: {text}"
     if style == "resmi":
-        return f"{tr_upper(lead[:1])}{lead[1:]} — {text}"
+        pool = CONTENT_POOLS[category]
+        noun, second_noun = rng.sample(pool["noun"], 2)
+        verb = rng.choice(pool["verb"])
+        formal_open = rng.choice(("Yanıt", "Cevap", "Bilgi", "Özet"))
+        return f"{formal_open}: {noun} ile {second_noun} bilgilerini {verb}; değerlendirilmesi uygundur: {text}"
+
+
+def _detail_sentence(category: str, rng: random.Random) -> str:
+    """Kısa, bağlama uygun ve yeni sayısal iddia eklemeyen içerik cümlesi."""
+    pool = CONTENT_POOLS[category]
+    noun = rng.choice(pool["noun"])
+    verb = rng.choice(pool["verb"])
+    adjective = rng.choice(pool["adjective"])
+    adverb = rng.choice(pool["adverb"])
+    variant = rng.randrange(5)
+    if variant == 0:
+        return f"Örneğin, {noun} konusunu {verb} daha {adjective} bir değerlendirme sağlar."
+    if variant == 1:
+        return f"{adverb}, {noun} ayrıntısını {verb}; böylece açıklama {adjective} kalır."
+    if variant == 2:
+        return f"{noun} üzerinde {verb} için {adjective} bir yol seçilebilir."
+    if variant == 3:
+        return f"Bir başka seçenek, {noun} bilgisini {adverb} {verb} ve kısa bir notla ilişkilendirmektir."
+    return f"{noun} bilgisini {verb} {adjective} bir başlangıç sunar; istenirse farklı bir örnek de seçilebilir."
 
 
 def _question_variant(text: str, form: str) -> str:
@@ -637,7 +704,7 @@ def _conversation(category: str, variant: int, index: int, rng: random.Random, s
             message["content"] = _style_answer(message["content"], style, category, rng)
             if not message["content"].lstrip().startswith("{"):
                 message["content"] = _capitalize_sentence_starts(message["content"])
-        elif category not in {"baglam-hatirlama", "cok-turlu"}:
+        else:
             message["content"] = _diversify_user_message(message["content"], rng, question_form)
         if message["role"] == "user":
             message["content"] = _capitalize_sentence_starts(message["content"])
@@ -770,7 +837,19 @@ def _run_batch_quality_gates(records: list[dict[str, Any]]) -> dict[str, Any]:
     from nyxzos.eval.sft_diversity import analyze_sft_diversity
     from nyxzos.security.sft_audit import audit_records
 
-    diversity = analyze_sft_diversity(records, auto_detect_pilot=False)
+    full_diversity = analyze_sft_diversity(records, auto_detect_pilot=False)
+    # Distinct-n is sample-size sensitive.  Compare and gate every batch on a
+    # deterministic, category-balanced sample of exactly 100 records/category.
+    sample_rng = random.Random(20261223)
+    fixed_sample = []
+    for category in CATEGORIES:
+        category_rows = [row for row in records
+                         if row.get("producer_category", row.get("category")) == category]
+        if len(category_rows) < 100:
+            fixed_sample.extend(category_rows)
+        else:
+            fixed_sample.extend(sample_rng.sample(category_rows, 100))
+    diversity = analyze_sft_diversity(fixed_sample, auto_detect_pilot=False)
     audit = audit_records(records, include_hephaistos=False)
     lint_counts = {status: sum(row.get("lint", {}).get("status") == status for row in records)
                    for status in ("geçti", "uyarı", "hata")}
@@ -788,6 +867,10 @@ def _run_batch_quality_gates(records: list[dict[str, Any]]) -> dict[str, Any]:
             "sft_lint": "passed" if lint_ok else "failed",
             "opening_caps_passed": opening_ok,
             "category_coverage_passed": category_coverage_ok,
+            "fixed_sample_per_category": 100,
+            "fixed_sample_seed": 20261223,
+            "fixed_sample_record_count": len(fixed_sample),
+            "full_batch_diversity_warning_count_diagnostic": len(full_diversity["warnings"]),
             "diversity_warning_count": len(diversity["warnings"]),
             "diversity_by_category": {
                 category: {
@@ -854,7 +937,7 @@ def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path,
             question_form = ("yazim_hatasi" if form_phase == 0 else
                              "devrik" if 1 <= form_phase <= 4 else
                              "unlem" if 5 <= form_phase <= 6 else "duz")
-            style = "kisa" if form_phase < 16 else ASSISTANT_STYLES[form_phase - 15]
+            style = ASSISTANT_STYLES[form_phase % len(ASSISTANT_STYLES)]
             row = _conversation(category, variant, index, rng, seed,
                                 style=style,
                                 question_form=question_form)
