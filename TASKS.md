@@ -14,6 +14,13 @@
 
 Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania deneyleri (E18+) lider koşar.
 
+## [internet açılınca] kuyruğu (sahip 23.12 13:00: internet yasak)
+- Colab SFT 2. koşu (sft2 zinciri; parti onayı + tarama) — Colab gerekli.
+- OASST1 TR yerel dosyası (sahip indirir) → sft_sources yükleyicisi.
+- Hephaistos için lisanslı açık kod verisi (sahip indirir) → --extra-code-data.
+- Sınav dosyaları (nyxzos-ref/sinav/) → eval.exam.
+- git push (sahip yapar).
+
 ## İstekler (ortak sözleşme değişikliği)
 
 - [bilis → veri] `sft_diversity` uzunluktan bağımsız eşikler (sabit N=200 alt örneklem distinct-1/2/3 + MATTR/MATTR-2 + çift yönlü MTLD; `data/sft_pilot` referansıyla kalibre, yerelde OASST1 yok): `batch_004` (sft-gen-v4, n=6000) ÜRETİCİ düzeyinde GEÇTİ (`norm_d1/d2/d3=0.260/0.610/0.716`, `MATTR=0.893`, `MTLD=170.1`, `asst_skel_norm=%14.3` / ham `%26.3`, `yüzeysel önek=%0.0`, `beyan↔algılanan üslup uyumu=%73.8`, `konu=16/16`); `batch_001..003` üretici+kategori olarak hâlâ başarısız (`v1` skel `%77.8`, `v2` d2 `0.255`, `v3` yüzeysel önek `%50.2`). Ancak `batch_004`'te 5 kategori N=200 normalizasyon sonrası da gerçek havuz darlığı gösteriyor: `dil-bilgisi` (`MATTR=0.500`, `MTLD=19.7`, `norm_d2=0.265`), `kibar-ret` (`norm_d1/d2/d3=0.038/0.130/0.163`, `u_d2=0.154`), `baglam-hatirlama` (`norm_d2=0.227`, `u_d2=0.104`), `cok-turlu` (`norm_d2=0.199`, `u_d2=0.136`), `mantik` (`norm_d2=0.271`, `d3=0.361`) — v5'te bu 5 kategorinin sözlük/şablon havuzu genişletilmeli.
