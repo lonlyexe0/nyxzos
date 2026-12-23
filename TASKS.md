@@ -8,6 +8,7 @@
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
 | SFT çeşitlilik ve şablon tekrarı ölçümü + üslup/konu + uzunluktan bağımsız eşikler (eval/sft_diversity.py) | antigravity | bilis | bitti | eval/sft_diversity.py, tests/eval/test_sft_diversity.py |
 | Pandora web SSRF, DNS özel IP engeli, yönlendirme/proxy ve istem enjeksiyonu sertleştirmesi (`curiosity/web.py`) | antigravity | bilis | bitti | src/nyxzos/curiosity/web.py, tests/curiosity/test_web_security.py, tests/security/test_pandora_web_and_ui_audit.py |
+| Mnemosyne 10k kayıt & Pandora 1k konu uzun süreli performans, çelişki ve darboğaz düzeltmeleri | antigravity | bilis | bitti | src/nyxzos/memory/store.py, src/nyxzos/curiosity/{queue,scoring,research_store}.py, tests/{memory,curiosity}/test_long_usage_perf.py |
 | V5 SFT bağımsız güvenlik/uyum denetimi (PII, sızıntı, lisans/kaynak, içerik/olgu) | antigravity | guvenlik | bitti | src/nyxzos/security/sft_audit.py, tests/security/test_sft_audit.py |
 | V5 sft-package son kapı sözleşmesi + Pandora web & UI güvenlik incelemesi | antigravity | guvenlik | bitti | src/nyxzos/security/sft_audit.py, tests/security/test_sft_audit.py, tests/security/test_pandora_web_and_ui_audit.py |
 | V5 Hephaistos sandbox (`tools/pyrun`) saldırı/kaçış güvenlik testleri | antigravity | guvenlik | bitti | tests/security/test_pyrun_adversarial.py |
