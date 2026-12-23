@@ -50,7 +50,9 @@ def test_read_only_fetch_extracts_author_date_and_records_score_reason_without_n
     thread.start()
     try:
         url = f"http://127.0.0.1:{server.server_port}/page"
-        fetched = ReadOnlyResearchClient(enabled=True, allowed_domains=["127.0.0.1"], request_budget=2).fetch(url)
+        fetched = ReadOnlyResearchClient(
+            enabled=True, allowed_domains=["127.0.0.1"], request_budget=2, allow_private_ips=True
+        ).fetch(url)
         assert fetched["author"] == "Ada Test"
         assert fetched["published_at"] == "2026-12-20"
         assert fetched["reliability_score"] == fetched["reliability"]

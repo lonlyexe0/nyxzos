@@ -136,21 +136,23 @@ def test_read_only_web_is_off_by_default_and_enforces_robots_budget_and_untruste
         with pytest.raises(ResearchFetchError, match="kapalı"):
             ReadOnlyResearchClient().fetch(base + "/page")
         client = ReadOnlyResearchClient(enabled=True, allowed_domains=["127.0.0.1"], max_bytes=2048,
-                                        timeout=1, request_budget=4)
+                                        timeout=1, request_budget=4, allow_private_ips=True)
         item = client.fetch(base + "/page")
         assert item["title"] == "Kaynak Basligi" and item["license"] == "CC BY 4.0"
         assert "Guvenli bilgi." in item["text"] and "<html>" not in item["text"]
         assert item["untrusted"] is True and "instruction_like" in item["safety_labels"]
         with pytest.raises(ResearchFetchError, match="izin listesinde"):
-            ReadOnlyResearchClient(enabled=True, allowed_domains=["example.invalid"]).fetch(base + "/page")
+            ReadOnlyResearchClient(enabled=True, allowed_domains=["example.invalid"],
+                                   allow_private_ips=True).fetch(base + "/page")
         small = ReadOnlyResearchClient(enabled=True, allowed_domains=["127.0.0.1"], max_bytes=128,
-                                       timeout=1, request_budget=4)
+                                       timeout=1, request_budget=4, allow_private_ips=True)
         with pytest.raises(ResearchFetchError, match="boyut"):
             small.fetch(base + "/big")
         with pytest.raises(ResearchFetchError, match="robots"):
             client.fetch(base + "/private")
         assert _Handler.requests.count("/private") == 0
-        limited = ReadOnlyResearchClient(enabled=True, allowed_domains=["127.0.0.1"], request_budget=1)
+        limited = ReadOnlyResearchClient(enabled=True, allowed_domains=["127.0.0.1"], request_budget=1,
+                                         allow_private_ips=True)
         with pytest.raises(ResearchFetchError, match="bütçe"):
             limited.fetch(base + "/page")
     finally:
