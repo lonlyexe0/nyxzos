@@ -24,9 +24,12 @@ from nyxzos.tools.pyrun import run_python
 def test_pyrun_blocks_socket_ssl_timeout_env_leak_and_caps_output(monkeypatch):
     # Gizli ortam değişkeni çocuk sürece sızmamalı
     monkeypatch.setenv("NYXZOS_SECRET_API_KEY", "super-secret-value-123")
-    res_env = run_python("import os\nprint(os.environ.get('NYXZOS_SECRET_API_KEY', 'MISSING'))")
+    # `import os` artık izin listesinde değil (pyrun sertleştirme); ortam yine de modül yolundan okunabilir →
+    # sızıntı denetimi aynı güçte: os'a sys.modules üzerinden ulaşılır.
+    res_env = run_python("import sys\nprint(sys.modules['os'].environ.get('NYXZOS_SECRET_API_KEY', 'MISSING'))")
     assert res_env["ok"] is True
     assert res_env["stdout"].strip() == "MISSING"
+    assert run_python("import os")["ok"] is False
 
     # Doğrudan socket ve ssl importları engelli
     for mod in ("socket", "ssl"):
