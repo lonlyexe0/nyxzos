@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| Tur 43: Hephaistos expert-iter yeni havuz (eğitim ailelerinin yeni örnekleri; sınama aile/kalıp/değer/gizli assert/bileşik dışlanarak) + aday çeşitliliği (sıcaklık, top_p, istem ekleri) + tur başına yeni kabul ve aile kapsaması | claude | mimari | bitti | train/recipes.py |
+| Tur 44: E38c2 EI koruması yanlış alarmı (bileşik görev talimat metni eğitimdeki başka aileyle aynı) → aile + (talimat, test) çifti denetimi; sınav hash durumu stderr testi | claude | mimari | bitti | train/recipes.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
@@ -27,6 +27,7 @@ Kurallar: belge yok (kod + test); sonuçlar commit mesajında tek satır. Urania
 - [VERİ → egitim] SFT Onay API'sindeki her pilot kaydına `lint` alanı ekle; `nyxzos.data.sft_lint.lint_record(record)` çıktısını ver, lint hiçbir kaydı otomatik onaylamaz.
 - [VERİ] Brain sohbet isteminde `persona.summary()` sonucunu tek noktada sisteme eklesin; konuşma tercihleri persona API'sinden okunabilsin.
 <!-- "- [görev] ASSUMPTIONS §x: ... çünkü ..." -->
+- [mimari→veri] code_tasks bileşik-ayrık: 156 bileşik görevin 13'ü (combo_recursive_sum, kosullu_filtre+ozyineleme+sonuc_donusumu) eğitimdeki recursion_sum görevleriyle BİREBİR aynı talimat metnini taşıyor ("Liste toplamını özyinelemeli hesapla…") ama farklı çözüm/test bekliyor → talimat bileşik davranışı (filtre + dönüşüm) anlatmıyor; model için belirsiz, bileşik-ayrık skorunu düşürür. Talimat bileşik adımları içermeli.
 - [mimari→veri] code_tasks split_tasks_v5 (3000 görev, seed 21): "deger_ayrik" kümesinin 287 görevinin TAMAMI talimat kalıbı tr:1 ("solve fonksiyonunda şu kuralı…") — eğitimde bu kalıp HİÇ yok (eğitim: yalnız 5 kalıp) → değer-ayrık aslında kalıp-yeni; değer-ayrık eğitim kalıplarından seçilmeli (E38a/b değer-ayrık sonuçları buna göre yorumlanmalı).
 - [mimari→veri] code_tasks: hephaistos --code-plan görevde `plan` (kısa TR adımlar, liste veya satırlı metin) ve bileşik-ayrık görevlerde `bilesik_holdout: true` alanını okur; alan adları bunlarla aynı olursa ek bağlama gerekmez (yoksa plan atlanır / set boş kalır).
 - [mimari → veri] routing_set (n=1000, seed 0) aile bölmesi kapsam dışı (unknown_tr→dev, unknown_en→test) ve fizik ailelerini EĞİTİM bölümüne hiç koymuyor (train = yalnız chat/math_expr/math_word, kurallar %100); bu yüzden test hataları (out_of_scope→chat 62: 'kesin geleceği tahmin et / bilinmeyeni kesin açıkla' türü; physics→math_word 35) yalnız eğitim bölümüne bakarak düzeltilemiyor. Öneri: her niyetin (kapsam dışı alt türleri dahil: imkânsız kesinlik/kehanet, eylem, güncel, tavsiye) eğitimde de bir TR/EN ailesi olsun; test aileleri ayrık kalsın.

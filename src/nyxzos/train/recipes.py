@@ -2483,9 +2483,14 @@ def _hephaistos_expert_iteration(out: Path, base_dir: Path, tok, mcfg, train_t: 
     held = [t for s in heldout_sets for t in s]
     held_fams = {t["family_id"] for t in heldout_sets[2]}  # aile-ayrık aileler
     held_instr = {t["instruction"] for t in held}
+    held_pairs = {(t["instruction"], str(t.get("tests"))) for t in held}
     held_sol = {t["solution"].strip() for t in held}
-    pool = [t for t in train_t if t["family_id"] not in held_fams and t["instruction"] not in held_instr]
-    assert len(pool) == len(train_t), "eğitim görevlerinde sınama ailesi/talimatı var (sızıntı)"
+    # Sızıntı = sınama AİLESİ ya da sınamadaki (talimat, gizli test) ÇİFTİ eğitimde. Yalnız talimat METNİ eşitliği
+    # sızıntı değildir: bileşik-ayrık combo_recursive_sum görevleri, eğitimdeki recursion_sum görevleriyle AYNI
+    # talimat metnini farklı aile + farklı testlerle taşıyor (E38c2 yanlış alarmı).
+    pool = [t for t in train_t if t["family_id"] not in held_fams
+            and (t["instruction"], str(t.get("tests"))) not in held_pairs]
+    assert len(pool) == len(train_t), "eğitim görevlerinde sınama ailesi veya (talimat, test) çifti var (sızıntı)"
     banned = {t["solution"].strip() for t in train_t}
     accepted_all: list[dict] = []
     rows, cur = [], base_dir
@@ -2516,8 +2521,10 @@ def _hephaistos_expert_iteration(out: Path, base_dir: Path, tok, mcfg, train_t: 
                                 "egitim_ailesi": len(train_family_set),
                                 "havuzdaki_aile": len({t["family_id"] for t in tasks})}
         # sınama görevleri döngüye ASLA girmez (aile ve talimat metni)
-        assert not any(t["family_id"] in held_fams or t["instruction"] in held_instr for t in acc), \
+        assert not any(t["family_id"] in held_fams or (t["instruction"], str(t.get("tests"))) in held_pairs
+                       or (pool_mode == "yeni" and t["instruction"] in held_instr) for t in acc), \
             "expert iteration sınama görevine dokundu"
+        st["sinama_talimatiyla_ayni_metin"] = sum(t["instruction"] in held_instr for t in acc)  # bilgi
         st["sinama_cozumuyle_ayni"] = sum(t["solution"] in held_sol for t in acc)  # bilgi: aynı kod başka görevde
         st["ornekleme_saniye"] = time.perf_counter() - t_s
         accepted_all += acc
