@@ -95,14 +95,14 @@ def test_producer_version_writes_new_batches_without_mutating_old_party(tmp_path
     manifest = write_batch(output, 20, seed=93)
     record_bytes = (output / "conversations.jsonl").read_bytes()
     manifest_bytes = (output / "batch.json").read_bytes()
-    assert manifest["producer_version"] == PRODUCER_VERSION == "sft-gen-v4"
+    assert manifest["producer_version"] == PRODUCER_VERSION == "sft-gen-v5"
     with pytest.raises(FileExistsError):
         write_batch(output, 20, seed=94)
     assert (output / "conversations.jsonl").read_bytes() == record_bytes
     assert (output / "batch.json").read_bytes() == manifest_bytes
 
 
-def test_sft_gen_v4_turkish_case_and_fragment_pool():
+def test_sft_gen_v5_turkish_case_and_fragment_pool():
     assert tr_lower("Iİiı ÇĞÖŞÜ") == "ıiiı çğöşü"
     assert tr_upper("Iİiı çğöşü") == "IİİI ÇĞÖŞÜ"
     assert _locative("İzmir") == "İzmir'de" and _locative("Ankara") == "Ankara'da"
@@ -110,6 +110,23 @@ def test_sft_gen_v4_turkish_case_and_fragment_pool():
     assert all(len(ANSWER_SENTENCE_FRAGMENTS[category]) >= 50 for category in CATEGORIES)
     assert all(len(set(ANSWER_SENTENCE_FRAGMENTS[category])) == len(ANSWER_SENTENCE_FRAGMENTS[category])
                for category in CATEGORIES)
+
+
+def test_sft_gen_v5_category_vocabulary_and_composed_details():
+    import random
+    import re
+
+    from nyxzos.data.sft_gen import CONTENT_POOLS, _detail_sentence
+
+    for category, pools in CONTENT_POOLS.items():
+        assert len(pools["noun"]) >= 200
+        assert len(pools["verb"]) >= 50
+        assert len(pools["adjective"]) >= 40
+        assert len(pools["adverb"]) >= 40
+        samples = {_detail_sentence(category, random.Random(seed)) for seed in range(120)}
+        assert len(samples) >= 100
+        words = [word for sentence in samples for word in re.findall(r"[\wçğıöşü]+", sentence.lower())]
+        assert len(set(words)) / max(1, len(words)) >= 0.15
 
 
 def test_sft_gen_hash_registry_seeds_old_batches_without_mutating_them(tmp_path):

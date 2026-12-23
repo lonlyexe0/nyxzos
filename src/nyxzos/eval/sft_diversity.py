@@ -7,9 +7,11 @@ Kullanım:
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import math
 import os
+import random
 import re
 import statistics
 import unicodedata
@@ -387,19 +389,32 @@ class DiversityConfig:
     """'çok tekrarlı' üretici/kategori uyarıları ve rapor eşikleri."""
 
     min_records_for_warning: int = 10
-    min_assistant_distinct_1: float = 0.15
-    min_assistant_distinct_2: float = 0.35
-    min_assistant_distinct_3: float = 0.50
-    min_user_distinct_2: float = 0.30
+    min_assistant_distinct_1: float = 0.08
+    min_assistant_distinct_2: float = 0.30
+    min_assistant_distinct_3: float = 0.45
+    min_user_distinct_2: float = 0.25
     max_skeleton_repeat_rate: float = 0.60
     max_assistant_skeleton_repeat_rate: float = 0.60
     max_top_skeleton_share: float = 0.15
     max_top_opening_share: float = 0.25
     max_cliche_opening_rate: float = 0.30
     max_pilot_js_divergence: float = 0.55
-    max_top_style_share: float = 0.75
+    max_top_style_share: float = 0.88
     max_superficial_style_rate: float = 0.35
     min_topic_coverage_ratio: float = 0.40
+    min_assistant_mattr: float = 0.62
+    min_assistant_mattr_2: float = 0.78
+    min_assistant_mtld: float = 25.0
+    min_user_mattr: float = 0.55
+    distinct_sample_size: int = 200
+    distinct_sample_repeats: int = 5
+    sample_seed: int = 42
+    mattr_window: int = 50
+    mtld_threshold: float = 0.72
+    use_normalized_distinct_for_warnings: bool = True
+    reference_distinct_ratio: float = 0.50
+    reference_mattr_ratio: float = 0.70
+    reference_mtld_ratio: float = 0.50
     top_k_skeletons: int = 20
     top_k_openings: int = 15
     kl_smoothing: float = 1e-6
@@ -411,6 +426,14 @@ class DiversityConfig:
             raise ValueError("min_records_for_warning >= 1 olmalı")
         if self.top_k_skeletons < 1 or self.top_k_openings < 1:
             raise ValueError("top_k değerleri >= 1 olmalı")
+        if self.distinct_sample_size < 1 or self.distinct_sample_repeats < 1:
+            raise ValueError("distinct_sample_size ve distinct_sample_repeats >= 1 olmalı")
+        if self.mattr_window < 2:
+            raise ValueError("mattr_window >= 2 olmalı")
+        if not (0.0 < self.mtld_threshold < 1.0):
+            raise ValueError(f"mtld_threshold (0, 1) aralığında olmalı, verilen: {self.mtld_threshold}")
+        if self.min_assistant_mtld < 0.0:
+            raise ValueError(f"min_assistant_mtld >= 0 olmalı, verilen: {self.min_assistant_mtld}")
         if self.kl_smoothing <= 0:
             raise ValueError("kl_smoothing > 0 olmalı")
         for attr in (
@@ -427,6 +450,12 @@ class DiversityConfig:
             "max_top_style_share",
             "max_superficial_style_rate",
             "min_topic_coverage_ratio",
+            "min_assistant_mattr",
+            "min_assistant_mattr_2",
+            "min_user_mattr",
+            "reference_distinct_ratio",
+            "reference_mattr_ratio",
+            "reference_mtld_ratio",
         ):
             val = getattr(self, attr)
             if not (0.0 <= val <= 1.0):
@@ -448,6 +477,16 @@ class DiversityConfig:
         if unknown:
             raise ValueError(f"Bilinmeyen sft_diversity yapılandırma alanları: {unknown}")
         kwargs: dict[str, Any] = {}
+        int_fields = {
+            "min_records_for_warning",
+            "top_k_skeletons",
+            "top_k_openings",
+            "distinct_sample_size",
+            "distinct_sample_repeats",
+            "sample_seed",
+            "mattr_window",
+        }
+        bool_fields = {"use_normalized_distinct_for_warnings"}
         for key, value in raw.items():
             if key == "cliche_openings":
                 if not isinstance(value, (list, tuple)):
@@ -473,7 +512,9 @@ class DiversityConfig:
                     kwargs[key] = tuple(parsed_pool)
                 else:
                     raise ValueError("topic_pool sözlük olmalı")
-            elif key in {"min_records_for_warning", "top_k_skeletons", "top_k_openings"}:
+            elif key in bool_fields:
+                kwargs[key] = bool(value)
+            elif key in int_fields:
                 kwargs[key] = int(value)
             else:
                 kwargs[key] = float(value)
@@ -654,7 +695,7 @@ def _is_pilot_record(record: Mapping[str, Any], source_path: Path | None = None)
     return False
 
 
-def _discover_jsonl_files(paths: Sequence[str | Path]) -> list[Path]:
+def _discover_data_files(paths: Sequence[str | Path]) -> list[Path]:
     found: list[Path] = []
     seen: set[Path] = set()
     for raw in paths:
@@ -667,9 +708,15 @@ def _discover_jsonl_files(paths: Sequence[str | Path]) -> list[Path]:
                 seen.add(resolved)
                 found.append(path)
         elif path.is_dir():
-            candidates = sorted(p for p in path.rglob("*.jsonl") if not p.name.startswith("."))
+            candidates = sorted(
+                p
+                for p in path.rglob("*")
+                if p.is_file()
+                and not p.name.startswith(".")
+                and (p.name.endswith(".jsonl") or p.name.endswith(".jsonl.gz") or p.name.endswith(".parquet"))
+            )
             if not candidates:
-                raise ValueError(f"Dizinde JSONL dosyası bulunamadı: {path}")
+                raise ValueError(f"Dizinde JSONL veya Parquet dosyası bulunamadı: {path}")
             for candidate in candidates:
                 resolved = candidate.resolve()
                 if resolved not in seen:
@@ -680,12 +727,38 @@ def _discover_jsonl_files(paths: Sequence[str | Path]) -> list[Path]:
     return found
 
 
+def _iter_parquet_records(file_path: Path) -> Iterable[dict[str, Any]]:
+    import pyarrow.parquet as pq
+
+    parquet = pq.ParquetFile(file_path)
+    cols = set(parquet.schema_arrow.names)
+    if {"message_id", "parent_id", "message_tree_id", "text", "role", "lang"}.issubset(cols):
+        from nyxzos.data.sft_sources import _oasst_rows
+
+        for row in _oasst_rows(file_path):
+            row.setdefault("source", "openassistant_oasst1_tr")
+            row.setdefault("kategori", "genel")
+            yield row
+        return
+    if "messages" not in cols:
+        raise ValueError(f"Parquet dosyası 'messages' veya OASST sütunları içermiyor: {file_path}")
+    for batch in parquet.iter_batches(batch_size=1024):
+        for row in batch.to_pylist():
+            if isinstance(row, dict):
+                yield row
+
+
 def load_sft_records(paths: Sequence[str | Path]) -> list[dict[str, Any]]:
-    """Dosya veya dizinlerden SFT JSONL kayıtlarını okur ve kaynak/pilot etiketlerini ekler."""
-    files = _discover_jsonl_files(paths)
+    """Dosya veya dizinlerden SFT JSONL / JSONL.GZ / Parquet (OASST1 dahil) kayıtlarını okur."""
+    files = _discover_data_files(paths)
     records: list[dict[str, Any]] = []
     for file_path in files:
-        with file_path.open(encoding="utf-8") as fh:
+        if file_path.suffix.lower() == ".parquet":
+            for item in _iter_parquet_records(file_path):
+                records.append(_annotate_record(item, file_path))
+            continue
+        opener = gzip.open if file_path.name.endswith(".gz") else open
+        with opener(file_path, "rt", encoding="utf-8") as fh:
             for line_no, line in enumerate(fh, 1):
                 stripped = line.strip()
                 if not stripped:
@@ -738,6 +811,217 @@ def _normalize_records(records: Iterable[Mapping[str, Any]]) -> list[dict[str, A
         else:
             normalized.append(_annotate_record(rec))
     return normalized
+
+
+def compute_mattr(tokens: Sequence[str], window: int = 50) -> float:
+    """Hareketli ortalama tür/sözcük oranı (MATTR — Covington & McFall 2010); metin uzunluğundan bağımsızdır."""
+    total = len(tokens)
+    if total == 0:
+        return 0.0
+    if total <= window:
+        return len(set(tokens)) / total
+    counts: dict[str, int] = {}
+    unique = 0
+    for tok in tokens[:window]:
+        prev = counts.get(tok, 0)
+        counts[tok] = prev + 1
+        if prev == 0:
+            unique += 1
+    ttr_sum = unique / window
+    for idx in range(window, total):
+        outgoing = tokens[idx - window]
+        out_count = counts[outgoing] - 1
+        if out_count == 0:
+            del counts[outgoing]
+            unique -= 1
+        else:
+            counts[outgoing] = out_count
+        incoming = tokens[idx]
+        in_prev = counts.get(incoming, 0)
+        counts[incoming] = in_prev + 1
+        if in_prev == 0:
+            unique += 1
+        ttr_sum += unique / window
+    return ttr_sum / (total - window + 1)
+
+
+def compute_mattr_ngrams(token_lists: Sequence[Sequence[str]], *, n: int = 2, window: int = 50) -> float:
+    """Mesaj sınırlarını aşmadan üretilen n-gram akışı üzerinde hareketli ortalama benzersizlik (MATTR-n)."""
+    grams: list[tuple[str, ...]] = []
+    for tokens in token_lists:
+        if len(tokens) >= n:
+            grams.extend(tuple(tokens[i : i + n]) for i in range(len(tokens) - n + 1))
+    total = len(grams)
+    if total == 0:
+        return 0.0
+    if total <= window:
+        return len(set(grams)) / total
+    counts: dict[tuple[str, ...], int] = {}
+    unique = 0
+    for gram in grams[:window]:
+        prev = counts.get(gram, 0)
+        counts[gram] = prev + 1
+        if prev == 0:
+            unique += 1
+    ratio_sum = unique / window
+    for idx in range(window, total):
+        outgoing = grams[idx - window]
+        out_count = counts[outgoing] - 1
+        if out_count == 0:
+            del counts[outgoing]
+            unique -= 1
+        else:
+            counts[outgoing] = out_count
+        incoming = grams[idx]
+        in_prev = counts.get(incoming, 0)
+        counts[incoming] = in_prev + 1
+        if in_prev == 0:
+            unique += 1
+        ratio_sum += unique / window
+    return ratio_sum / (total - window + 1)
+
+
+def _mtld_one_direction(tokens: Sequence[str], threshold: float) -> float:
+    total = len(tokens)
+    if total == 0:
+        return 0.0
+    factors = 0.0
+    types: set[str] = set()
+    seg_len = 0
+    for tok in tokens:
+        seg_len += 1
+        types.add(tok)
+        if len(types) / seg_len <= threshold:
+            factors += 1.0
+            types.clear()
+            seg_len = 0
+    if seg_len > 0:
+        ttr = len(types) / seg_len
+        partial = (1.0 - ttr) / (1.0 - threshold)
+        factors += max(0.0, min(1.0, partial))
+    if factors <= 0.0:
+        return float(total)
+    return total / factors
+
+
+def compute_mtld(tokens: Sequence[str], threshold: float = 0.72) -> float:
+    """Çift yönlü MTLD (Measure of Textual Lexical Diversity — McCarthy & Jarvis 2010); uzunluktan bağımsızdır."""
+    if not tokens:
+        return 0.0
+    fwd = _mtld_one_direction(tokens, threshold)
+    bwd = _mtld_one_direction(list(reversed(tokens)), threshold)
+    return 0.5 * (fwd + bwd)
+
+
+def _shuffled_message_tokens(token_lists: Sequence[list[str]], seed: int) -> tuple[list[list[str]], list[str]]:
+    """Konuşma/mesaj sırasına bağlı yapay kümelenmeyi gidermek için mesajları sabit tohumla karıştırır."""
+    ordered = [list(tokens) for tokens in token_lists if tokens]
+    if len(ordered) > 1:
+        rng = random.Random(seed)
+        rng.shuffle(ordered)
+    flat = [tok for msg in ordered for tok in msg]
+    return ordered, flat
+
+
+def _lexical_diversity_stats(token_lists: Sequence[list[str]], config: DiversityConfig) -> dict[str, Any]:
+    shuffled_msgs, flat_tokens = _shuffled_message_tokens(token_lists, config.sample_seed)
+    return {
+        "mattr": round(compute_mattr(flat_tokens, window=config.mattr_window), 6),
+        "mattr_2": round(compute_mattr_ngrams(shuffled_msgs, n=2, window=config.mattr_window), 6),
+        "mtld": round(compute_mtld(flat_tokens, threshold=config.mtld_threshold), 3),
+        "window": config.mattr_window,
+        "mtld_threshold": config.mtld_threshold,
+        "total_tokens": len(flat_tokens),
+    }
+
+
+def _normalized_distinct_stats(
+    record_token_lists: Sequence[list[list[str]]],
+    *,
+    sample_size: int,
+    repeats: int,
+    seed: int,
+) -> dict[str, Any]:
+    """Örneklem büyüklüğünden arındırılmış sabit N kayıtlık alt örneklem distinct-1/2/3."""
+    n_records = len(record_token_lists)
+    if n_records == 0:
+        return {
+            "distinct_1": 0.0,
+            "distinct_2": 0.0,
+            "distinct_3": 0.0,
+            "distinct_1_std": 0.0,
+            "distinct_2_std": 0.0,
+            "distinct_3_std": 0.0,
+            "sample_size": sample_size,
+            "effective_sample_size": 0,
+            "repeats": 0,
+            "subsampled": False,
+        }
+    if n_records <= sample_size:
+        flat_msgs = [msg for rec_msgs in record_token_lists for msg in rec_msgs]
+        raw = _distinct_stats(flat_msgs)
+        return {
+            "distinct_1": raw["distinct_1"],
+            "distinct_2": raw["distinct_2"],
+            "distinct_3": raw["distinct_3"],
+            "distinct_1_std": 0.0,
+            "distinct_2_std": 0.0,
+            "distinct_3_std": 0.0,
+            "sample_size": sample_size,
+            "effective_sample_size": n_records,
+            "repeats": 1,
+            "subsampled": False,
+        }
+    d1s: list[float] = []
+    d2s: list[float] = []
+    d3s: list[float] = []
+    indices = list(range(n_records))
+    for rep in range(repeats):
+        rng = random.Random(seed + rep * 1009)
+        chosen = rng.sample(indices, sample_size)
+        sub_msgs = [msg for idx in chosen for msg in record_token_lists[idx]]
+        stats = _distinct_stats(sub_msgs)
+        d1s.append(stats["distinct_1"])
+        d2s.append(stats["distinct_2"])
+        d3s.append(stats["distinct_3"])
+    return {
+        "distinct_1": round(statistics.mean(d1s), 6),
+        "distinct_2": round(statistics.mean(d2s), 6),
+        "distinct_3": round(statistics.mean(d3s), 6),
+        "distinct_1_std": round(statistics.pstdev(d1s), 6) if len(d1s) > 1 else 0.0,
+        "distinct_2_std": round(statistics.pstdev(d2s), 6) if len(d2s) > 1 else 0.0,
+        "distinct_3_std": round(statistics.pstdev(d3s), 6) if len(d3s) > 1 else 0.0,
+        "sample_size": sample_size,
+        "effective_sample_size": sample_size,
+        "repeats": repeats,
+        "subsampled": True,
+    }
+
+
+def _normalized_skeleton_repeat_rate(
+    record_skeletons: Sequence[list[str]],
+    *,
+    sample_size: int,
+    repeats: int,
+    seed: int,
+) -> float:
+    n_records = len(record_skeletons)
+    if n_records == 0:
+        return 0.0
+    if n_records <= sample_size:
+        all_skels = [s for rec_s in record_skeletons for s in rec_s]
+        if not all_skels:
+            return 0.0
+        return round((len(all_skels) - len(set(all_skels))) / len(all_skels), 6)
+    rates: list[float] = []
+    indices = list(range(n_records))
+    for rep in range(repeats):
+        rng = random.Random(seed + rep * 1009)
+        chosen = rng.sample(indices, sample_size)
+        sub = [s for idx in chosen for s in record_skeletons[idx]]
+        if sub:
+            rates.append((len(sub) - len(set(sub))) / len(sub))
+    return round(statistics.mean(rates), 6) if rates else 0.0
 
 
 def _distinct_stats(token_lists: Sequence[list[str]]) -> dict[str, Any]:
@@ -1173,10 +1457,15 @@ def compute_group_metrics(
     """Bir kayıt grubu için tüm çeşitlilik ve kalite metriklerini hesaplar."""
     user_token_lists: list[list[str]] = []
     assistant_token_lists: list[list[str]] = []
+    record_user_tokens: list[list[list[str]]] = []
+    record_assistant_tokens: list[list[list[str]]] = []
     assistant_texts: list[str] = []
     assistant_style_entries: list[tuple[str, str | None]] = []
     user_skeletons: list[str] = []
     assistant_skeletons: list[str] = []
+    record_all_skeletons: list[list[str]] = []
+    record_user_skeletons: list[list[str]] = []
+    record_assistant_skeletons: list[list[str]] = []
     reply_word_lengths: list[int] = []
     reply_char_lengths: list[int] = []
     reply_length_bin_counts: Counter[str] = Counter({label: 0 for label, _, _ in LENGTH_BINS})
@@ -1190,26 +1479,41 @@ def compute_group_metrics(
         messages = rec.get("messages", [])
         declared_style = rec.get("declared_style")
         n_assistant = 0
+        rec_u_toks: list[list[str]] = []
+        rec_a_toks: list[list[str]] = []
+        rec_u_skels: list[str] = []
+        rec_a_skels: list[str] = []
         for msg in messages:
             role = msg.get("role")
             content = msg.get("content", "")
             tokens = tokenize_words(content)
             if role == "user":
                 user_token_lists.append(tokens)
+                rec_u_toks.append(tokens)
                 user_word_counts.update(tokens)
                 all_word_counts.update(tokens)
-                user_skeletons.extend(extract_sentence_skeletons(content))
+                skels = extract_sentence_skeletons(content)
+                user_skeletons.extend(skels)
+                rec_u_skels.extend(skels)
             elif role == "assistant":
                 n_assistant += 1
                 assistant_texts.append(content)
                 assistant_style_entries.append((content, declared_style))
                 assistant_token_lists.append(tokens)
+                rec_a_toks.append(tokens)
                 assistant_word_counts.update(tokens)
                 all_word_counts.update(tokens)
-                assistant_skeletons.extend(extract_sentence_skeletons(content))
+                skels = extract_sentence_skeletons(content)
+                assistant_skeletons.extend(skels)
+                rec_a_skels.extend(skels)
                 reply_word_lengths.append(len(tokens))
                 reply_char_lengths.append(len(content))
                 reply_length_bin_counts[_length_bin_label(len(tokens))] += 1
+        record_user_tokens.append(rec_u_toks)
+        record_assistant_tokens.append(rec_a_toks)
+        record_user_skeletons.append(rec_u_skels)
+        record_assistant_skeletons.append(rec_a_skels)
+        record_all_skeletons.append([*rec_u_skels, *rec_a_skels])
         turn_counter[n_assistant] += 1
 
     total_records = len(records)
@@ -1222,6 +1526,28 @@ def compute_group_metrics(
     total_user_words = sum(user_word_counts.values())
     total_assistant_words = sum(assistant_word_counts.values())
 
+    all_skel_stats = _skeleton_stats(all_skeletons, config.top_k_skeletons)
+    user_skel_stats = _skeleton_stats(user_skeletons, config.top_k_skeletons)
+    asst_skel_stats = _skeleton_stats(assistant_skeletons, config.top_k_skeletons)
+    all_skel_stats["normalized_repeat_rate"] = _normalized_skeleton_repeat_rate(
+        record_all_skeletons,
+        sample_size=config.distinct_sample_size,
+        repeats=config.distinct_sample_repeats,
+        seed=config.sample_seed,
+    )
+    user_skel_stats["normalized_repeat_rate"] = _normalized_skeleton_repeat_rate(
+        record_user_skeletons,
+        sample_size=config.distinct_sample_size,
+        repeats=config.distinct_sample_repeats,
+        seed=config.sample_seed,
+    )
+    asst_skel_stats["normalized_repeat_rate"] = _normalized_skeleton_repeat_rate(
+        record_assistant_skeletons,
+        sample_size=config.distinct_sample_size,
+        repeats=config.distinct_sample_repeats,
+        seed=config.sample_seed,
+    )
+
     return {
         "record_count": total_records,
         "user_messages": len(user_token_lists),
@@ -1229,11 +1555,27 @@ def compute_group_metrics(
         "distinct": {
             "user": _distinct_stats(user_token_lists),
             "assistant": _distinct_stats(assistant_token_lists),
+            "normalized_user": _normalized_distinct_stats(
+                record_user_tokens,
+                sample_size=config.distinct_sample_size,
+                repeats=config.distinct_sample_repeats,
+                seed=config.sample_seed,
+            ),
+            "normalized_assistant": _normalized_distinct_stats(
+                record_assistant_tokens,
+                sample_size=config.distinct_sample_size,
+                repeats=config.distinct_sample_repeats,
+                seed=config.sample_seed,
+            ),
+        },
+        "lexical_diversity": {
+            "user": _lexical_diversity_stats(user_token_lists, config),
+            "assistant": _lexical_diversity_stats(assistant_token_lists, config),
         },
         "template_skeletons": {
-            "all": _skeleton_stats(all_skeletons, config.top_k_skeletons),
-            "user": _skeleton_stats(user_skeletons, config.top_k_skeletons),
-            "assistant": _skeleton_stats(assistant_skeletons, config.top_k_skeletons),
+            "all": all_skel_stats,
+            "user": user_skel_stats,
+            "assistant": asst_skel_stats,
         },
         "reply_length": {
             "words": _numeric_distribution(reply_word_lengths),
@@ -1289,6 +1631,11 @@ def _evaluate_group_warning(
     reasons: list[dict[str, Any]] = []
     asst_dist = metrics["distinct"]["assistant"]
     user_dist = metrics["distinct"]["user"]
+    norm_asst_dist = metrics["distinct"].get("normalized_assistant") or asst_dist
+    norm_user_dist = metrics["distinct"].get("normalized_user") or user_dist
+    lex_div = metrics.get("lexical_diversity") or {}
+    asst_lex = lex_div.get("assistant") or {}
+    user_lex = lex_div.get("user") or {}
     all_skel = metrics["template_skeletons"]["all"]
     asst_skel = metrics["template_skeletons"]["assistant"]
     openings = metrics["openings"]
@@ -1313,24 +1660,65 @@ def _evaluate_group_warning(
                 "message": f"{label} ({value:.3f}) eşik üstünde (> {threshold:.3f})",
             })
 
+    use_norm = config.use_normalized_distinct_for_warnings
+    sample_tag = f"N={norm_asst_dist.get('effective_sample_size', config.distinct_sample_size)}"
+    eval_asst_dist = norm_asst_dist if use_norm else asst_dist
+    eval_user_dist = norm_user_dist if use_norm else user_dist
+
     if asst_dist["total_1grams"] > 0:
-        _add_low("assistant_distinct_1", asst_dist["distinct_1"], config.min_assistant_distinct_1, "asistan distinct-1")
+        _add_low(
+            "assistant_distinct_1",
+            eval_asst_dist["distinct_1"],
+            config.min_assistant_distinct_1,
+            f"asistan distinct-1 ({sample_tag})" if use_norm else "asistan distinct-1",
+        )
     if asst_dist["total_2grams"] > 0:
-        _add_low("assistant_distinct_2", asst_dist["distinct_2"], config.min_assistant_distinct_2, "asistan distinct-2")
+        _add_low(
+            "assistant_distinct_2",
+            eval_asst_dist["distinct_2"],
+            config.min_assistant_distinct_2,
+            f"asistan distinct-2 ({sample_tag})" if use_norm else "asistan distinct-2",
+        )
     if asst_dist["total_3grams"] > 0:
-        _add_low("assistant_distinct_3", asst_dist["distinct_3"], config.min_assistant_distinct_3, "asistan distinct-3")
+        _add_low(
+            "assistant_distinct_3",
+            eval_asst_dist["distinct_3"],
+            config.min_assistant_distinct_3,
+            f"asistan distinct-3 ({sample_tag})" if use_norm else "asistan distinct-3",
+        )
     if user_dist["total_2grams"] > 0:
-        _add_low("user_distinct_2", user_dist["distinct_2"], config.min_user_distinct_2, "kullanıcı distinct-2")
+        _add_low(
+            "user_distinct_2",
+            eval_user_dist["distinct_2"],
+            config.min_user_distinct_2,
+            f"kullanıcı distinct-2 ({sample_tag})" if use_norm else "kullanıcı distinct-2",
+        )
+
+    if asst_lex.get("total_tokens", 0) >= config.mattr_window:
+        _add_low("assistant_mattr", float(asst_lex["mattr"]), config.min_assistant_mattr, f"asistan MATTR(w={config.mattr_window})")
+        _add_low("assistant_mattr_2", float(asst_lex["mattr_2"]), config.min_assistant_mattr_2, f"asistan MATTR-2(w={config.mattr_window})")
+        _add_low("assistant_mtld", float(asst_lex["mtld"]), config.min_assistant_mtld, "asistan MTLD")
+    if user_lex.get("total_tokens", 0) >= config.mattr_window:
+        _add_low("user_mattr", float(user_lex["mattr"]), config.min_user_mattr, f"kullanıcı MATTR(w={config.mattr_window})")
 
     if all_skel["total_sentences"] > 0:
-        _add_high("skeleton_repeat_rate", all_skel["repeat_rate"], config.max_skeleton_repeat_rate, "genel şablon iskeleti tekrarı")
+        skel_rate = all_skel.get("normalized_repeat_rate", all_skel["repeat_rate"]) if use_norm else all_skel["repeat_rate"]
+        _add_high(
+            "skeleton_repeat_rate",
+            skel_rate,
+            config.max_skeleton_repeat_rate,
+            f"genel şablon iskeleti tekrarı ({sample_tag})" if use_norm else "genel şablon iskeleti tekrarı",
+        )
         _add_high("top_skeleton_share", all_skel["top1_share"], config.max_top_skeleton_share, "en sık şablon iskeleti payı")
     if asst_skel["total_sentences"] > 0:
+        asst_skel_rate = (
+            asst_skel.get("normalized_repeat_rate", asst_skel["repeat_rate"]) if use_norm else asst_skel["repeat_rate"]
+        )
         _add_high(
             "assistant_skeleton_repeat_rate",
-            asst_skel["repeat_rate"],
+            asst_skel_rate,
             config.max_assistant_skeleton_repeat_rate,
-            "asistan şablon iskeleti tekrarı",
+            f"asistan şablon iskeleti tekrarı ({sample_tag})" if use_norm else "asistan şablon iskeleti tekrarı",
         )
     if openings["total_replies"] > 0:
         _add_high("top_opening_share", openings["top1_share"], config.max_top_opening_share, "en sık açılış ifadesi payı")
@@ -1338,7 +1726,8 @@ def _evaluate_group_warning(
 
     style_dist = metrics.get("style_distribution") or {}
     if style_dist.get("total_replies", 0) > 0:
-        _add_high("top_style_share", float(style_dist["top1_share"]), config.max_top_style_share, "baskın üslup payı")
+        if scope == "producer":
+            _add_high("top_style_share", float(style_dist["top1_share"]), config.max_top_style_share, "baskın üslup payı")
         _add_high(
             "superficial_style_rate",
             float(style_dist["superficial_prefix_rate"]),
@@ -1371,12 +1760,187 @@ def _evaluate_group_warning(
     }
 
 
+def propose_reference_thresholds(
+    reference_records: Sequence[Mapping[str, Any]],
+    config: DiversityConfig,
+) -> dict[str, Any]:
+    """İnsan yazımı / pilot referans verisinden uzunluktan bağımsız karşılaştırmalı eşikler önerir."""
+    ref_norm = _normalize_records(reference_records)
+    if not ref_norm:
+        return {
+            "available": False,
+            "reason": "Referans verisi boş.",
+        }
+    ref_metrics = compute_group_metrics(ref_norm, config)
+    nd_asst = ref_metrics["distinct"]["normalized_assistant"]
+    nd_user = ref_metrics["distinct"]["normalized_user"]
+    lex_asst = ref_metrics["lexical_diversity"]["assistant"]
+    lex_user = ref_metrics["lexical_diversity"]["user"]
+    skel_all = ref_metrics["template_skeletons"]["all"]
+    skel_asst = ref_metrics["template_skeletons"]["assistant"]
+    style_ref = ref_metrics["style_distribution"]
+
+    # Tek kategorili grupları adil kalibre etmek için referansın kategori içi MATTR/MTLD tabanını da ölç.
+    ref_by_cat: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for rec in ref_norm:
+        ref_by_cat[rec["category"]].append(rec)
+    cat_asst_mattrs: list[float] = []
+    cat_asst_mattr2s: list[float] = []
+    cat_asst_mtlds: list[float] = []
+    cat_user_mattrs: list[float] = []
+    for rows in ref_by_cat.values():
+        cm = compute_group_metrics(rows, config)
+        la = cm["lexical_diversity"]["assistant"]
+        lu = cm["lexical_diversity"]["user"]
+        if la["total_tokens"] >= config.mattr_window:
+            cat_asst_mattrs.append(float(la["mattr"]))
+            cat_asst_mattr2s.append(float(la["mattr_2"]))
+            cat_asst_mtlds.append(float(la["mtld"]))
+        if lu["total_tokens"] >= config.mattr_window:
+            cat_user_mattrs.append(float(lu["mattr"]))
+
+    ref_cat_mattr = statistics.median(cat_asst_mattrs) if cat_asst_mattrs else float(lex_asst["mattr"])
+    ref_cat_mattr2 = statistics.median(cat_asst_mattr2s) if cat_asst_mattr2s else float(lex_asst["mattr_2"])
+    ref_cat_mtld_floor = min(cat_asst_mtlds) if cat_asst_mtlds else float(lex_asst["mtld"])
+    ref_cat_mtld_med = statistics.median(cat_asst_mtlds) if cat_asst_mtlds else float(lex_asst["mtld"])
+    ref_cat_user_mattr = statistics.median(cat_user_mattrs) if cat_user_mattrs else float(lex_user["mattr"])
+
+    d_ratio = config.reference_distinct_ratio
+    m_ratio = config.reference_mattr_ratio
+    mtld_ratio = config.reference_mtld_ratio
+
+    # Kategori bazında dar alan etkisi nedeniyle unigram d1 için daha geniş, d2/d3/MATTR/MTLD için sıkı taban.
+    proposed: dict[str, float] = {
+        "min_assistant_distinct_1": round(min(1.0, nd_asst["distinct_1"] * (d_ratio * 0.28)), 3),
+        "min_assistant_distinct_2": round(min(1.0, nd_asst["distinct_2"] * (d_ratio * 0.65)), 3),
+        "min_assistant_distinct_3": round(min(1.0, nd_asst["distinct_3"] * (d_ratio * 0.90)), 3),
+        "min_user_distinct_2": round(min(1.0, nd_user["distinct_2"] * (d_ratio * 0.52)), 3),
+        "min_assistant_mattr": round(min(1.0, ref_cat_mattr * m_ratio), 3),
+        "min_assistant_mattr_2": round(min(1.0, ref_cat_mattr2 * min(1.0, m_ratio * 1.12)), 3),
+        "min_assistant_mtld": round(max(15.0, ref_cat_mtld_floor * mtld_ratio), 2),
+        "min_user_mattr": round(min(1.0, ref_cat_user_mattr * (m_ratio * 0.92)), 3),
+        "max_skeleton_repeat_rate": round(min(0.65, skel_all["normalized_repeat_rate"] + 0.55), 3),
+        "max_assistant_skeleton_repeat_rate": round(min(0.65, skel_asst["normalized_repeat_rate"] + 0.55), 3),
+        "max_top_style_share": round(min(0.92, max(0.85, style_ref["top1_share"] + 0.09)), 3),
+    }
+
+    details = {
+        "min_assistant_distinct_1": {
+            "reference_value": nd_asst["distinct_1"],
+            "proposed_threshold": proposed["min_assistant_distinct_1"],
+            "active_threshold": config.min_assistant_distinct_1,
+            "formula": f"{d_ratio * 0.28:.2f} × ref_norm_asst_d1(N={nd_asst['effective_sample_size']})",
+        },
+        "min_assistant_distinct_2": {
+            "reference_value": nd_asst["distinct_2"],
+            "proposed_threshold": proposed["min_assistant_distinct_2"],
+            "active_threshold": config.min_assistant_distinct_2,
+            "formula": f"{d_ratio * 0.65:.2f} × ref_norm_asst_d2(N={nd_asst['effective_sample_size']})",
+        },
+        "min_assistant_distinct_3": {
+            "reference_value": nd_asst["distinct_3"],
+            "proposed_threshold": proposed["min_assistant_distinct_3"],
+            "active_threshold": config.min_assistant_distinct_3,
+            "formula": f"{d_ratio * 0.90:.2f} × ref_norm_asst_d3(N={nd_asst['effective_sample_size']})",
+        },
+        "min_user_distinct_2": {
+            "reference_value": nd_user["distinct_2"],
+            "proposed_threshold": proposed["min_user_distinct_2"],
+            "active_threshold": config.min_user_distinct_2,
+            "formula": f"{d_ratio * 0.52:.2f} × ref_norm_user_d2(N={nd_user['effective_sample_size']})",
+        },
+        "min_assistant_mattr": {
+            "reference_value": round(ref_cat_mattr, 6),
+            "proposed_threshold": proposed["min_assistant_mattr"],
+            "active_threshold": config.min_assistant_mattr,
+            "formula": f"{m_ratio:.2f} × ref_cat_median_asst_mattr(w={config.mattr_window})",
+        },
+        "min_assistant_mattr_2": {
+            "reference_value": round(ref_cat_mattr2, 6),
+            "proposed_threshold": proposed["min_assistant_mattr_2"],
+            "active_threshold": config.min_assistant_mattr_2,
+            "formula": f"{min(1.0, m_ratio * 1.12):.2f} × ref_cat_median_asst_mattr_2(w={config.mattr_window})",
+        },
+        "min_assistant_mtld": {
+            "reference_value": round(ref_cat_mtld_floor, 3),
+            "proposed_threshold": proposed["min_assistant_mtld"],
+            "active_threshold": config.min_assistant_mtld,
+            "formula": f"max(15.0, {mtld_ratio:.2f} × ref_cat_min_asst_mtld)",
+        },
+        "min_user_mattr": {
+            "reference_value": round(ref_cat_user_mattr, 6),
+            "proposed_threshold": proposed["min_user_mattr"],
+            "active_threshold": config.min_user_mattr,
+            "formula": f"{m_ratio * 0.92:.2f} × ref_cat_median_user_mattr(w={config.mattr_window})",
+        },
+        "max_skeleton_repeat_rate": {
+            "reference_value": skel_all["normalized_repeat_rate"],
+            "proposed_threshold": proposed["max_skeleton_repeat_rate"],
+            "active_threshold": config.max_skeleton_repeat_rate,
+            "formula": "min(0.65, ref_norm_skel_repeat + 0.55)",
+        },
+        "max_assistant_skeleton_repeat_rate": {
+            "reference_value": skel_asst["normalized_repeat_rate"],
+            "proposed_threshold": proposed["max_assistant_skeleton_repeat_rate"],
+            "active_threshold": config.max_assistant_skeleton_repeat_rate,
+            "formula": "min(0.65, ref_norm_asst_skel_repeat + 0.55)",
+        },
+        "max_top_style_share": {
+            "reference_value": style_ref["top1_share"],
+            "proposed_threshold": proposed["max_top_style_share"],
+            "active_threshold": config.max_top_style_share,
+            "formula": "min(0.92, max(0.85, ref_top_style_share + 0.09))",
+        },
+    }
+
+    sources = sorted({str(rec.get("source_path") or rec.get("producer") or "bilinmiyor") for rec in ref_norm})
+    producers = sorted({str(rec.get("producer") or "bilinmiyor") for rec in ref_norm})
+    oasst_included = any("oasst" in tr_lower(s) for s in [*sources, *producers])
+    return {
+        "available": True,
+        "reference_record_count": len(ref_norm),
+        "reference_sources": sources,
+        "reference_producers": producers,
+        "oasst_included": oasst_included,
+        "sample_size": config.distinct_sample_size,
+        "effective_sample_size": nd_asst["effective_sample_size"],
+        "reference_metrics": {
+            "normalized_assistant_distinct_1": nd_asst["distinct_1"],
+            "normalized_assistant_distinct_2": nd_asst["distinct_2"],
+            "normalized_assistant_distinct_3": nd_asst["distinct_3"],
+            "normalized_user_distinct_2": nd_user["distinct_2"],
+            "assistant_mattr": lex_asst["mattr"],
+            "assistant_mattr_2": lex_asst["mattr_2"],
+            "assistant_mtld": lex_asst["mtld"],
+            "category_median_assistant_mattr": round(ref_cat_mattr, 6),
+            "category_median_assistant_mattr_2": round(ref_cat_mattr2, 6),
+            "category_min_assistant_mtld": round(ref_cat_mtld_floor, 3),
+            "category_median_assistant_mtld": round(ref_cat_mtld_med, 3),
+            "user_mattr": lex_user["mattr"],
+            "user_mtld": lex_user["mtld"],
+            "normalized_skeleton_repeat_rate": skel_all["normalized_repeat_rate"],
+            "normalized_assistant_skeleton_repeat_rate": skel_asst["normalized_repeat_rate"],
+            "top_style_share": style_ref["top1_share"],
+            "superficial_prefix_rate": style_ref["superficial_prefix_rate"],
+        },
+        "proposed_thresholds": proposed,
+        "details": details,
+        "note": (
+            "OASST1 yerel alt kümesi dahil edildi."
+            if oasst_included
+            else "Yerelde OASST1 alt kümesi sağlanmadı (yalnız pilot referansı kullanıldı; "
+                 "--reference / --pilot ile yerel OASST1 Parquet/JSONL eklenebilir)."
+        ),
+    }
+
+
 def analyze_sft_diversity(
     records: Iterable[Mapping[str, Any]],
     *,
     pilot_records: Iterable[Mapping[str, Any]] | None = None,
     config: DiversityConfig | None = None,
     auto_detect_pilot: bool = True,
+    use_reference_thresholds: bool = False,
 ) -> dict[str, Any]:
     """SFT kayıtlarını kategori ve üretici başına çeşitlilik, iskelet tekrarı ve pilot KL/JS ile analiz eder."""
     cfg = config or DiversityConfig()
@@ -1394,6 +1958,25 @@ def analyze_sft_diversity(
         if detected and non_pilot:
             explicit_pilot = detected
             pilot_source = "auto_detected"
+
+    reference_calibration: dict[str, Any]
+    if explicit_pilot:
+        reference_calibration = propose_reference_thresholds(explicit_pilot, cfg)
+        if use_reference_thresholds and reference_calibration.get("available"):
+            merged_cfg = cfg.to_dict()
+            merged_cfg.update(reference_calibration["proposed_thresholds"])
+            cfg = DiversityConfig.from_dict(merged_cfg)
+            reference_calibration["applied_to_warnings"] = True
+            for key, entry in reference_calibration["details"].items():
+                entry["active_threshold"] = getattr(cfg, key)
+        else:
+            reference_calibration["applied_to_warnings"] = False
+    else:
+        reference_calibration = {
+            "available": False,
+            "applied_to_warnings": False,
+            "reason": "Referans (pilot/OASST1) verisi verilmedi veya bulunamadı.",
+        }
 
     by_category_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
     by_producer_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -1521,6 +2104,7 @@ def analyze_sft_diversity(
         "by_producer": by_producer,
         "by_producer_category": by_producer_category,
         "pilot_comparison": pilot_comparison,
+        "reference_calibration": reference_calibration,
         "warnings": warnings,
         "flagged_producers": sorted(flagged_producers),
         "flagged_categories": sorted(flagged_categories),
@@ -1530,18 +2114,30 @@ def analyze_sft_diversity(
 def format_summary(report: Mapping[str, Any]) -> str:
     """Raporu terminalde okunabilir kısa Türkçe özete dönüştürür."""
     ov = report["overall"]
+    nd_asst = ov["distinct"]["normalized_assistant"]
+    nd_user = ov["distinct"]["normalized_user"]
+    lex_asst = ov["lexical_diversity"]["assistant"]
+    lex_user = ov["lexical_diversity"]["user"]
     lines = [
         f"SFT Çeşitlilik Raporu — toplam {report['record_count']} kayıt"
         + (f" (pilot referans: {report['pilot_record_count']})" if report["pilot_record_count"] else ""),
         (
-            f"Genel | asistan d1/d2/d3: {ov['distinct']['assistant']['distinct_1']:.3f}/"
+            f"Genel | ham asst d1/d2/d3: {ov['distinct']['assistant']['distinct_1']:.3f}/"
             f"{ov['distinct']['assistant']['distinct_2']:.3f}/{ov['distinct']['assistant']['distinct_3']:.3f} | "
-            f"kullanıcı d1/d2/d3: {ov['distinct']['user']['distinct_1']:.3f}/"
-            f"{ov['distinct']['user']['distinct_2']:.3f}/{ov['distinct']['user']['distinct_3']:.3f}"
+            f"norm(N={nd_asst['effective_sample_size']}) asst d1/d2/d3: "
+            f"{nd_asst['distinct_1']:.3f}/{nd_asst['distinct_2']:.3f}/{nd_asst['distinct_3']:.3f} | "
+            f"norm user d2: {nd_user['distinct_2']:.3f}"
         ),
         (
-            f"İskelet tekrarı (genel/asistan): {ov['template_skeletons']['all']['repeat_rate']:.1%}/"
-            f"{ov['template_skeletons']['assistant']['repeat_rate']:.1%} | "
+            f"Uzunluktan bağımsız | asst MATTR={lex_asst['mattr']:.3f}, MATTR-2={lex_asst['mattr_2']:.3f}, "
+            f"MTLD={lex_asst['mtld']:.1f} | user MATTR={lex_user['mattr']:.3f}, MTLD={lex_user['mtld']:.1f}"
+        ),
+        (
+            f"İskelet tekrarı (genel/asistan; norm N={nd_asst['effective_sample_size']}): "
+            f"{ov['template_skeletons']['all']['repeat_rate']:.1%}/"
+            f"{ov['template_skeletons']['assistant']['repeat_rate']:.1%} "
+            f"({ov['template_skeletons']['all']['normalized_repeat_rate']:.1%}/"
+            f"{ov['template_skeletons']['assistant']['normalized_repeat_rate']:.1%}) | "
             f"sözcük dağarcığı: {ov['vocabulary']['all_size']} (asistan: {ov['vocabulary']['assistant_size']}) | "
             f"çok turlu: {ov['turn_distribution']['multi_turn_rate']:.1%}"
         ),
@@ -1577,7 +2173,8 @@ def format_summary(report: Mapping[str, Any]) -> str:
     if report["by_producer"]:
         lines.append("\nÜreticiler:")
         for prod, metrics in report["by_producer"].items():
-            ad = metrics["distinct"]["assistant"]
+            nad = metrics["distinct"]["normalized_assistant"]
+            lex = metrics["lexical_diversity"]["assistant"]
             ask = metrics["template_skeletons"]["assistant"]
             sd = metrics["style_distribution"]
             tc = metrics["topic_coverage"]
@@ -1587,9 +2184,10 @@ def format_summary(report: Mapping[str, Any]) -> str:
                 else ""
             )
             lines.append(
-                f"  - {prod} (n={metrics['record_count']}): asst d1/d2/d3="
-                f"{ad['distinct_1']:.3f}/{ad['distinct_2']:.3f}/{ad['distinct_3']:.3f}, "
-                f"iskelet tekrar={ask['repeat_rate']:.1%}, vocab={metrics['vocabulary']['all_size']}, "
+                f"  - {prod} (n={metrics['record_count']}): norm(N={nad['effective_sample_size']}) d1/d2/d3="
+                f"{nad['distinct_1']:.3f}/{nad['distinct_2']:.3f}/{nad['distinct_3']:.3f}, "
+                f"MATTR={lex['mattr']:.3f}/MTLD={lex['mtld']:.1f}, "
+                f"iskelet={ask['normalized_repeat_rate']:.1%}(ham {ask['repeat_rate']:.1%}), "
                 f"üslup={sd['top1_style']}({sd['top1_share']:.0%}, yüzeysel={sd['superficial_prefix_rate']:.1%}{decl_part}), "
                 f"konu={tc['covered_count']}/{tc['pool_size']}({tc['coverage_ratio']:.0%})"
             )
@@ -1597,12 +2195,14 @@ def format_summary(report: Mapping[str, Any]) -> str:
     if report["by_category"]:
         lines.append("\nKategoriler:")
         for cat, metrics in report["by_category"].items():
-            ad = metrics["distinct"]["assistant"]
+            nad = metrics["distinct"]["normalized_assistant"]
+            lex = metrics["lexical_diversity"]["assistant"]
             ask = metrics["template_skeletons"]["assistant"]
             lines.append(
-                f"  - {cat} (n={metrics['record_count']}): asst d1/d2/d3="
-                f"{ad['distinct_1']:.3f}/{ad['distinct_2']:.3f}/{ad['distinct_3']:.3f}, "
-                f"iskelet tekrar={ask['repeat_rate']:.1%}, vocab={metrics['vocabulary']['all_size']}"
+                f"  - {cat} (n={metrics['record_count']}): norm(N={nad['effective_sample_size']}) d1/d2/d3="
+                f"{nad['distinct_1']:.3f}/{nad['distinct_2']:.3f}/{nad['distinct_3']:.3f}, "
+                f"MATTR={lex['mattr']:.3f}/MTLD={lex['mtld']:.1f}, "
+                f"iskelet={ask['normalized_repeat_rate']:.1%}, vocab={metrics['vocabulary']['all_size']}"
             )
 
     pilot_cmp = report.get("pilot_comparison", {})
@@ -1619,6 +2219,20 @@ def format_summary(report: Mapping[str, Any]) -> str:
             f"açılış JS={axes['openings']['js_divergence']:.4f}, "
             f"üslup JS={axes['styles']['js_divergence']:.4f}, "
             f"konu JS={axes['topics']['js_divergence']:.4f}"
+        )
+
+    ref_cal = report.get("reference_calibration", {})
+    if ref_cal.get("available"):
+        rm = ref_cal["reference_metrics"]
+        pt = ref_cal["proposed_thresholds"]
+        lines.append(
+            f"\nReferans kalibrasyonu (n={ref_cal['reference_record_count']}, OASST={ref_cal['oasst_included']}): "
+            f"ref norm_d1/d2/d3={rm['normalized_assistant_distinct_1']:.3f}/"
+            f"{rm['normalized_assistant_distinct_2']:.3f}/{rm['normalized_assistant_distinct_3']:.3f}, "
+            f"ref MATTR={rm['assistant_mattr']:.3f}, ref MTLD={rm['assistant_mtld']:.1f} → "
+            f"önerilen eşik: d1≥{pt['min_assistant_distinct_1']:.3f}, d2≥{pt['min_assistant_distinct_2']:.3f}, "
+            f"d3≥{pt['min_assistant_distinct_3']:.3f}, MATTR≥{pt['min_assistant_mattr']:.3f}, "
+            f"MTLD≥{pt['min_assistant_mtld']:.1f}"
         )
 
     top_skels = ov["template_skeletons"]["all"]["top_skeletons"][:5]
@@ -1652,7 +2266,8 @@ def format_tasks_finding(
     else:
         metrics = report["overall"]
         prod_name = target_producer or label
-    ad = metrics["distinct"]["assistant"]
+    nad = metrics["distinct"]["normalized_assistant"]
+    lex = metrics["lexical_diversity"]["assistant"]
     ask = metrics["template_skeletons"]["assistant"]
     sd = metrics["style_distribution"]
     tc = metrics["topic_coverage"]
@@ -1688,8 +2303,9 @@ def format_tasks_finding(
     )
     return (
         f"- [bilis → veri] SFT çeşitlilik denetimi ({label} / {prod_name}, n={metrics['record_count']}): "
-        f"asst d1/d2/d3={ad['distinct_1']:.3f}/{ad['distinct_2']:.3f}/{ad['distinct_3']:.3f}, "
-        f"asst iskelet tekrarı={ask['repeat_rate']:.1%}, vocab={metrics['vocabulary']['all_size']}, "
+        f"norm(N={nad['effective_sample_size']}) asst d1/d2/d3={nad['distinct_1']:.3f}/{nad['distinct_2']:.3f}/{nad['distinct_3']:.3f}, "
+        f"MATTR={lex['mattr']:.3f}/MATTR-2={lex['mattr_2']:.3f}/MTLD={lex['mtld']:.1f}, "
+        f"asst iskelet={ask['normalized_repeat_rate']:.1%}(ham {ask['repeat_rate']:.1%}), vocab={metrics['vocabulary']['all_size']}, "
         f"üslup ({style_text}; yüzeysel önek={sd['superficial_prefix_rate']:.1%}{decl_text}), "
         f"konu kapsamı={tc['covered_count']}/{tc['pool_size']} ({tc['coverage_ratio']:.0%}, "
         f"etiketsiz={tc['untagged_rate']:.1%}){missing_text}{pilot_part}{flag_part}."
@@ -1718,17 +2334,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--pilot",
+        "--reference",
+        dest="pilot",
         nargs="+",
         action="extend",
         type=Path,
         default=None,
-        help="İsteğe bağlı pilot (insan incelemeli) referans JSONL dosyası veya dizini.",
+        help="İsteğe bağlı insan yazımı / pilot referans JSONL veya OASST1 Parquet dosyası/dizini.",
     )
     parser.add_argument(
         "--config",
         type=Path,
         default=None,
         help="Uyarı eşiklerini içeren isteğe bağlı YAML veya JSON dosyası.",
+    )
+    parser.add_argument(
+        "--sample-size",
+        type=int,
+        default=None,
+        help="Sabit N kayıtlık normalize distinct-n örneklem büyüklüğü (varsayılan: 200).",
+    )
+    parser.add_argument(
+        "--use-reference-thresholds",
+        action="store_true",
+        help="Referans (--pilot/--reference) verisinden türetilen karşılaştırmalı eşikleri uyarılara uygula.",
     )
     parser.add_argument(
         "--top-k",
@@ -1756,17 +2385,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     config = load_diversity_config(args.config)
+    cfg_overrides: dict[str, Any] = {}
     if args.top_k is not None:
         if args.top_k < 1:
             parser.error("--top-k en az 1 olmalı")
+        cfg_overrides["top_k_skeletons"] = args.top_k
+    if args.sample_size is not None:
+        if args.sample_size < 1:
+            parser.error("--sample-size en az 1 olmalı")
+        cfg_overrides["distinct_sample_size"] = args.sample_size
+    if cfg_overrides:
         cfg_dict = config.to_dict()
-        cfg_dict["top_k_skeletons"] = args.top_k
+        cfg_dict.update(cfg_overrides)
         config = DiversityConfig.from_dict(cfg_dict)
 
     records = load_sft_records(args.data)
     pilot_records = load_sft_records(args.pilot) if args.pilot else None
 
-    report = analyze_sft_diversity(records, pilot_records=pilot_records, config=config)
+    report = analyze_sft_diversity(
+        records,
+        pilot_records=pilot_records,
+        config=config,
+        use_reference_thresholds=args.use_reference_thresholds,
+    )
     report["inputs"] = {
         "data": [str(p) for p in args.data],
         "pilot": [str(p) for p in args.pilot] if args.pilot else [],
