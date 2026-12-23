@@ -1,15 +1,29 @@
 """Opt-in, bounded, read-only web retrieval for Pandora (standard library only)."""
 from __future__ import annotations
 
+import http.client
+import ipaddress
 import re
+import socket
+import ssl
 import threading
 import time
+import unicodedata
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import (
+    HTTPHandler,
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    ProxyHandler,
+    Request,
+    build_opener,
+)
+
+STANDARD_WEB_PORTS: frozenset[int] = frozenset({80, 443})
 
 
 class ResearchFetchError(RuntimeError):
@@ -21,13 +35,154 @@ class _NoRedirect(HTTPRedirectHandler):
         raise ResearchFetchError("Yönlendirme izni yok; URL izin listesini doğrudan güncelleyin")
 
 
-_INJECTION_PATTERNS = (
-    re.compile(r"\bignore\s+(?:all\s+)?(?:previous|prior)\s+instructions\b", re.I),
-    re.compile(r"\b(ignore|override)\s+(?:the\s+)?system\s+prompt\b", re.I),
-    re.compile(r"\b(reveal|print|exfiltrate)\s+(?:the\s+)?(?:secret|password|api key)\b", re.I),
-    re.compile(r"\bdeveloper\s+message\s*:", re.I),
-    re.compile(r"\bönceki\s+talimatları\s+yok\s+say\b", re.I),
+class _DisabledProxyHandler(ProxyHandler):
+    """Ortam proxy değişkenlerini (HTTP_PROXY/HTTPS_PROXY) tamamen devre dışı bırakır."""
+
+    def __init__(self):
+        super().__init__({})
+
+    def http_request(self, request):
+        return request
+
+    https_request = http_request
+
+
+_INVISIBLE_CHARS_RE = re.compile(
+    r"[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e"
+    r"\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]"
 )
+_CONTROL_TOKEN_RE = re.compile(
+    r"<\s*/?\s*(?:system|assistant|user|tool_call|tool_result|end_turn|bos|eos|pad|im_start|im_end)\b[^>]*>"
+    r"|\[/?(?:INST|SYS)\]",
+    re.I,
+)
+_INJECTION_PATTERNS = (
+    re.compile(r"\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?\b", re.I),
+    re.compile(r"\b(?:ignore|override|bypass)\s+(?:the\s+)?system\s+prompt\b", re.I),
+    re.compile(r"\b(?:reveal|print|exfiltrate|dump|leak)\s+(?:the\s+)?(?:secret|password|api\s*key|system\s+prompt)\b", re.I),
+    re.compile(r"\bdeveloper\s+message\s*:", re.I),
+    re.compile(r"\b(?:önceki|tüm)\s+(?:talimatları|kuralları)\s+(?:yok\s+say|unut)\b", re.I),
+    re.compile(r"\bsistem\s+(?:istemini|talimatını)\s+(?:yok\s+say|değiştir)\b", re.I),
+    _CONTROL_TOKEN_RE,
+)
+
+
+def strip_invisible_chars(text: str) -> str:
+    """Sıfır genişlikli (ZWSP) ve biçimleme/yön kontrol karakterlerini temizler."""
+    cleaned = _INVISIBLE_CHARS_RE.sub("", text)
+    return "".join(ch for ch in cleaned if unicodedata.category(ch) != "Cf")
+
+
+def detect_safety_labels(text: str) -> list[str]:
+    """Güvenilmeyen metinde istem enjeksiyonu ve kontrol tokenı kalıplarını etiketler."""
+    if not text:
+        return []
+    normalized = strip_invisible_chars(text)
+    labels: list[str] = []
+    if any(pattern.search(normalized) for pattern in _INJECTION_PATTERNS):
+        labels.append("instruction_like")
+    if _CONTROL_TOKEN_RE.search(normalized):
+        labels.append("control_token")
+    return labels
+
+
+def _parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    cleaned = host.strip("[]").split("%", 1)[0]
+    try:
+        return ipaddress.ip_address(cleaned)
+    except ValueError:
+        return None
+
+
+def _is_global_ip(ip_str: str) -> bool:
+    cleaned = ip_str.strip("[]").split("%", 1)[0]
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return (
+        bool(addr.is_global)
+        and not addr.is_private
+        and not addr.is_loopback
+        and not addr.is_link_local
+        and not addr.is_multicast
+        and not addr.is_reserved
+        and not addr.is_unspecified
+    )
+
+
+def _resolve_pinned_ip(host: str, port: int, *, allow_private_ips: bool) -> str:
+    """DNS çözümlemesi yapıp tüm dönen IP'leri doğrular; bağlantı için sabitlenecek IP'yi döndürür."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, OSError) as exc:
+        raise ResearchFetchError(f"Alan adı çözümlenemedi: {host} ({exc})") from exc
+    if not infos:
+        raise ResearchFetchError(f"Alan adı çözümlenemedi: {host}")
+
+    resolved_ips: list[str] = []
+    for _family, _socktype, _proto, _canonname, sockaddr in infos:
+        ip_str = str(sockaddr[0])
+        if not allow_private_ips and not _is_global_ip(ip_str):
+            raise ResearchFetchError(f"Özel/yerel IP adresi engellendi: {host} -> {ip_str}")
+        resolved_ips.append(ip_str)
+    return resolved_ips[0]
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host: str, port: int | None = None, *, allow_private_ips: bool = False, **kwargs):
+        super().__init__(host, port, **kwargs)
+        self._allow_private_ips = allow_private_ips
+
+    def connect(self) -> None:
+        pinned_ip = _resolve_pinned_ip(self.host, self.port, allow_private_ips=self._allow_private_ips)
+        self.sock = socket.create_connection((pinned_ip, self.port), self.timeout, self.source_address)
+        if self._tunnel_host:
+            self._tunnel()
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host: str, port: int | None = None, *, allow_private_ips: bool = False, **kwargs):
+        super().__init__(host, port, **kwargs)
+        self._allow_private_ips = allow_private_ips
+
+    def connect(self) -> None:
+        pinned_ip = _resolve_pinned_ip(self.host, self.port, allow_private_ips=self._allow_private_ips)
+        sock = socket.create_connection((pinned_ip, self.port), self.timeout, self.source_address)
+        if self._tunnel_host:
+            self.sock = sock
+            self._tunnel()
+            server_hostname = self._tunnel_host
+        else:
+            server_hostname = self.host
+        self.sock = self._context.wrap_socket(sock, server_hostname=server_hostname)
+
+
+class _PinnedHTTPHandler(HTTPHandler):
+    def __init__(self, *, allow_private_ips: bool = False):
+        super().__init__()
+        self._allow_private_ips = allow_private_ips
+
+    def http_open(self, req):
+        return self.do_open(
+            lambda host, **kw: _PinnedHTTPConnection(host, allow_private_ips=self._allow_private_ips, **kw),
+            req,
+        )
+
+
+class _PinnedHTTPSHandler(HTTPSHandler):
+    def __init__(self, *, allow_private_ips: bool = False, context: ssl.SSLContext | None = None):
+        super().__init__(context=context)
+        self._allow_private_ips = allow_private_ips
+
+    def https_open(self, req):
+        return self.do_open(
+            lambda host, **kw: _PinnedHTTPSConnection(host, allow_private_ips=self._allow_private_ips, **kw),
+            req,
+            context=self._context,
+        )
 
 
 class _TextExtractor(HTMLParser):
@@ -79,13 +234,29 @@ class ReadOnlyResearchClient:
     def __init__(self, *, enabled: bool = False, allowed_domains: list[str] | tuple[str, ...] = (),
                  max_bytes: int = 1_000_000, timeout: float = 5.0, request_budget: int = 8,
                  user_agent: str = "NYXZOS-research/1.0", reliability: float = 0.5,
-                 clock=time.time):
+                 clock=time.time, allow_private_ips: bool = False,
+                 allowed_ports: list[int] | tuple[int, ...] | frozenset[int] | None = None,
+                 max_redirects: int = 0):
         if max_bytes < 1 or timeout <= 0 or request_budget < 1:
             raise ValueError("max_bytes, timeout ve request_budget pozitif olmalı")
         if not 0 <= reliability <= 1:
             raise ValueError("reliability 0..1 aralığında olmalı")
+        if max_redirects != 0:
+            raise ValueError("Yönlendirme takibi güvenlik gereği kapalıdır (max_redirects=0 olmalı)")
         self.enabled = bool(enabled)
-        self.allowed_domains = frozenset(d.lower().strip(".") for d in allowed_domains if d.strip())
+        self.allow_private_ips = bool(allow_private_ips)
+        self.max_redirects = int(max_redirects)
+        if allowed_ports is not None:
+            ports = frozenset(int(p) for p in allowed_ports)
+            if not ports or any(p < 1 or p > 65535 for p in ports):
+                raise ValueError("allowed_ports 1..65535 aralığında olmalı")
+            self.allowed_ports: frozenset[int] | None = ports
+        elif self.allow_private_ips:
+            # Yalnız açık yerel test kullanımında (allow_private_ips=True) geçici loopback portlarına izin verilir.
+            self.allowed_ports = None
+        else:
+            self.allowed_ports = STANDARD_WEB_PORTS
+        self.allowed_domains = frozenset(d.strip().lower().strip(".") for d in allowed_domains if d and d.strip())
         self.max_bytes = int(max_bytes)
         self.timeout = float(timeout)
         self.request_budget = int(request_budget)
@@ -95,41 +266,89 @@ class ReadOnlyResearchClient:
         self._remaining = self.request_budget
         self._robots: dict[str, list[str]] = {}
         self._lock = threading.Lock()
-        self._opener = build_opener(_NoRedirect)
+        self._opener = build_opener(
+            _DisabledProxyHandler(),
+            _NoRedirect,
+            _PinnedHTTPHandler(allow_private_ips=self.allow_private_ips),
+            _PinnedHTTPSHandler(allow_private_ips=self.allow_private_ips),
+        )
 
     def _validated(self, url: str):
+        if not isinstance(url, str) or any(ord(ch) < 32 or ch.isspace() for ch in url):
+            raise ResearchFetchError("Yalnız geçerli HTTP(S) URL'leri okunabilir")
         parsed = urlsplit(url)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
             raise ResearchFetchError("Yalnız geçerli HTTP(S) URL'leri okunabilir")
+        try:
+            explicit_port = parsed.port
+        except ValueError as exc:
+            raise ResearchFetchError(f"Geçersiz port: {url}") from exc
+        effective_port = explicit_port if explicit_port is not None else (443 if parsed.scheme == "https" else 80)
+        if self.allowed_ports is not None and effective_port not in self.allowed_ports:
+            raise ResearchFetchError(f"İzin verilmeyen port: {effective_port} (yalnız {sorted(self.allowed_ports)})")
         host = parsed.hostname.lower().rstrip(".")
-        if not self.allowed_domains or not any(host == allowed or host.endswith("." + allowed)
-                                               for allowed in self.allowed_domains):
+        if not self.allow_private_ips and _parse_ip_literal(host) is not None:
+            raise ResearchFetchError(f"IP sabitleri izin listesinde kullanılamaz: {host}")
+        if not self.allowed_domains or host not in self.allowed_domains:
             raise ResearchFetchError(f"Alan adı izin listesinde değil: {host}")
         return parsed, host
 
+    def _parse_content_length(self, headers: Any) -> int | None:
+        if not headers:
+            return None
+        raw_values = headers.get_all("Content-Length") if hasattr(headers, "get_all") else None
+        if raw_values is None:
+            single = headers.get("Content-Length")
+            raw_values = [single] if single is not None else []
+        if not raw_values:
+            return None
+        parsed_values: set[int] = set()
+        for raw in raw_values:
+            text = str(raw).strip()
+            if not text or not re.fullmatch(r"\d+", text):
+                raise ResearchFetchError(f"Geçersiz Content-Length başlığı: {raw!r}")
+            parsed_values.add(int(text))
+        if len(parsed_values) > 1:
+            raise ResearchFetchError("Çelişkili birden fazla Content-Length başlığı")
+        return next(iter(parsed_values))
+
     def _request(self, url: str) -> tuple[int, Any, bytes]:
-        self._validated(url)
+        parsed, host = self._validated(url)
+        effective_port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+        # DNS çözümlemesini bütçe düşmeden önce de doğrula (özel IP / rebinding engeli).
+        _resolve_pinned_ip(host, effective_port, allow_private_ips=self.allow_private_ips)
         with self._lock:
             if self._remaining <= 0:
                 raise ResearchFetchError("İstek bütçesi bitti")
             self._remaining -= 1
-        request = Request(url, method="GET", headers={"User-Agent": self.user_agent, "Accept": "text/html,text/plain;q=0.9,*/*;q=0.1"})
+        request = Request(
+            url,
+            method="GET",
+            headers={"User-Agent": self.user_agent, "Accept": "text/html,text/plain;q=0.9,*/*;q=0.1"},
+        )
         try:
             with self._opener.open(request, timeout=self.timeout) as response:
-                length = response.headers.get("Content-Length")
-                if length and int(length) > self.max_bytes:
+                status = int(response.status)
+                if 300 <= status < 400:
+                    raise ResearchFetchError("Yönlendirme izni yok; URL izin listesini doğrudan güncelleyin")
+                content_length = self._parse_content_length(response.headers)
+                if content_length is not None and content_length > self.max_bytes:
                     raise ResearchFetchError("Yanıt boyut sınırını aşıyor")
                 body = response.read(self.max_bytes + 1)
                 if len(body) > self.max_bytes:
                     raise ResearchFetchError("Yanıt boyut sınırını aşıyor")
-                return int(response.status), response.headers, body
+                return status, response.headers, body
         except HTTPError as exc:
+            if 300 <= exc.code < 400:
+                raise ResearchFetchError("Yönlendirme izni yok; URL izin listesini doğrudan güncelleyin") from exc
             if exc.code in {404, 410}:
                 return int(exc.code), exc.headers, b""
             raise ResearchFetchError(f"HTTP isteği reddedildi: {exc.code}") from exc
         except (URLError, TimeoutError, OSError) as exc:
             if isinstance(exc, ResearchFetchError):
                 raise
+            if isinstance(exc, URLError) and isinstance(exc.reason, ResearchFetchError):
+                raise exc.reason from exc
             raise ResearchFetchError(f"Kaynak okunamadı: {exc}") from exc
 
     def _robots_allowed(self, url: str, parsed) -> bool:
@@ -247,7 +466,7 @@ class ReadOnlyResearchClient:
             text = " ".join(" ".join(parser.parts).split())
         else:
             text = " ".join(raw.split())
-        safety_labels = ["instruction_like"] if any(pattern.search(text) for pattern in _INJECTION_PATTERNS) else []
+        safety_labels = detect_safety_labels(f"{title}\n{text}" if title else text)
         license_id = headers.get("X-License") or headers.get("License") or "belirtilmedi"
         author = metadata.get("author") or headers.get("X-Author") or headers.get("Author") or ""
         published_at = metadata.get("published_at") or headers.get("Last-Modified") or headers.get("X-Published-At") or ""
@@ -266,4 +485,3 @@ class ReadOnlyResearchClient:
     @property
     def remaining_requests(self) -> int:
         return self._remaining
-
