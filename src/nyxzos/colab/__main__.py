@@ -843,6 +843,17 @@ def _read_sft_package_records(package: Path) -> list[dict]:
             rows = [json.loads(line) for line in stream if line.strip()]
         if len(rows) != int(manifest.get("records", -1)):
             raise ValueError("SFT package kayıt sayısı manifestle uyuşmuyor")
+        expected_content_hash = manifest.get("content_sha256")
+        if expected_content_hash:
+            content_hash = hashlib.sha256()
+            for row in rows:
+                messages = row.get("messages") if isinstance(row, dict) else None
+                if not isinstance(messages, list):
+                    raise ValueError("SFT package içerik hash'i için messages listesi gerekli")
+                canonical = json.dumps(messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                content_hash.update(canonical.encode("utf-8") + b"\n")
+            if content_hash.hexdigest() != expected_content_hash:
+                raise ValueError("SFT package content_sha256 uyuşmuyor")
     elif package.is_file() and package.suffix == ".jsonl":
         rows = [json.loads(line) for line in package.read_text(encoding="utf-8").splitlines() if line.strip()]
     else:

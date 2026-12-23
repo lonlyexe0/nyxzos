@@ -331,10 +331,6 @@ def test_ui_runs_series_blocks_dotdot_and_encoded_traversal(tmp_path: Path):
         _stop_ui(app, thread)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P1 Path Traversal / Symlink]: ui/server.py _expert_evaluations (L651-687) runs dışına çıkan symlink JSON dosyalarını okuyup /api/experts içinde sızdırıyor",
-)
 def test_finding_ui_expert_evaluations_blocks_symlink_escape(tmp_path: Path):
     runs_root = tmp_path / "runs"
     dil_run = runs_root / "dil"
@@ -359,10 +355,6 @@ def test_finding_ui_expert_evaluations_blocks_symlink_escape(tmp_path: Path):
         _stop_ui(app, thread)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P2 Path/Bilgi Sızıntısı]: ui/server.py _params_from_run ckpt parametresinde yol kaçışı kontrolü yapmıyor ve /api/stats mutlak dosya yolunu döndürüyor",
-)
 def test_finding_ui_stats_hides_absolute_host_paths_and_ckpt_cannot_escape(tmp_path: Path):
     runs_root = tmp_path / "runs"
     dil_run = runs_root / "dil"
@@ -425,10 +417,6 @@ def test_ui_existing_large_body_and_content_type_defenses(tmp_path: Path):
         _stop_ui(app, thread)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P2 Çerçeveleme/Büyük Gövde]: ui/server.py _body() Transfer-Encoding: chunked isteğini reddetmeyip Content-Length=0 sayarak 201 döndürüyor",
-)
 def test_finding_ui_rejects_chunked_transfer_encoding(tmp_path: Path):
     app, thread, _, _ = _start_ui(tmp_path)
     try:
@@ -453,10 +441,6 @@ def test_finding_ui_rejects_chunked_transfer_encoding(tmp_path: Path):
         _stop_ui(app, thread)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P2 Büyük Alan]: ui/server.py PATCH /api/memory/<id> ve POST /api/research/enqueue metin uzunluğunu 400 ile sınırlamıyor (500 KB SQLite yazımı / sessiz kırpma)",
-)
 def test_finding_ui_caps_memory_patch_and_research_enqueue_sizes(tmp_path: Path):
     app, thread, mem, journal = _start_ui(tmp_path, with_memory=True, with_pandora=True)
     try:
@@ -479,10 +463,6 @@ def test_finding_ui_caps_memory_patch_and_research_enqueue_sizes(tmp_path: Path)
         _stop_ui(app, thread, mem, journal)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P2/P3 DoS & Başlık]: ui/server.py Handler.timeout tanımlamıyor (slowloris) ve _static yanıtlarında X-Content-Type-Options/CSP yok",
-)
 def test_finding_ui_sets_handler_timeout_and_static_security_headers(tmp_path: Path):
     app, thread, _, _ = _start_ui(tmp_path)
     try:

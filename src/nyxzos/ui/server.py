@@ -302,7 +302,7 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
         try:
             run = run.resolve()
             if ckpt:
-                generation = run / str(ckpt)
+                generation = (run / str(ckpt)).resolve()
             else:
                 latest = run / "LATEST"
                 if not latest.is_file():
@@ -310,8 +310,13 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 name = latest.read_text(encoding="utf-8").strip()
                 if not re.fullmatch(r"gen-[A-Za-z0-9_-]+", name):
                     return None
-                generation = run / name
-            config = json.loads((generation / "state.json").read_text(encoding="utf-8"))["model_config"]
+                generation = (run / name).resolve()
+            if not generation.is_relative_to(run):
+                return None
+            state_path = generation / "state.json"
+            if state_path.is_symlink() or not state_path.resolve().is_relative_to(run):
+                return None
+            config = json.loads(state_path.read_text(encoding="utf-8"))["model_config"]
             vocab, width = int(config["vocab_size"]), int(config["d_model"])
             layers, ffn = int(config["n_layers"]), int(config["d_ff"])
             if min(vocab, width, layers, ffn) <= 0:
@@ -649,6 +654,13 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                  "world_predict": ("world_predict", "world-predict", "world_predict_eval")}
         for root in runs_roots:
           for path in root.rglob("*.json"):
+            # Never consume report files whose symlink target leaves the configured run root.
+            try:
+                resolved_path = path.resolve()
+            except OSError:
+                continue
+            if path.is_symlink() or not resolved_path.is_relative_to(root):
+                continue
             stem = path.stem.casefold()
             kind = next((name for name, markers in kinds.items() if any(marker in stem for marker in markers)), None)
             if kind is None and path.name in {"eval_report.json", "brain_e2e.json", "results.json"}:
@@ -779,12 +791,19 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
         return _expert_snapshot()[0]
     static_root = Path(static_dir).resolve()
     class Handler(BaseHTTPRequestHandler):
+        timeout = 10
         def _json(self, status, value):
             body = json.dumps(value, ensure_ascii=False).encode()
             self.send_response(status); self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
             self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
         def _body(self):
             try:
+                if self.headers.get_all("Transfer-Encoding"):
+                    raise ValueError("Transfer-Encoding desteklenmiyor")
+                if len(self.headers.get_all("Content-Length") or []) > 1:
+                    raise ValueError("Birden fazla Content-Length kabul edilmez")
                 raw_length = self.headers.get("Content-Length", "0")
                 n = int(raw_length)
                 if n < 0:
@@ -800,7 +819,8 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             except PayloadTooLarge:
                 raise
             except (ValueError, json.JSONDecodeError, UnicodeDecodeError) as e:
-                if str(e) in ("Content-Length negatif olamaz", "İstek gövdesi application/json olmalı"):
+                if str(e) in ("Content-Length negatif olamaz", "İstek gövdesi application/json olmalı",
+                              "Transfer-Encoding desteklenmiyor", "Birden fazla Content-Length kabul edilmez"):
                     raise
                 raise ValueError("Geçersiz JSON isteği") from e
         def _donate_chat(self, chat_id, data):
@@ -1078,7 +1098,16 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                     expert.setdefault("status", "hazir" if key in ready else "henuz_egitilmedi")
                     detail = details.get(key, {})
                     expert["params"] = detail.get("params")
-                    expert["run_dir"] = detail.get("run_dir")
+                    raw_run = detail.get("run_dir")
+                    if raw_run:
+                        try:
+                            resolved_run = Path(raw_run).expanduser().resolve()
+                            root = _root_for_run(resolved_run)
+                            expert["run_dir"] = resolved_run.relative_to(root).as_posix() if root else resolved_run.name
+                        except (OSError, ValueError, TypeError):
+                            expert["run_dir"] = None
+                    else:
+                        expert["run_dir"] = None
                     enriched.append(expert)
                 stats["experts"] = enriched
                 return self._json(200, stats)
@@ -1093,6 +1122,8 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             if not target.is_file(): return self._json(404, {"error":"Dosya bulunamadı"})
             body = target.read_bytes(); self.send_response(200)
             self.send_header("Content-Type", mimetypes.guess_type(target.name)[0] or "application/octet-stream")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
             self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
         def do_POST(self):
             path=urlsplit(self.path).path
@@ -1142,6 +1173,8 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 if not isinstance(data, dict) or set(data) - {"question"} or not isinstance(data.get("question"), str) \
                         or not data["question"].strip():
                     return self._json(400, {"error": "yalnız boş olmayan question alanı kabul edilir"})
+                if len(data["question"]) > 10_000:
+                    return self._json(400, {"error": "question en fazla 10000 karakter olabilir"})
                 loop = pandora_resource()
                 if loop is None:
                     return self._json(409, {"error": "Pandora kapalı: brain.yaml'da pandora: ve memory_db gerekli"})
@@ -1300,6 +1333,8 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 return self._json(400, {"error": str(exc)})
             if not isinstance(data, dict):
                 return self._json(400, {"error": "JSON nesnesi gerekli"})
+            if any(isinstance(value, str) and len(value) > 10_000 for value in data.values()):
+                return self._json(400, {"error": "Bellek alanları en fazla 10000 karakter olabilir"})
             memory = memory_resource()
             if memory is None:
                 return self._json(404, {"error": "Bellek kaydı bulunamadı"})
