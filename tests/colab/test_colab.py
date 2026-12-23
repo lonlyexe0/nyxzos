@@ -224,9 +224,13 @@ def test_sft2_learn_pool_combines_review_and_sample_approved_package(tmp_path, m
     payload = package / "sft_training.jsonl.gz"
     with gzip.open(payload, "wt", encoding="utf-8") as stream:
         stream.write(json.dumps(package_row) + "\n")
+    content_digest = hashlib.sha256((json.dumps(package_row["messages"], ensure_ascii=False, sort_keys=True,
+                                               separators=(",", ":")) + "\n").encode("utf-8")).hexdigest()
     manifest = {"schema_version": "nyxzos-sft-package/1", "human_approval_required": True,
                 "file": payload.name, "sha256": hashlib.sha256(payload.read_bytes()).hexdigest(), "records": 1,
-                "pii_findings": 0, "approved_batches": [{"batch_id": "batch_004", "ready": True,
+                "content_sha256": content_digest, "pii_findings": 0,
+                "approved_batches": [{"batch_id": "batch_004", "producer_version": "test-v3",
+                    "records": 1, "review_sample_count": 1, "ready": True,
                     "quality_gates": {"ready": True, "sft_diversity": "passed", "sft_audit": "passed",
                                       "sft_lint": "passed"}}]}
     (package / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -254,6 +258,31 @@ def test_sft2_learn_pool_combines_review_and_sample_approved_package(tmp_path, m
     assert result["training_started"] is False and result["pool"]["combined_approved_records"] == 2
     assert "--dry-run" in captured["argv"] and "--pool" in captured["argv"]
     assert str(package) not in captured["argv"]  # package's approved records were merged into the checked pool
+
+
+def test_sft_package_content_hash_is_checked_after_payload_hash(tmp_path):
+    import gzip
+    import hashlib
+
+    package = tmp_path / "package"
+    package.mkdir()
+    row = {"id": "approved-1", "messages": [{"role": "user", "content": "Soru?"},
+           {"role": "assistant", "content": "Cevap."}], "human_onayi": True,
+           "parti_orneklem_onayi": True}
+    payload = package / "sft_training.jsonl.gz"
+    with gzip.open(payload, "wt", encoding="utf-8") as stream:
+        stream.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+    content_hash = hashlib.sha256((json.dumps(row["messages"], ensure_ascii=False, sort_keys=True,
+                                              separators=(",", ":")) + "\n").encode()).hexdigest()
+    manifest = {"schema_version": "nyxzos-sft-package/1", "human_approval_required": True,
+                "file": payload.name, "sha256": hashlib.sha256(payload.read_bytes()).hexdigest(),
+                "content_sha256": content_hash, "records": 1, "approved_batches": []}
+    (package / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert colab._read_sft_package_records(package) == [row]
+    manifest["content_sha256"] = "0" * 64
+    (package / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="content_sha256"):
+        colab._read_sft_package_records(package)
 
 
 def test_sft_sweep_real_mode_passes_27500_parent_same_shards_and_45m_budget(tmp_path, monkeypatch):

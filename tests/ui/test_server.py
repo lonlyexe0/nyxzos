@@ -472,7 +472,7 @@ def test_stats_experts_include_parameter_count_and_run_path_from_checkpoint_json
         stats = json.loads(request(base + "/api/stats")[2])
         by_key = {expert["key"]: expert for expert in stats["experts"]}
         assert by_key["dil"]["params"] == 4208
-        assert by_key["dil"]["run_dir"] == str(run.resolve())
+        assert by_key["dil"]["run_dir"] == run.name
         assert by_key["mat"]["params"] is None and by_key["mat"]["run_dir"] is None
     finally:
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
@@ -497,7 +497,7 @@ def test_stats_missing_or_invalid_checkpoint_metadata_returns_optional_nulls(tmp
         stats = json.loads(request(base + "/api/stats")[2])
         code = next(expert for expert in stats["experts"] if expert["key"] == "kod")
         assert code["params"] is None
-        assert code["run_dir"] == str(run.resolve())
+        assert code["run_dir"] == run.name
     finally:
         app.shutdown(); thread.join(); app.server_close(); app.store.close()
 
