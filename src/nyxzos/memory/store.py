@@ -33,6 +33,12 @@ _LAST_MS = 0
 _LAST_SEQ = 0
 
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_CONFLICT_NUM_RE = re.compile(r"(?<![^\W_])[+-]?\d+(?:[.,]\d+)?(?![^\W_])", re.UNICODE)
+_NEGATION_RE = re.compile(
+    r"\b(?:değil\w*|yok(?:tur)?|hayır|yanlış(?:tır)?|olmaz|olamaz|imkansız\w*|imkânsız\w*|"
+    r"[^\W\d_]{2,}(?:maz|mez|mıyor\w*|miyor\w*|muyor\w*|müyor\w*|madı\w*|medi\w*))\b",
+    re.UNICODE,
+)
 _BM25_K1 = 1.2
 _BM25_B = 0.75
 _BM25_IDF_EPS = 0.01
@@ -40,6 +46,64 @@ _MAX_QUERY_TERMS = 64
 _BUSY_TIMEOUT_MS = 10_000
 _VERIFICATION_STATUSES = frozenset({"dogrulandi", "dogrulanmadi", "celiskili", "yanlis"})
 _NAMESPACES = frozenset({"user", "research"})
+
+
+def _normalize_conflict_numbers(text: str) -> tuple[str, ...]:
+    out: list[str] = []
+    for raw in _CONFLICT_NUM_RE.findall(text):
+        norm = raw.replace(",", ".").lstrip("+")
+        try:
+            val = float(norm)
+            out.append(f"{val:g}")
+        except ValueError:
+            out.append(norm)
+    return tuple(out)
+
+
+def _has_negation_polarity(norm_text: str) -> bool:
+    return bool(_NEGATION_RE.search(norm_text))
+
+
+def _texts_contradict(
+    old_text: str,
+    new_text: str,
+    old_status: str,
+    new_status: str,
+) -> bool:
+    """Aynı özne (subject_key) altındaki iki kaydın çelişip çelişmediğini belirler."""
+    old_norm = _normalize_for_fts(old_text)
+    new_norm = _normalize_for_fts(new_text)
+    old_terms = set(_WORD_RE.findall(old_norm))
+    new_terms = set(_WORD_RE.findall(new_norm))
+    similarity = len(new_terms & old_terms) / max(1, len(new_terms | old_terms))
+    if similarity < 0.35:
+        return False
+
+    # 1) Karşıt doğrulama durumları (mevcut sözleşme)
+    comparable_statuses = {"dogrulandi", "yanlis", "dogrulanmadi", "celiskili"}
+    if old_status != new_status and old_status in comparable_statuses and new_status in comparable_statuses:
+        if not (old_status == "celiskili" and new_status == "celiskili"):
+            return True
+
+    # 2) Sayısal değer çelişkisi (ör. nüfus 12000 vs 45000, sıcaklık 450 vs 120)
+    old_nums = _normalize_conflict_numbers(old_norm)
+    new_nums = _normalize_conflict_numbers(new_norm)
+    if old_nums and new_nums and old_nums != new_nums:
+        old_alpha = {t for t in old_terms if not t.isdigit()}
+        new_alpha = {t for t in new_terms if not t.isdigit()}
+        alpha_sim = len(old_alpha & new_alpha) / max(1, len(old_alpha | new_alpha))
+        if alpha_sim >= 0.45:
+            return True
+
+    # 3) Açık olumsuzluk / kutup çelişkisi (ör. gözlemler vs gözlemlemez, var vs yok, doğru vs değil)
+    if _has_negation_polarity(old_norm) != _has_negation_polarity(new_norm):
+        old_stems = {t[:5] for t in old_terms if len(t) >= 3 and not _NEGATION_RE.fullmatch(t)}
+        new_stems = {t[:5] for t in new_terms if len(t) >= 3 and not _NEGATION_RE.fullmatch(t)}
+        stem_sim = len(old_stems & new_stems) / max(1, len(old_stems | new_stems))
+        if stem_sim >= 0.40:
+            return True
+
+    return False
 
 
 def uuid7() -> str:
@@ -153,6 +217,8 @@ class MemoryStore:
         self._conn.row_factory = sqlite3.Row
         self.last_purge_info: dict[str, Any] | None = None
         self._wal_cleanup_pending: bool = False
+        # (data_version, n_docs, total_word_count, has_pending_outbox, has_tombstones)
+        self._stats_cache: tuple[int, int, int, bool, bool] | None = None
         try:
             self._init_db()
             if self._hybrid:
@@ -220,6 +286,34 @@ class MemoryStore:
                 if column not in existing_columns:
                     self._conn.execute(f"ALTER TABLE records ADD COLUMN {column} {sql_type}")
             self._conn.execute("CREATE INDEX IF NOT EXISTS idx_records_namespace_kind ON records(namespace, kind, created_at DESC)")
+            self._conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_records_active_subject
+                ON records(namespace, subject_key, created_at DESC)
+                WHERE tombstoned_at IS NULL AND subject_key != ''
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_records_active_retention
+                ON records(retention_until)
+                WHERE tombstoned_at IS NULL AND retention_until IS NOT NULL
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_records_active_short_term
+                ON records(created_at)
+                WHERE tombstoned_at IS NULL AND kind = 'kisa_sureli'
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_records_active_ns_created
+                ON records(namespace, created_at DESC)
+                WHERE tombstoned_at IS NULL
+                """
+            )
             self._conn.execute(
                 "CREATE TABLE IF NOT EXISTS retention_archive (id TEXT PRIMARY KEY, namespace TEXT NOT NULL, "
                 "archived_at INTEGER NOT NULL, record_json TEXT NOT NULL)"
@@ -376,16 +470,109 @@ class MemoryStore:
             return int(row["vec_id"]) if row is not None else None
 
     @contextmanager
-    def _tx(self) -> Iterator[None]:
+    def _tx(self, *, _preserve_stats: bool = False) -> Iterator[None]:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield
                 self._conn.execute("COMMIT")
+                if not _preserve_stats:
+                    self._stats_cache = None
             except Exception:
                 if self._conn.in_transaction:
                     self._conn.execute("ROLLBACK")
+                self._stats_cache = None
                 raise
+
+    def _data_version(self) -> int:
+        return int(self._conn.execute("PRAGMA data_version").fetchone()[0])
+
+    @staticmethod
+    def _approx_word_count(text: str) -> int:
+        stripped = text.strip()
+        return stripped.count(" ") + 1 if stripped else 1
+
+    def _get_corpus_stats(self) -> tuple[int, float, bool, bool]:
+        """Aktif belge sayısı ve ortalama belge uzunluğunu PRAGMA data_version uyumlu önbellekten döner."""
+        dv = self._data_version()
+        cached = self._stats_cache
+        if cached is not None and cached[0] == dv:
+            _dv, n_docs, total_dl, has_outbox, has_tombs = cached
+            avg_dl = (total_dl / n_docs) if n_docs > 0 else 1.0
+            return n_docs, max(avg_dl, 1.0), has_outbox, has_tombs
+
+        has_outbox = (
+            self._conn.execute("SELECT 1 FROM deletion_outbox WHERE status != 'done' LIMIT 1").fetchone() is not None
+        )
+        has_tombs = (
+            self._conn.execute("SELECT 1 FROM records WHERE tombstoned_at IS NOT NULL LIMIT 1").fetchone() is not None
+        )
+        if has_outbox:
+            stat = self._conn.execute(
+                """
+                SELECT COUNT(*) AS n_docs,
+                       COALESCE(SUM(LENGTH(TRIM(r.text)) - LENGTH(REPLACE(TRIM(r.text), ' ', '')) + 1), 0) AS sum_dl
+                FROM records r
+                LEFT JOIN deletion_outbox o
+                       ON o.record_id = r.id AND o.status != 'done'
+                WHERE r.tombstoned_at IS NULL
+                  AND o.outbox_id IS NULL
+                """
+            ).fetchone()
+        else:
+            stat = self._conn.execute(
+                """
+                SELECT COUNT(*) AS n_docs,
+                       COALESCE(SUM(LENGTH(TRIM(text)) - LENGTH(REPLACE(TRIM(text), ' ', '')) + 1), 0) AS sum_dl
+                FROM records
+                WHERE tombstoned_at IS NULL
+                """
+            ).fetchone()
+        n_docs = int(stat["n_docs"] or 0)
+        total_dl = int(stat["sum_dl"] or 0)
+        self._stats_cache = (dv, n_docs, total_dl, has_outbox, has_tombs)
+        avg_dl = (total_dl / n_docs) if n_docs > 0 else 1.0
+        return n_docs, max(avg_dl, 1.0), has_outbox, has_tombs
+
+    def find_by_subject(
+        self,
+        subject_key: str,
+        *,
+        namespace: str = "user",
+        kind: str | None = None,
+        limit: int = 64,
+    ) -> list[dict[str, Any]]:
+        """Aktif kayıtları indeksli (namespace, subject_key) üzerinden O(log N) ile getirir."""
+        if namespace not in _NAMESPACES:
+            raise ValueError("namespace user veya research olmalı")
+        if not subject_key:
+            return []
+        params: list[Any] = [namespace, str(subject_key)]
+        kind_clause = ""
+        if kind is not None:
+            kind_clause = "AND r.kind = ?"
+            params.append(kind)
+        params.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT r.id, r.text, r.kind, r.source, r.created_at, r.namespace, r.verified_at,
+                       r.confidence, r.expert, r.importance, r.verification_status, r.conflicts_json,
+                       r.retention_until, r.retention_policy, r.subject_key, r.meta_json
+                FROM records r
+                LEFT JOIN deletion_outbox o
+                       ON o.record_id = r.id AND o.status != 'done'
+                WHERE r.namespace = ?
+                  AND r.subject_key = ?
+                  AND r.tombstoned_at IS NULL
+                  AND o.outbox_id IS NULL
+                  {kind_clause}
+                ORDER BY r.created_at DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+            return [self._public_record(row) for row in rows]
 
     def close(self) -> None:
         with self._lock:
@@ -434,27 +621,27 @@ class MemoryStore:
             vec_id: int | None = None
             subj = subject_key or (meta or {}).get("subject_key") or " ".join(_extract_query_terms(text)[:3])
 
-            # Aynı özne + güçlü FTS benzerliği altında karşıt doğrulama durumları
-            # varsa iki tarafı da çatışmalı işaretle; namespace sınırı korunur.
+            # Aynı özne (indeksli lookup) altında karşıt doğrulama durumu, sayısal değer veya
+            # olumsuzluk kutbu çelişkisi varsa iki tarafı da çatışmalı işaretle; namespace korunur.
             conflicts: list[str] = []
             if subj:
-                candidates = self.search(str(subj), k=8, namespace=namespace)
-                new_terms = set(_extract_query_terms(text))
+                candidates = self.find_by_subject(str(subj), namespace=namespace, limit=32)
                 for candidate in candidates:
-                    old_terms = set(_extract_query_terms(str(candidate.get("text", ""))))
-                    similarity = len(new_terms & old_terms) / max(1, len(new_terms | old_terms))
-                    if (candidate.get("subject_key") != subj or candidate.get("id") == rid
-                            or similarity < 0.35):
+                    if candidate.get("id") == rid:
                         continue
-                    if candidate.get("verification_status") != verification_status and \
-                            candidate.get("verification_status") in {"dogrulandi", "yanlis", "dogrulanmadi"} and \
-                            verification_status in {"dogrulandi", "yanlis", "dogrulanmadi"}:
+                    if _texts_contradict(
+                        str(candidate.get("text", "")),
+                        text,
+                        str(candidate.get("verification_status", "")),
+                        verification_status,
+                    ):
                         conflicts.append(str(candidate["id"]))
                 if conflicts:
                     verification_status = "celiskili"
                     confidence_value = min(confidence_value, 0.35)
 
-            with self._tx():
+            cached_before = self._stats_cache
+            with self._tx(_preserve_stats=True):
                 self._conn.execute(
                     """
                     INSERT INTO records(id, text, kind, source, meta_json, created_at, namespace, verified_at,
@@ -484,6 +671,19 @@ class MemoryStore:
                         (rid, self._vector_index.dim, vec.astype(np.float32).tobytes(), self._embed_model, now_ms),
                     )
                     vec_id = int(cur.lastrowid)
+
+            if cached_before is not None:
+                dv = self._data_version()
+                if dv == cached_before[0]:
+                    self._stats_cache = (
+                        dv,
+                        cached_before[1] + 1,
+                        cached_before[2] + self._approx_word_count(text),
+                        cached_before[3],
+                        cached_before[4],
+                    )
+                else:
+                    self._stats_cache = None
 
             if vec is not None and vec_id is not None and self._vector_index is not None:
                 self._vector_index.add([vec_id], vec)
@@ -626,50 +826,68 @@ class MemoryStore:
             ns_clause = "AND r.namespace = ?"
             params.append(namespace)
 
-        # Eşleşen tüm aktif kayıtları çekip nihai BM25 skoruyla sıraladıktan sonra k uygula
-        # (erken SQL LIMIT, SQLite'ın kırpılmış IDF'si yüzünden en iyi kaydı eleyebilir).
-        rows = self._conn.execute(
-            f"""
-            SELECT r.id, r.text, f.content AS fts_content, bm25(records_fts) AS bm25_rank,
-                   r.kind, r.source, r.created_at, r.namespace, r.verified_at, r.confidence, r.expert,
-                   r.importance, r.verification_status, r.conflicts_json, r.retention_until,
-                   r.retention_policy, r.subject_key
-            FROM records_fts f
-            JOIN records r ON r.id = f.record_id
-            LEFT JOIN deletion_outbox o
-                   ON o.record_id = r.id AND o.status != 'done'
-            WHERE records_fts MATCH ?
-              AND r.tombstoned_at IS NULL
-              AND o.outbox_id IS NULL
-              {kind_clause}
-              {ns_clause}
-            ORDER BY bm25_rank ASC, r.created_at DESC
-            """,
-            params,
-        ).fetchall()
+        candidate_limit = max(k * 25, 250)
+        n_docs_cached, avg_dl, has_outbox, has_tombs = self._get_corpus_stats()
+
+        # SQLite FTS5'in C-seviyesi bm25 sıralamasıyla en iyi adayları (en az 250) çekip
+        # ardından Python'da kesin pozitif yumuşatılmış BM25 ile yeniden puanla.
+        if has_outbox:
+            rows = self._conn.execute(
+                f"""
+                SELECT r.id, r.text, f.content AS fts_content, bm25(records_fts) AS bm25_rank,
+                       r.kind, r.source, r.created_at, r.namespace, r.verified_at, r.confidence, r.expert,
+                       r.importance, r.verification_status, r.conflicts_json, r.retention_until,
+                       r.retention_policy, r.subject_key
+                FROM records_fts f
+                JOIN records r ON r.id = f.record_id
+                LEFT JOIN deletion_outbox o
+                       ON o.record_id = r.id AND o.status != 'done'
+                WHERE records_fts MATCH ?
+                  AND r.tombstoned_at IS NULL
+                  AND o.outbox_id IS NULL
+                  {kind_clause}
+                  {ns_clause}
+                ORDER BY bm25_rank ASC, r.created_at DESC
+                LIMIT ?
+                """,
+                (*params, candidate_limit),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                f"""
+                SELECT r.id, r.text, f.content AS fts_content, bm25(records_fts) AS bm25_rank,
+                       r.kind, r.source, r.created_at, r.namespace, r.verified_at, r.confidence, r.expert,
+                       r.importance, r.verification_status, r.conflicts_json, r.retention_until,
+                       r.retention_policy, r.subject_key
+                FROM records_fts f
+                JOIN records r ON r.id = f.record_id
+                WHERE records_fts MATCH ?
+                  AND r.tombstoned_at IS NULL
+                  {kind_clause}
+                  {ns_clause}
+                ORDER BY bm25_rank ASC, r.created_at DESC
+                LIMIT ?
+                """,
+                (*params, candidate_limit),
+            ).fetchall()
 
         if not rows:
             return []
 
-        stat = self._conn.execute(
-            """
-            SELECT COUNT(*) AS n_docs,
-                   AVG(LENGTH(TRIM(r.text)) - LENGTH(REPLACE(TRIM(r.text), ' ', '')) + 1) AS avg_dl
-            FROM records r
-            LEFT JOIN deletion_outbox o
-                   ON o.record_id = r.id AND o.status != 'done'
-            WHERE r.tombstoned_at IS NULL
-              AND o.outbox_id IS NULL
-            """
-        ).fetchone()
-        n_docs = max(int(stat["n_docs"] or 0), len(rows))
-        avg_dl = max(float(stat["avg_dl"] or 1.0), 1.0)
+        n_docs = max(n_docs_cached, len(rows))
 
         unique_terms = list(dict.fromkeys(terms))
         idf_map: dict[str, float] = {}
         for term in unique_terms:
-            if len(unique_terms) == 1 and kind is None:
+            if len(unique_terms) == 1 and kind is None and namespace is None and len(rows) < candidate_limit:
                 df_raw = len(rows)
+            elif not has_outbox and not has_tombs:
+                df_raw = int(
+                    self._conn.execute(
+                        "SELECT COUNT(*) FROM records_fts WHERE records_fts MATCH ?",
+                        (_fts_prefix_expr(term),),
+                    ).fetchone()[0]
+                )
             else:
                 df_raw = int(
                     self._conn.execute(
@@ -976,31 +1194,114 @@ class MemoryStore:
             if prior is not None:
                 return {"run_day": run_day, "deleted": int(prior[0]), "archived": int(prior[1]), "skipped": True}
             cutoff = now - ttl
-            rows = self._conn.execute(
-                "SELECT * FROM records WHERE tombstoned_at IS NULL AND ((kind='kisa_sureli' AND created_at<=?) "
-                "OR (retention_until IS NOT NULL AND retention_until<=? AND retention_policy IN "
-                "('delete_after_expiry','delete','archive_after_expiry','archive'))) ORDER BY created_at",
-                (cutoff, now),
+            # İki ayrı indeksli sorgu (idx_records_active_short_term ve idx_records_active_retention)
+            # OR birleşimindeki tam tablo taramasını önler.
+            short_rows = self._conn.execute(
+                "SELECT * FROM records WHERE tombstoned_at IS NULL AND kind='kisa_sureli' AND created_at<=?",
+                (cutoff,),
             ).fetchall()
-            deleted = archived = 0
+            ret_rows = self._conn.execute(
+                "SELECT * FROM records WHERE tombstoned_at IS NULL AND retention_until IS NOT NULL "
+                "AND retention_until<=? AND retention_policy IN "
+                "('delete_after_expiry','delete','archive_after_expiry','archive')",
+                (now,),
+            ).fetchall()
+            seen_ids: set[str] = set()
+            rows: list[sqlite3.Row] = []
+            for row in (*short_rows, *ret_rows):
+                rid = str(row["id"])
+                if rid not in seen_ids:
+                    seen_ids.add(rid)
+                    rows.append(row)
+            rows.sort(key=lambda r: int(r["created_at"]))
+
+            archive_payload: list[tuple[str, str, int, str]] = []
+            delete_ids: list[str] = []
             for row in rows:
+                rid = str(row["id"])
                 policy = str(row["retention_policy"] or "keep")
-                should_archive = policy in {"archive_after_expiry", "archive"}
-                if should_archive:
+                if policy in {"archive_after_expiry", "archive"}:
                     snapshot = {key: row[key] for key in row.keys()}
-                    self._conn.execute(
-                        "INSERT OR IGNORE INTO retention_archive(id,namespace,archived_at,record_json) VALUES(?,?,?,?)",
-                        (row["id"], row["namespace"], now, json.dumps(snapshot, ensure_ascii=False)),
+                    archive_payload.append((rid, str(row["namespace"]), now, json.dumps(snapshot, ensure_ascii=False)))
+                delete_ids.append(rid)
+
+            deleted, archived = self._delete_batch_locked(
+                delete_ids,
+                now_ms=now,
+                archive_rows=archive_payload,
+                maintenance_row=(run_day, now, ttl),
+            )
+            return {"run_day": run_day, "deleted": deleted, "archived": archived, "skipped": False}
+
+    def _delete_batch_locked(
+        self,
+        ids: list[str],
+        *,
+        now_ms: int,
+        archive_rows: list[tuple[str, str, int, str]] | None = None,
+        maintenance_row: tuple[str, int, int] | None = None,
+    ) -> tuple[int, int]:
+        """Birden fazla kaydı tek atomik transaction'da arşivler, tombstone işaretler ve outbox'a yazar."""
+        removed_vids: list[int] = []
+        deleted = 0
+        archived = len(archive_rows or ())
+        with self._tx():
+            if archive_rows:
+                self._conn.executemany(
+                    "INSERT OR IGNORE INTO retention_archive(id,namespace,archived_at,record_json) VALUES(?,?,?,?)",
+                    archive_rows,
+                )
+            if ids:
+                chunk_size = 500
+                active_ids: list[str] = []
+                for start in range(0, len(ids), chunk_size):
+                    chunk = ids[start : start + chunk_size]
+                    ph = ",".join("?" for _ in chunk)
+                    found = self._conn.execute(
+                        f"SELECT id FROM records WHERE tombstoned_at IS NULL AND id IN ({ph})",
+                        chunk,
+                    ).fetchall()
+                    active_ids.extend(str(r[0]) for r in found)
+                deleted = len(active_ids)
+                if active_ids:
+                    self._conn.executemany(
+                        "UPDATE records SET tombstoned_at = ? WHERE id = ? AND tombstoned_at IS NULL",
+                        [(now_ms, rid) for rid in active_ids],
                     )
-                    archived += 1
-                if self.delete(str(row["id"])):
-                    deleted += 1
-            with self._tx():
+                    for start in range(0, len(active_ids), chunk_size):
+                        chunk = active_ids[start : start + chunk_size]
+                        ph = ",".join("?" for _ in chunk)
+                        vrows = self._conn.execute(
+                            f"SELECT vec_id FROM vector_id_map WHERE record_id IN ({ph})",
+                            chunk,
+                        ).fetchall()
+                        removed_vids.extend(int(r[0]) for r in vrows)
+                        if vrows:
+                            self._conn.execute(
+                                f"UPDATE vector_id_map SET tombstoned_at = ? WHERE record_id IN ({ph})",
+                                (now_ms, *chunk),
+                            )
+                    self._conn.executemany(
+                        """
+                        INSERT INTO deletion_outbox(record_id, status, created_at, completed_at)
+                        VALUES (?, 'pending', ?, NULL)
+                        ON CONFLICT(record_id) DO UPDATE SET
+                            status = 'pending',
+                            created_at = excluded.created_at,
+                            completed_at = NULL
+                        """,
+                        [(rid, now_ms) for rid in active_ids],
+                    )
+            if maintenance_row is not None:
+                run_day, ran_at, ttl = maintenance_row
                 self._conn.execute(
                     "INSERT OR IGNORE INTO retention_maintenance(run_day,ran_at,short_ttl_ms,deleted_count,archived_count) "
-                    "VALUES(?,?,?,?,?)", (run_day, now, ttl, deleted, archived)
+                    "VALUES(?,?,?,?,?)",
+                    (run_day, ran_at, ttl, deleted, archived),
                 )
-            return {"run_day": run_day, "deleted": deleted, "archived": archived, "skipped": False}
+        if removed_vids and self._vector_index is not None:
+            self._vector_index.remove(removed_vids)
+        return deleted, archived
 
     def export_namespace(self, namespace: str = "user") -> list[dict[str, Any]]:
         """Dışa aktarılabilir aktif ve arşivlenmiş kayıtları tek namespace ile sınırlar."""
@@ -1031,7 +1332,8 @@ class MemoryStore:
             archived = self._conn.execute(
                 "SELECT COUNT(*) FROM retention_archive WHERE namespace=?", (namespace,)
             ).fetchone()[0]
-            deleted = sum(1 for row in rows if self.delete(str(row["id"])))
+            now_ms = int(time.time() * 1000)
+            deleted, _ = self._delete_batch_locked([str(row["id"]) for row in rows], now_ms=now_ms)
             with self._tx():
                 self._conn.execute("DELETE FROM retention_archive WHERE namespace=?", (namespace,))
             self.purge()
@@ -1045,7 +1347,10 @@ class MemoryStore:
                 "SELECT id FROM records WHERE tombstoned_at IS NULL AND retention_until IS NOT NULL "
                 "AND retention_until <= ? AND retention_policy IN ('delete_after_expiry','delete')", (cutoff,)
             ).fetchall()
-        return sum(1 for row in rows if self.delete(str(row["id"])))
+            if not rows:
+                return 0
+            deleted, _ = self._delete_batch_locked([str(row["id"]) for row in rows], now_ms=cutoff)
+            return deleted
 
     def delete(self, rid: str) -> bool:
         """Tek transaction'da tombstone işaretler ve kalıcı silme kuyruğuna ekler."""

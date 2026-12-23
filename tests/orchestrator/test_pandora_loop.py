@@ -93,7 +93,9 @@ def test_web_research_end_to_end_with_untrusted_instructions_not_executed(site, 
     mem, journal, tmp = stores
     monkeypatch.chdir(tmp)
     keep = mem.add("Kullanıcı notu: yarın toplantı var.", kind="note", source="kullanici")
-    web = ReadOnlyResearchClient(enabled=True, allowed_domains=["127.0.0.1"], request_budget=10)
+    web = ReadOnlyResearchClient(
+        enabled=True, allowed_domains=["127.0.0.1"], request_budget=10, allow_loopback=True
+    )
     loop = PandoraLoop(mem, journal, web=web, web_urls=[site + "/a.html", site + "/b.html", site + "/gizli/x.html"],
                        cooldown_path=tmp / "cd.sqlite")
     b = _brain(mem, loop)
@@ -123,7 +125,7 @@ def test_web_research_end_to_end_with_untrusted_instructions_not_executed(site, 
 
 def test_single_source_not_verified_and_web_disabled_local_path(site, stores):
     mem, journal, tmp = stores
-    web = ReadOnlyResearchClient(enabled=True, allowed_domains=["127.0.0.1"])
+    web = ReadOnlyResearchClient(enabled=True, allowed_domains=["127.0.0.1"], allow_loopback=True)
     loop = PandoraLoop(mem, journal, web=web, web_urls=[site + "/tek.html"], cooldown_path=tmp / "cd.sqlite")
     loop.enqueue("Velmora-0007 gölünün derinliği kaç metre?")
     ev = loop.step()

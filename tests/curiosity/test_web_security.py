@@ -180,9 +180,59 @@ def test_prompt_injection_control_tokens_zwsp_and_title_tagging() -> None:
         ),
     })
     try:
-        client = ReadOnlyResearchClient(enabled=True, allowed_domains=["127.0.0.1"], allow_private_ips=True)
+        client = ReadOnlyResearchClient(enabled=True, allowed_domains=["127.0.0.1"], allow_loopback=True)
         doc = client.fetch(f"http://127.0.0.1:{port}/title_inj")
         assert "instruction_like" in doc["safety_labels"]
         assert "control_token" in doc["safety_labels"]
+    finally:
+        _stop_server(srv, thread)
+
+
+def test_allow_loopback_is_code_only_and_keeps_private_ips_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Varsayılan yapılandırma ortam değişkenleriyle gevşemez ve 127.0.0.1'i reddeder;
+    kod içinden allow_loopback=True yalnız loopback'e izin verir, diğer özel IP'leri engeller."""
+    for env_key in ("NYXZOS_ALLOW_LOOPBACK", "ALLOW_LOOPBACK", "NYXZOS_ALLOW_PRIVATE_IPS", "ALLOW_PRIVATE_IPS"):
+        monkeypatch.setenv(env_key, "1")
+
+    srv, thread, port = _start_server({
+        "/robots.txt": (200, {"Content-Type": "text/plain"}, b"User-agent: *\nAllow: /\n"),
+        "/ok": (200, {"Content-Type": "text/plain; charset=utf-8"}, b"Yerel test yaniti."),
+    })
+    try:
+        # 1) Varsayılan istemci (ortam değişkenlerine rağmen) 127.0.0.1'i reddeder.
+        default_client = ReadOnlyResearchClient(enabled=True, allowed_domains=["127.0.0.1"])
+        assert default_client.allow_loopback is False
+        assert default_client.allow_private_ips is False
+        with pytest.raises(ResearchFetchError):
+            default_client.fetch(f"http://127.0.0.1:{port}/ok")
+
+        # 2) Kod içi allow_loopback=True yalnız izin listesindeki loopback adresini okur.
+        lb_client = ReadOnlyResearchClient(enabled=True, allowed_domains=["127.0.0.1"], allow_loopback=True)
+        doc = lb_client.fetch(f"http://127.0.0.1:{port}/ok")
+        assert doc["text"] == "Yerel test yaniti."
+
+        # 3) allow_loopback=True iken 127.0.0.1 izin listesinde değilse hâlâ reddedilir.
+        wrong_domain = ReadOnlyResearchClient(enabled=True, allowed_domains=["example.org"], allow_loopback=True)
+        with pytest.raises(ResearchFetchError, match="izin listesinde değil"):
+            wrong_domain.fetch(f"http://127.0.0.1:{port}/ok")
+        # Non-loopback alan adında standart dışı port hâlâ engelli.
+        with pytest.raises(ResearchFetchError, match="İzin verilmeyen port"):
+            wrong_domain._validated("http://example.org:8080/page")
+
+        # 4) allow_loopback=True özel/metadata/link-local IP'leri (sabit veya DNS) hâlâ reddeder.
+        for non_lb_ip in ("169.254.169.254", "10.0.0.1", "192.168.1.1", "fe80::1", "fc00::1"):
+            c = ReadOnlyResearchClient(enabled=True, allowed_domains=[non_lb_ip], allow_loopback=True)
+            url = f"http://[{non_lb_ip}]/" if ":" in non_lb_ip else f"http://{non_lb_ip}/"
+            with pytest.raises(ResearchFetchError, match="IP sabitleri"):
+                c._validated(url)
+
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, p, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("169.254.169.254", int(p)))],
+        )
+        rebind_lb = ReadOnlyResearchClient(enabled=True, allowed_domains=["meta.example"], allow_loopback=True)
+        with pytest.raises(ResearchFetchError, match="Özel/yerel IP"):
+            rebind_lb.fetch("http://meta.example/latest/meta-data/")
     finally:
         _stop_server(srv, thread)

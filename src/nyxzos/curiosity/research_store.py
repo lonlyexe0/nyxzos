@@ -176,10 +176,16 @@ class ResearchJournal:
                              "source_verification_gate": source_gate} if source_gate is not None else
                        {"research_id": rid, "claim_value": claim_value})
             if conflict_rows:
-                for record in memory.list_records(kind="research", namespace="research", limit=100_000):
-                    if record.get("subject_key") == claim_key:
-                        memory.update_record(record["id"], verification_status="celiskili", confidence=min(
-                            float(record.get("confidence", 0.35)), 0.35))
+                find_by_subject = getattr(memory, "find_by_subject", None)
+                matching = (
+                    find_by_subject(claim_key, namespace="research", kind="research")
+                    if callable(find_by_subject)
+                    else [r for r in memory.list_records(kind="research", namespace="research", limit=100_000)
+                          if r.get("subject_key") == claim_key]
+                )
+                for record in matching:
+                    memory.update_record(record["id"], verification_status="celiskili", confidence=min(
+                        float(record.get("confidence", 0.35)), 0.35))
         return rid
 
     def get(self, research_id: str) -> dict[str, Any] | None:
