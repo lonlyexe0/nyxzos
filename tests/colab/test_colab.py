@@ -97,11 +97,29 @@ def test_sft2_is_optional_and_dry_run_writes_minimal_chain_plan(tmp_path):
     assert "sft2" in colab.OPTIONAL_STEPS
     assert result[0]["status"] == "done"
     assert plan["training_started"] is False
-    assert plan["stages"] == ["sft_sweep", "kalliope_sft", "sft_sonrasi"]
+    assert plan["stages"] == ["sft_sweep", "kalliope_sft", "sft_sonrasi", "learn --dry-run"]
     assert plan["replay_ratio"] == 0.20
     sweep_plan = json.loads((tmp_path / "out" / "sft2" / "sft_sweep" / "sft_sweep.json").read_text(
         encoding="utf-8"))
     assert sweep_plan["model_params"] < 20_000_000 and sweep_plan["training_started"] is False
+
+
+def test_sft2_dry_run_resumes_after_sweep_phase_from_persisted_marker(tmp_path, monkeypatch):
+    package = tmp_path / "package.jsonl"
+    package.write_text("{}\n", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(colab, "_run_sft_sweep", lambda ctx: calls.append(ctx.step_out) or
+                        {"status": "dry_run_plan", "training_started": False})
+    ctx = colab.StepContext(tmp_path, tmp_path / "sft2", True, False, colab.FIXTURES, package)
+    first = colab._run_sft2(ctx)
+    assert calls == [ctx.step_out / "sft_sweep"]
+    # A fresh session sees the persisted sweep marker and continues the remaining phases.
+    calls.clear()
+    second = colab._run_sft2(colab.StepContext(tmp_path, ctx.step_out, True, True,
+                                               colab.FIXTURES, package))
+    assert second["status"] == "dry_run_plan" and not calls
+    for name in ("sweep", "sft", "post", "learn"):
+        assert (ctx.step_out / f"{name}.dry.phase.done").is_file()
 
 
 def test_sft2_real_chain_uses_sweep_recommendation_and_resumes_completed_phases(tmp_path, monkeypatch):
@@ -127,19 +145,24 @@ def test_sft2_real_chain_uses_sweep_recommendation_and_resumes_completed_phases(
         result.write_text("{}", encoding="utf-8")
         return {"run_dir": str(ctx.step_out / "kalliope_sft")}
 
-    def post(ctx, _run, _root):
+    def post(ctx, _run, _root, _package=None):
         calls.append(("post", ctx.step_out))
         return {"summary": "fixture"}
+
+    def learn_dry(ctx, _run, _package):
+        calls.append(("learn-dry", ctx.step_out))
+        return {"durum": "kuru_calistirma", "training_started": False}
 
     monkeypatch.setattr(colab, "_run_sft_sweep", sweep)
     monkeypatch.setattr(colab, "_run_kalliope_sft", sft)
     monkeypatch.setattr(colab, "_run_sft2_post", post)
+    monkeypatch.setattr(colab, "_run_sft2_learn_dry", learn_dry)
     ctx = colab.StepContext(tmp_path / "out", tmp_path / "out" / "sft2", False, False,
                             colab.FIXTURES, package)
     result = colab._run_sft2(ctx)
     assert result["recommendation"] == {"lr": 1e-5, "steps": 321}
     assert calls[0][0] == "sweep" and calls[1] == ("sft", package, 1e-5, 321)
-    assert calls[2][0] == "post"
+    assert calls[2][0] == "post" and calls[3][0] == "learn-dry"
     calls.clear()
     resumed = colab._run_sft2(colab.StepContext(ctx.out, ctx.step_out, False, True,
                                                 ctx.fixture_dir, package))
@@ -164,6 +187,54 @@ def test_sft_package_accepts_prepared_shards_and_rejects_wrong_kind(tmp_path):
     (package / "index.json").write_text('{"kind":"text"}', encoding="utf-8")
     with pytest.raises(ValueError, match="kind='sft'"):
         colab._prepare_sft_package(package, tok="unused", out=tmp_path / "out")
+
+
+def test_sft2_learn_pool_combines_review_and_sample_approved_package(tmp_path, monkeypatch):
+    import gzip
+    import hashlib
+
+    review_row = {"id": "review-1", "messages": [{"role": "user", "content": "Soru?"},
+                   {"role": "assistant", "content": "Cevap."}], "kaynak": "local", "lisans": "CC BY 4.0",
+                   "yazar_turu": "insan", "kisisel_veri_temizlendi": True, "kategori": "soru-cevap",
+                   "human_onayi": True, "insan_onayi": True, "origin": "reviewed-local-source",
+                   "family_id": "review-1", "meta": {"review": {"status": "approved", "consent": True}}}
+    pool_path = tmp_path / "pool.jsonl"
+    pool_path.write_text(json.dumps(review_row) + "\n", encoding="utf-8")
+    package_row = {**review_row, "id": "batch-1", "origin": "programatik", "parti_orneklem_onayi": True,
+                   "review_label": "parti_orneklem_onayi", "meta": {"review": {"status": "approved"}}}
+    package = tmp_path / "package"
+    package.mkdir()
+    payload = package / "sft_training.jsonl.gz"
+    with gzip.open(payload, "wt", encoding="utf-8") as stream:
+        stream.write(json.dumps(package_row) + "\n")
+    manifest = {"schema_version": "nyxzos-sft-package/1", "human_approval_required": True,
+                "file": payload.name, "sha256": hashlib.sha256(payload.read_bytes()).hexdigest(), "records": 1,
+                "pii_findings": 0}
+    (package / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert colab._sft_package_count(package) == 1
+    prepared_input = {}
+    def fake_prepare(argv):
+        prepared_input["input"] = Path(argv[argv.index("--input") + 1])
+        assert prepared_input["input"].is_file()
+    shards = colab._prepare_sft_package(package, tok="fixture-tokenizer", out=tmp_path / "prepared",
+                                        prepare_sft_main=fake_prepare)
+    assert shards == tmp_path / "prepared" and json.loads(prepared_input["input"].read_text())["id"] == "batch-1"
+    info = colab._combine_sft2_learn_pool(pool_path, package, tmp_path / "combined.jsonl")
+    assert info["review_pool_records"] == 1 and info["sft_package_records"] == 1
+    from nyxzos.train.learn import load_pool
+    assert len(load_pool(tmp_path / "combined.jsonl")["records"]) == 2
+    replay = tmp_path / "replay"
+    replay.mkdir()
+    monkeypatch.setenv("NYXZOS_LEARN_POOL", str(pool_path))
+    monkeypatch.setenv("NYXZOS_SFT_REPLAY_DATA", str(replay))
+    captured = {}
+    import nyxzos.train.learn as learn_module
+    monkeypatch.setattr(learn_module, "main", lambda argv: captured.update(argv=argv) or 0)
+    result = colab._run_sft2_learn_dry(colab.StepContext(tmp_path, tmp_path / "sft2", False, False,
+                                                        colab.FIXTURES), tmp_path / "sft-run", package)
+    assert result["training_started"] is False and result["pool"]["combined_approved_records"] == 2
+    assert "--dry-run" in captured["argv"] and "--pool" in captured["argv"]
+    assert str(package) not in captured["argv"]  # package's approved records were merged into the checked pool
 
 
 def test_sft_sweep_real_mode_passes_27500_parent_same_shards_and_45m_budget(tmp_path, monkeypatch):

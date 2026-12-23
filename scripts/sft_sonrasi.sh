@@ -61,18 +61,31 @@ if (( FORGETTING_RC > 1 )); then
 fi
 
 EVAL_DATA="${NYXZOS_SFT_EVAL_DIR:-tests/fixtures/eval_v5}"
-MAX_PER_CAT="${NYXZOS_SFT_PER_CATEGORY:-5}"
+MAX_PER_CAT="${NYXZOS_SFT_PER_CATEGORY:-30}"
+if (( MAX_PER_CAT < 30 )); then MAX_PER_CAT=30; fi
+EVAL_SEED="${NYXZOS_SFT_EVAL_SEED:-1234}"
 MAX_NEW="${NYXZOS_SFT_MAX_NEW:-48}"
 for spec in "base:$BASE" "sft:$RUN"; do
   label="${spec%%:*}"
   path="${spec#*:}"
   "$P" -m nyxzos.eval.dialog --run "$path" --out "$OUT/dialog_$label" --data "$EVAL_DATA" \
-    --max-per-cat "$MAX_PER_CAT" --max-new "$MAX_NEW" --calibrate
+    --max-per-cat "$MAX_PER_CAT" --min-per-cat 30 --max-new "$MAX_NEW" --seed "$EVAL_SEED" --calibrate
 done
+
+# Blind paired review: A/B position is deterministic but randomized per prompt; the mapping is kept in a separate key.
+"$P" - "$OUT/dialog_base/dialog.json" "$OUT/dialog_sft/dialog.json" "$OUT/human_review_ab.csv" "$EVAL_SEED" <<'PY'
+import json, os, sys
+from pathlib import Path
+from nyxzos.eval.dialog import write_blind_ab_csv
+base, sft, out = (Path(value) for value in sys.argv[1:4])
+seed = int(sys.argv[4])
+write_blind_ab_csv(json.loads(base.read_text(encoding="utf-8")),
+                   json.loads(sft.read_text(encoding="utf-8")), out, seed=seed)
+PY
 
 BRAINC="${NYXZOS_SFT_BRAIN_CONFIG:-configs/brain_v5.yaml}"
 "$P" - "$BRAINC" "$RUN" "$OUT" <<'PY'
-import json, sys
+import json, os, sys
 from pathlib import Path
 import yaml
 from nyxzos.orchestrator import Brain
@@ -168,37 +181,84 @@ finally:
 PY
 
 "$P" - "$BASE" "$RUN" "$OUT" "$FORGETTING_RC" <<'PY'
-import json, sys
+import json, os, sys
 from pathlib import Path
 base, run, out, rc = sys.argv[1], sys.argv[2], Path(sys.argv[3]), int(sys.argv[4])
 forgetting = json.loads((out / "forgetting.json").read_text(encoding="utf-8"))
 dialog_base = json.loads((out / "dialog_base" / "dialog.json").read_text(encoding="utf-8"))
 dialog_sft = json.loads((out / "dialog_sft" / "dialog.json").read_text(encoding="utf-8"))
 brain = json.loads((out / "brain_scenarios.json").read_text(encoding="utf-8"))
-comparison = forgetting["comparison"]
-after = forgetting["after"]
-limits = comparison["thresholds"]
-rule = (f"en kötü düşüş <= {limits['accept_max_drop']} yp kabul; "
-        f"{limits['accept_max_drop']}–{limits['review_max_drop']} yp inceleme; "
-        f"> {limits['review_max_drop']} yp yalnız ayrık Wilson ile rollback; "
-        f"küçük örneklem uyarısı N < {limits['small_sample_warning_n']}")
+from nyxzos.train.learn import decide, knowledge_items, knowledge_score, load_policy, load_pool
+
+policy = load_policy("configs/learn_policy.yaml")
+before = dict(forgetting["before"])
+after = dict(forgetting["after"])
+before["dialog_v5"] = {"abstain": dialog_base.get("abstain", {})}
+after["dialog_v5"] = {"abstain": dialog_sft.get("abstain", {})}
+pool_path = os.environ.get("NYXZOS_LEARN_POOL")
+learn_decision = None
+if pool_path:
+    pool_for_eval = Path(pool_path)
+    package_path = os.environ.get("NYXZOS_SFT_PACKAGE")
+    if package_path:
+        from nyxzos.colab.__main__ import _combine_sft2_learn_pool
+        combined = out / "learn_eval_pool.jsonl"
+        _combine_sft2_learn_pool(pool_for_eval, Path(package_path), combined)
+        pool_for_eval = combined
+    pool_records = load_pool(pool_for_eval)["records"]
+    learn_items = knowledge_items(pool_records)
+    if not learn_items:
+        raise SystemExit("onayli havuzda puanlanabilir bilgi sorusu yok; kabul karari verilemez")
+    before["yeni_bilgi"] = knowledge_score(Path(base), learn_items, device="auto",
+        max_new=int(policy["eval"]["max_new"]), f1_correct=float(policy["accept"]["new_knowledge"]["f1_correct"]))
+    after["yeni_bilgi"] = knowledge_score(Path(run), learn_items, device="auto",
+        max_new=int(policy["eval"]["max_new"]), f1_correct=float(policy["accept"]["new_knowledge"]["f1_correct"]))
+    learn_decision = decide(before, after, policy)
+    decision = "accept" if learn_decision["accepted"] else (
+        "rollback" if learn_decision["eski_gorevler"]["decision"] == "rollback" else "review")
+    accepted = bool(learn_decision["accepted"])
+    decision_rule = "NYXZOS learn kabul kurali: yeni bilgi Wilson ayrik + eski gorev/esik + gereksiz reddetme"
+else:
+    decision, accepted = "review", False
+    decision_rule = "NYXZOS_LEARN_POOL yok; yeni bilgi Wilson kapisi olculemedi, otomatik kabul yok"
+    learn_decision = {"accepted": False, "nedenler": ["NYXZOS_LEARN_POOL verilmedi; yeni bilgi ölçümü yapılamadı"]}
+from nyxzos.train.checkpoint import latest_checkpoint
+from nyxzos.train.versions import record_version
+candidate = latest_checkpoint(Path(run))
+parent_generation = latest_checkpoint(Path(base))
+if candidate is not None:
+    record_version(Path(run), candidate, evaluation={"decision": decision, "learn_decision": learn_decision,
+                   "source": "sft_sonrasi.learn_policy"}, accepted=accepted,
+                   parent=parent_generation.name if parent_generation else None)
+limits = policy["accept"]["old_tasks"]
+rule = (f"learn: yeni bilgi Wilson ayrik; dusus <= {limits['accept_max_drop']} puan; "
+        f"{limits['accept_max_drop']}–{limits['review_max_drop']} inceleme; "
+        f"> {limits['review_max_drop']} yalniz Wilson ayriksa rollback")
 payload = {
     "schema_version": 1, "base_run": base, "sft_run": run,
-    "recommendation": {"decision": comparison["decision"], "accepted": comparison["accepted"],
-                       "rule": rule, "warnings": comparison.get("warnings", [])},
-    "forgetting": {"val_ppl": comparison["val_ppl"], "urania_value_distinct": after["math_aracsiz"],
+    "recommendation": {"decision": decision, "accepted": accepted, "rule": rule,
+                       "decision_rule": decision_rule,
+                       "warnings": (learn_decision.get("eski_gorevler", {}).get("warnings", []) +
+                                    learn_decision.get("nedenler", []))},
+    "learn_decision": learn_decision,
+    "forgetting": {"val_ppl": (learn_decision.get("eski_gorevler", {}).get("val_ppl") or
+                                forgetting["comparison"]["val_ppl"]), "urania_value_distinct": after["math_aracsiz"],
     "eval_v5_only_model": (dialog_sft.get("cevap_turleri") or {}).get("genel", {}).get("yalniz_model"),
                    "abstain": dialog_sft.get("abstain"),
                    "abstain_calibration": dialog_sft.get("abstain_kalibrasyon"),
                    "full_report": str(out / "forgetting.json")},
     "dialog": {"base": dialog_base["overall"], "sft": dialog_sft["overall"],
-               "seed": 1234, "sft_abstain": dialog_sft.get("abstain"),
+               "seed": dialog_sft.get("seed", int(os.environ.get("NYXZOS_SFT_EVAL_SEED", "1234"))),
+               "per_category_minimum": 30,
+               "answer_kinds": dialog_sft.get("cevap_turleri"),
+               "sft_abstain": dialog_sft.get("abstain"),
                "sft_abstain_calibration": dialog_sft.get("abstain_kalibrasyon")},
+    "human_review_ab": str(out / "human_review_ab.csv"),
     "brain_scenarios": brain,
 }
 (out / "ozet.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-print(f"Öneri: {comparison['decision']} (kabul={str(comparison['accepted']).lower()}); "
-      f"val PPL oranı={comparison['val_ppl'].get('ratio')}; "
+print(f"Öneri: {decision} (kabul={str(accepted).lower()}); "
+      f"val PPL oranı={(learn_decision.get('eski_gorevler', {}).get('val_ppl') or {}).get('ratio')}; "
       f"dialog F1 taban→SFT={dialog_base['overall'].get('f1')}→{dialog_sft['overall'].get('f1')}; "
       f"Brain senaryoları={len(brain)}; forgetting_rc={rc}")
 print(f"Rapor: {out / 'ozet.json'}")
