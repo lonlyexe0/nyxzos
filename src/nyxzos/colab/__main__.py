@@ -700,6 +700,7 @@ def _prepare_sft_package(package: Path, *, tok: str | Path, out: Path,
                 raise PermissionError("SFT package owner approval manifest doğrulanmadı")
             if int(info.get("pii_findings", -1)) != 0:
                 raise ValueError("SFT package PII son denetimi temiz değil")
+            _validate_sft_package_batch_gates(info)
             payload_name = info.get("file") if isinstance(info, dict) else None
             if isinstance(payload_name, str):
                 payload_path = (package / payload_name).resolve()
@@ -767,6 +768,57 @@ def _sft_package_count(package: Path) -> int:
     raise ValueError("SFT package dizin veya JSONL olmalı")
 
 
+def _sft2_package_preflight(package: Path) -> dict:
+    """Summarize package readiness without reading/training model weights."""
+    package = Path(package).expanduser()
+    if package.is_dir() and (package / "batch.json").is_file():
+        manifest = json.loads((package / "batch.json").read_text(encoding="utf-8"))
+        gates = manifest.get("quality_gates") if isinstance(manifest.get("quality_gates"), dict) else {}
+        required = ("sft_diversity", "sft_audit", "sft_lint")
+        missing = [gate for gate in required if gate not in gates]
+        failed = [gate for gate in required if gates.get(gate) != "passed"]
+        blockers = []
+        if manifest.get("review_status") != "approved":
+            blockers.append(f"review_status={manifest.get('review_status', 'missing')}")
+        if manifest.get("ready") is not True or gates.get("ready") is not True:
+            blockers.append("ready=false")
+        if missing:
+            blockers.append("missing_quality_gates=" + ",".join(missing))
+        elif failed:
+            blockers.append("failed_quality_gates=" + ",".join(failed))
+        return {"kind": "batch_manifest", "batch_id": manifest.get("batch_id"),
+                "ready": not blockers,
+                "quality_gates": {"ready": gates.get("ready"),
+                                  **{name: gates.get(name) for name in required},
+                                  "diversity_warning_count": gates.get("diversity_warning_count")},
+                "blockers": blockers}
+    if package.is_dir() and (package / "package.json").is_file():
+        manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
+        good = (manifest.get("schema_version") == "nyxzos-sft-package/1"
+                and manifest.get("human_approval_required") is True
+                and int(manifest.get("pii_findings", -1)) == 0)
+        gate_blockers = []
+        if good:
+            try:
+                _validate_sft_package_batch_gates(manifest)
+            except (ValueError, PermissionError) as exc:
+                good = False
+                gate_blockers.append(str(exc))
+        return {"kind": "sft_package", "package_id": manifest.get("package_id"),
+                "records": manifest.get("records"), "ready": good,
+                "blockers": [] if good else (gate_blockers or ["package manifest/approval/PII gate invalid"])}
+    if package.is_dir() and (package / "index.json").is_file():
+        index = json.loads((package / "index.json").read_text(encoding="utf-8"))
+        ready = index.get("kind") == "sft"
+        return {"kind": "prepared_shards", "records": _sft_package_count(package) if ready else None,
+                "ready": ready, "blockers": [] if ready else ["index kind is not sft"]}
+    if package.is_file() and package.suffix == ".jsonl":
+        return {"kind": "jsonl_fixture", "ready": None,
+                "records": sum(1 for line in package.read_text(encoding="utf-8").splitlines() if line.strip()),
+                "blockers": ["fixture JSONL; owner/package gates are not evaluated in dry-run"]}
+    return {"kind": "unknown", "ready": False, "blockers": [f"unrecognized package path: {package}"]}
+
+
 def _read_sft_package_records(package: Path) -> list[dict]:
     """Read an integrity-checked data sft-package artifact and recheck owner approval."""
     import gzip
@@ -780,6 +832,7 @@ def _read_sft_package_records(package: Path) -> list[dict]:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if manifest.get("schema_version") != "nyxzos-sft-package/1" or manifest.get("human_approval_required") is not True:
             raise ValueError("SFT package manifest şeması veya onay zorunluluğu doğrulanmadı")
+        _validate_sft_package_batch_gates(manifest)
         payload = (package / str(manifest.get("file", ""))).resolve()
         if not payload.is_relative_to(package.resolve()) or not payload.is_file():
             raise ValueError("SFT package payload yolu geçersiz")
@@ -800,6 +853,24 @@ def _read_sft_package_records(package: Path) -> list[dict]:
                 (row.get("parti_orneklem_onayi") is True or row.get("insan_onayi") is True)):
             raise PermissionError("SFT package içinde kaydı düzeyinde sahip onayı olmayan satır var")
     return rows
+
+
+def _validate_sft_package_batch_gates(manifest: dict) -> None:
+    batches = manifest.get("approved_batches", [])
+    if not isinstance(batches, list):
+        raise ValueError("SFT package approved_batches listesi geçersiz")
+    required = ("sft_diversity", "sft_audit", "sft_lint")
+    for batch in batches:
+        gates = batch.get("quality_gates") if isinstance(batch, dict) else None
+        missing = [name for name in required if not isinstance(gates, dict) or name not in gates]
+        if missing:
+            batch_id = batch.get("batch_id") if isinstance(batch, dict) else "?"
+            raise PermissionError(f"SFT package parti kalite kapısı metadata eksik: {batch_id}; "
+                                  f"{', '.join(missing)}")
+        failed = [name for name in required if gates.get(name) != "passed"]
+        if batch.get("ready") is not True or gates.get("ready") is not True or failed:
+            raise PermissionError(f"SFT package parti kalite kapıları geçmedi: {batch.get('batch_id')}; "
+                                  f"{', '.join(failed) if failed else 'ready'}")
 
 
 def _combine_sft2_learn_pool(review_pool_path: Path, package_path: Path, out: Path) -> dict:
@@ -847,6 +918,14 @@ def _run_sft2(ctx: StepContext) -> dict:
         raise ValueError("SFT2 paketi gerekli: --package <sft-package çıktısı> veya NYXZOS_SFT_PACKAGE")
     ctx.step_out.mkdir(parents=True, exist_ok=True)
     if ctx.dry_run:
+        preflight = _sft2_package_preflight(package)
+        if preflight.get("ready") is False:
+            plan = {"schema_version": 1, "status": "blocked_package", "training_started": False,
+                    "package": str(package), "package_preflight": preflight,
+                    "stages": ["sft_sweep", "kalliope_sft", "sft_sonrasi", "learn --dry-run"],
+                    "replay_ratio": 0.20}
+            _atomic_json(ctx.step_out / "sft2_plan.json", plan)
+            return plan
         signature = {"package": str(package), "lr": ctx.lr, "steps": ctx.step_override}
 
         def dry_phase(name: str, action):
@@ -870,7 +949,7 @@ def _run_sft2(ctx: StepContext) -> dict:
         plan = {"schema_version": 1, "status": "dry_run_plan", "training_started": False,
                 "package": str(package), "stages": ["sft_sweep", "kalliope_sft", "sft_sonrasi", "learn --dry-run"],
                 "replay_ratio": 0.20, "sweep_plan": sweep_plan,
-                "phases": dry_phases,
+                "phases": dry_phases, "package_preflight": preflight,
                 "recommendation_source": "sweep JSON; yoksa config fallback"}
         _atomic_json(ctx.step_out / "sft2_plan.json", plan)
         return plan
@@ -1076,18 +1155,20 @@ def run_steps(step: str, *, out: str | Path = DEFAULT_OUT, dry_run: bool = False
                 prior = {}
             same_inputs = (prior.get("package") == (str(package) if package else None)
                            and prior.get("lr") == lr and prior.get("steps") == steps)
-            if bool(prior.get("dry_run")) == bool(dry_run) and same_inputs:
+            if prior.get("status") == "done" and bool(prior.get("dry_run")) == bool(dry_run) and same_inputs:
                 summaries.append({"step": name, "status": "skipped_done"})
                 continue
         ctx = StepContext(root, root / name, dry_run, resume, FIXTURES, package, lr, steps)
         with _without_upload_env(dry_run):
             result = runners[name](ctx)
-        record = {"step": name, "notebook": NOTEBOOKS[name], "status": "done",
+        result_status = result.get("status") if isinstance(result, dict) else None
+        status = "blocked" if result_status == "blocked_package" else "done"
+        record = {"step": name, "notebook": NOTEBOOKS[name], "status": status,
                   "dry_run": bool(dry_run), "package": str(package) if package else None,
                   "lr": lr, "steps": steps, "finished_at": time.time(), "result": result}
         _atomic_json(marker, record)
         summaries.append(record)
-        print(f"{name}: tamamlandı ({marker})")
+        print(f"{name}: {'engellendi' if status == 'blocked' else 'tamamlandı'} ({marker})")
     return summaries
 
 

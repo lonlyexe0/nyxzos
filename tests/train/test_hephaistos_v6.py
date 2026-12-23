@@ -236,3 +236,38 @@ def test_top_p_sampling_deterministic():
                                                top_p=p, generator=torch.Generator().manual_seed(2))
     assert run(0.9) == run(0.9) and run(1e-9) == R._batched_greedy_replies(L, ["Görev: x\nKod:\n"] * 3,
                                                                              max_new_tokens=10)  # çok küçük p ≈ açgözlü
+
+
+def test_ei_guard_allows_shared_instruction_text_but_not_pairs(tasks, tmp_path, monkeypatch):
+    """E38c2: bileşik görev eğitimdeki başka ailenin görevleriyle AYNI talimat metnini (farklı aile + test) taşır →
+    sızıntı değil, döngü çalışmalı; aynı (talimat, test) çifti veya sınama ailesi ise koruma tetiklenir."""
+    import time
+
+    train_t, held = tasks
+    twin = dict(train_t[0]) | {"family_id": "combo_x", "tests": "assert solve([1]) == 99", "composite_holdout": True}
+    monkeypatch.setattr(R, "expert_iteration_round", lambda *a, **k: ([], {"aday": 0, "gecti": 0, "kabul": 0}))
+    monkeypatch.setattr(R, "train", lambda *a, **k: {"step": 1, "train_loss": 0.0})
+    monkeypatch.setattr(R, "evaluate_code_expert", lambda *a, **k: {"pass_at_1_pct": 0.0})
+    tok = R.code_tokenizer("bpe", [R.code_prompt(t["instruction"]) + R.code_target(t) for t in train_t], 300,
+                           tmp_path / "t")
+    import nyxzos.cli.common as common
+
+    monkeypatch.setattr(common, "load_run", lambda *a, **k: None)
+    kw = dict(dev="cpu", rounds=1, k=1, n_tasks=4, steps=1, lr=1e-3, batch=2, seq_len=256, seed=1, temperature=0.8,
+              top_k=None, max_new_tokens=8, deadline=time.perf_counter() + 600, pool_mode="egitim")
+    (tmp_path / "base").mkdir()
+    rep = R._hephaistos_expert_iteration(tmp_path / "o1", tmp_path / "base", tok, None, train_t,
+                                         (*held, [twin]), **kw)
+    assert rep["turlar"]  # yanlış alarm yok
+    with pytest.raises(AssertionError, match="sızıntı"):
+        R._hephaistos_expert_iteration(tmp_path / "o2", tmp_path / "base", tok, None, train_t,
+                                       (*held, [dict(train_t[0])]), **kw)  # aynı (talimat, test) çifti
+
+
+def test_exam_hash_status_goes_to_stderr(capsys):
+    import nyxzos.data.leakage as lk
+
+    lk._AUTO_EXAM_STATUS_PRINTED.clear()
+    lk.auto_exam_filter(cache_root="/nonexistent-exam-cache")
+    out = capsys.readouterr()
+    assert "sınav hash" not in out.out and "sınav hash" in out.err  # run_exp probe stdout'u JSON okur

@@ -104,6 +104,23 @@ def test_sft2_is_optional_and_dry_run_writes_minimal_chain_plan(tmp_path):
     assert sweep_plan["model_params"] < 20_000_000 and sweep_plan["training_started"] is False
 
 
+def test_sft2_dry_run_reports_real_batch_quality_gate_blockers(tmp_path):
+    batch = tmp_path / "batch_004"
+    batch.mkdir()
+    (batch / "batch.json").write_text(json.dumps({
+        "batch_id": "batch_004", "review_status": "pending", "ready": False,
+        "quality_gates": {"ready": False, "sft_diversity": "failed", "sft_audit": "passed",
+                          "sft_lint": "passed"},
+    }), encoding="utf-8")
+    result = colab.run_steps("sft2", out=tmp_path / "out", dry_run=True, package=batch)
+    plan = json.loads((tmp_path / "out" / "sft2" / "sft2_plan.json").read_text(encoding="utf-8"))
+    assert result[0]["result"]["status"] == "blocked_package"
+    assert result[0]["status"] == "blocked"
+    assert plan["training_started"] is False
+    assert plan["package_preflight"]["blockers"] == ["review_status=pending", "ready=false",
+                                                       "failed_quality_gates=sft_diversity"]
+
+
 def test_sft2_dry_run_resumes_after_sweep_phase_from_persisted_marker(tmp_path, monkeypatch):
     package = tmp_path / "package.jsonl"
     package.write_text("{}\n", encoding="utf-8")
@@ -209,7 +226,9 @@ def test_sft2_learn_pool_combines_review_and_sample_approved_package(tmp_path, m
         stream.write(json.dumps(package_row) + "\n")
     manifest = {"schema_version": "nyxzos-sft-package/1", "human_approval_required": True,
                 "file": payload.name, "sha256": hashlib.sha256(payload.read_bytes()).hexdigest(), "records": 1,
-                "pii_findings": 0}
+                "pii_findings": 0, "approved_batches": [{"batch_id": "batch_004", "ready": True,
+                    "quality_gates": {"ready": True, "sft_diversity": "passed", "sft_audit": "passed",
+                                      "sft_lint": "passed"}}]}
     (package / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
     assert colab._sft_package_count(package) == 1
     prepared_input = {}
