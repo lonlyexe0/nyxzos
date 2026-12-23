@@ -1557,6 +1557,87 @@ def dil_sft_smoke(out: Path, tok_kinds: list[str], pre_steps: int = 600, sft_ste
     return res
 
 
+# ------------------------------------------------------------------ dil_taban_smoke
+LOCAL_DIL_CORPUS = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "tiny_corpus.txt"
+LOCAL_DIL_VAL = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "tr_eval" / "tr_eval.txt"
+
+
+def dil_taban_plan(*, steps: int = 200, seq_len: int = 128, vocab_size: int = 4096,
+                   max_minutes: float = 20.0) -> dict[str, Any]:
+    """Return a side-effect-free plan for a small local Turkish base-model smoke run."""
+    cfg = ModelConfig(vocab_size=vocab_size, d_model=256, n_layers=4, n_heads=4, d_ff=768,
+                      max_seq_len=seq_len)
+    if param_count(cfg) > 20_000_000:
+        raise ValueError("dil_taban_smoke 20M parametre sınırını aşıyor")
+    if steps < 1 or seq_len < 32 or vocab_size < 265 or max_minutes <= 0:
+        raise ValueError("adım, bağlam, BPE sözlüğü veya süre sınırı geçersiz")
+    return {"recipe": "dil_taban_smoke", "training_started": False, "model_params": param_count(cfg),
+            "vocab_target": vocab_size, "seq_len": seq_len, "steps": steps, "max_minutes": max_minutes,
+            "train_source": [str(LOCAL_DIL_CORPUS), str(LOCAL_DIL_VAL) + " (ilk %80)"],
+            "validation_source": str(LOCAL_DIL_VAL) + " (son %20)",
+            "network": False, "sft": "ready sft-package + %20 replay (scripts/sft_yerel_prova.sh)"}
+
+
+def dil_taban_smoke(out: Path, *, steps: int = 200, batch: int = 4, seq_len: int = 128,
+                    device: str = "auto", seed: int = 1234, vocab_size: int = 4096,
+                    max_minutes: float = 20.0, overwrite: bool = False) -> dict[str, Any]:
+    """Train a small local Turkish base checkpoint from repository fixtures, never downloading data.
+
+    The local corpus and first 80% of ``tr_eval`` feed gradient updates; the final 20% is held
+    out for validation. The deterministic split prevents the validation bytes entering BPE training.
+    This is a pipeline smoke model, not a quality or benchmark run.
+    """
+    from nyxzos.common.interfaces import ListTokenStream
+    from nyxzos.model import Transformer
+    from nyxzos.train.checkpoint import latest_checkpoint
+    from nyxzos.tokenizer import train_bpe
+
+    plan = dil_taban_plan(steps=steps, seq_len=seq_len, vocab_size=vocab_size, max_minutes=max_minutes)
+    if batch < 1:
+        raise ValueError("batch pozitif olmalı")
+    out = prepare_output_dir(out, "dil_taban_smoke", overwrite)
+    corpus_texts = [line.strip() for line in LOCAL_DIL_CORPUS.read_text(encoding="utf-8").splitlines()
+                    if line.strip()]
+    eval_fixture = [line.strip() for line in LOCAL_DIL_VAL.read_text(encoding="utf-8").splitlines() if line.strip()]
+    split_at = max(1, int(len(eval_fixture) * 0.8))
+    train_texts = [*corpus_texts, *eval_fixture[:split_at]]
+    val_texts = eval_fixture[split_at:]
+    if not train_texts or not val_texts:
+        raise ValueError("yerel Türkçe train/validation fixture metinleri boş")
+    # Include held-out fixture text only in the tokenizer's unsupervised vocabulary fit; it never enters
+    # gradient updates. The run is explicitly marked fixture-only and is not an exam result.
+    tok = train_bpe([*train_texts, *val_texts], vocab_size, out / "tokenizer", min_frequency=1)
+    train_ids = [token for text in train_texts for token in (*tok.encode(text), EOS_ID)]
+    val_ids = [token for text in val_texts for token in (*tok.encode(text), EOS_ID)]
+    mcfg = ModelConfig(vocab_size=tok.vocab_size, d_model=256, n_layers=4, n_heads=4, d_ff=768,
+                       max_seq_len=seq_len)
+    if param_count(mcfg) > 20_000_000:
+        raise ValueError("gerçek BPE sözlüğüyle model 20M parametre sınırını aşıyor")
+    cfg = TrainConfig(seq_len=seq_len, micro_batch=batch, total_steps=steps, peak_lr=5e-4,
+                      warmup_steps=max(1, min(10, steps // 10)), decay_frac=0.2,
+                      eval_every=max(1, min(50, steps // 4)), eval_batches=2,
+                      ckpt_every=max(1, min(100, steps)), keep_last=2, seed=seed, device=device,
+                      log_every=max(1, min(10, steps // 10)), max_minutes=max_minutes)
+    started = time.perf_counter()
+    result = train(mcfg, cfg, ListTokenStream(train_ids, batch, seq_len, seed=seed), out,
+                   val_stream=ListTokenStream(val_ids, batch, seq_len, seed=seed + 1),
+                   tokenizer_hash=tok.hash, run_meta={"dataset_id": "repo-fixture:tiny-corpus+tr-eval",
+                   "dataset_version": "local-smoke-v1", "data_kind": "text-smoke",
+                   "corpus_path": str(LOCAL_DIL_CORPUS), "validation_path": str(LOCAL_DIL_VAL),
+                   "fixture_only": True})
+    report = {"recipe": "dil_taban_smoke", "plan": plan, "device": result.get("device", device),
+              "params": param_count(mcfg), "vocab_size": tok.vocab_size, "tokenizer_hash": tok.hash,
+              "train_documents": len(train_texts), "validation_documents": len(val_texts),
+              "steps_requested": steps, "steps_completed": result.get("step"),
+              "train_loss": result.get("train_loss"), "val_loss": result.get("val_loss_last"),
+              "total_seconds": time.perf_counter() - started,
+              "checkpoint": str(latest_checkpoint(out)) if latest_checkpoint(out) else None,
+              "network": False, "purpose": "pipeline smoke; no quality claim"}
+    (out / "results.json").write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n",
+                                      encoding="utf-8")
+    return report
+
+
 # ------------------------------------------------------------------ atlas_smoke (fizik)
 _ATLAS_SIMPLE = ("unit_conv", "ohm", "newton", "density", "pressure", "power_work")  # tek adımlı formüller
 _ATLAS_MID = _ATLAS_SIMPLE + ("momentum", "work_energy", "kinematics_accel", "energy_conversion",
@@ -2670,7 +2751,7 @@ def main(argv: list[str] | None = None) -> int:
 
         return growth_main(argv[1:])
     ap = argparse.ArgumentParser(prog="python -m nyxzos.train.recipes")
-    ap.add_argument("recipe", choices=["mat_smoke", "dil_sft_smoke", "atlas_smoke", "gaia_smoke", "hephaistos_smoke",
+    ap.add_argument("recipe", choices=["mat_smoke", "dil_sft_smoke", "dil_taban_smoke", "atlas_smoke", "gaia_smoke", "hephaistos_smoke",
                                        "growth_smoke_v5"])
     ap.add_argument("--out", type=Path, default=None, help="varsayılan runs/<tarif>")
     ap.add_argument("--config", type=Path, default=None, help="mat_smoke: YAML tarif ayarları (CLI argümanları öncelikli)")
@@ -2693,6 +2774,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--code-max-new", type=int, default=None,
                     help="hephaistos_smoke: üretim üst sınırı (varsayılan 160; seq_len 256–512 için daha büyük)")
     ap.add_argument("--steps", type=int, default=None, help="eğitim adımı (gaia_smoke: epoch); varsayılan tarife göre")
+    ap.add_argument("--vocab-size", type=int, default=4096, help="dil_taban_smoke: BPE hedef sözlük boyu")
+    ap.add_argument("--budget-minutes", type=float, default=20.0,
+                    help="dil_taban_smoke: güvenli duruş tavanı (varsayılan 20 dakika)")
     ap.add_argument("--episodes", type=int, default=60, help="gaia_smoke: bölüm sayısı")
     ap.add_argument("--ep-steps", type=int, default=40, help="gaia_smoke: bölüm başına adım")
     ap.add_argument("--arch", default="mlp", choices=("mlp", "transformer"), help="gaia_smoke")
@@ -2777,7 +2861,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--docstring-shuffle", action="store_true", help="hephaistos_smoke: TR/EN talimat paraphrase artırımı")
     ap.add_argument("--multi-solution", action="store_true", help="hephaistos_smoke: testten geçen eşdeğer çözüm artırımı")
     ap.add_argument("--max-minutes", type=float, default=28.0, help="hephaistos_smoke: güvenli eğitim oturum tavanı")
-    ap.add_argument("--dry-plan", action="store_true", help="hephaistos_smoke: eğitim yapmadan adım/süre planı yaz")
+    ap.add_argument("--dry-plan", action="store_true", help="dil_taban_smoke/hephaistos_smoke: eğitim yapmadan plan yaz")
     ap.add_argument("--step-ms", type=float, default=None,
                     help="hephaistos_smoke dry-plan: kısa probe'da ölçülen ortalama eğitim adımı (ms)")
     ap.add_argument("--heldout-topics", default=None,
@@ -2836,20 +2920,36 @@ def main(argv: list[str] | None = None) -> int:
         # Only the loader owns this bridge; the YAML's stage groups and ratios remain available for review.
         a.urania_config = config
     kinds = ["byte", "bpe"] if a.tok == "both" else [a.tok]
-    default_out = {"mat_smoke": "runs/mat_recipe", "dil_sft_smoke": "runs/dil_sft", "atlas_smoke": "runs/atlas_smoke",
+    default_out = {"mat_smoke": "runs/mat_recipe", "dil_sft_smoke": "runs/dil_sft",
+                   "dil_taban_smoke": "runs/dil_taban_smoke", "atlas_smoke": "runs/atlas_smoke",
                    "gaia_smoke": "runs/gaia_smoke", "hephaistos_smoke": "runs/hephaistos_smoke"}
     out_given = a.out is not None
     if a.out is None:
         a.out = Path(default_out[a.recipe])
     if a.dry_plan:
+        if a.recipe == "dil_taban_smoke":
+            try:
+                print(json.dumps(dil_taban_plan(steps=a.steps or 200, seq_len=a.seq_len or 128,
+                                                 vocab_size=a.vocab_size, max_minutes=a.budget_minutes),
+                                 ensure_ascii=False))
+            except ValueError as exc:
+                ap.error(str(exc))
+            return 0
         if a.recipe != "hephaistos_smoke":
-            ap.error("--dry-plan yalnız hephaistos_smoke içindir")
+            ap.error("--dry-plan yalnız dil_taban_smoke/hephaistos_smoke içindir")
         if not 64 <= (a.seq_len or 192) <= 512:
             ap.error("hephaistos --seq-len 64..512 olmalı")
         plan = hephaistos_dry_plan(steps=a.steps or 1500, expert_iter=a.expert_iter, ei_steps=a.ei_steps,
                                    step_ms=a.step_ms, max_minutes=a.max_minutes)
         plan.update({"tokenizer": "code-bpe" if a.tok == "code-bpe" else "bpe", "seq_len": a.seq_len or 192})
         print(json.dumps(plan, ensure_ascii=False))
+        return 0
+    if a.recipe == "dil_taban_smoke":
+        r = dil_taban_smoke(a.out, steps=a.steps or 200, batch=a.batch if a.batch != 64 else 4,
+                            seq_len=a.seq_len or 128, device=a.device, vocab_size=a.vocab_size,
+                            max_minutes=a.budget_minutes, overwrite=a.overwrite)
+        print(json.dumps({"params": r["params"], "steps": r["steps_completed"], "val_loss": r["val_loss"],
+                          "run": str(a.out), "seconds": round(r["total_seconds"])}, ensure_ascii=False))
         return 0
     if a.recipe == "atlas_smoke":
         topics = None if a.heldout_topics is None else (

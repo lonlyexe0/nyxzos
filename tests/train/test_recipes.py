@@ -124,6 +124,17 @@ def test_dil_sft_smoke_short(tmp_path, capsys):
     assert st["parent"] is not None  # SFT ön eğitimden başladı
 
 
+def test_dil_taban_smoke_dry_plan_is_local_and_under_20m(capsys):
+    rc = main(["dil_taban_smoke", "--dry-plan", "--steps", "7"])
+    assert rc == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["training_started"] is False and plan["network"] is False
+    assert plan["model_params"] <= 20_000_000 and plan["vocab_target"] == 4096
+    assert plan["steps"] == 7 and plan["max_minutes"] == 20.0
+    assert plan["train_source"][0].endswith("tests/fixtures/tiny_corpus.txt")
+    assert plan["validation_source"].endswith("tests/fixtures/tr_eval/tr_eval.txt (son %20)")
+
+
 def test_atlas_smoke_short(tmp_path):
     rc = main(["atlas_smoke", "--out", str(tmp_path / "a"), "--steps", "3", "--batch", "4", "--n-per-stage", "200",
                "--val-limit", "8", "--device", "cpu"])
