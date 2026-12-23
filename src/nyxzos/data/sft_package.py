@@ -227,6 +227,86 @@ def build_sft_package(batch_paths: Iterable[str | Path], pilot_path: str | Path,
     return manifest
 
 
+def preview_sft_package(batch_paths: Iterable[str | Path], pilot_path: str | Path, out_dir: str | Path, *,
+                        seed: int = 42, eval_hash_path: str | Path | None = None,
+                        val_ratio: float = 0.1) -> dict[str, Any]:
+    """Kuru paket önizlemesi; ready partileri değerlendirir, sahibi onaylamaz ve eğitim paketi yazmaz."""
+    batch_rows: list[dict[str, Any]] = []
+    batch_info: list[dict[str, Any]] = []
+    for item in batch_paths:
+        path = Path(item).expanduser()
+        if path.is_symlink():
+            raise ValueError(f"SFT parti symlink olamaz: {path}")
+        directory = (path if path.is_dir() else path.parent).resolve()
+        manifest_path = directory / "batch.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        gates = manifest.get("quality_gates") if isinstance(manifest.get("quality_gates"), dict) else {}
+        failed = [name for name in ("sft_diversity", "sft_audit", "sft_lint") if gates.get(name) != "passed"]
+        if manifest.get("ready") is not True or gates.get("ready") is not True or failed:
+            continue
+        records_path = directory / str(manifest.get("records_file", "conversations.jsonl"))
+        if records_path.is_symlink() or not records_path.resolve().is_relative_to(directory):
+            raise ValueError(f"SFT parti kayıt yolu geçersiz: {records_path}")
+        rows = _read_jsonl(records_path)
+        if len(rows) != int(manifest.get("generated", len(rows))):
+            raise ValueError(f"SFT parti {manifest.get('batch_id')} kayıt sayısı manifestle uyuşmuyor")
+        batch_rows.extend(rows)
+        batch_info.append({"batch_id": manifest.get("batch_id"), "records": len(rows),
+                           "ready": True, "review_status": manifest.get("review_status", "pending"),
+                           "included_for_preview_only": True})
+    pilot_rows, pilot_info = _approved_pilot(pilot_path)
+    candidates = [*batch_rows, *pilot_rows]
+    if not batch_info:
+        raise PermissionError("Kuru önizleme için kalite kapıları geçmiş hazır parti bulunamadı")
+    if not candidates:
+        raise ValueError("Kuru önizleme için kayıt bulunamadı")
+    hashes = Path(eval_hash_path).expanduser() if eval_hash_path is not None else (DEFAULT_EVAL_HASHES if DEFAULT_EVAL_HASHES.is_file() else None)
+    from nyxzos.data.sft_mix import _infer_category, build_sft_mix
+
+    with tempfile.TemporaryDirectory(prefix="nyxzos-sft-package-preview-") as temporary:
+        temp_root = Path(temporary)
+        input_path = temp_root / "preview-input.jsonl"
+        input_path.write_text("".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in candidates),
+                              encoding="utf-8")
+        mixed_path = temp_root / "balanced.jsonl"
+        mix_report = build_sft_mix(
+            mixed_path, total=len(candidates), synth_ratio=0.0, fixture_ratio=0.0, donations_ratio=1.0,
+            donations_paths=[input_path], require_approved_donations=False, val_ratio=val_ratio, test_ratio=0.0,
+            seed=seed, mask_pii=True, eval_hashes_path=hashes,
+            category_quotas={category: 1.0 for category in sorted({_infer_category(row) for row in candidates})},
+            report_path=temp_root / "mix-report.json",
+        )
+        rows = _read_jsonl(mixed_path)
+        final_checks = _validate_final(rows, hashes)
+        packed_path = temp_root / "preview.jsonl.gz"
+        with packed_path.open("wb") as raw:
+            with gzip.GzipFile(fileobj=raw, mode="wb", filename="", mtime=0) as compressed:
+                for row in rows:
+                    compressed.write((json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+        package_bytes = packed_path.read_bytes()
+
+    package_sha = hashlib.sha256(package_bytes).hexdigest()
+    categories = Counter(str(row.get("mix_kategori", row.get("kategori", "bilinmiyor"))) for row in rows)
+    splits = Counter(str(row.get("split", "bilinmiyor")) for row in rows)
+    sources = Counter(f"{row.get('kaynak', 'bilinmiyor')}|{row.get('lisans', 'bilinmiyor')}" for row in rows)
+    preview = {"schema_version": "nyxzos-sft-package-preview/1", "preview_only": True,
+               "package_id": "sftpkg-" + package_sha[:20], "prospective_sha256": package_sha,
+               "prospective_size_bytes": len(package_bytes), "records": len(rows),
+               "content_sha256": final_checks["content_sha256"], "category_counts": dict(sorted(categories.items())),
+               "split_counts": dict(sorted(splits.items())), "source_license_counts": dict(sorted(sources.items())),
+               "ready_batches": batch_info, "approved_pilot_files": pilot_info,
+               "family_overlap_count": mix_report["family_overlap_count"],
+               "pii_findings": final_checks["pii_findings"], "human_approval_required": True,
+               "owner_approval_pending": any(row["review_status"] != "approved" for row in batch_info)}
+    output = Path(out_dir).expanduser()
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        raise FileExistsError(f"Önizleme dizini dolu: {output}")
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "package.preview.json").write_text(json.dumps(preview, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                                                  encoding="utf-8")
+    return preview
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m nyxzos data sft-package")
     parser.add_argument("--batches", nargs="+", required=True, type=Path)
@@ -236,10 +316,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--val-ratio", type=float, default=0.1)
     parser.add_argument("--eval-hashes", type=Path, default=None)
+    parser.add_argument("--dry-run", action="store_true", help="Yalnız ready partilerle önizleme; paket yazmaz ve onay vermez")
     args = parser.parse_args(argv)
     try:
-        result = build_sft_package(args.batches, args.pilot, args.out, oasst_path=args.oasst,
-                                   seed=args.seed, val_ratio=args.val_ratio, eval_hash_path=args.eval_hashes)
+        if args.dry_run:
+            if args.oasst is not None:
+                parser.error("--dry-run OASST1 yükleyemez; önce yerel onay akışına ekleyin")
+            result = preview_sft_package(args.batches, args.pilot, args.out,
+                                         seed=args.seed, val_ratio=args.val_ratio,
+                                         eval_hash_path=args.eval_hashes)
+        else:
+            result = build_sft_package(args.batches, args.pilot, args.out, oasst_path=args.oasst,
+                                       seed=args.seed, val_ratio=args.val_ratio, eval_hash_path=args.eval_hashes)
     except (FileNotFoundError, PermissionError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))

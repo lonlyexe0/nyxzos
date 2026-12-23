@@ -9,7 +9,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from nyxzos.data.sft_package import _approved_batches, build_sft_package
+from nyxzos.data.sft_package import _approved_batches, build_sft_package, preview_sft_package
 
 
 def _write_batch(root: Path, *, approved: bool, count: int = 20, batch_id: str = "batch_fixture") -> Path:
@@ -162,3 +162,25 @@ def test_approved_but_not_quality_ready_batch_is_not_packaged(tmp_path):
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(PermissionError, match="kalite kapıları geçmedi: ready"):
         _approved_batches([directory])
+
+
+def test_dry_preview_uses_ready_pending_batch_without_approving_or_writing_training_file(tmp_path):
+    batch = _write_batch(tmp_path / "batches", approved=False, batch_id="batch_ready_pending")
+    manifest_path = batch / "batch.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["ready"] = True
+    manifest["quality_gates"] = {"ready": True, "sft_diversity": "passed", "sft_audit": "passed",
+                                 "sft_lint": "passed"}
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    pilot = tmp_path / "pilot.jsonl"
+    pilot.write_text("", encoding="utf-8")
+
+    preview = preview_sft_package([batch], pilot, tmp_path / "runs-preview")
+
+    assert preview["preview_only"] is True and preview["owner_approval_pending"] is True
+    assert preview["human_approval_required"] is True
+    assert preview["records"] == 20 and preview["package_id"].startswith("sftpkg-")
+    assert preview["category_counts"] == {"gundelik": 10, "mantik": 10}
+    assert preview["split_counts"] and preview["source_license_counts"]
+    assert {p.name for p in (tmp_path / "runs-preview").iterdir()} == {"package.preview.json"}
+    assert preview["ready_batches"][0]["review_status"] == "pending"
