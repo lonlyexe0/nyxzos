@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 __all__ = [
+    "SftAuditGateError",
     "audit_content_safety",
     "audit_leakage_sft",
     "audit_pii",
@@ -14,6 +15,7 @@ __all__ = [
     "check_factual_record",
     "check_provenance_record",
     "format_report_table",
+    "gate_sft_package",
     "is_valid_iban",
     "is_valid_tckn",
     "load_sft_records",
