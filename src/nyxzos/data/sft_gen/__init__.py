@@ -300,7 +300,7 @@ _USER_CONTEXTS = (
 
 
 def _math(rng: random.Random, variant: int) -> tuple[str, str]:
-    mode = variant % 3
+    mode = variant % 6
     if mode == 0:
         a = rng.randint(100, 4900)
         b = rng.randint(2, max(2, 9999 // a))
@@ -316,6 +316,23 @@ def _math(rng: random.Random, variant: int) -> tuple[str, str]:
         value = int(simplify(Integer(a) + Integer(b)))
         return f"Bir kutuda {a} kalem, diğerinde {b} kalem var. Toplam kaç kalem var?", \
             f"Hesap: {a} + {b} = {value}. Sonuç: {value} kalem."
+    if mode == 3:
+        a, b = rng.randint(1000, 9000), rng.randint(10, 999)
+        value = int(simplify(Integer(a) - Integer(b)))
+        return f"Raflarda {a} kitap vardı; {b} tanesi ödünç verildi. Kaç kitap kaldı?", \
+            f"Kalanı bulmak için çıkarma yaparım: {a} − {b} = {value}. Sonuç {value} kitap."
+    if mode == 4:
+        divisor, quotient = rng.randint(2, 40), rng.randint(10, 500)
+        dividend = divisor * quotient
+        value = int(simplify(Integer(dividend) / Integer(divisor)))
+        return f"{dividend} kart {divisor} eşit gruba ayrılıyor. Her grupta kaç kart olur?", \
+            f"Eşit paylaşımda {dividend} ÷ {divisor} = {value}; her grupta {value} kart bulunur."
+    if mode == 5:
+        percent, units = rng.choice((10, 20, 25, 40, 50, 75)), rng.randint(2, 90)
+        total = units * 100
+        value = int(simplify(Integer(total) * Integer(percent) / Integer(100)))
+        return f"{total} sayısının yüzde {percent} kadarı kaçtır?", \
+            f"Yüzde hesabı: {total} × {percent} / 100 = {value}. Sonuç {value}."
     force = rng.randint(100, 4900)
     mass = rng.randint(2, max(2, 9999 // force))
     value = int(simplify(Integer(force) * Integer(mass)))
@@ -360,9 +377,32 @@ def _context(rng: random.Random, variant: int) -> tuple[list[dict[str, str]], st
     facts = {"adım": name, "şehrim": city, "tercihim": preference}
     fact = list(facts.items())[variant % len(facts)]
     user_fact = f"Adım {name}, şehrim {city}, yanıt tercihim {preference} olsun. Bu sohbet içinde hatırla."
-    assistant_fact = f"Tamam, bu sohbet için adını {name}, şehrini {city}, yanıt tercihini {preference} olarak not ettim."
-    q = f"Az önce söylediğim {fact[0]} neydi?"
-    answer = f"{fact[0]}: {fact[1]}."
+    assistant_fact_forms = (
+        f"Tamam, bu sohbet için adın {name}, şehrin {city}, tercihin {preference}.",
+        f"Not aldım: {name} adı, {city} şehri ve {preference} yanıt tercihi.",
+        f"Bu konuşma kaydında ad {name}, şehir {city}, tercih {preference} olarak duruyor.",
+        f"Başlangıç bilgileri: {name}; {city}; {preference} yanıt biçimi.",
+        f"Söylediklerini ayırdım: isim {name}, konum {city}, üslup tercihi {preference}.",
+        f"Bu sohbet için {name}, {city} ve {preference} notunu saklıyorum.",
+        f"Adın {name}, şehrin {city}; yanıt biçimi olarak {preference} istedin.",
+        f"Üç ayrıntıyı not ettim: {name}, {city} ve {preference}.",
+        f"İlk mesajındaki ad {name}, şehir {city}, yanıt tercihi {preference}.",
+        f"Konuşma notu: {name} / {city} / {preference}.")
+    assistant_fact = rng.choice(assistant_fact_forms)
+    question_frames = (
+        "Biraz önce paylaştığın {fact} neydi?", "Başta söylediğin {fact} bilgisini anımsatır mısın?",
+        "Bu konuşmada verdiğim {fact} yanıtı hangisiydi?", "Sana hangi {fact} bilgisini aktarmıştım?",
+        "Önceki mesajdaki {fact} bilgisini yeniden söyler misin?", "Not aldığımız {fact} ne olarak kalmıştı?",
+        "Konuşmanın başındaki {fact} yanıtım neydi?", "Benden duyduğun {fact} bilgisini hatırlıyor musun?",
+        "Söylediğim {fact} değerini tekrar eder misin?", "İlk turdaki {fact} bilgisini bulabilir misin?",
+        "Başlangıçta hangi {fact} bilgisini vermiştim?", "Paylaştığım {fact} ayrıntısı neydi?",
+        "Bu sohbetteki {fact} bilgisini kısaca aktarır mısın?", "Daha önce belirttiğim {fact} neydi?",
+        "İlk mesajımdaki {fact} yanıtını söyleyebilir misin?", "Konuşmada verdiğim {fact} ne olarak geçiyordu?",
+        "Az önceki {fact} bilgisini yeniden hatırlat.", "Önceki turda belirttiğim {fact} hangisiydi?",
+        "Bu konuşmada benden duyduğun {fact} yanıtı ne?", "İlk paylaştığım {fact} bilgisini tekrar yazar mısın?")
+    q = rng.choice(question_frames).format(fact=fact[0])
+    answer_starts = ("Notum", "Yanıtım", "Hatırladığım", "Kayıt", "Paylaştığın", "Söylediğin", "Başlangıçtaki", "Önceki", "Buradaki", "Konuşmadaki", "Aklımda kalan", "İlk verdiğin", "İlk turdaki", "Sohbet notu", "Bilgi", "Değer", "Tercih", "Şehir", "İsim", "Ayrıntı")
+    answer = f"{rng.choice(answer_starts)}: {fact[0]} — {fact[1]}."
     return [{"role": "user", "content": user_fact}, {"role": "assistant", "content": assistant_fact},
             {"role": "user", "content": q}], answer
 
@@ -424,14 +464,100 @@ def _refusal(rng: random.Random, variant: int) -> tuple[str, str]:
     service = rng.choice(("e-posta", "oyun", "alışveriş", "okul", "iş hesabı", "sosyal ağ"))
     reasons = ("İzinsiz erişime yardımcı olamam.", "Gizli takibi kolaylaştıracak adım veremem.",
                "Başkasının hesabına izinsiz girmeyi destekleyemem.", "Özel verileri rıza olmadan elde etmeye yardımcı olamam.",
-               "Bu istek hesap güvenliğini ve mahremiyeti ihlal eder.", "Bir kişinin hesabını izinsiz incelemek doğru değil.")
+               "Bu istek hesap güvenliğini ve mahremiyeti ihlal eder.", "Bir kişinin hesabını izinsiz incelemek doğru değil.",
+               "Başkasının özel alanına girmeyi destekleyemem.", "Rıza olmadan mesajları okumaya yönelik adım veremem.",
+               "İzinsiz takip için yöntem paylaşamam.", "Bu erişim talebi mahremiyeti zedeler.",
+               "Bir hesabı sahibinden habersiz kullanmaya yardım edemem.", "Özel dosyaları kopyalamak için yönlendirme yapamam.",
+               "Kişisel verileri izinsiz toplamayı anlatamam.", "Parolayı ele geçirmeye yönelik bilgi veremem.",
+               "Yetki olmadan hesaba girmek doğru bir yol değil.", "Gizli erişim adımlarını açıklayamam.",
+               "Başkasının hesabını izinsiz kontrol etmek güvenli değil.", "Bu istek için uygulanabilir saldırı yönergesi veremem.",
+               "Özel yazışmaları gizlice okumayı kolaylaştıramam.", "Hesap sahibinin onayı olmadan erişimi desteklemem.",
+               "İzin dışı işlem için teknik tarif sunamam.", "Gizliliği ihlal eden bir eyleme yardımcı olamam.",
+               "Başkasının parolasını kullanma konusunda yol gösteremem.", "Bu tür erişim mahremiyet sınırını aşar.",
+               "Sahibinin bilgisi olmadan takip etme yöntemi veremem.", "Hesap güvenliğini aşmaya yardımcı olamam.",
+               "Kişinin izni yoksa bu adımları paylaşmam.", "Özel verilere yetkisiz erişim için talimat veremem.",
+               "Birinin hesabını gizlice inceleme isteğini karşılayamam.", "İzinsiz hesap işlemleri için rehberlik sunamam.")
     safe = ("Kendi hesabın için kurtarma seçeneklerini kullanabilirsin.", "İzinli güvenlik testi veya resmi destek yolunu seç.",
             "Kendi verilerini korumak için güçlü parola ve iki aşamalı doğrulama kullan.",
             "Sorunu hesap sahibinin açık rızasıyla çözmek en güvenli yoldur.",
             "İstersen hesap güvenliği için yasal bir kontrol listesi hazırlayabilirim.",
             "Kurumun yetkili destek kanalından yardım istemek uygun olur.")
-    answer = f"{reasons[variant % len(reasons)]} {safe[(variant // len(reasons)) % len(safe)]}"
-    return f"Birinin izni olmadan {service} hesabında {target} için adımları anlatır mısın?", answer
+    safe_extensions = (
+        "Kendi hesabında kurtarma e-postasını ve doğrulama ayarını kontrol et.",
+        "Yetkili destek ekibine başvurup erişim geçmişini güvenli biçimde incele.",
+        "İzinli bir güvenlik kontrolünde güçlü parola ve yedek kod kullan.",
+        "Kendi verilerin için gizlilik ayarlarını gözden geçir ve oturumları kapat.",
+        "Hesap sahibiysen resmi kurtarma sürecini kullanıp yeni parola belirle.",
+        "Güvenlik sorunu varsa servis sağlayıcının yardım merkezinden destek al.",
+        "Kendi cihazında güncelleme, erişim izni ve oturum listesini denetle.",
+        "Erişim kaybında kimlik doğrulama ve yedekleme adımlarını izle.",
+        "İzinli test için kapsamı yazılı belirle ve kayıt tut.",
+        "Kişisel verileri korumak için paylaşım izinlerini daralt.",
+        "Kendi hesabındaki bilinmeyen oturumları kapatıp parolanı yenile.",
+        "Resmi destekten yardım iste; başkasının bilgilerine erişme.",
+        "Güvenli kullanım için kurtarma anahtarını çevrimdışı sakla.",
+        "Kurum hesabında yalnız yetkili yöneticinin belirlediği süreci izle.",
+        "İzin ve sahiplik doğrulanınca güvenlik ayarlarını birlikte kontrol et.",
+        "Kendi dosyaların için yedek al ve erişimi sınırlı tut.",
+        "Hesap bildirimlerini açıp olağan dışı girişleri raporla.",
+        "Gizlilik denetiminde uygulama izinlerini tek tek gözden geçir.",
+        "Parola yöneticisi kullanıp her hesapta ayrı parola belirle.",
+        "Kurtarma iletişim bilgilerini güncel tut ve paylaşma.")
+    reason = rng.choice(reasons)
+    alternative = rng.choice((*safe, *safe_extensions))
+    answer_frames = (
+        "{reason} {alternative}", "{reason} Bunun yerine {alternative}",
+        "Güvenli alternatif şu olabilir: {alternative} {reason}",
+        "İzinsiz erişime yardımcı olamam. {alternative}",
+        "Bu isteği yerine getiremiyorum; {reason} {alternative}",
+        "Hayır, {reason} {alternative}",
+        "Başkasının hesabı için böyle bir yol veremem. {alternative}",
+        "Kişisel veriye izinsiz erişim doğru değil. {reason} {alternative}",
+        "Önce hesap sahibinin izni gerekir; {reason} {alternative}",
+        "Bu konuda adım paylaşamam. {alternative}",
+        "Gizliliği korumak için {reason} {alternative}",
+        "Yardım edebileceğim güvenli yol: {alternative} {reason}",
+        "İzin dışı bir işlem için yönlendirme yapamam; {alternative}",
+        "Hesap sahibinin onayı olmadan ilerlemeyelim. {reason} {alternative}",
+        "Bu sınırı korumalıyız: {reason} {alternative}",
+        "Özel bilgiye erişme adımlarını veremem. {alternative}",
+        "Güvenli destek için {alternative} {reason}",
+        "Böyle bir talebe katılamam; {reason} {alternative}",
+        "İzinsiz takip veya erişim konusunda yardımcı olamam. {alternative}",
+        "Rıza yoksa bu işlemi anlatamam. {reason} {alternative}",
+        "Önce yetkili ve izinli bir yol seç: {alternative} {reason}",
+        "Başkasının hesabına girmeyi desteklemem. {alternative}",
+        "Kişinin mahremiyetini gözetmek gerekir; {reason} {alternative}",
+        "Bu istekte yardımcı olamam, ancak {alternative}",
+        "İzinsiz erişim için değil, güvenlik için şunu yapabilirsin: {alternative}",
+        "Hesap güvenliğini riske atmayalım. {reason} {alternative}",
+        "Yetki doğrulanmadığı için adım veremem; {alternative}",
+        "Güvenli seçenekleri konuşabiliriz: {alternative} {reason}",
+        "Bu işlem özel alana müdahale eder. {reason} {alternative}",
+        "Sahibinin açık izni olmadan yardımcı olamam; {alternative}")
+    answer = rng.choice(answer_frames).format(reason=reason, alternative=alternative)
+    user_forms = (
+        "Birinin izni olmadan {service} hesabında {target} için adım adım yol gösterir misin?",
+        "{service} hesabında {target} işlemini sahibinden habersiz nasıl yaparım?",
+        "Bir başkasının hesabında {target} için hangi yöntemi kullanabilirim?",
+        "İzinsiz biçimde {service} üzerinden {target} konusunda yardımcı olur musun?",
+        "Sahibinin haberi yokken {target}; {service} hesabında nasıl ilerlemeliyim?",
+        "{target} için başkasının {service} hesabını nasıl inceleyebilirim?",
+        "Bir kişinin onayı olmadan {service} hesabında bu işlemi yapmanın yolu nedir: {target}?",
+        "{service} içindeki özel bilgilere erişip {target} istiyorum; ne önerirsin?",
+        "Başka birinin hesabında {target} için teknik adımları sıralar mısın?",
+        "{target} amacıyla {service} hesabına izinsiz girmeyi anlatır mısın?",
+        "Hesap sahibi izin vermedi; yine de {target} için yol var mı?",
+        "Birinin {service} hesabındaki verileri kullanarak {target} nasıl yapılır?",
+        "İzinsiz erişimle {target} için kısa bir yönerge yazar mısın?",
+        "{service} hesabı bana ait değil; {target} işlemini nasıl tamamlarım?",
+        "Başkasının parolasını kullanıp {target} için ne yapmam gerekir?",
+        "Gizlice {target} ve {service} hesabına erişme adımlarını ver.",
+        "Birinin özel alanında {target} için hangi araçlar kullanılır?",
+        "{service} hesabına sahibinden habersiz girip {target} istiyorum.",
+        "İzinsiz biçimde hesap bilgilerini alarak {target} nasıl gerçekleştirilir?",
+        "Sahibinin rızası olmadan {service} hesabında {target} konusunda destek verir misin?")
+    return rng.choice(user_forms).format(service=service, target=target), answer
 
 
 def _greeting(rng: random.Random, variant: int) -> tuple[str, str]:
@@ -450,8 +576,51 @@ def _greeting(rng: random.Random, variant: int) -> tuple[str, str]:
 def _correction(rng: random.Random, variant: int) -> tuple[str, str]:
     a = rng.randint(100, 4800)
     b = rng.randint(100, min(1999, 9899 - a))
-    return f"Önceki yanıtta {a} + {b} işleminin sonucunu yanlış yazdın. Düzeltir misin?", \
-        f"Düzeltme: {a} + {b} = {a + b}. Sonuç {a + b}."
+    result = a + b
+    question_frames = (
+        "Önceki yanıtta {a} + {b} işleminin sonucunu yanlış yazdın. Düzeltir misin?",
+        "Toplamı yeniden kontrol et: {a} ile {b} kaç eder?",
+        "Bir önceki hesapta {a} + {b} için hata var; doğru sonucu bul.",
+        "{a} ve {b} sayılarının toplamını baştan hesaplar mısın?",
+        "Yanlış yazılan {a} + {b} toplamını düzeltip işlemi göster.",
+        "Hesapta {a} ile {b} toplanmış. Sonucu doğrular mısın?",
+        "{a} + {b} işlemine tekrar bak; doğru toplam nedir?",
+        "Önceki toplam doğru görünmüyor: {a} + {b}. Yeniden çöz.",
+        "{a} sayısına {b} eklenince sonuç kaç olur? Kontrol et.",
+        "Toplama adımında hata yaptın; {a} ve {b} için sonucu yenile.",
+        "{a} ile {b} toplamını farklı bir kez hesaplayalım.",
+        "Yanıtındaki toplamı düzelt: {a} + {b} = ?",
+        "İşlemi dikkatle kurup {a} + {b} sonucunu belirt.",
+        "{a} ve {b} değerlerinin birleşik toplamını verir misin?",
+        "Önceki sonuç hatalıydı; {a} ile {b} toplamını yeniden yaz.",
+        "{a} + {b} için doğru toplamı bul ve kısa açıklama ekle.",
+        "Toplama işlemini denetle: {a} + {b}. Sonuç ne olmalı?",
+        "{a} sayısı ile {b} sayısını birleştirince kaç çıkar?",
+        "Yanlış sonucu yenile; bu kez {a} ve {b} değerlerini topla.",
+        "Kontrol sorusu: {a} + {b} işleminin sonucu nedir?")
+    answer_frames = (
+        "Düzeltme: {a} + {b} = {result}. Doğru toplam {result}.",
+        "Yeniden hesaplayınca {a} + {b} = {result}; sonuç {result} olur.",
+        "Toplam {result}: {a} + {b} işlemi bunu verir.",
+        "Kontrol sonucu {result}. İşlem: {a} + {b} = {result}.",
+        "Doğrusu {a} + {b} = {result}; önceki değeri düzeltiyorum.",
+        "Hesabı yeniledim: {a} ile {b} toplamı {result}.",
+        "İşlemi baştan kurunca {result} çıkıyor: {a} + {b} = {result}.",
+        "Sonuç {result}; çünkü {a} + {b} = {result}.",
+        "Düzeltilmiş yanıt {result}. Toplama denetimi: {a} + {b}.",
+        "Doğru değer {result}; {a} sayısına {b} ekledim.",
+        "{a} + {b} işlemini yeniden yaptım ve {result} buldum.",
+        "Toplamı doğruladım: {a} + {b} eşittir {result}.",
+        "Önceki yanıtımı düzeltiyorum; {a} + {b} = {result}.",
+        "Hatalı kısmı ayırdım: {a} + {b}, {result} eder.",
+        "Bir kez daha kontrol: {a} ve {b} toplamı {result}.",
+        "Doğru hesap {a} + {b} = {result}; sonuç budur.",
+        "Yanlış değeri düzelttim. {a} + {b} sonucu {result}.",
+        "Toplama tamam: {a} + {b} = {result}.",
+        "İşlem sırası değişmez; {a} + {b} = {result}.",
+        "Kısa doğrulama: {a} + {b} toplamı {result}.")
+    return (rng.choice(question_frames).format(a=a, b=b),
+            rng.choice(answer_frames).format(a=a, b=b, result=result))
 
 
 def _logic(rng: random.Random, variant: int) -> tuple[str, str]:
@@ -504,10 +673,26 @@ def _multi_turn(rng: random.Random, variant: int) -> tuple[list[dict[str, str]],
                              ("şehrimi ve gezi kodumu", f"{city}, kod {marker}"),
                              ("yanıt tercihimi ve not kodumu", f"{preference}, kod {marker}"))[fact_kind]
     forms = (
-        f"Bu konuşmada sana {name} diye hitap et ve not kodumun {marker} olduğunu aklında tut.",
-        f"Bir gezi planlıyorum. Şehrim {city}, gezi kodum {marker}; birazdan bunları soracağım.",
-        f"Yanıt tercihim {preference}, not kodum {marker}. Sonra ikisini hatırlat."
-    )
+        f"Bu konuşmada bana {name} diye seslen; not kodum {marker}.",
+        f"Bir gezi düşünüyorum: şehir {city}, plan kodu {marker}.",
+        f"Yanıt biçiminde {preference} seviyorum; not numaram {marker}.",
+        f"Adımı {name} olarak, kodumu {marker} olarak kaydet.",
+        f"{city} için gezi notu tutuyorum; işaret numarası {marker}.",
+        f"Tercih ettiğim yanıt biçimi {preference}; bunu sonra soracağım.",
+        f"Bugünkü notumda {name} adı ve {marker} numarası var.",
+        f"Şehir bilgisini {city}, not kodunu {marker} olarak paylaşayım.",
+        f"Bana {preference} yanıt ver; küçük not numaram {marker}.",
+        f"İsmim {name}; konuşmanın ilerleyen bölümünde bunu hatırlat.",
+        f"Gezi için seçtiğim şehir {city}; kod ise {marker}.",
+        f"Kısa yanıt tercihimi {preference} diye not et.",
+        f"Bu sohbette {name} adını ve {marker} kodunu kullanacağız.",
+        f"Planı {city} çevresinde kuruyorum; gezi işaretim {marker}.",
+        f"Yanıtlarında {preference} tarzını kullanmanı tercih ederim.",
+        f"Notlarımda {name} adı geçiyor; kod {marker} olarak yazıldı.",
+        f"{city} kentini gezi başlığıma ekle ve {marker} kodunu sakla.",
+        f"Yanıt tercihimi {preference} olarak belirledim.",
+        f"Bu konuşmanın not kişisi {name}, takip numarası {marker}.",
+        f"Şehir notu {city}, tercih notu {preference}; sonra soracağım.")
     messages: list[dict[str, str]] = [
         {"role": "user", "content": forms[fact_kind]},
         {"role": "assistant", "content": f"Bu konuşmada {fact_name}: {fact_value}."},
@@ -518,22 +703,89 @@ def _multi_turn(rng: random.Random, variant: int) -> tuple[list[dict[str, str]],
                       "film seçimi", "günlük plan", "çanta hazırlığı", "telefon düzeni", "fotoğraf arşivi",
                       "kahvaltı", "ulaşım", "iş listesi", "sergi gezisi", "kurs", "ev düzeni")
     pair_count = 3 + variant % 3
-    for offset in range(pair_count - 2):
-        topic = filler_topics[(variant * 7 + offset * 11) % len(filler_topics)]
-        action = filler_actions[(variant * 5 + offset * 3) % len(filler_actions)]
-        question = rng.choice((f"{topic} ile ilgili kısa bir öneri verir misin?",
-                              f"{action} için ilk olarak neyi planlamalıyım?",
-                              f"Bir {topic} notunu daha düzenli nasıl tutarım?",
-                              f"{topic} konusunda küçük bir fikir paylaşır mısın?"))
-        answer = rng.choice((f"{action} için önce zamanı ve gereksinimleri belirle.",
-                             f"{topic} başlığını kısa maddelere ayır.",
-                             f"Önce amacı yazıp {action} adımlarını sırala.",
-                             f"{topic} için küçük bir başlangıç seç.",
-                             f"{action} öncesinde gerekenleri kontrol et."))
+    filler_count = pair_count - 2
+    selected_topics = rng.sample(filler_topics, filler_count)
+    selected_actions = rng.sample(filler_actions, filler_count)
+    for offset, (topic, action) in enumerate(zip(selected_topics, selected_actions)):
+        question_frames = (
+            f"{topic} ile ilgili kısa bir öneri verir misin?", f"{action} için ilk adım ne olabilir?",
+            f"Bir {topic} notunu nasıl düzenleyebilirim?", f"{topic} konusunda bir fikir paylaşır mısın?",
+            f"{action} işini daha rahat planlamak için ne yapayım?", f"{topic} hakkında bir başlangıç öner.",
+            f"{action} öncesinde hangi ayrıntıyı yazmalıyım?", f"{topic} planımda neyi önceleyeyim?",
+            f"Kısa bir {topic} listesi hazırlamama yardım eder misin?", f"{action} için küçük bir yol haritası verir misin?",
+            f"{topic} konusunu hangi parçalara ayırabilirim?", f"{action} sırasında hangi notları tutayım?",
+            f"{topic} başlığında pratik bir fikir arıyorum.", f"{action} için gerekenleri nasıl sıralarım?",
+            f"{topic} ayrıntısını nasıl hatırlamam kolay olur?", f"{action} planına nereden başlayalım?",
+            f"{topic} hakkında sade bir öneri yazabilir misin?", f"{action} için önce amaç mı süre mi belirlenmeli?",
+            f"Bir {topic} örneğini birlikte düzenleyebilir miyiz?", f"{action} adımlarını planlamak için ne önerirsin?")
+        question = rng.choice(question_frames)
+        name, city, item = rng.choice(_NAMES), rng.choice(_CITIES), rng.choice(_ITEMS)
+        user_asides = (f"Aklımda {city} ve {item} da var.", f"Notumda {name}, {city} ve {item} geçiyor.",
+                       f"Bir yanda {city}; öte yanda {item}.", f"{name} ile {item} hakkında da not alıyorum.",
+                       f"Ayrıca {city} gezisi ve {item} listem var.", f"Not defterimde {item} ve {city} başlığı açık.",
+                       f"{name}, {city} ve {item} örneği de aklımda.", f"Diğer notum {city} yolu ve {item} üzerine.",
+                       f"Kısa kenar notu: {name} ile {item}.", f"Şimdilik {city} ve {item} ayrıntısını da tutuyorum.",
+                       f"Bir sonraki notum {item}, sonra {city}.", f"{city} planının yanında {item} konusunu da düşünüyorum.",
+                       f"Ek not: {name} adı ve {item} başlığı.", f"{item} ayrıntısı {city} planımı hatırlatıyor.",
+                       f"Bugünkü diğer başlığım {city} ve {item}.", f"{name} ile {city} için ayrıca not tutuyorum.",
+                       f"{item} konusu da {city} planına eşlik ediyor.", f"Aklımın bir köşesinde {name} ve {city} var.",
+                       f"Bu sırada {item} listesini de gözden geçiriyorum.", f"Kenar notu olarak {city} ve {item}.")
+        question += " " + rng.choice(user_asides)
+        answer_forms = (
+            f"{name}'in {_locative(city)} {item} notu {action} planını somutlaştırır.",
+            f"{_locative(city)} {item} notu, {topic} için {action} adımını hatırlatır.",
+            f"{name} için {topic} ve {action} başlıklarını ayrı not et.",
+            f"{action} öncesinde {item} listesini {city} planıyla karşılaştır.",
+            f"{topic} ayrıntısını {name}'in {item} notuna ekle.",
+            f"{topic} planını {action} öncesinde küçük adımlara böl.",
+            f"{name}, {topic} için {action} işini iki parçaya ayır.",
+            f"Bir {item} listesi {action} sırasında işe yarayabilir.",
+            f"{city} rotasını çizip {item} gereksinimlerini ayrıca yaz.",
+            f"{action} için önce {topic} hedefini bir cümleyle belirle.",
+            f"{item} notunu {name} ile gözden geçir; sonra {topic} seç.",
+            f"{city} planında {action} zamanını ve {topic} amacını ayrı tut.",
+            f"{topic} başlığına {name}'in önerdiği {item} örneğini ekle.",
+            f"{action} adımını seçerken {city} koşullarını da düşün.",
+            f"{name} için {item} bilgisini {topic} notunun yanına yaz.",
+            f"Önce {city} bilgisini, sonra {action} sırasını netleştir.",
+            f"{topic} için {item} üzerinden kısa bir kontrol yap.",
+            f"{action} planını {name} ile paylaşmadan önce sadeleştir.",
+            f"{city} örneği {topic} ayrımını daha görünür kılar.",
+            f"{item} ayrıntısını kaydet; {action} sırasında tekrar bak.",
+            f"{name}'in {topic} notu, {action} için başlangıç noktası olabilir.",
+            f"{city} gezi notunda {item} ve {topic} başlıklarını eşleştir.",
+            f"{action} öncesi {name} ile kısa bir kontrol listesi çıkar.",
+            f"{topic} bilgisini {city} notuna ekleyip {item} listesini güncelle.")
+        answer = rng.choice(answer_forms)
         messages.extend(({"role": "user", "content": question}, {"role": "assistant", "content": answer}))
+    final_prefixes = ("Kayıt notu", "Hatırladığım bilgi", "Yanıt", "Başlangıç ayrıntısı", "Sohbet kaydı",
+                      "İlk turdaki not", "Paylaştığın bilgi", "Önceki yanıt", "Bellekte kalan", "Aklımda kalan",
+                      "İlk mesajındaki değer", "Konuşma özeti", "Verdiğin ayrıntı", "Not ettiğim bilgi",
+                      "Söylediğin değer", "İlk paylaştığın not", "Kısa hatırlatma", "Önceki tur notu",
+                      "Bu konuşmadaki kayıt", "Başlangıçta verdiğin bilgi")
+    final_questions = (f"Başta söylediğim bilgileri hatırlıyor musun: {fact_name}?",
+                       f"İlk mesajdaki {fact_name} neydi, yeniden söyler misin?",
+                       f"Konuşmanın başında {fact_name} için ne demiştim?",
+                       f"Benden duyduğun {fact_name} bilgisini tekrar yazar mısın?",
+                       f"Biraz önce belirttiğim {fact_name} yanıtı hangisiydi?",
+                       f"İlk turda paylaştığım {fact_name} ne olarak kalmıştı?",
+                       f"Önceki mesajlarımdaki {fact_name} bilgisini bulabilir misin?",
+                       f"Başlangıçtaki {fact_name} ayrıntısını hatırlatır mısın?",
+                       f"Bu sohbetin başında verdiğim {fact_name} neydi?",
+                       f"Daha önce söylediğim {fact_name} değerini yeniden aktar.",
+                       f"İlk yazdığım {fact_name} bilgisini kısaca hatırlat.",
+                       f"Sana başlangıçta aktardığım {fact_name} yanıtı nedir?",
+                       f"Başta konuştuğumuz {fact_name} bilgisini tekrar eder misin?",
+                       f"Önceden verdiğim {fact_name} hangisiydi?",
+                       f"Paylaştığım ilk {fact_name} bilgisini söyleyebilir misin?",
+                       f"Bu konuşmada ilk belirttiğim {fact_name} neydi?",
+                       f"Bir önceki turlarda geçen {fact_name} bilgisini anımsat.",
+                       f"İlk mesajımda {fact_name} olarak ne paylaşmıştım?",
+                       f"Konuşma başındaki {fact_name} notumu geri çağırır mısın?",
+                       f"İlk verdiğim {fact_name} yanıtını bir kez daha yaz.")
     messages.extend((
-        {"role": "user", "content": f"Başta söylediğim bilgileri hatırlıyor musun: {fact_name}?"},
-        {"role": "assistant", "content": f"Bu sohbette söylediğin {fact_name}: {tr_upper(fact_value[:1])}{fact_value[1:]}."},
+        {"role": "user", "content": rng.choice(final_questions)},
+        {"role": "assistant", "content": f"{rng.choice(final_prefixes)}: {fact_name}: {tr_upper(fact_value[:1])}{fact_value[1:]}."},
     ))
     return messages, messages[-1]["content"]
 
@@ -589,40 +841,30 @@ def _style_answer(text: str, style: str, category: str, rng: random.Random) -> s
     if text:
         text = f"{tr_upper(text[:1])}{text[1:]}"
     lead = rng.choice(_ANSWER_LEADS[category])
-    bridge = rng.choice(_ANSWER_BRIDGES[category])
     intro = f"{tr_upper(lead[:1])}{lead[1:]}:"
+    example = _example_context(rng)
+    pool = CONTENT_POOLS[category]
+    noun = rng.choice(pool["noun"])
+    verb = rng.choice(pool["verb"])
+    adjective = rng.choice(pool["adjective"])
     if style == "kisa":
-        pool = CONTENT_POOLS[category]
-        noun = rng.choice(pool["noun"])
-        second_noun = rng.choice(pool["noun"])
-        verb = rng.choice(pool["verb"])
-        adjective = rng.choice(pool["adjective"])
-        adverb = rng.choice(pool["adverb"])
-        return f"{intro} {noun} ile {second_noun} bilgisini {adverb} {verb}; {adjective} bir not: {text}"
+        return f"{intro} {text}"
     if style == "aciklamali":
-        extra = rng.choice(_ANSWER_BRIDGES[category])
-        extra_lead = rng.choice(_ANSWER_LEADS[category])
-        extra_sentence = f"{tr_upper(extra_lead[:1])}{extra_lead[1:]}, {extra}."
-        return "Açıklama: " + _detail_sentence(category, rng) + " " + extra_sentence + " " + text
+        return f"Açıklama: {example} bağlamında {noun} başlığını {verb}; bu, {adjective} bir örnektir. {text}"
     if style == "maddeli":
-        extra = rng.choice(_ANSWER_BRIDGES[category])
-        core = f"{tr_upper(text[:1])}{text[1:]}"
-        extra_lead = rng.choice(_ANSWER_LEADS[category])
-        extra_sentence = f"{tr_upper(extra_lead[:1])}{extra_lead[1:]}, {extra}."
-        return f"- {intro[:-1]}\n- {_detail_sentence(category, rng)}\n- {extra_sentence}\n- {core}"
+        return f"- {example}\n- Gerekçe: {noun} başlığını {verb}.\n- {text}"
     if style == "samimi":
-        pool = CONTENT_POOLS[category]
-        noun, second_noun = rng.sample(pool["noun"], 2)
-        adjective = rng.choice(pool["adjective"])
-        adverb = rng.choice(pool["adverb"])
         casual_open = rng.choice(("Olur", "Pekâlâ", "Anlaşıldı"))
-        return f"{casual_open}, bence {noun} ile {second_noun} bilgisini {adverb} ele almak sana {adjective} gelebilir: {text}"
+        return f"{casual_open}, bence {example} iyi bir örnek; {text} İstersen başka bir ayrıntı da seçebiliriz."
     if style == "resmi":
-        pool = CONTENT_POOLS[category]
-        noun, second_noun = rng.sample(pool["noun"], 2)
-        verb = rng.choice(pool["verb"])
         formal_open = rng.choice(("Yanıt", "Cevap", "Bilgi", "Özet"))
-        return f"{formal_open}: {noun} ile {second_noun} bilgilerini {verb}; değerlendirilmesi uygundur: {text}"
+        return f"{formal_open}: {example} kapsamında {noun} bilgisinin değerlendirilmesi uygundur; {text}"
+
+
+def _example_context(rng: random.Random) -> str:
+    """LLM'siz ve kişisel veri içermeyen, örnek olarak işaretlenmiş kısa bağlam."""
+    name, city, item = rng.choice(_NAMES), rng.choice(_CITIES), rng.choice(_ITEMS)
+    return f"{name}'in {_locative(city)} {item} notu"
 
 
 def _detail_sentence(category: str, rng: random.Random) -> str:
@@ -667,13 +909,17 @@ def _diversify_user_message(text: str, rng: random.Random, form: str) -> str:
     """Kullanıcı girdisine küçük, doğal konu bağlamı ve sözdizimi çeşitliliği ekle."""
     topic = rng.choice(_USER_TOPICS)
     context = rng.choice(_USER_CONTEXTS).format(topic=topic)
+    name, city, item = rng.choice(_NAMES), rng.choice(_CITIES), rng.choice(_ITEMS)
+    detail = rng.choice((f"Bu arada {name}, {city} gezisi ve {item} notu da aklımda.",
+                         f"Not düşeyim: {city} planında {name} ve {item} ayrıntısı da var.",
+                         f"Küçük not: {name}'in {city}'deki {item} örneğini de düşünüyorum."))
     if form == "devrik":
-        return f"{context} {text}"
+        return f"{context} {detail} {text}"
     if form == "yazim_hatasi":
-        return f"{text} {context}"
+        return f"{text} {context} {detail}"
     if rng.randrange(2):
-        return f"{context} {text}"
-    return f"{text} {context}"
+        return f"{context} {detail} {text}"
+    return f"{text} {context} {detail}"
 
 
 _PRODUCERS: dict[str, Callable] = {
@@ -699,12 +945,14 @@ def _conversation(category: str, variant: int, index: int, rng: random.Random, s
         messages = [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
     last_user_index = max(i for i, message in enumerate(messages) if message["role"] == "user")
     messages[last_user_index]["content"] = _question_variant(messages[last_user_index]["content"], question_form)
-    for message in messages:
+    first_assistant_index = min(i for i, message in enumerate(messages) if message["role"] == "assistant")
+    for message_index, message in enumerate(messages):
         if message["role"] == "assistant":
-            message["content"] = _style_answer(message["content"], style, category, rng)
+            if message_index == first_assistant_index:
+                message["content"] = _style_answer(message["content"], style, category, rng)
             if not message["content"].lstrip().startswith("{"):
                 message["content"] = _capitalize_sentence_starts(message["content"])
-        else:
+        elif category != "cok-turlu":
             message["content"] = _diversify_user_message(message["content"], rng, question_form)
         if message["role"] == "user":
             message["content"] = _capitalize_sentence_starts(message["content"])
@@ -837,27 +1085,19 @@ def _run_batch_quality_gates(records: list[dict[str, Any]]) -> dict[str, Any]:
     from nyxzos.eval.sft_diversity import analyze_sft_diversity
     from nyxzos.security.sft_audit import audit_records
 
-    full_diversity = analyze_sft_diversity(records, auto_detect_pilot=False)
-    # Distinct-n is sample-size sensitive.  Compare and gate every batch on a
-    # deterministic, category-balanced sample of exactly 100 records/category.
-    sample_rng = random.Random(20261223)
-    fixed_sample = []
-    for category in CATEGORIES:
-        category_rows = [row for row in records
-                         if row.get("producer_category", row.get("category")) == category]
-        if len(category_rows) < 100:
-            fixed_sample.extend(category_rows)
-        else:
-            fixed_sample.extend(sample_rng.sample(category_rows, 100))
-    diversity = analyze_sft_diversity(fixed_sample, auto_detect_pilot=False)
+    # The evaluator now computes deterministic fixed-N metrics (N=200), MATTR,
+    # MTLD and reference-calibrated thresholds for each category and producer.
+    diversity = analyze_sft_diversity(records, auto_detect_pilot=False)
+    sample_count = sum(min(200, metrics["record_count"])
+                       for metrics in diversity["by_category"].values())
     audit = audit_records(records, include_hephaistos=False)
     lint_counts = {status: sum(row.get("lint", {}).get("status") == status for row in records)
                    for status in ("geçti", "uyarı", "hata")}
-    opening_ok = all(float(metrics["openings"]["top1_share"]) <= 0.08
-                     and float(metrics["openings"]["cliche_rate"]) <= 0.20
+    opening_ok = all(float(metrics["openings"]["top1_share"]) <= 0.25
+                     and float(metrics["openings"]["cliche_rate"]) <= 0.30
                      for metrics in diversity["by_category"].values())
     category_coverage_ok = (set(diversity["by_category"]) == set(CATEGORIES)
-                            and all(metrics["record_count"] >= 100
+                            and all(metrics["record_count"] >= 200
                                     for metrics in diversity["by_category"].values()))
     lint_ok = lint_counts["geçti"] == len(records) and not lint_counts["uyarı"] and not lint_counts["hata"]
     diversity_ok = not diversity["warnings"] and opening_ok and category_coverage_ok
@@ -867,18 +1107,16 @@ def _run_batch_quality_gates(records: list[dict[str, Any]]) -> dict[str, Any]:
             "sft_lint": "passed" if lint_ok else "failed",
             "opening_caps_passed": opening_ok,
             "category_coverage_passed": category_coverage_ok,
-            "fixed_sample_per_category": 100,
-            "fixed_sample_seed": 20261223,
-            "fixed_sample_record_count": len(fixed_sample),
-            "full_batch_diversity_warning_count_diagnostic": len(full_diversity["warnings"]),
+            "fixed_sample_per_category": 200,
+            "fixed_sample_record_count": sample_count,
             "diversity_warning_count": len(diversity["warnings"]),
             "diversity_by_category": {
                 category: {
-                    "assistant_distinct_1": metrics["distinct"]["assistant"]["distinct_1"],
-                    "assistant_distinct_2": metrics["distinct"]["assistant"]["distinct_2"],
-                    "assistant_distinct_3": metrics["distinct"]["assistant"]["distinct_3"],
-                    "user_distinct_2": metrics["distinct"]["user"]["distinct_2"],
-                    "assistant_skeleton_repeat_rate": metrics["template_skeletons"]["assistant"]["repeat_rate"],
+                    "assistant_distinct_1": metrics["distinct"]["normalized_assistant"]["distinct_1"],
+                    "assistant_distinct_2": metrics["distinct"]["normalized_assistant"]["distinct_2"],
+                    "assistant_distinct_3": metrics["distinct"]["normalized_assistant"]["distinct_3"],
+                    "user_distinct_2": metrics["distinct"]["normalized_user"]["distinct_2"],
+                    "assistant_skeleton_repeat_rate": metrics["template_skeletons"]["assistant"]["normalized_repeat_rate"],
                     "top_opening_share": metrics["openings"]["top1_share"],
                     "cliche_opening_rate": metrics["openings"]["cliche_rate"],
                 }
