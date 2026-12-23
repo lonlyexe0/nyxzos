@@ -100,7 +100,7 @@ def test_expert_iteration_loop_never_touches_heldout_and_finetunes(tasks, tmp_pa
     rep = R._hephaistos_expert_iteration(tmp_path, base, tok, cfg, train_t, held, dev="cpu", rounds=2, k=2,
                                          n_tasks=10, steps=2, lr=1e-3, batch=2, seq_len=256, seed=1,
                                          temperature=0.8, top_k=20, max_new_tokens=32,
-                                         deadline=time.perf_counter() + 600)
+                                         deadline=time.perf_counter() + 600, pool_mode="egitim", paraphrase=False)
     held_prompts = {R.code_prompt(t["instruction"]) for s in held for t in s}
     train_prompts = {R.code_prompt(t["instruction"]) for t in train_t}
     assert seen and set(seen) <= train_prompts and not (set(seen) & held_prompts)
@@ -157,3 +157,82 @@ def test_code_bpe_merges_from_code_only_keep_unseen_prompts_covered(tmp_path):
     assert all(new.decode(new.encode(x)) == x for x in texts)
     assert unseen(new) < 5 and unseen(new) < unseen(old)
     assert all(len(new.encode(p)) == 1 for p in ("    ", "return", " in"))
+
+
+def test_ei_new_instance_pool_excludes_heldout_and_is_new(tasks):
+    """Yeni havuz: eğitim aileleri + eğitim kalıpları; sınama aileleri/kalıpları/değerleri/gizli assert satırları ve
+    eğitimdeki (talimat, test) çiftleri YOK; her görev doğrulanmış."""
+    train_t, held = tasks
+    pool, st = R.ei_new_instance_pool(train_t, held, 40, start_index=900)
+    assert len(pool) == st["havuz"] == 40 and st["tarandi"] >= 40
+    hs = [t for s in held for t in s]
+    train_lines = set().union(*(R._assert_lines(t["tests"]) for t in train_t))
+    secret = set().union(*(R._assert_lines(t["tests"]) for t in hs)) - train_lines
+    for t in pool:
+        assert t["family_id"] in {x["family_id"] for x in train_t}
+        assert t["family_id"] not in {x["family_id"] for x in held[2]}
+        assert t.get("instruction_template_id") in {x.get("instruction_template_id") for x in train_t}
+        assert not (t.get("value_holdout") or t.get("template_holdout") or t.get("bilesik_holdout"))
+        assert t["instruction"] not in {x["instruction"] for x in hs} and t["tests"] not in {x["tests"] for x in hs}
+        assert not (R._assert_lines(t["tests"]) & secret)
+        assert (t["instruction"], t["tests"]) not in {(x["instruction"], x["tests"]) for x in train_t}
+    again, _ = R.ei_new_instance_pool(train_t, held, 40, start_index=900)
+    assert [t["tests"] for t in again] == [t["tests"] for t in pool]  # belirlenimci
+
+
+def test_ei_loop_new_pool_diversity_and_reporting(tasks, tmp_path, monkeypatch):
+    import time
+
+    from nyxzos.common.config import ModelConfig, to_dict
+    from nyxzos.model import Transformer
+    from nyxzos.train import save_checkpoint
+
+    train_t, held = tasks
+    texts = [R.code_prompt(t["instruction"]) + R.code_target(t) for t in train_t]
+    tok = R.code_tokenizer("bpe", texts, 400, tmp_path / "tok")
+    cfg = ModelConfig(vocab_size=tok.vocab_size, d_model=16, n_layers=1, n_heads=2, d_ff=32, max_seq_len=256)
+    base = tmp_path / "base"
+    tok.save(base / "tokenizer")
+    save_checkpoint(base, Transformer(cfg), None, {"step": 1, "model_config": to_dict(cfg), "tokenizer_hash": tok.hash})
+    pool, _ = R.ei_new_instance_pool(train_t, held, 10, start_index=900)
+    sol = {t["instruction"]: t["solution"] for t in pool + train_t}
+    seen, kws = [], []
+
+    def fake(loaded, prompts, **kw):  # geçen + eğitimde birebir olmayan aday (çözüm + yorum)
+        seen.extend(prompts)
+        kws.append(kw)
+        return [f"```python\n{sol[p.split('Görev: ', 1)[1].split(chr(10))[0].rsplit(' Farklı', 1)[0].rsplit(' Kısa', 1)[0].rsplit(' Döngü', 1)[0]]}\n# v\n```"
+                for p in prompts]
+
+    monkeypatch.setattr(R, "_batched_greedy_replies", fake)
+    monkeypatch.setattr(R, "evaluate_code_expert", lambda *a, **k: {"pass_at_1_pct": 0.0})
+    rep = R._hephaistos_expert_iteration(tmp_path, base, tok, cfg, train_t, held, dev="cpu", rounds=1, k=4,
+                                         n_tasks=10, steps=2, lr=1e-3, batch=2, seq_len=256, seed=1,
+                                         temperature=0.9, top_k=None, max_new_tokens=32,
+                                         deadline=time.perf_counter() + 600, start_index=900)
+    row = rep["turlar"][0]
+    assert row["havuz_modu"] == "yeni" and row["havuz"]["havuz"] == 10 and row["yeni_kabul"] >= 1
+    assert row["aile_kapsamasi"]["kabul_olan_aile"] >= 1 and row["aile_kapsamasi"]["egitim_ailesi"] > 1
+    assert kws[0]["top_p"] == 0.95 and kws[0]["temperature"] == 0.9
+    assert any(p.endswith(" Farklı bir yaklaşımla çöz.\nKod:\n") for p in seen)  # istem çeşitliliği
+    held_prompts = {R.code_prompt(t["instruction"]) for s in held for t in s}
+    assert not any(p.split("\nKod:")[0] + "\nKod:\n" in held_prompts for p in seen)
+    acc = (tmp_path / "expert_iter_kabul.jsonl").read_text().splitlines()
+    assert len(acc) == rep["kabul_toplam"]
+
+
+def test_top_p_sampling_deterministic():
+    from types import SimpleNamespace
+
+    from nyxzos.common.config import ModelConfig
+    from nyxzos.common.interfaces import ByteTokenizer
+    from nyxzos.model import Transformer
+
+    tok = ByteTokenizer()
+    torch.manual_seed(0)
+    cfg = ModelConfig(vocab_size=tok.vocab_size, d_model=16, n_layers=1, n_heads=2, d_ff=32, max_seq_len=64)
+    L = SimpleNamespace(model=Transformer(cfg), tokenizer=tok, model_config=cfg, device=torch.device("cpu"))
+    run = lambda p: R._batched_greedy_replies(L, ["Görev: x\nKod:\n"] * 3, max_new_tokens=10, temperature=1.0,  # noqa
+                                               top_p=p, generator=torch.Generator().manual_seed(2))
+    assert run(0.9) == run(0.9) and run(1e-9) == R._batched_greedy_replies(L, ["Görev: x\nKod:\n"] * 3,
+                                                                             max_new_tokens=10)  # çok küçük p ≈ açgözlü
