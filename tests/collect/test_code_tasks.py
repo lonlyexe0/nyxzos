@@ -3,7 +3,7 @@ import json
 from nyxzos.collect.code_tasks import (
     _STRUCTURAL_VARIANTS, _family_specs, _make_task, augment_training_tasks, diversity_report,
     family_novelty_report, load_extra_code_tasks, split_tasks_v5,
-    generate_tasks, verify_task, write_jsonl,
+    generate_tasks, generate_primitive_tasks, validate_task_plan, verify_task, write_jsonl,
 )
 
 
@@ -114,6 +114,27 @@ def test_tasks_have_ast_consistent_primitive_plans_and_compositional_heldout():
     train_primitives = set().union(*(set(task["primitive_skills"]) for task in train))
     assert all(set(task["primitive_skills"]) <= train_primitives for task in bilesik)
     assert not {task["family_id"] for task in train}.intersection(task["family_id"] for task in bilesik)
+
+
+def test_primitive_curriculum_has_twenty_verified_singletons_and_unseen_compositions():
+    tasks = generate_primitive_tasks(per_primitive=20, seed=91)
+    assert len(tasks) >= 20 * 9
+    assert {task["primitive_degree"] for task in tasks} == {1}
+    assert all(len(task["primitive_skills"]) == 1 and verify_task(task)[0] for task in tasks)
+    assert all(validate_task_plan(task) for task in tasks)
+    skills = {task["primitive_skills"][0] for task in tasks}
+    assert len(skills) == 9
+    # Existing generated degree-2/3 families form the heldout combinations. Adding the
+    # singleton curriculum guarantees every constituent primitive remains represented.
+    composite_tasks = [task for task in generate_tasks(500, seed=21) if task.get("composite")]
+    train, _, _, _, held, _ = split_tasks_v5(tasks + composite_tasks, include_composite=True)
+    training_skills = set().union(*(set(task["primitive_skills"]) for task in train))
+    assert training_skills == skills
+    training_combos = {tuple(sorted(task["primitive_skills"])) for task in train if task.get("composite")}
+    held_combos = {tuple(sorted(task["primitive_skills"])) for task in held}
+    assert held_combos and not held_combos.intersection(training_combos)
+    assert all(task["primitive_degree"] in {2, 3} for task in held)
+    assert all(set(task["primitive_skills"]) <= training_skills for task in held)
 
 
 def test_short_hephaistos_smoke_still_gets_marked_family_and_template_validation():
