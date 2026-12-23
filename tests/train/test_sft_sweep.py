@@ -73,7 +73,7 @@ def test_sweep_uses_template_dialog_and_reports_pretraining_forgetting(tmp_path,
         assert doc["model"]["d_model"] == 32  # ebeveyn mimarisi config modelinden üstün
         out = Path(doc["out"])
         gen = out / "gen-000001"
-        gen.mkdir(parents=True)
+        gen.mkdir(parents=True, exist_ok=True)
         (out / "LATEST").write_text("gen-000001\n", encoding="utf-8")
         (gen / "state.json").write_text(json.dumps({"step": doc["training"]["total_steps"],
                                                         "val_loss_last": 2.5, "train_loss": 2.0}), encoding="utf-8")
@@ -82,7 +82,7 @@ def test_sweep_uses_template_dialog_and_reports_pretraining_forgetting(tmp_path,
     def fake_dialog(argv):
         assert "--max-per-cat" in argv
         out = Path(argv[argv.index("--out") + 1])
-        out.mkdir(parents=True)
+        out.mkdir(parents=True, exist_ok=True)
         (out / "dialog.json").write_text(json.dumps({"cevap_turleri": {"genel": {"yalniz_model": {
             "n": 5, "em": 0.4, "f1": 0.5, "distinct_n": {"2": 0.7}}}}}), encoding="utf-8")
         return 0
@@ -103,6 +103,10 @@ def test_sweep_uses_template_dialog_and_reports_pretraining_forgetting(tmp_path,
     assert row["dialog_template"]["em"] == 0.4
     assert report["recommendation"]["steps"] == 2
     assert json.loads((tmp_path / "out" / "sft_sweep.json").read_text(encoding="utf-8"))["runs"][0]["lr"] == 3e-5
+    calls = iter([1.0, 1.25])
+    resumed = run_sweep(config_path=config, baseline_run=baseline, out_dir=tmp_path / "out", lrs=[3e-5],
+                        steps=[2], val_text=val, dialog_data=tmp_path / "eval", max_per_category=1)
+    assert resumed["recommendation"]["steps"] == 2  # existing branch checkpoint is resumed/re-evaluated
 
 
 def test_power_analysis_conservative_sample_size_for_five_pp():

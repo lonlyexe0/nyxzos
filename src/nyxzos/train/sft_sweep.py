@@ -204,8 +204,10 @@ def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list
                 incomplete = True
                 break
             run_dir = out_dir / f"lr_{lr:g}_steps_{step_count}"
-            if run_dir.exists():
-                raise FileExistsError(f"tarama kolu zaten var: {run_dir}; yeni --out verin")
+            if run_dir.exists() and not run_dir.is_dir():
+                raise NotADirectoryError(f"tarama kolu dizin olmalı: {run_dir}")
+            # Keep the deterministic branch path on retry. train_main resumes its latest
+            # verified checkpoint (or starts fresh if interruption occurred before one).
             branch = dict(config)
             branch["model"] = dict(model_raw)
             branch["training"] = dict(config.get("training") or {})

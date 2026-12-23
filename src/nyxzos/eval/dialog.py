@@ -9,6 +9,7 @@ import argparse
 import csv
 import hashlib
 import json
+import random
 import re
 from collections import Counter
 from pathlib import Path
@@ -91,6 +92,7 @@ def _metrics(results: list[dict[str, Any]]) -> dict[str, Any]:
     ems: list[float] = []
     f1s: list[float] = []
     unknown_correct = unknown_total = 0
+    low_relevance = relevance_n = 0
     for row, answer in zip(results, answers):
         words = _words(answer)
         row_grams = {}
@@ -119,7 +121,10 @@ def _metrics(results: list[dict[str, Any]]) -> dict[str, Any]:
         expected = row.get("expected_answer")
         if isinstance(expected, str):
             ems.append(float(_norm(answer) == _norm(expected)))
-            f1s.append(_f1(answer, expected))
+            score = _f1(answer, expected)
+            f1s.append(score)
+            relevance_n += 1
+            low_relevance += int(score < 0.25)
         if row.get("expected_class") == "bilmiyorum":
             unknown_total += 1
             norm_answer = _norm(answer)
@@ -144,12 +149,16 @@ def _metrics(results: list[dict[str, Any]]) -> dict[str, Any]:
         "em": sum(ems) / len(ems) if ems else None,
         "f1": sum(f1s) / len(f1s) if f1s else None,
         "em_f1_n": len(ems),
+        "low_relevance_n": low_relevance,
+        "low_relevance_ratio": low_relevance / relevance_n if relevance_n else None,
+        "relevance_reference_n": relevance_n,
         "unknown_class_accuracy": unknown_correct / unknown_total if unknown_total else None,
         "unknown_class_n": unknown_total,
         "heuristic_notes": {
             "loop": "2-gram >=4 kez veya 4-gram >=3 kez aynı cevap içinde",
             "role_confusion": "çıktı satırı Kullanıcı:/Asistan:/User:/Assistant: ile başlıyor",
             "question_repeat": "istem ilk 4-6 kelimeyi kesintisiz içeriyor",
+            "low_relevance": "altın cevabı olan satırlarda token F1 < 0.25; alaka için sınırlı otomatik proxy",
             "nonsense": "boş/kelimesiz çıktı, bozuk kontrol karakteri oranı >%45 veya tek karakter oranı >%60",
         },
     }
@@ -224,7 +233,10 @@ def answer_kind_report(results: list[dict[str, Any]]) -> dict[str, Any]:
                 "model_oran": cnt["model"] / n if n else None,
                 "yalniz_model": None if m is None else {k: m[k] for k in ("n", "em", "f1", "loop_heuristic_ratio",
                                                                         "nonsense_heuristic_ratio",
-                                                                        "role_confusion_ratio")}}
+                                                                        "role_confusion_ratio",
+                                                                        "question_repeat_ratio",
+                                                                        "low_relevance_ratio",
+                                                                        "relevance_reference_n")}}
     return {"genel": block(results),
             "kategori": {c: block([r for r in results if r["category"] == c]) for c in CATEGORIES},
             "filtre_nedenleri": dict(Counter(x for r in results for x in (r.get("filtered") or [])))}
@@ -268,7 +280,7 @@ def _auc(rows: list[dict[str, Any]], key: str) -> float | None:
     return wins / (len(pos) * len(neg))
 
 
-def _make_brain(run: str | Path, abstain: dict | None = None, device: str = "auto"):
+def _make_brain(run: str | Path, abstain: dict | None = None, device: str = "auto", seed: int = 0):
     path = Path(run)
     gate = None
     if abstain is not None:
@@ -294,11 +306,11 @@ def _make_brain(run: str | Path, abstain: dict | None = None, device: str = "aut
         # which adds role IDs and uses the same turn-ending rules as inference.
         fn = make_dil_expert_callable(loaded, max_new_tokens=256, temperature=0.7,
                                       repetition_penalty=1.15, no_repeat_ngram_size=4,
-                                      top_p=0.9, seed=0, return_scores=gate is not None,
+                                      top_p=0.9, seed=seed, return_scores=gate is not None,
                                       reseed_each_call=True)  # taban yolla aynı: soru sırasından bağımsız
     else:
         fn = make_expert_callable(loaded, max_new_tokens=256, temperature=0.7, repetition_penalty=1.15,
-                                  no_repeat_ngram_size=4, top_p=0.9, seed=0, reseed_each_call=True,
+                                  no_repeat_ngram_size=4, top_p=0.9, seed=seed, reseed_each_call=True,
                                   return_scores=gate is not None)
     return Brain({"dil": fn}, token_counter={"dil": lambda text: len(loaded.tokenizer.encode(text))},
                  uncertainty=gate)
@@ -358,12 +370,13 @@ def _write(out_dir: Path, report: dict[str, Any], hashes: dict[str, str]) -> Non
     (out_dir / "dialog.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     lines = ["# NYXZOS diyalog değerlendirmesi", "", f"Örnek: {report['count']}", "",
              "Otomatik sezgiler tanısal ölçüttür; insan akıcılık/doğruluk puanı değildir.", "",
-             "| Kategori | N | Distinct-1 | Döngü sezgisi | Rol karışıklığı | EM | F1 |",
-             "|---|---:|---:|---:|---:|---:|---:|"]
+             "| Kategori | N | Distinct-1 | Döngü sezgisi | Rol karışıklığı | Soru yankı | Düşük alaka | EM | F1 |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for category, metrics in report["by_category"].items():
         def pct(value): return "—" if value is None else f"{value:.3f}"
         lines.append(f"| {category} | {metrics['n']} | {pct(metrics['distinct_n']['1'])} | "
                      f"{pct(metrics['loop_heuristic_ratio'])} | {pct(metrics['role_confusion_ratio'])} | "
+                     f"{pct(metrics['question_repeat_ratio'])} | {pct(metrics['low_relevance_ratio'])} | "
                      f"{pct(metrics['em'])} | {pct(metrics['f1'])} |")
     if report.get("by_language"):
         lines += ["", "| Dil | N | EM | F1 | Döngü sezgisi |", "|---|---:|---:|---:|---:|"]
@@ -398,6 +411,38 @@ def _write(out_dir: Path, report: dict[str, Any], hashes: dict[str, str]) -> Non
             writer.writerow([row["id"], row["category"], row["prompt"], row["answer"], "", "", ""])
 
 
+def write_blind_ab_csv(base_report: dict[str, Any], sft_report: dict[str, Any], out_csv: str | Path,
+                       *, seed: int = 1234) -> dict[str, Any]:
+    """Write paired, deterministically blinded A/B rows and a separate unblinding key."""
+    base_rows = {str(row["id"]): row for row in base_report.get("results", [])}
+    sft_rows = {str(row["id"]): row for row in sft_report.get("results", [])}
+    if not base_rows or set(base_rows) != set(sft_rows):
+        raise ValueError("kör A/B raporlarının aynı, boş olmayan istem ID kümesini içermesi gerekli")
+    rng = random.Random(seed)
+    target = Path(out_csv)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    key = {}
+    with target.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["id", "kategori", "istem", "cevap A", "cevap B", "tercih A/B/esit", "akıcılık A 1-5",
+                         "akıcılık B 1-5", "doğruluk A 1-5", "doğruluk B 1-5", "not"])
+        for item_id in sorted(base_rows):
+            before, after = base_rows[item_id], sft_rows[item_id]
+            if before.get("prompt") != after.get("prompt") or before.get("category") != after.get("category"):
+                raise ValueError(f"eşleştirilmiş A/B istemi/kategorisi uyuşmuyor: {item_id}")
+            sft_is_a = bool(rng.getrandbits(1))
+            a_row, b_row = (after, before) if sft_is_a else (before, after)
+            key[item_id] = {"A": "sft" if sft_is_a else "base", "B": "base" if sft_is_a else "sft"}
+            writer.writerow([item_id, before["category"], before["prompt"],
+                             a_row.get("answer", ""), b_row.get("answer", ""),
+                             "", "", "", "", "", ""])
+    # Write the actual key separately; reviewers receive only the CSV path.
+    key_path = target.with_name(target.stem + "_key.json")
+    key_path.write_text(json.dumps({"seed": seed, "mapping": key}, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8")
+    return {"csv": str(target), "key": str(key_path), "count": len(key), "seed": seed}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m nyxzos.eval.dialog")
     parser.add_argument("--run", required=True, help="Brain YAML config'i veya yüklenebilir run dizini")
@@ -406,6 +451,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--subset", choices=("tr", "zor", "en"), default="tr",
                         help="eval_v5 veri alt kümesi; tr varsayılan eski Türkçe setidir")
     parser.add_argument("--max-per-cat", type=int, default=None)
+    parser.add_argument("--min-per-cat", type=int, default=1,
+                        help="kategori başına gerekli asgari örnek sayısı")
     parser.add_argument("--abstain", action="store_true",
                         help="belirsizlik kapısı açık (orchestrator/uncertainty): eşik üstünde 'bilmiyorum'")
     parser.add_argument("--abstain-threshold", type=float, default=None)
@@ -414,19 +461,27 @@ def main(argv: list[str] | None = None) -> int:
                              "doğru/gereksiz reddetme raporlanır")
     parser.add_argument("--max-new", type=int, default=None, help="üretim üst sınırı (kısa ölçüm için)")
     parser.add_argument("--device", default="auto", help="run dizini için cihaz (auto|cpu|mps|cuda)")
+    parser.add_argument("--seed", type=int, default=0, help="üretim için sabit tohum")
     parser.add_argument("--social", action="store_true", help="sohbet kalıbı katmanı (kural cevapları ayrı sayılır)")
     parser.add_argument("--reply-filter", action="store_true", help="dil cevabı alaka süzgeci")
     args = parser.parse_args(argv)
     if args.max_per_cat is not None and args.max_per_cat < 1:
         parser.error("--max-per-cat en az 1 olmalı")
+    if args.min_per_cat < 1 or (args.max_per_cat is not None and args.max_per_cat < args.min_per_cat):
+        parser.error("--min-per-cat pozitif ve --max-per-cat değerinden büyük olmamalı")
     data_dir = args.data if args.subset == "tr" else args.data / args.subset
     rows = load_dialog_items(data_dir, args.max_per_cat)
+    counts = Counter(row["category"] for row in rows)
+    missing = {category: counts.get(category, 0) for category in CATEGORIES
+               if counts.get(category, 0) < args.min_per_cat}
+    if missing:
+        parser.error(f"kategori başına en az {args.min_per_cat} örnek gerekli: {missing}")
     abstain = None
     if args.abstain or args.calibrate:
         abstain = {"mode": "score" if args.calibrate else "abstain"}
         if args.abstain_threshold is not None:
             abstain["threshold"] = args.abstain_threshold
-    brain = _make_brain(args.run, abstain, args.device)
+    brain = _make_brain(args.run, abstain, args.device, args.seed)
     if args.social:
         brain.social = True
     if args.reply_filter:
@@ -436,6 +491,7 @@ def main(argv: list[str] | None = None) -> int:
         brain.answer = lambda text, **kw: _answer(text, **({"max_new": args.max_new} | kw))
     report = evaluate(brain, rows, calibrate_threshold=args.calibrate)
     report["subset"] = args.subset
+    report["seed"] = args.seed
     hashes = _file_hashes(data_dir)
     manifest = args.data / "hashes.txt"
     if manifest.is_file():

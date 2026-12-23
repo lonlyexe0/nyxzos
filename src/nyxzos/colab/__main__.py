@@ -470,7 +470,10 @@ def _run_kalliope_sft(ctx: StepContext) -> dict:
     # for this run, so do not silently mix it with a second, unrelated pilot sample.
     pilot = [] if ctx.package is not None else _approved_pilot_records(
         pilot_paths, minimum=minimum, enforce_minimum=not ctx.dry_run)
-    pilot_approved_count = len(pilot)
+    pilot_approved_count = (_sft_package_count(ctx.package) if ctx.package is not None else len(pilot))
+    if ctx.package is not None and not ctx.dry_run and pilot_approved_count < minimum:
+        raise ValueError(f"SFT package onay eşiğinin altında: {pilot_approved_count}/{minimum}; "
+                         "sahip onaylı daha büyük paket verin")
     configured_replay_ratio = float(sft_settings.get("replay_ratio", 0.20))
     if not 0 <= configured_replay_ratio < 1:
         raise ValueError("sft.replay_ratio [0,1) aralığında olmalı")
@@ -693,11 +696,38 @@ def _prepare_sft_package(package: Path, *, tok: str | Path, out: Path,
         manifest = package / "package.json"
         if manifest.is_file():
             info = json.loads(manifest.read_text(encoding="utf-8"))
-            for key in ("train_jsonl", "train", "data"):
-                value = info.get(key) if isinstance(info, dict) else None
-                if isinstance(value, str):
-                    candidates.insert(0, package / value)
-        package = next((path for path in candidates if path.is_file()), package / "__missing__.jsonl")
+            if info.get("schema_version") != "nyxzos-sft-package/1" or info.get("human_approval_required") is not True:
+                raise PermissionError("SFT package owner approval manifest doğrulanmadı")
+            if int(info.get("pii_findings", -1)) != 0:
+                raise ValueError("SFT package PII son denetimi temiz değil")
+            payload_name = info.get("file") if isinstance(info, dict) else None
+            if isinstance(payload_name, str):
+                payload_path = (package / payload_name).resolve()
+                if not payload_path.is_relative_to(package.resolve()) or not payload_path.is_file():
+                    raise ValueError("SFT package file alanı paket dışına kaçıyor veya bulunamadı")
+                digest = __import__("hashlib").sha256(payload_path.read_bytes()).hexdigest()
+                if info.get("sha256") != digest:
+                    raise ValueError("SFT package SHA-256 manifest uyuşmazlığı")
+                if payload_path.suffix == ".gz":
+                    import gzip
+                    out.mkdir(parents=True, exist_ok=True)
+                    unpacked = out / "approved_package.jsonl"
+                    with gzip.open(payload_path, "rt", encoding="utf-8") as src:
+                        unpacked.write_text(src.read(), encoding="utf-8")
+                    if sum(1 for line in unpacked.read_text(encoding="utf-8").splitlines() if line.strip()) != int(
+                            info.get("records", -1)):
+                        raise ValueError("SFT package kayıt sayısı manifestle uyuşmuyor")
+                    package = unpacked
+                else:
+                    package = payload_path
+            else:
+                for key in ("train_jsonl", "train", "data"):
+                    value = info.get(key) if isinstance(info, dict) else None
+                    if isinstance(value, str):
+                        candidates.insert(0, package / value)
+                package = next((path for path in candidates if path.is_file()), package / "__missing__.jsonl")
+        else:
+            package = next((path for path in candidates if path.is_file()), package / "__missing__.jsonl")
     if not package.is_file() or package.suffix.lower() != ".jsonl":
         raise ValueError("SFT paketi, kind=sft index.json içeren shard dizini veya train.jsonl/package.jsonl olmalı")
     if prepare_sft_main is None:
@@ -705,6 +735,108 @@ def _prepare_sft_package(package: Path, *, tok: str | Path, out: Path,
     prepare_sft_main(["--input", str(package), "--tok", str(tok), "--out", str(out),
                       "--val-ratio", "0.05", "--seed", "1234"])
     return out
+
+
+def _sft_package_count(package: Path) -> int:
+    """Return the package's approved record count from its manifest or JSONL payload."""
+    package = Path(package).expanduser()
+    if package.is_dir():
+        manifest = package / "package.json"
+        if manifest.is_file():
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            count = data.get("records")
+            if isinstance(count, int) and count >= 0:
+                return count
+            raise ValueError("SFT package manifest records sayısı geçersiz")
+        index = package / "index.json"
+        if index.is_file():
+            data = json.loads(index.read_text(encoding="utf-8"))
+            if data.get("kind") != "sft":
+                raise ValueError("SFT shard index kind='sft' olmalı")
+            for key in ("approved_records", "record_count", "records", "num_conversations"):
+                if isinstance(data.get(key), int):
+                    return max(0, data[key])
+            splits = data.get("splits") or {}
+            train = splits.get("train") or {}
+            if isinstance(train.get("num_conversations"), int):
+                return max(0, train["num_conversations"])
+            raise ValueError("SFT shard index onaylı kayıt sayısını bildirmiyor")
+        raise ValueError("SFT package manifest/index.json bulunamadı")
+    if package.is_file() and package.suffix == ".jsonl":
+        return sum(1 for line in package.read_text(encoding="utf-8").splitlines() if line.strip())
+    raise ValueError("SFT package dizin veya JSONL olmalı")
+
+
+def _read_sft_package_records(package: Path) -> list[dict]:
+    """Read an integrity-checked data sft-package artifact and recheck owner approval."""
+    import gzip
+    import hashlib
+
+    package = Path(package).expanduser()
+    if package.is_dir():
+        manifest_path = package / "package.json"
+        if not manifest_path.is_file():
+            raise ValueError("learn için SFT package dizininde package.json manifesti gerekli")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("schema_version") != "nyxzos-sft-package/1" or manifest.get("human_approval_required") is not True:
+            raise ValueError("SFT package manifest şeması veya onay zorunluluğu doğrulanmadı")
+        payload = (package / str(manifest.get("file", ""))).resolve()
+        if not payload.is_relative_to(package.resolve()) or not payload.is_file():
+            raise ValueError("SFT package payload yolu geçersiz")
+        if hashlib.sha256(payload.read_bytes()).hexdigest() != manifest.get("sha256"):
+            raise ValueError("SFT package SHA-256 manifest uyuşmazlığı")
+        opener = gzip.open if payload.suffix == ".gz" else open
+        with opener(payload, "rt", encoding="utf-8") as stream:
+            rows = [json.loads(line) for line in stream if line.strip()]
+        if len(rows) != int(manifest.get("records", -1)):
+            raise ValueError("SFT package kayıt sayısı manifestle uyuşmuyor")
+    elif package.is_file() and package.suffix == ".jsonl":
+        rows = [json.loads(line) for line in package.read_text(encoding="utf-8").splitlines() if line.strip()]
+    else:
+        raise ValueError("learn havuzu için data sft-package dizini gerekli")
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("messages"), list) or not (
+                row.get("human_onayi") is True and
+                (row.get("parti_orneklem_onayi") is True or row.get("insan_onayi") is True)):
+            raise PermissionError("SFT package içinde kaydı düzeyinde sahip onayı olmayan satır var")
+    return rows
+
+
+def _combine_sft2_learn_pool(review_pool_path: Path, package_path: Path, out: Path) -> dict:
+    """Combine explicitly approved review-pool records and approved SFT-package records for learn dry-run."""
+    from nyxzos.train.learn import load_pool
+
+    pool = load_pool(review_pool_path)
+    package_rows = _read_sft_package_records(package_path)
+    if not package_rows:
+        raise ValueError("SFT package boş; learn havuzu kurulamadı")
+    records = list(pool["records"])
+    seen = {str(row.get("id")) for row in records}
+    for index, original in enumerate(package_rows):
+        row = dict(original)
+        rid = str(row.get("id") or f"sft-package-{index:06d}")
+        if rid in seen:
+            rid = f"sft-package:{rid}"
+        seen.add(rid)
+        row["id"] = rid
+        row["human_onayi"] = True
+        row["insan_onayi"] = True
+        row.setdefault("origin", "reviewed-sft-package")
+        meta = dict(row.get("meta") or {})
+        review = dict(meta.get("review") or {})
+        # package.json is issued only after sampled owner approval; preserve that evidence as explicit consent.
+        meta["consent"] = True
+        meta["human_onayi"] = True
+        review.update(status="approved", consent=True,
+                      reviewer=review.get("reviewer") or row.get("onaylayan") or "package-owner-review")
+        meta["review"] = review
+        row["meta"] = meta
+        records.append(row)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in records), encoding="utf-8")
+    validated = load_pool(out)
+    return {"path": str(out), "review_pool_records": len(pool["records"]),
+            "sft_package_records": len(package_rows), "combined_approved_records": len(validated["records"])}
 
 
 def _run_sft2(ctx: StepContext) -> dict:
@@ -715,11 +847,30 @@ def _run_sft2(ctx: StepContext) -> dict:
         raise ValueError("SFT2 paketi gerekli: --package <sft-package çıktısı> veya NYXZOS_SFT_PACKAGE")
     ctx.step_out.mkdir(parents=True, exist_ok=True)
     if ctx.dry_run:
-        sweep_plan = _run_sft_sweep(StepContext(ctx.out, ctx.step_out / "sft_sweep", True, ctx.resume,
-                                               ctx.fixture_dir, package))
+        signature = {"package": str(package), "lr": ctx.lr, "steps": ctx.step_override}
+
+        def dry_phase(name: str, action):
+            marker = ctx.step_out / f"{name}.dry.phase.done"
+            if ctx.resume and marker.is_file():
+                try:
+                    previous = json.loads(marker.read_text(encoding="utf-8"))
+                    if all(previous.get(key) == value for key, value in signature.items()):
+                        return previous["result"]
+                except (OSError, ValueError, KeyError):
+                    pass
+            result = action()
+            _atomic_json(marker, {**signature, "result": result, "finished_at": time.time()})
+            return result
+
+        sweep_plan = dry_phase("sweep", lambda: _run_sft_sweep(
+            StepContext(ctx.out, ctx.step_out / "sft_sweep", True, ctx.resume, ctx.fixture_dir, package)))
+        dry_phases = {name: dry_phase(name, lambda name=name: {"status": "planned", "training_started": False,
+                                                               "step": name})
+                      for name in ("sft", "post", "learn")}
         plan = {"schema_version": 1, "status": "dry_run_plan", "training_started": False,
-                "package": str(package), "stages": ["sft_sweep", "kalliope_sft", "sft_sonrasi"],
+                "package": str(package), "stages": ["sft_sweep", "kalliope_sft", "sft_sonrasi", "learn --dry-run"],
                 "replay_ratio": 0.20, "sweep_plan": sweep_plan,
+                "phases": dry_phases,
                 "recommendation_source": "sweep JSON; yoksa config fallback"}
         _atomic_json(ctx.step_out / "sft2_plan.json", plan)
         return plan
@@ -764,14 +915,16 @@ def _run_sft2(ctx: StepContext) -> dict:
     sft_run = Path(sft_result.get("run_dir") or (ctx.step_out / "kalliope_sft" / "kalliope_sft"))
     compare_root = ctx.step_out / "sft_sonrasi"
 
-    post_result = phase("post", lambda: _run_sft2_post(ctx, sft_run, compare_root))
+    post_result = phase("post", lambda: _run_sft2_post(ctx, sft_run, compare_root, package))
+    learn_result = phase("learn", lambda: _run_sft2_learn_dry(ctx, sft_run, package))
     result = {"status": "complete", "package": str(package), "sweep": sweep_result,
-              "recommendation": recommendation, "sft": sft_result, "post": post_result}
+              "recommendation": recommendation, "sft": sft_result, "post": post_result,
+              "learn_dry_run": learn_result}
     _atomic_json(ctx.step_out / "result.json", result)
     return result
 
 
-def _run_sft2_post(ctx: StepContext, sft_run: Path, compare_root: Path) -> dict:
+def _run_sft2_post(ctx: StepContext, sft_run: Path, compare_root: Path, package: Path | None = None) -> dict:
     import subprocess
 
     script = Path("scripts/sft_sonrasi.sh")
@@ -779,6 +932,8 @@ def _run_sft2_post(ctx: StepContext, sft_run: Path, compare_root: Path) -> dict:
         raise FileNotFoundError(f"SFT sonrası değerlendirme betiği bulunamadı: {script}")
     env = dict(os.environ)
     env["NYXZOS_SFT_COMPARE_ROOT"] = str(compare_root)
+    if package is not None:
+        env["NYXZOS_SFT_PACKAGE"] = str(package)
     parent = str(_resolve_sft_parent(dry_run=False, env_value=os.environ.get("NYXZOS_SFT_PARENT")))
     proc = subprocess.run(["bash", str(script), str(sft_run), parent], env=env,
                           text=True, capture_output=True, check=False)
@@ -788,6 +943,41 @@ def _run_sft2_post(ctx: StepContext, sft_run: Path, compare_root: Path) -> dict:
     if not summary.is_file():
         raise RuntimeError("sft_sonrasi tamamlandı ancak ozet.json üretmedi")
     return {"returncode": proc.returncode, "summary": str(summary)}
+
+
+def _run_sft2_learn_dry(ctx: StepContext, sft_run: Path, package: Path) -> dict:
+    """Exercise V5.3 preparation/approval gates after SFT without training or evaluation."""
+    pool = os.environ.get("NYXZOS_LEARN_POOL")
+    replay = os.environ.get("NYXZOS_SFT_REPLAY_DATA")
+    if not pool:
+        raise ValueError("sft2 learn kuru çalıştırması için NYXZOS_LEARN_POOL gerekli (onaylı review_pool.sqlite)")
+    if not replay:
+        raise ValueError("sft2 learn kuru çalıştırması için NYXZOS_SFT_REPLAY_DATA gerekli")
+    replay_path = Path(replay).expanduser()
+    if not replay_path.exists():
+        raise FileNotFoundError(f"learn replay veri dizini yok: {replay_path}")
+    combined = ctx.step_out / "learn_approved_pool.jsonl"
+    combined_info = _combine_sft2_learn_pool(Path(pool), package, combined)
+    from nyxzos.train.learn import main as learn_main
+
+    out = ctx.step_out / "learn_dry"
+    attempt = 1
+    while out.exists() and not (out / "learn_report.json").is_file():
+        attempt += 1
+        out = ctx.step_out / f"learn_dry_retry_{attempt}"
+    report_path = out / "learn_report.json"
+    if report_path.is_file():
+        existing = json.loads(report_path.read_text(encoding="utf-8"))
+        if existing.get("dry_run") is True:
+            return {"returncode": 0, "out": str(out), "durum": existing.get("durum"),
+                    "pool": combined_info, "training_started": False, "resumed_existing_report": True}
+    rc = learn_main(["--parent", str(sft_run), "--pool", str(combined), "--out", str(out),
+                     "--replay-data", str(replay_path), "--device", "cpu", "--dry-run"])
+    if rc != 0:
+        raise RuntimeError(f"learn --dry-run başarısız (rc={rc})")
+    report = json.loads((out / "learn_report.json").read_text(encoding="utf-8"))
+    return {"returncode": rc, "out": str(out), "durum": report.get("durum"), "pool": combined_info,
+            "training_started": False}
 
 
 def _run_gaia(ctx: StepContext) -> dict:
