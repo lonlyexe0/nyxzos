@@ -2001,16 +2001,62 @@ _PLAN_CUES = ((r"döngü|her (?:eleman|öğe|sayı|karakter)|gez|tek tek", r"\bf
 
 
 def plan_consistency(plan: list[str], code: str | None) -> dict:
-    """{"ipuclu": ipucu tanınan plan satırı, "tutarli": yapısı kodda bulunan}; sezgisel rapor, puan değil."""
+    """{"ipuclu": tanınan plan adımı, "tutarli": kodda karşılığı olan}; puan değil, rapor.
+    Önce veri'nin ilkel beceri etiketleri (code_tasks._PRIMITIVE_LABELS, ör. "listeyi dolaş") → beceri; kodun
+    beceri kümesi AYNI AST çıkarıcısıyla (primitive_skills_from_solution) — tutarlı = adımın becerisi kodda var.
+    Etiketsiz adımlarda sezgisel TR ipucu → kod yapısı."""
+    from nyxzos.collect.code_tasks import _PRIMITIVE_LABELS, primitive_skills_from_solution
+
+    code_skills = set(primitive_skills_from_solution(code or "")) if code else set()
     cue = ok = 0
     for line in plan:
         low = line.lower()
+        labels = [sk for sk, lab in _PRIMITIVE_LABELS.items() if lab in low]
+        if labels:
+            for sk in labels:
+                cue += 1
+                ok += sk in code_skills
+            continue
         hits = [rx for trig, rx in _PLAN_CUES if re.search(trig, low)]
         if not hits:
             continue
         cue += 1
         ok += bool(code) and any(re.search(rx, code) for rx in hits)
     return {"ipuclu": cue, "tutarli": ok}
+
+
+def core_skills(t: dict) -> frozenset[str]:
+    """Görevin ilkel becerileri (veri primitive_skills; 'sonuc_donusumu' her görevde → sayılmaz)."""
+    skills = t.get("primitive_skills")
+    if skills is None:
+        from nyxzos.collect.code_tasks import primitive_skills_from_solution
+
+        skills = primitive_skills_from_solution(t.get("solution", ""))
+    return frozenset(s for s in skills if s != "sonuc_donusumu")
+
+
+def primitive_curriculum(train_t: list[dict], frac: float = 0.4, max_skills: int = 1
+                         ) -> tuple[list[list[dict]], dict]:
+    """İlkel beceri müfredatı: aşama 1 = en çok `max_skills` ilkel beceri kullanan eğitim görevleri (liste dolaş,
+    filtre, say, sözlük, metin böl, sırala, biriktir, özyineleme — tek tek), aşama 2 = tüm eğitim görevleri
+    (bileşimler dahil). Yalnız EĞİTİM görevlerinden; sınama ailelerine dokunmaz. Dönüş (aşamalar, rapor)."""
+    prim = [t for t in train_t if len(core_skills(t)) <= max_skills]
+    if not prim:
+        raise ValueError("ilkel müfredat: tek becerili eğitim görevi yok")
+    rep = {"asama1_ilkel": len(prim), "asama2_tum": len(train_t), "asama1_oran": frac,
+           "asama1_beceriler": dict(collections.Counter(s for t in prim for s in core_skills(t)) or {"(yok)": 0})}
+    return [prim, list(train_t)], rep
+
+
+def composition_breakdown(rows: list[dict], train_t: list[dict]) -> dict:
+    """Aile-ayrık sonuçları: eğitimde görülmüş ilkel bileşimi ↔ YENİ bileşim ayrı (ilkellerin yeni bileşimleri)."""
+    seen = {core_skills(t) for t in train_t}
+    out = {}
+    for key, pred in (("bilinen_bilesim", True), ("yeni_bilesim", False)):
+        sub = [r for r in rows if (frozenset(r.get("primitive_skills") or ()) - {"sonuc_donusumu"} in seen) == pred]
+        out[key] = {"n": len(sub), "passed": sum(bool(r["ok"]) for r in sub),
+                    "pass_at_1_pct": 100 * sum(bool(r["ok"]) for r in sub) / len(sub) if sub else None}
+    return out
 
 
 def encode_code_task(tok, t: dict, plan_mode: str = "none") -> tuple[list[int], list[int]]:
@@ -2024,13 +2070,18 @@ class CodeTaskStream(CurriculumProblemStream):
     """Tek aşamalı paketli akış (CurriculumProblemStream ile aynı paketleme/maske/resume), kod biçimiyle."""
 
     def __init__(self, tok, tasks: list[dict], batch_size: int, seq_len: int, seed: int = 0,
-                 plan_mode: str = "none"):
-        enc = [encode_code_task(tok, t, plan_mode) for t in tasks]
-        self.enc = [[e for e in enc if len(e[0]) <= seq_len + 1]]
-        self.dropped = [len(enc) - len(self.enc[0])]
-        if not self.enc[0]:
-            raise ValueError(f"hiçbir kod görevi seq_len={seq_len}'e sığmıyor")
-        self.boundaries: list[int] = []
+                 plan_mode: str = "none", stages: list[list[dict]] | None = None, boundaries: list[int] | None = None):
+        """stages verilirse (ilkel beceri müfredatı) aşama i batch < boundaries[i] iken; yoksa tek aşama (eski)."""
+        groups = stages if stages else [tasks]
+        self.enc, self.dropped = [], []
+        for group in groups:
+            enc = [encode_code_task(tok, t, plan_mode) for t in group]
+            kept = [e for e in enc if len(e[0]) <= seq_len + 1]
+            self.enc.append(kept)
+            self.dropped.append(len(enc) - len(kept))
+            if not kept:
+                raise ValueError(f"hiçbir kod görevi seq_len={seq_len}'e sığmıyor")
+        self.boundaries: list[int] = list(boundaries or [])
         self.B, self.T, self.seed = batch_size, seq_len, seed
         self.n = 0
 
@@ -2151,7 +2202,7 @@ def evaluate_code_expert(run_dir: Path, tasks: list[dict], device: str, max_new_
             preds.append({"set": set_name, "question": t["instruction"], "expected": t["solution"], "unit": None,
                           "output": out, "pred": prediction, "ok": ok, "reason": cat or "ok",
                           "detail": "" if ok else r["examples"][0]["detail"], "family_id": t["family_id"],
-                          "kind": "code", "tests": t["tests"]})
+                          "kind": "code", "tests": t["tests"], "primitive_skills": t.get("primitive_skills")})
     n = len(tasks)
     lo, hi = wilson_interval(passed, n)
     errors = dict(errors)
@@ -2288,7 +2339,7 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
                      expert_iter: int = 0, ei_k: int = 4, ei_tasks: int = 256, ei_steps: int | None = None,
                      ei_lr: float | None = None, ei_temperature: float = 0.8, ei_top_k: int | None = 20,
                      code_plan: str = "none", ei_pool: str = "yeni", ei_top_p: float = 0.95,
-                     ei_paraphrase: bool = True) -> dict:
+                     ei_paraphrase: bool = True, curriculum: str = "none", curriculum_frac: float = 0.4) -> dict:
     """Hephaistos (kod) duman tarifi: nyxzos.collect.code_tasks (instruction → `solve` kodu, testler pyrun ile
     doğrulanmış), BPE (girinti/boşluk birebir korunur — test), ~5M model (≤20M), aile bazlı val (val aileleri
     eğitimde yok), yalnız-kod kaybı. Değerlendirme: uzman doğrudan "Görev: …\nKod:\n" → code_eval
@@ -2317,6 +2368,8 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
 
     if code_plan not in CODE_PLAN_MODES:
         raise ValueError(f"--code-plan {CODE_PLAN_MODES} olmalı")
+    if curriculum not in ("none", "primitives") or not 0 < curriculum_frac < 1:
+        raise ValueError("--curriculum none|primitives, --curriculum-frac (0, 1)")
     if ei_pool not in ("yeni", "egitim") or not 0 < ei_top_p <= 1:
         raise ValueError("--ei-pool yeni|egitim, --ei-top-p (0, 1]")
     if not 64 <= int(seq_len) <= 512:
@@ -2368,7 +2421,7 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     texts = [code_prompt(t["instruction"]) + code_target(t, code_plan) for t in train_t]
     vocab = max(bpe_vocab, CODE_BPE_VOCAB) if tok_kind == "code-bpe" else bpe_vocab
     tok = code_tokenizer(tok_kind, texts, vocab, out / "bpe_tok",
-                         merge_texts=[code_target(t, code_plan) for t in train_t])
+                         merge_texts=[code_target(t, "none") for t in train_t])  # plan TR düzyazısı birleşime girmez
     bad = sum(tok.decode(tok.encode(x)) != x for x in set(texts))
     if bad:
         raise RuntimeError(f"BPE {bad} metinde girinti/boşluğu koruyamadı")
@@ -2397,7 +2450,13 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     tok.save(rdir / "tokenizer")
     gosterim = {"code_plan": code_plan, "tokenizer": tok_kind}  # Brain: plan ize, kod kullanıcıya
     (rdir / "gosterim.json").write_text(json.dumps(gosterim) + "\n", encoding="utf-8")
-    stream = CodeTaskStream(tok, train_t, batch, seq_len, seed=seed, plan_mode=code_plan)
+    cur_report = None
+    if curriculum == "primitives":
+        stages, cur_report = primitive_curriculum(train_t, curriculum_frac)
+        stream = CodeTaskStream(tok, train_t, batch, seq_len, seed=seed, plan_mode=code_plan, stages=stages,
+                                boundaries=[round(curriculum_frac * steps)])
+    else:
+        stream = CodeTaskStream(tok, train_t, batch, seq_len, seed=seed, plan_mode=code_plan)
     train_started = time.perf_counter()
     summ = train(mcfg, tcfg, stream, rdir, tokenizer_hash=tok.hash)
     train_seconds = time.perf_counter() - train_started
@@ -2439,7 +2498,7 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
                       "family_count": len(train_family_ids),
                       "instruction_template_count": len({t.get("instruction_template_id") for t in train_t}),
                       "benzersiz_egitim_metni": len(set(texts)), "benzersiz_oran": oran,
-                      "uzun_atilan": stream.dropped[0], "augmentations": augmentation,
+                      "uzun_atilan": sum(stream.dropped), "augmentations": augmentation,
                       "extra_code_data": external_report},
             "val": {"deger_ayrik": {"n": len(val_value), "families": sorted({t["family_id"] for t in val_value}),
                                      "sablonlar": sorted({t.get("instruction_template_id") for t in val_value}),
@@ -2470,6 +2529,11 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
                 "sablon_ayrik": ev_template, "aile_ayrik": ev_family,
                 "aile_ici": ev_template, "aile_disi": ev_family,
                 **({"bilesik_ayrik": ev_composite} if ev_composite is not None else {})},
+            "curriculum": {"mod": curriculum, **(cur_report or {})},
+            # ilkellerin YENİ bileşimleri: aile-ayrık / bileşik-ayrık sonuç eğitimde görülen ↔ görülmeyen bileşime göre
+            "bilesim_kirilimi": {name: composition_breakdown([r for r in preds if r["set"] == name], train_t)
+                                 for name in ("aile_ayrik", "bilesik_ayrik")
+                                 if any(r["set"] == name for r in preds)},
             "code_plan": {"mod": code_plan, "plan_olan_egitim_gorevi": sum(bool(plan_lines(t)) for t in train_t),
                           "egitim_gorevi": len(train_t),
                           **({"uyari": "veride task['plan'] yok: plan üretimi atlandı (hedef yalnız kod)"}
@@ -2771,6 +2835,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--code-plan", default="none", choices=("none", "comment", "first"),
                     help="hephaistos_smoke: hedef önce kısa TR plan (veri task['plan']) — comment: '# …' satırları, "
                          "first: 'Plan:' + '- …', sonra kod; yalnız kod çalıştırılır, plan puanlanmaz")
+    ap.add_argument("--curriculum", default="none", choices=("none", "primitives"),
+                    help="hephaistos_smoke: ilkel beceri müfredatı — önce tek becerili eğitim görevleri, sonra tümü")
+    ap.add_argument("--curriculum-frac", type=float, default=0.4, help="hephaistos_smoke: ilkel aşamanın adım oranı")
     ap.add_argument("--code-max-new", type=int, default=None,
                     help="hephaistos_smoke: üretim üst sınırı (varsayılan 160; seq_len 256–512 için daha büyük)")
     ap.add_argument("--steps", type=int, default=None, help="eğitim adımı (gaia_smoke: epoch); varsayılan tarife göre")
@@ -2976,7 +3043,8 @@ def main(argv: list[str] | None = None) -> int:
                              ei_k=a.ei_k, ei_tasks=a.ei_tasks, ei_steps=a.ei_steps, ei_temperature=a.ei_temperature,
                              max_new_tokens=a.code_max_new or (224 if a.code_plan != "none" else 160),
                              code_plan=a.code_plan, ei_pool=a.ei_pool, ei_top_p=a.ei_top_p,
-                             ei_paraphrase=not a.no_ei_paraphrase)
+                             ei_paraphrase=not a.no_ei_paraphrase, curriculum=a.curriculum,
+                             curriculum_frac=a.curriculum_frac)
         print(json.dumps({k: {"pass_at_1_pct": v["pass_at_1_pct"], "wilson_95_pct": v["wilson_95_pct"],
                               "syntax_error_rate": v["syntax_error_rate"], "timeout_rate": v["timeout_rate"],
                               "wrong_result_rate": v["wrong_result_rate"],
