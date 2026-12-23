@@ -98,6 +98,21 @@ def test_package_requires_owner_sample_approval_even_when_pilot_is_approved(tmp_
         build_sft_package([pending], pilot, tmp_path / "never-written")
 
 
+@pytest.mark.parametrize("gate_update, expected", [
+    ({"quality_gates": None}, "eksik: sft_diversity, sft_audit, sft_lint"),
+    ({"quality_gates": {"ready": True, "sft_diversity": "failed", "sft_audit": "passed",
+                        "sft_lint": "passed"}}, "sft_diversity"),
+])
+def test_approved_batch_with_missing_or_failed_quality_gate_is_rejected(tmp_path, gate_update, expected):
+    batch = _write_batch(tmp_path / "batches", approved=True)
+    manifest_path = batch / "batch.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest.update(gate_update)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(PermissionError, match=expected):
+        _approved_batches([batch])
+
+
 def test_package_masks_pii_and_final_gate_rejects_eval_hash(tmp_path):
     batch = _write_batch(tmp_path / "batches", approved=True)
     batch_records = batch / "conversations.jsonl"
@@ -145,5 +160,5 @@ def test_approved_but_not_quality_ready_batch_is_not_packaged(tmp_path):
     manifest["ready"] = False
     manifest["quality_gates"]["ready"] = False
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    with pytest.raises(PermissionError, match="sahip parti onayı bekleniyor"):
+    with pytest.raises(PermissionError, match="kalite kapıları geçmedi: ready"):
         _approved_batches([directory])

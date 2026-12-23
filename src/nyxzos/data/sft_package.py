@@ -65,9 +65,14 @@ def _approved_batches(batch_paths: Iterable[str | Path]) -> tuple[list[dict[str,
         if manifest.get("review_status") != "approved":
             continue
         gates = manifest.get("quality_gates") if isinstance(manifest.get("quality_gates"), dict) else {}
-        if (manifest.get("ready") is not True or gates.get("ready") is not True
-                or any(gates.get(name) != "passed" for name in ("sft_diversity", "sft_audit", "sft_lint"))):
-            continue
+        failed_gates = [name for name in ("sft_diversity", "sft_audit", "sft_lint")
+                        if gates.get(name) != "passed"]
+        if manifest.get("ready") is not True or gates.get("ready") is not True or failed_gates:
+            missing = [name for name in ("sft_diversity", "sft_audit", "sft_lint") if name not in gates]
+            details = ", ".join(failed_gates) if failed_gates else "ready"
+            if missing:
+                details += f"; eksik: {', '.join(missing)}"
+            raise PermissionError(f"Onaylı parti {manifest.get('batch_id')} kalite kapıları geçmedi: {details}")
         if manifest.get("review_label") != APPROVAL_LABEL:
             raise PermissionError(f"Parti {manifest.get('batch_id')} onayı parti_orneklem_onayi değil")
         sample_ids = manifest.get("review_sample_ids")
@@ -95,7 +100,11 @@ def _approved_batches(batch_paths: Iterable[str | Path]) -> tuple[list[dict[str,
                 raise PermissionError(f"Onaylı partide kayıt düzeyi onay eksik: {row.get('id')}")
             candidates.append(row)
         included.append({"batch_id": manifest.get("batch_id"), "producer_version": manifest.get("producer_version"),
-                         "records": len(rows), "review_sample_count": len(manifest.get("review_sample_ids", []))})
+                         "records": len(rows), "review_sample_count": len(manifest.get("review_sample_ids", [])),
+                         "ready": True,
+                         "quality_gates": {"ready": True,
+                                           **{name: gates[name] for name in
+                                              ("sft_diversity", "sft_audit", "sft_lint")}}})
     if not included:
         raise PermissionError("sahip parti onayı bekleniyor: parti_orneklem_onayi verilmiş parti bulunamadı")
     return candidates, included
