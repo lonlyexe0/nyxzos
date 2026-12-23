@@ -553,6 +553,13 @@ def test_gate_sft_package_integrates_with_build_sft_package_output(tmp_path: Pat
                 "reviewer": "sahip",
                 "reviewed_at": "2026-12-22T00:00:00Z",
                 "review_sample_ids": ["b-0"],
+                "ready": True,
+                "quality_gates": {
+                    "ready": True,
+                    "sft_diversity": "passed",
+                    "sft_audit": "passed",
+                    "sft_lint": "passed",
+                },
                 "source_counts": {"nyxzos-sft-gen": 6},
                 "ready": True,
                 "quality_gates": {
