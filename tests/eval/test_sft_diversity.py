@@ -15,6 +15,9 @@ from nyxzos.eval.sft_diversity import (
     classify_reply_style,
     compile_topic_pool,
     compute_divergences,
+    compute_mattr,
+    compute_mattr_ngrams,
+    compute_mtld,
     extract_opening,
     extract_sentence_skeletons,
     format_summary,
@@ -23,6 +26,7 @@ from nyxzos.eval.sft_diversity import (
     load_sft_records,
     main,
     mask_template_skeleton,
+    propose_reference_thresholds,
     tag_conversation_topics,
     tokenize_words,
     tr_lower,
@@ -326,7 +330,11 @@ def test_warnings_flag_repetitive_but_not_diverse_and_respect_config(tmp_path: P
         "  max_pilot_js_divergence: 1.0\n"
         "  max_top_style_share: 1.0\n"
         "  max_superficial_style_rate: 1.0\n"
-        "  min_topic_coverage_ratio: 0.0\n",
+        "  min_topic_coverage_ratio: 0.0\n"
+        "  min_assistant_mattr: 0.0\n"
+        "  min_assistant_mattr_2: 0.0\n"
+        "  min_assistant_mtld: 0.0\n"
+        "  min_user_mattr: 0.0\n",
         encoding="utf-8",
     )
     relaxed = load_diversity_config(cfg_yaml)
@@ -568,4 +576,107 @@ def test_style_declared_vs_detected_and_topic_coverage_config(tmp_path: Path, ca
     cli_finding = capsys.readouterr().out.strip()
     assert cli_finding.startswith("- [bilis → veri]")
     assert "batch_004" in cli_finding
+
+
+def test_mattr_and_mtld_length_invariance_and_separation() -> None:
+    diverse_unit = [f"sözcük{i}" for i in range(60)]
+    diverse_5x = diverse_unit * 5
+    repetitive = ["aynı", "kalıp", "cevap", "tekrar", "ediyor"] * 60
+
+    # Ham TTR 5 kat büyüyünce ~5 kat düşerken MATTR ve MTLD uzunluktan bağımsız kalır.
+    raw_ttr_1x = len(set(diverse_unit)) / len(diverse_unit)
+    raw_ttr_5x = len(set(diverse_5x)) / len(diverse_5x)
+    assert raw_ttr_1x == pytest.approx(1.0)
+    assert raw_ttr_5x == pytest.approx(0.2)
+
+    mattr_1x = compute_mattr(diverse_unit, window=50)
+    mattr_5x = compute_mattr(diverse_5x, window=50)
+    assert mattr_1x == pytest.approx(1.0)
+    assert mattr_5x == pytest.approx(1.0)
+    assert compute_mattr(repetitive, window=50) == pytest.approx(5 / 50)
+
+    mtld_diverse_5x = compute_mtld(diverse_5x, threshold=0.72)
+    mtld_diverse_10x = compute_mtld(diverse_unit * 10, threshold=0.72)
+    mtld_rep = compute_mtld(repetitive, threshold=0.72)
+    assert mtld_diverse_5x >= 90.0
+    assert mtld_diverse_10x == pytest.approx(mtld_diverse_5x, rel=0.15)
+    assert mtld_rep < 15.0
+
+    # MATTR-2 mesaj sınırını aşmaz ve çeşitliliği tekrardan ayırır.
+    div_msgs = [[f"k{i}_{j}" for j in range(10)] for i in range(12)]
+    rep_msgs = [["merhaba", "dünya", "nasıl", "gidiyor", "bugün"] for _ in range(24)]
+    assert compute_mattr_ngrams(div_msgs, n=2, window=20) == pytest.approx(1.0)
+    assert compute_mattr_ngrams(rep_msgs, n=2, window=20) < 0.35
+
+
+def test_fixed_n_normalized_distinct_and_reference_calibration(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Farklı uzunluktaki veri kümelerinde sabit N=20 alt örneklem distinct-n sabit kalır.
+    base_diverse = _diverse_records(category="gundelik", producer="ref_insan", is_pilot=True)
+    # 60 kayıtlık genişletilmiş kopya (her kayda küçük bağlam ekleyerek)
+    expanded = []
+    for k in range(5):
+        for idx, rec in enumerate(base_diverse):
+            expanded.append(
+                _make_record(
+                    f"exp-{k}-{idx}",
+                    rec["messages"][-2]["content"],
+                    rec["messages"][-1]["content"],
+                    category="gundelik",
+                    producer="gen_v4",
+                    is_pilot=False,
+                )
+            )
+
+    cfg = DiversityConfig(distinct_sample_size=12, distinct_sample_repeats=4, min_records_for_warning=5)
+    rep_small = analyze_sft_diversity(expanded[:12], config=cfg, auto_detect_pilot=False)
+    rep_large = analyze_sft_diversity(expanded, config=cfg, auto_detect_pilot=False)
+
+    raw_small = rep_small["overall"]["distinct"]["assistant"]["distinct_1"]
+    raw_large = rep_large["overall"]["distinct"]["assistant"]["distinct_1"]
+    norm_small = rep_small["overall"]["distinct"]["normalized_assistant"]["distinct_1"]
+    norm_large = rep_large["overall"]["distinct"]["normalized_assistant"]["distinct_1"]
+
+    # Ham distinct-1 örneklem 5x büyüyünce keskin düşer; normalize distinct-1 (N=12) kararlı kalır.
+    assert raw_large < raw_small * 0.45
+    assert norm_large > raw_large * 2.0
+    assert rep_large["overall"]["distinct"]["normalized_assistant"]["subsampled"] is True
+    assert rep_large["overall"]["distinct"]["normalized_assistant"]["effective_sample_size"] == 12
+    assert rep_large["overall"]["lexical_diversity"]["assistant"]["mattr"] > 0.75
+
+    # Referans kalibrasyonu: pilot + sahte yerel OASST1 alt kümesi.
+    oasst_rows = [
+        _make_record(
+            f"oasst-{i}",
+            f"Türkçe günlük sohbet sorusu {i} hakkında düşüncen nedir?",
+            f"Bu konuda farklı bir bakış açısı önerebilirim; örnek {i} üzerinden ilerleyebilirsin.",
+            category="gundelik",
+            producer="openassistant_oasst1_tr",
+            is_pilot=True,
+        )
+        for i in range(6)
+    ]
+    cal = propose_reference_thresholds(base_diverse + oasst_rows, cfg)
+    assert cal["available"] is True
+    assert cal["oasst_included"] is True
+    assert cal["proposed_thresholds"]["min_assistant_mattr"] > 0.0
+    assert cal["proposed_thresholds"]["min_assistant_mtld"] >= 15.0
+    assert "min_assistant_distinct_2" in cal["details"]
+
+    # CLI --reference --sample-size --use-reference-thresholds duman kontrolü.
+    target_path = _write_jsonl(tmp_path / "target.jsonl", expanded)
+    ref_path = _write_jsonl(tmp_path / "oasst1_tr.jsonl", base_diverse + oasst_rows)
+    rc = main([
+        "--data", str(target_path),
+        "--reference", str(ref_path),
+        "--sample-size", "12",
+        "--use-reference-thresholds",
+        "--json",
+    ])
+    assert rc == 0
+    out_obj = json.loads(capsys.readouterr().out)
+    assert out_obj["reference_calibration"]["available"] is True
+    assert out_obj["reference_calibration"]["applied_to_warnings"] is True
+    assert out_obj["reference_calibration"]["oasst_included"] is True
+    assert out_obj["config"]["distinct_sample_size"] == 12
+
 
