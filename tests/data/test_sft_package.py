@@ -9,7 +9,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from nyxzos.data.sft_package import build_sft_package
+from nyxzos.data.sft_package import _approved_batches, build_sft_package
 
 
 def _write_batch(root: Path, *, approved: bool, count: int = 20, batch_id: str = "batch_fixture") -> Path:
@@ -45,6 +45,10 @@ def _write_batch(root: Path, *, approved: bool, count: int = 20, batch_id: str =
         "review_label": "parti_orneklem_onayi" if approved else "pending",
         "reviewer": "sahip" if approved else None, "reviewed_at": "2026-12-22T00:00:00Z" if approved else None,
         "review_sample_ids": sample_ids if approved else [],
+        "ready": approved, "quality_gates": {"ready": approved,
+                                               "sft_diversity": "passed" if approved else "not_run",
+                                               "sft_audit": "passed" if approved else "not_run",
+                                               "sft_lint": "passed" if approved else "not_run"},
         "source_counts": {"nyxzos-sft-gen": count},
     }, ensure_ascii=False), encoding="utf-8")
     return directory
@@ -132,3 +136,14 @@ def test_package_includes_explicitly_supplied_local_oasst(tmp_path):
     manifest = build_sft_package([batch], pilot, tmp_path / "with-oasst", oasst_path=oasst)
     assert manifest["oasst"]["source_id"] == "openassistant_oasst1_tr"
     assert any("Apache-2.0" in key for key in manifest["source_license_counts"])
+
+
+def test_approved_but_not_quality_ready_batch_is_not_packaged(tmp_path):
+    directory = _write_batch(tmp_path / "batch", approved=True)
+    manifest_path = directory / "batch.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["ready"] = False
+    manifest["quality_gates"]["ready"] = False
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(PermissionError, match="sahip parti onayı bekleniyor"):
+        _approved_batches([directory])

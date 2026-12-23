@@ -64,6 +64,10 @@ def _approved_batches(batch_paths: Iterable[str | Path]) -> tuple[list[dict[str,
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if manifest.get("review_status") != "approved":
             continue
+        gates = manifest.get("quality_gates") if isinstance(manifest.get("quality_gates"), dict) else {}
+        if (manifest.get("ready") is not True or gates.get("ready") is not True
+                or any(gates.get(name) != "passed" for name in ("sft_diversity", "sft_audit", "sft_lint"))):
+            continue
         if manifest.get("review_label") != APPROVAL_LABEL:
             raise PermissionError(f"Parti {manifest.get('batch_id')} onayı parti_orneklem_onayi değil")
         sample_ids = manifest.get("review_sample_ids")

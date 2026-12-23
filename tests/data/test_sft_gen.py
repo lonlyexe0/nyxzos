@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 
 from nyxzos.data.leakage import GSM8K_CANARY_GUID
-from nyxzos.data.sft_gen import CATEGORIES, TEMPLATE_FORMS, generate_batch, write_batch
+from nyxzos.data.sft_gen import (ANSWER_SENTENCE_FRAGMENTS, CATEGORIES, TEMPLATE_FORMS,
+                                 _ablative, _locative, generate_batch, tr_lower, tr_upper, write_batch)
 from nyxzos.data.sft_lint import lint_record
 from nyxzos.data.sft_schema import validate_pilot_record
 
@@ -14,6 +15,7 @@ def test_sft_gen_builds_diverse_linted_5000_record_batch(tmp_path):
     assert len(TEMPLATE_FORMS) == 20
     assert set(manifest["category_counts"]) == set(CATEGORIES)
     assert manifest["template_counts"] == {category: 20 for category in CATEGORIES}
+    assert all(count >= 50 for count in manifest["assistant_fragment_counts"].values())
     assert max(manifest["category_counts"].values()) - min(manifest["category_counts"].values()) <= 1
     assert {"mantik", "cok-turlu", "deyim"}.issubset(CATEGORIES)
     assert all(manifest["template_counts"][category] >= 20 for category in ("mantik", "cok-turlu", "deyim"))
@@ -21,6 +23,7 @@ def test_sft_gen_builds_diverse_linted_5000_record_batch(tmp_path):
     assert manifest["lint_counts"] == {"geçti": 5000, "uyarı": 0, "hata": 0}
     assert all(row["yazar_turu"] == "programatik" and row["human_onayi"] is False for row in records)
     assert all(row["meta"]["producer_version"] and row["meta"]["seed"] == 271 for row in records)
+    assert all("\u0307" not in "".join(m["content"] for m in row["messages"]) for row in records)
     assert all(validate_pilot_record(row) is None and lint_record(row)["status"] == "geçti" for row in records)
     assert all(GSM8K_CANARY_GUID not in json.dumps(row, ensure_ascii=False) for row in records)
     context = next(row for row in records if row["producer_category"] == "baglam-hatirlama")
@@ -92,8 +95,34 @@ def test_producer_version_writes_new_batches_without_mutating_old_party(tmp_path
     manifest = write_batch(output, 20, seed=93)
     record_bytes = (output / "conversations.jsonl").read_bytes()
     manifest_bytes = (output / "batch.json").read_bytes()
-    assert manifest["producer_version"] == PRODUCER_VERSION == "sft-gen-v3"
+    assert manifest["producer_version"] == PRODUCER_VERSION == "sft-gen-v4"
     with pytest.raises(FileExistsError):
         write_batch(output, 20, seed=94)
     assert (output / "conversations.jsonl").read_bytes() == record_bytes
     assert (output / "batch.json").read_bytes() == manifest_bytes
+
+
+def test_sft_gen_v4_turkish_case_and_fragment_pool():
+    assert tr_lower("Iİiı ÇĞÖŞÜ") == "ıiiı çğöşü"
+    assert tr_upper("Iİiı çğöşü") == "IİİI ÇĞÖŞÜ"
+    assert _locative("İzmir") == "İzmir'de" and _locative("Ankara") == "Ankara'da"
+    assert _ablative("İzmir") == "İzmir'den" and _ablative("Ankara") == "Ankara'dan"
+    assert all(len(ANSWER_SENTENCE_FRAGMENTS[category]) >= 50 for category in CATEGORIES)
+    assert all(len(set(ANSWER_SENTENCE_FRAGMENTS[category])) == len(ANSWER_SENTENCE_FRAGMENTS[category])
+               for category in CATEGORIES)
+
+
+def test_sft_gen_hash_registry_seeds_old_batches_without_mutating_them(tmp_path):
+    from nyxzos.data.sft_gen import conversation_content_hash, seed_content_hash_registry
+
+    old = write_batch(tmp_path / "batch_001", 30, seed=113)
+    before = (tmp_path / "batch_001" / "conversations.jsonl").read_bytes()
+    registry = tmp_path / "hashes.txt"
+    registry.write_text("f" * 64 + "\n", encoding="ascii")
+    hashes = seed_content_hash_registry(registry, tmp_path)
+    rows = [json.loads(line) for line in before.decode().splitlines()]
+    assert old["generated"] == len(rows)
+    assert all(conversation_content_hash(row) in hashes for row in rows)
+    assert len(registry.read_text().splitlines()) == len(hashes)
+    assert "f" * 64 not in hashes
+    assert (tmp_path / "batch_001" / "conversations.jsonl").read_bytes() == before

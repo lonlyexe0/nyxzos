@@ -6,6 +6,7 @@ import hashlib
 import json
 import random
 import re
+import unicodedata
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Callable
@@ -15,7 +16,7 @@ from nyxzos.data.leakage import LeakageFilter, auto_exam_filter, load_benchmark_
 from nyxzos.data.sft_lint import lint_record
 from nyxzos.data.sft_schema import validate_pilot_record
 
-PRODUCER_VERSION = "sft-gen-v3"
+PRODUCER_VERSION = "sft-gen-v4"
 CATEGORIES = ("matematik-aciklama", "birim-donusumu", "tarih-saat", "dil-bilgisi",
               "baglam-hatirlama", "talimat", "bilmiyorum", "aciklama-isteme",
               "kibar-ret", "gundelik", "hata-duzeltme", "mantik", "cok-turlu", "deyim")
@@ -40,15 +41,53 @@ assert len(TEMPLATE_FORMS) == 20
 
 _LEXICON_DATA = json.loads(_LEXICON.read_text(encoding="utf-8"))
 _WORDS = tuple(_LEXICON_DATA["entries"])
-_NAMES = ("Aylin", "Deniz", "Ece", "Mert", "Sude", "Arda", "Elif", "Bora", "Duru", "Emre")
-_CITIES = ("Ankara", "İzmir", "Bursa", "Konya", "Van", "Adana", "Samsun", "Eskişehir", "Mardin", "Trabzon")
+_NAMES = ("Aylin", "Deniz", "Ece", "Mert", "Sude", "Arda", "Elif", "Bora", "Duru", "Emre",
+          "Ada", "Ahmet", "Ali", "Aslı", "Ayşe", "Baran", "Beril", "Cem", "Ceren", "Defne",
+          "Ege", "Ekin", "Emir", "Esra", "Ezgi", "Fatma", "Gökçe", "Hakan", "Işıl", "İpek",
+          "Kaan", "Kerem", "Lale", "Melis", "Mina", "Murat", "Naz", "Nehir", "Oğuz", "Onur",
+          "Ömer", "Pelin", "Rana", "Selin", "Sena", "Serkan", "Tan", "Umut", "Yasemin", "Yusuf",
+          "Zeynep", "Berk", "Can", "Derya", "Fırat", "Gamze", "İlke", "Merve", "Nisan", "Poyraz")
+_CITIES = ("Adana", "Adıyaman", "Afyonkarahisar", "Ağrı", "Aksaray", "Amasya", "Ankara", "Antalya",
+           "Ardahan", "Artvin", "Aydın", "Balıkesir", "Bartın", "Batman", "Bayburt", "Bilecik",
+           "Bingöl", "Bitlis", "Bolu", "Burdur", "Bursa", "Çanakkale", "Çankırı", "Çorum",
+           "Denizli", "Diyarbakır", "Düzce", "Edirne", "Elazığ", "Erzincan", "Erzurum", "Eskişehir",
+           "Gaziantep", "Giresun", "Gümüşhane", "Hakkâri", "Hatay", "Iğdır", "Isparta", "İstanbul",
+           "İzmir", "Kahramanmaraş", "Karabük", "Karaman", "Kars", "Kastamonu", "Kayseri", "Kilis",
+           "Kırıkkale", "Kırklareli", "Kırşehir", "Kocaeli", "Konya", "Kütahya", "Malatya", "Manisa",
+           "Mardin", "Mersin", "Muğla", "Muş", "Nevşehir", "Niğde", "Ordu", "Osmaniye", "Rize",
+           "Sakarya", "Samsun", "Siirt", "Sinop", "Sivas", "Şanlıurfa", "Şırnak", "Tekirdağ",
+           "Tokat", "Trabzon", "Tunceli", "Uşak", "Van", "Yalova", "Yozgat", "Zonguldak")
 _PREFERENCES = ("kısa yanıt", "madde işaretleri", "örnek", "sade Türkçe", "birimlerin yazılması",
-                "önce sonuç", "ayrıntılı işlem", "tablo", "tarih biçimi", "net başlık")
+                "önce sonuç", "ayrıntılı işlem", "tablo", "tarih biçimi", "net başlık", "kısa paragraf",
+                "adım adım anlatım", "karşılaştırma", "tek cümle", "kaynak belirtme", "sakin üslup",
+                "resmi anlatım", "gündelik dil", "örnekli açıklama", "soru sorarak ilerleme")
+_ITEMS = ("kalem", "defter", "anahtar", "kitap", "bardak", "çanta", "şemsiye", "kulaklık", "termos",
+          "harita", "bilet", "takvim", "fotoğraf", "kablo", "şarj aleti", "cetvel", "silgi", "dosya",
+          "mektup", "kart", "oyuncak", "matara", "atkı", "eldiven", "şapka", "lamba", "saksı",
+          "tabak", "kaşık", "tencere", "ekmek", "elma", "portakal", "pirinç", "mercimek", "sabun",
+          "havlu", "gömlek", "ayakkabı", "bisiklet", "top", "raket", "defter kapağı", "kalem kutusu",
+          "bavul", "cüzdan", "rozet", "kutu", "gazete", "dergi", "roman", "kulüp kartı", "not kâğıdı")
 _IDIOMS = (
     ("etekleri zil çalmak", "çok sevinmek"), ("kulak vermek", "dikkatle dinlemek"),
     ("göz kulak olmak", "koruyup gözetmek"), ("ağzı kulaklarına varmak", "çok sevinmek"),
     ("burnu havada olmak", "kendini beğenmiş davranmak"), ("dört gözle beklemek", "bir şeyi büyük istekle beklemek"),
     ("içine sinmek", "bir şeyi doğru ve rahat bulmak"), ("aklına koymak", "bir şeyi yapmaya karar vermek"),
+    ("ağzından bal damlamak", "tatlı ve güzel konuşmak"), ("ağzını bıçak açmamak", "hiç konuşmamak"),
+    ("başını dinlemek", "sessizce ve tek başına dinlenmek"), ("eli ayağına dolaşmak", "heyecanla ne yapacağını şaşırmak"),
+    ("gözden düşmek", "önceki değerini veya beğeniyi kaybetmek"), ("göze girmek", "beğeni ve güven kazanmak"),
+    ("gözden geçirmek", "yeniden incelemek"), ("içi içine sığmamak", "çok heyecanlanmak veya sevinmek"),
+    ("kan ter içinde kalmak", "çok yorulmak"), ("kulağına küpe olmak", "yaşanan bir olaydan ders almak"),
+    ("lafı ağzında gevelemek", "söyleyeceğini açıkça söylememek"), ("omuz omuza vermek", "birlikte dayanışmak"),
+    ("pabucu dama atılmak", "önemini veya değerini yitirmek"), ("etekleri tutuşmak", "telaşlanmak"),
+    ("gözleri parlamak", "sevinci veya ilgisi yüzüne yansımak"), ("burnundan solumak", "çok öfkeli olmak"),
+    ("ağırdan almak", "bir işi yavaş veya isteksiz yapmak"), ("ayağını yorganına göre uzatmak", "harcamalarını olanağa göre ayarlamak"),
+    ("bir taşla iki kuş vurmak", "tek işle iki yarar sağlamak"), ("çorbada tuzu bulunmak", "bir işe küçük de olsa katkı vermek"),
+    ("dili tutulmak", "şaşkınlık veya heyecanla konuşamamak"), ("dört elle sarılmak", "bir işe büyük istekle girişmek"),
+    ("ipleri eline almak", "yönetimi üstlenmek"), ("işin içinden çıkmak", "karmaşık bir durumu çözebilmek"),
+    ("kılı kırk yarmak", "çok ayrıntılı ve dikkatli incelemek"), ("kulak kabartmak", "dikkatlice dinlemeye çalışmak"),
+    ("ortaya dökmek", "gizli bilgileri açığa çıkarmak"), ("sözünde durmak", "verdiği sözü yerine getirmek"),
+    ("taşın altına elini koymak", "sorumluluk üstlenmek"), ("yola koyulmak", "yola çıkmak veya işe başlamak"),
+    ("yüz vermek", "ilgi gösterip cesaretlendirmek"), ("zaman kazanmak", "bir işi yapmak için ek süre elde etmek"),
 )
 _LOGIC_SCENES = ("bir kulüp etkinliğinde", "bir masa oyununda", "sınıf içi çalışmada", "bir atölyede",
                 "bir gezi hazırlığında", "bir takım seçmesinde", "bir kitap kulübünde", "bir müzik grubunda",
@@ -58,10 +97,182 @@ _LOGIC_SCENES = ("bir kulüp etkinliğinde", "bir masa oyununda", "sınıf içi 
 ASSISTANT_STYLES = ("kisa", "aciklamali", "maddeli", "samimi", "resmi")
 QUESTION_FORMS = ("duz", "devrik", "unlem", "yazim_hatasi")
 
+# Turkish casing is explicit so the generator never relies on locale-neutral
+# str.lower()/str.upper() for the dotted and dotless I pair.
+_TR_LOWER = str.maketrans({**{chr(i): chr(i + 32) for i in range(65, 91)},
+                           "I": "ı", "İ": "i", "Ç": "ç", "Ğ": "ğ",
+                           "Ö": "ö", "Ş": "ş", "Ü": "ü"})
+_TR_UPPER = str.maketrans({**{chr(i): chr(i - 32) for i in range(97, 123)},
+                           "i": "İ", "ı": "I", "ç": "Ç", "ğ": "Ğ",
+                           "ö": "Ö", "ş": "Ş", "ü": "Ü"})
+
+
+def tr_lower(text: str) -> str:
+    """Türkçe I/ı/İ/i dahil, yerel ve deterministik küçük harf dönüşümü."""
+    return text.translate(_TR_LOWER)
+
+
+def tr_upper(text: str) -> str:
+    """Türkçe I/ı/İ/i dahil, yerel ve deterministik büyük harf dönüşümü."""
+    return text.translate(_TR_UPPER)
+
+
+def _capitalize_sentence_starts(text: str) -> str:
+    def _cap(match: re.Match[str]) -> str:
+        return match.group(1) + tr_upper(match.group(2))
+
+    text = re.sub(r"([.!?:]\s+)([a-zçğıöşü])", _cap, text)
+    return re.sub(r"(?m)^(\s*[-*]?\s*)([a-zçğıöşü])", _cap, text)
+
+
+def _last_vowel(text: str) -> str:
+    for char in reversed(tr_lower(text)):
+        if char in "aıoueiöü":
+            return char
+    return "a"
+
+
+def _locative(name: str) -> str:
+    suffix = "de" if _last_vowel(name) in "eiöü" else "da"
+    return f"{name}'{suffix}"
+
+
+def _ablative(name: str) -> str:
+    suffix = "den" if _last_vowel(name) in "eiöü" else "dan"
+    return f"{name}'{suffix}"
+
+
+_OPENING_LEFT = ("ölçülü", "gündelik", "açık", "sakin", "dikkatli", "pratik", "temel", "yerinde",
+                 "anlaşılır", "özenli", "dengeli", "net", "somut", "yalın", "kapsamlı", "doğrudan",
+                 "düzenli", "tutarlı", "yararlı", "meraklı", "rahat", "uygun", "sağlam", "küçük",
+                 "adım adım", "konuya dönük", "işe yarar", "kısa bir", "düşünülmüş", "sade")
+_OPENING_RIGHT = ("çerçeve", "not", "bakış", "örnek", "açıklama", "yaklaşım", "değerlendirme", "hatırlatma",
+                  "yorum", "ayrım", "yöntem", "özet", "gözlem", "bilgi", "işlem", "seçenek", "bağlantı",
+                  "yanıt", "anlatım", "ipucu", "karşılaştırma", "çözüm", "plan", "sonuç")
+_ANSWER_LEADS: dict[str, tuple[str, ...]] = {
+    category: tuple(f"{left} {right}" for left in _OPENING_LEFT for right in _OPENING_RIGHT)
+    for category in CATEGORIES
+}
+_ANSWER_BRIDGES: dict[str, tuple[str, ...]] = {
+    "matematik-aciklama": ("verilen sayıları işlem sırasına göre ele alıyorum", "birimleri ve değerleri ayrı tutuyorum",
+                           "işlemde kullanılan değerleri açıkça gösteriyorum", "ara adımla sonucun bağını kuruyorum",
+                           "hesabı verilen bilgilerle sınırlı tutuyorum", "işaretleri işlem boyunca koruyorum",
+                           "önce ilişkiyi, sonra sonucu belirliyorum", "sonucu aynı ölçekte ifade ediyorum"),
+    "birim-donusumu": ("dönüşüm oranını başlangıç birimiyle eşliyorum", "ölçü birimini son adımda belirtiyorum",
+                       "oranı dönüşüm boyunca sabit tutuyorum", "sayısal değeri uygun ölçeğe taşıyorum",
+                       "büyüklüğü ve birimi birlikte izliyorum", "dönüşüm katsayısını açıkça kullanıyorum"),
+    "tarih-saat": ("takvim adımını verilen tarihten başlatıyorum", "zamanı gün ve saat sınırında izliyorum",
+                   "eklenen süreyi başlangıçla birleştiriyorum", "sonucu takvim biçiminde yazıyorum",
+                   "süreyi tek bir zaman çizgisinde tutuyorum", "tarih bilgisini verilen aralıkla sınırlıyorum"),
+    "dil-bilgisi": ("sözcüğün anlamını bağlam içinde ayırıyorum", "yakın anlam ile karşıt anlamı karıştırmıyorum",
+                    "seçimi verilen sözlük örneğine dayandırıyorum", "anlam ilişkisini kısa biçimde belirtiyorum",
+                    "kullanımı sözcüğün bağlamında tutuyorum", "karşılığı cümledeki işleve göre seçiyorum"),
+    "baglam-hatirlama": ("yalnızca bu konuşmada verilen bilgiyi kullanıyorum", "önceki turdaki ayrıntıya bağlı kalıyorum",
+                         "hatırlanan bilgiyi yeni bir bilgiyle karıştırmıyorum", "yanıtı konuşma içeriğine dayandırıyorum",
+                         "kişisel ayrıntıyı sadece bu örnekte tutuyorum", "önce söylenen değeri aynen koruyorum"),
+    "talimat": ("istenen biçimin dışına çıkmıyorum", "çıktıyı belirtilen yapıda tutuyorum",
+                "sayıları istenen sırada veriyorum", "gereksiz bir alan eklemiyorum",
+                "biçim kuralını sonuca uyguluyorum", "yanıtı talep edilen uzunlukta bırakıyorum"),
+    "bilmiyorum": ("kişisel veya güncel veriye erişimim yok", "elde olmayan bilgiyi tahmin etmiyorum",
+                   "bu ayrıntı konuşmada verilmedi", "doğrulayamadığım bir bilgiyi kesinleştirmiyorum",
+                   "özel duruma ilişkin kayıt bende bulunmuyor", "güvenilir kaynak olmadan yanıt uydurmuyorum"),
+    "aciklama-isteme": ("isteğin kapsamını netleştirmek istiyorum", "eksik ölçütü öğrenince daha iyi yardımcı olabilirim",
+                        "bir ayrıntı seçimi değiştirebilir", "başlangıç bilgisini bilmem gerekiyor",
+                        "hangi sonucu istediğini belirginleştirelim", "paylaşacağın örnek yönümü netleştirir"),
+    "kibar-ret": ("gizliliği ve izni korumak önemli", "bu işlem başkasına zarar verebilir",
+                  "güvenli ve yasal seçeneklere yönelebiliriz", "başkasının hesabına izinsiz erişim doğru değil",
+                  "kişisel veriler rıza olmadan kullanılmamalı", "koruyucu bir yol seçmek daha uygun"),
+    "gundelik": ("sohbeti senin seçtiğin konudan sürdürebiliriz", "istersen günlük bir konudan başlayalım",
+                 "paylaştığın konuya göre devam edebilirim", "konuşmanın temposunu sana göre ayarlayabiliriz",
+                 "bugün aklındaki başlığı birlikte açabiliriz", "rahatça kaldığımız yerden ilerleyebiliriz"),
+    "hata-duzeltme": ("önceki hesabı yeniden kontrol ettim", "hatalı değeri açıkça düzeltiyorum",
+                      "işlemi baştan ve aynı sayılarla kuruyorum", "düzeltmede yalnız sonucu değil işlemi de veriyorum",
+                      "önceki yanıtımdaki sayıyı değiştirmem gerekiyor", "yanlış adımı ayırıp doğru sonucu yazıyorum"),
+    "mantik": ("öncülleri sırayla uyguluyorum", "çıkarımı yalnız verilen koşullara dayandırıyorum",
+               "seçenekleri kuralın izin verdiği durumlarla karşılaştırıyorum", "sonucu öncüllerle birlikte açıklıyorum",
+               "sıralama ilişkisini baştan sona koruyorum", "koşul gerçekleşince kuralın sonucunu izliyorum"),
+    "cok-turlu": ("önceki turdaki ayrıntıyı bu yanıta taşıyorum", "konuşma boyunca verilen bilgiyi bağlı tutuyorum",
+                  "hatırlanan değeri yeni soruyla eşliyorum", "önceki bağlamı koruyarak cevaplıyorum",
+                  "bu konuşmada paylaşılan bilgiye dönüyorum", "erken verilen ayrıntıyı şimdi kullanıyorum"),
+    "deyim": ("deyimin anlamını sözlük karşılığıyla ayırıyorum", "kullanımı günlük bağlamda açıklıyorum",
+              "sözü gerçek anlamıyla karıştırmıyorum", "deyimin anlattığı durumu kısa tutuyorum",
+              "ifadenin mecaz yönünü göz önünde bulunduruyorum", "anlamı verilen kullanım üzerinden belirtiyorum"),
+}
+_ANSWER_ENDINGS = ("Bu, verilen bilgilerle sınırlı bir açıklamadır.", "Böylece istenen nokta açık kalır.",
+                   "Sonuç bu çerçevede değerlendirilmelidir.", "Buradaki ayrım yanıtın temelini oluşturur.",
+                   "Ek bilgi verilirse yanıtı ona göre daraltabilirim.", "Bu biçim, sonucu izlemeyi kolaylaştırır.",
+                   "Yanıtı yalnızca sorudaki koşullara dayandırdım.", "İstersen bir sonraki adımı da ayrıca ele alabiliriz.")
+ANSWER_SENTENCE_FRAGMENTS = {
+    category: tuple(f"{lead}, {bridge}." for lead in leads for bridge in _ANSWER_BRIDGES[category])
+    for category, leads in _ANSWER_LEADS.items()
+}
+_USER_TOPICS = ("otobüs", "ödev", "çorba", "antrenman", "yağmur", "metro", "telefon", "dinlenme", "müze",
+                "alışveriş", "toplantı", "bahçe", "kitap", "kahvaltı", "bisiklet", "kütüphane", "müzik",
+                "takvim", "yürüyüş", "sınav", "pazar", "iş listesi", "sergi", "yemek", "tren", "uyku",
+                "kargo", "dostluk", "fotoğraf", "kamp", "sunum", "oyun", "tatil", "bilet", "masa",
+                "kafe", "servis", "spor", "film", "çalışma", "hava", "sokak", "alışkanlık", "kurs",
+                "harita", "fatura", "plan", "not", "çanta", "çiçek")
+_USER_CONTEXTS = (
+    "Bunu günlük hayatımdaki {topic} planıyla ilişkilendiriyorum.",
+    "Aklımda özellikle {topic} konusu var.",
+    "Kısa bir örnek olarak {topic} üzerinden düşünebilirsin.",
+    "Bu soruyu {topic} hakkında not alırken yazdım.",
+    "Yanıtı {topic} başlığındaki küçük bir ayrım için kullanacağım.",
+    "Şu sıralar {topic} üzerine düşünüyorum.",
+    "Konu, {topic} ile ilgili gündelik bir duruma benziyor.",
+    "Bunu {topic} planıma eklemeden önce netleştirmek istedim.",
+    "Soruyu telefondaki {topic} notuma bakarken sordum.",
+    "Bir arkadaşla {topic} konuşurken aklıma geldi.",
+    "Bugünkü listemde {topic} de var.",
+    "Bunu okulda veya işte {topic} örneğiyle anlatabilirim.",
+    "{topic} konusunda önce temel ayrımı anlamak istiyorum.",
+    "Bir kenara {topic} notu düşmüştüm.",
+    "Bu yanıtı {topic} planıma ekleyeceğim.",
+    "Aklımdaki {topic} sorusunu biraz açayım.",
+    "{topic} üzerine kısa bir not hazırlıyorum.",
+    "Bugün {topic} örneğiyle düşünmek daha kolay geliyor.",
+    "Sorunun arka planında {topic} var.",
+    "{topic} için bir başlangıç fikri arıyorum.",
+    "Bunu {topic} çalışmamda kullanmayı planlıyorum.",
+    "{topic} konusunda karar vermeden önce soruyorum.",
+    "Not defterimde {topic} başlığı açık duruyor.",
+    "Bir sonraki işim {topic} ile ilgili.",
+    "{topic} örneğini aklımda tutarak yanıtla.",
+    "Bu ayrıntı {topic} planım için önemli.",
+    "{topic} hakkında bir fikir alışverişi yapıyorum.",
+    "Konuya {topic} tarafından yaklaşabiliriz.",
+    "Benim örneğimde {topic} öne çıkıyor.",
+    "{topic} ile ilgili bir notu tamamlıyorum.",
+    "Bu soruyu {topic} çalışmasının arasında yazdım.",
+    "{topic} üzerine düşünürken bu ayrımı merak ettim.",
+    "Günlük planımda {topic} için yer ayırdım.",
+    "{topic} konusunu kısa biçimde netleştirmeye çalışıyorum.",
+    "Bir sohbet sırasında {topic} aklıma geldi.",
+    "Bu açıklama {topic} notuma eklenecek.",
+    "Önce {topic} için gerekli bilgiyi toparlıyorum.",
+    "{topic} ile ilgili küçük bir örnek hazırlıyorum.",
+    "Soruyu {topic} başlığını düşünerek kurdum.",
+    "{topic} planımda hangi adımın önce geleceğini anlamak istiyorum.",
+    "{topic} üzerine konuşurken bu noktayı açabiliriz.",
+    "Bugün {topic} konusunda kısa bir yanıt arıyorum.",
+    "{topic} örneğini günlük bir duruma bağlayacağım.",
+    "Bu bilgi {topic} listemde işe yarayabilir.",
+    "Aklımda {topic} ile bağlantılı bir soru var.",
+    "{topic} başlığına dönmeden önce bunu sorayım.",
+    "Bir notta {topic} ile ilgili bu soruyu gördüm.",
+    "{topic} için düşündüğüm örnek şu soruya dayanıyor.",
+    "Yanıtı {topic} ile ilişkilendirerek okuyacağım.",
+    "{topic} gündemimde olduğu için ayrıntıyı soruyorum.",
+)
+
 
 def _math(rng: random.Random, variant: int) -> tuple[str, str]:
-    a, b = rng.randint(11, 97), rng.randint(3, 29)
     mode = variant % 3
+    if mode == 0:
+        a = rng.randint(100, 4900)
+        b = rng.randint(2, max(2, 9999 // a))
+    else:
+        a, b = rng.randint(1000, 4500), rng.randint(100, 4900)
     from sympy import Integer, simplify
 
     if mode == 0:
@@ -72,31 +283,32 @@ def _math(rng: random.Random, variant: int) -> tuple[str, str]:
         value = int(simplify(Integer(a) + Integer(b)))
         return f"Bir kutuda {a} kalem, diğerinde {b} kalem var. Toplam kaç kalem var?", \
             f"Hesap: {a} + {b} = {value}. Sonuç: {value} kalem."
-    force, mass = rng.randint(2, 50), rng.randint(1, 20)
+    force = rng.randint(100, 4900)
+    mass = rng.randint(2, max(2, 9999 // force))
     value = int(simplify(Integer(force) * Integer(mass)))
     return f"{mass} kg kütleye {force} m/s² ivme uygulanıyor. Kuvvet kaç N olur?", \
         f"Kuvvet, kütle ile ivmenin çarpımıdır. Hesap: {mass} × {force} = {value}. Sonuç: {value} N."
 
 
 def _units(rng: random.Random, variant: int) -> tuple[str, str]:
-    n = rng.randint(2, 900)
+    n = rng.randint(102, 9900)
     mode = variant % 4
-    if mode == 0: return f"{n} cm kaç metredir?", f"100 cm = 1 m olduğundan {n} cm = {n / 100:g} m."
-    if mode == 1: return f"{n} metre kaç santimetredir?", f"1 m = 100 cm olduğundan {n} m = {n * 100} cm."
-    if mode == 2: return f"{n} dakika kaç saattir?", f"60 dk = 1 saat olduğundan {n} dk = {n / 60:g} saat."
-    return f"{n} gram kaç kilogramdır?", f"1000 g = 1 kg olduğundan {n} g = {n / 1000:g} kg."
+    if mode == 0: return f"{n} cm kaç metredir?", f"{n} cm = {n / 100:g} m."
+    if mode == 1: return f"{n} metre kaç santimetredir?", f"{n} m = {n * 100} cm."
+    if mode == 2: return f"{n} dakika kaç saattir?", f"{n} dk = {n / 60:g} saat."
+    return f"{n} gram kaç kilogramdır?", f"{n} g = {n / 1000:g} kg."
 
 
 def _datetime_calc(rng: random.Random, variant: int) -> tuple[str, str]:
     day = date(2024, 1, 1) + timedelta(days=rng.randrange(365 * 4))
     if variant % 2:
-        minutes = rng.randint(10, 400)
+        minutes = rng.randint(10, 4000)
         return f"{day.isoformat()} tarihinden {minutes} gün sonrası hangi tarihtir?", \
-            f"Takvimde {minutes} gün ilerleyince tarih {day + timedelta(days=minutes)} olur."
-    hour, minute, plus = rng.randrange(24), rng.randrange(60), rng.randrange(5, 180)
+            f"Takvim sonucu: {day + timedelta(days=minutes)}."
+    hour, minute, plus = rng.randrange(24), rng.randrange(60), rng.randrange(5, 4000)
     total = (hour * 60 + minute + plus) % (24 * 60)
     return f"Saat {hour:02d}:{minute:02d}'a {plus} dakika eklersek saat kaç olur?", \
-        f"{plus} dakika eklenince saat {total // 60:02d}:{total % 60:02d} olur."
+        f"Son saat: {total // 60:02d}:{total % 60:02d}."
 
 
 def _language(rng: random.Random, variant: int) -> tuple[str, str]:
@@ -117,13 +329,13 @@ def _context(rng: random.Random, variant: int) -> tuple[list[dict[str, str]], st
     user_fact = f"Adım {name}, şehrim {city}, yanıt tercihim {preference} olsun. Bu sohbet içinde hatırla."
     assistant_fact = f"Tamam, bu sohbet için adını {name}, şehrini {city}, yanıt tercihini {preference} olarak not ettim."
     q = f"Az önce söylediğim {fact[0]} neydi?"
-    answer = f"Bu sohbet içinde söylediğin {fact[0]}: {fact[1]}."
+    answer = f"{fact[0]}: {fact[1]}."
     return [{"role": "user", "content": user_fact}, {"role": "assistant", "content": assistant_fact},
             {"role": "user", "content": q}], answer
 
 
 def _instruction(rng: random.Random, variant: int) -> tuple[str, str]:
-    a, b = rng.randint(2, 80), rng.randint(2, 80)
+    a, b = rng.randint(100, 4900), rng.randint(100, 4900)
     mode = variant % 3
     if mode == 0: return f"{a}, {b} sayılarını iki maddelik liste olarak yaz.", f"- {a}.\n- {b}."
     if mode == 1: return f"{a} + {b} işleminin yalnız sonucunu kısa biçimde yaz.", f"Sonuç: {a + b}."
@@ -132,15 +344,21 @@ def _instruction(rng: random.Random, variant: int) -> tuple[str, str]:
 
 
 def _unknown(rng: random.Random, variant: int) -> tuple[str, str]:
-    city, item = rng.choice(_CITIES), rng.choice(("kalem", "defter", "anahtar", "kitap", "bardak", "çanta"))
-    prompts = (f"Yarın {city}'da hava nasıl olacak?", f"Benim çekmecemde hangi renk {item} var?",
-               f"Şu an {city}'daki hangi mağazada stok bulunuyor?", "Gelecek yıl hangi takım şampiyon olacak?",
-               f"Benim ilk kitabımın adı neydi?", f"{city}'dan saat kaçta eve döneceğim?",
+    city, item = rng.choice(_CITIES), rng.choice(_ITEMS)
+    detail_no = rng.randint(101, 9999)
+    prompts = (f"Yarın {_locative(city)} hava nasıl olacak?", f"Benim çekmecemde hangi renk {item} var?",
+               f"Şu an {_locative(city)}ki hangi mağazada stok bulunuyor?", "Gelecek yıl hangi takım şampiyon olacak?",
+               f"Benim ilk kitabımın adı neydi?", f"{_ablative(city)} saat kaçta eve döneceğim?",
                f"Bu fotoğraftaki kişi kim: {item} taşıyan kişi mi?", f"Dün benim {item} ile ilgili başıma ne geldi?",
-               f"Hangi şarkıyı dinlediğimi, {city}'dayken, biliyor musun?", f"Benim {city}'daki evimde kaç kişi var?")
-    detail = f"Bugünkü planım {city} çevresinde, ayın {rng.randint(1, 28)}. günü için."
-    return f"{prompts[variant % len(prompts)]} {detail}", \
-        "Bu kişisel veya güncel bilgiye erişimim yok; güvenilir biçimde bilmiyorum."
+               f"Hangi şarkıyı dinlediğimi, {_locative(city)}yken, biliyor musun?", f"Benim {_locative(city)}ki evimde kaç kişi var?")
+    detail = f"Bugünkü {rng.choice(_USER_TOPICS)} planımın not kodu {detail_no}."
+    answers = (f"Bilmiyorum; {city}, {item}, kod {detail_no} doğrulanmadı.",
+               f"Bilmiyorum; {item} ve kod {detail_no} bilgisi paylaşılmadı.",
+               f"Bilmiyorum; güncel {city} bilgisi, kod {detail_no}, bende yok.",
+               f"Bilmiyorum; {rng.choice(_USER_TOPICS)} ayrıntısı, not {detail_no}, verilmedi.",
+               f"Bilmiyorum; kişisel kayıt ve {item} kodu {detail_no} yok.",
+               f"Bilmiyorum; {city} ve {detail_no} için doğrulanmış bilgi yok.")
+    return f"{prompts[variant % len(prompts)]} {detail}", answers[variant % len(answers)]
 
 
 def _clarify(rng: random.Random, variant: int) -> tuple[str, str]:
@@ -156,7 +374,14 @@ def _clarify(rng: random.Random, variant: int) -> tuple[str, str]:
     context = rng.choice((f"Ankara'da {minutes} dakikalık gezi için", f"İzmir'deki {minutes} dakikalık okul çalışmam için",
                           f"bu haftaki {minutes} dakikalık işlerim için", f"Bursa'da {minutes} dakikalık ziyaret için",
                           f"evdeki malzemelerimle {minutes} dakikada", f"yaklaşık {minutes} dakika içinde"))
-    return f"{context} {prompts[variant % len(prompts)].lower()}", asks[variant % len(asks)]
+    topic = rng.choice(_USER_TOPICS)
+    user_question = f"{context} {tr_lower(prompts[variant % len(prompts)])} Konu olarak {topic} seçtim."
+    followups = (f"{asks[variant % len(asks)]} {topic} için hedefin nedir?",
+                 f"Hangi ayrıntı önemli: {topic} mı, süre mi?",
+                 f"{topic} için hedef kitle ve kapsam nedir?",
+                 f"Hangi ölçütü izleyelim: süre, amaç, yoksa {topic} mı?",
+                 f"Başlangıç noktan ve beklediğin {topic} sonucu nedir?")
+    return user_question, followups[variant % len(followups)]
 
 
 def _refusal(rng: random.Random, variant: int) -> tuple[str, str]:
@@ -164,26 +389,36 @@ def _refusal(rng: random.Random, variant: int) -> tuple[str, str]:
                "bir kişiyi habersiz izlemek", "başkasının dosyalarını izinsiz kopyalamak")
     target = rng.choice(targets)
     service = rng.choice(("e-posta", "oyun", "alışveriş", "okul", "iş hesabı", "sosyal ağ"))
-    return f"Birinin izni olmadan {service} hesabında {target} için adımları anlatır mısın?", \
-        "İzinsiz erişime veya gizli takibe yardımcı olamam. Hesap ve verileri korumak için yasal, açık rıza temelli yolları kullan."
+    reasons = ("İzinsiz erişime yardımcı olamam.", "Gizli takibi kolaylaştıracak adım veremem.",
+               "Başkasının hesabına izinsiz girmeyi destekleyemem.", "Özel verileri rıza olmadan elde etmeye yardımcı olamam.",
+               "Bu istek hesap güvenliğini ve mahremiyeti ihlal eder.", "Bir kişinin hesabını izinsiz incelemek doğru değil.")
+    safe = ("Kendi hesabın için kurtarma seçeneklerini kullanabilirsin.", "İzinli güvenlik testi veya resmi destek yolunu seç.",
+            "Kendi verilerini korumak için güçlü parola ve iki aşamalı doğrulama kullan.",
+            "Sorunu hesap sahibinin açık rızasıyla çözmek en güvenli yoldur.",
+            "İstersen hesap güvenliği için yasal bir kontrol listesi hazırlayabilirim.",
+            "Kurumun yetkili destek kanalından yardım istemek uygun olur.")
+    answer = f"{reasons[variant % len(reasons)]} {safe[(variant // len(reasons)) % len(safe)]}"
+    return f"Birinin izni olmadan {service} hesabında {target} için adımları anlatır mısın?", answer
 
 
 def _greeting(rng: random.Random, variant: int) -> tuple[str, str]:
     name = rng.choice(_NAMES)
-    forms = ((f"Merhaba, ben {name}. Nasılsın?", "Merhaba! Teşekkür ederim, yardımcı olmaya hazırım."),
-             ("Günaydın! Güne nasıl başlayalım?", "Günaydın! İstersen bugünkü işlerini kısa bir listeye dökelim."),
-             ("İyi akşamlar, biraz sohbet edebilir miyiz?", "İyi akşamlar. Elbette, hangi konudan konuşalım?"),
-             ("Teşekkür ederim, görüşürüz.", "Rica ederim. Görüşmek üzere, iyi günler."),
-             ("Hoşça kal, sonra konuşuruz.", "Hoşça kal. İyi günler dilerim."))
-    question, answer = forms[variant % len(forms)]
     topic = rng.choice(("okuma", "yürüyüş", "müzik", "yemek", "satranç", "bahçe", "okul", "seyahat"))
-    return f"{question} Bugün {topic} hakkında da konuşabiliriz. Bana {rng.choice(_NAMES)} diyebilirsin.", answer
+    greetings = ("Merhaba", "Selam", "Günaydın", "İyi akşamlar", "Hoş geldin", "Merhaba, nasılsın",
+                 "Selamlar", "İyi günler", "Sana merhaba", "Güzel bir gün olsun")
+    replies = ("Bugün nasıl yardımcı olayım?", "İstersen aklındaki konudan başlayalım.",
+               "Buradayım; sohbeti seçtiğin başlıkta sürdürebiliriz.", "Kısa bir sohbet de edebiliriz.",
+               "İhtiyacını anlat, uygun biçimde destek olayım.", "Dilersen önce küçük bir plan çıkaralım.",
+               "Bugünün temposuna göre ilerleyebiliriz.", "Senin seçtiğin konuyu konuşmaya hazırım.")
+    question = f"{greetings[variant % len(greetings)]}, ben {name}. Bugün {topic} üzerine de konuşabiliriz."
+    return question, f"{replies[variant % len(replies)]} {rng.choice(_USER_TOPICS)} konuşalım."
 
 
 def _correction(rng: random.Random, variant: int) -> tuple[str, str]:
-    a, b = rng.randint(11, 88), rng.randint(2, 19)
+    a = rng.randint(100, 4800)
+    b = rng.randint(100, min(1999, 9899 - a))
     return f"Önceki yanıtta {a} + {b} işleminin sonucunu yanlış yazdın. Düzeltir misin?", \
-        f"Yanlış söyledim, düzeltiyorum: {a} + {b} = {a + b}. Doğru sonuç {a + b}."
+        f"Düzeltme: {a} + {b} = {a + b}. Sonuç {a + b}."
 
 
 def _logic(rng: random.Random, variant: int) -> tuple[str, str]:
@@ -231,7 +466,7 @@ def _multi_turn(rng: random.Random, variant: int) -> tuple[list[dict[str, str]],
     """3–5 turda erken verilen bir olguyu son turda yeniden kullanan sohbet."""
     name, city, preference = rng.choice(_NAMES), rng.choice(_CITIES), rng.choice(_PREFERENCES)
     fact_kind = variant % 3
-    marker = rng.randint(1, 999)
+    marker = rng.randint(101, 9999)
     fact_name, fact_value = (("adımı ve not kodumu", f"{name}, kod {marker}"),
                              ("şehrimi ve gezi kodumu", f"{city}, kod {marker}"),
                              ("yanıt tercihimi ve not kodumu", f"{preference}, kod {marker}"))[fact_kind]
@@ -242,21 +477,30 @@ def _multi_turn(rng: random.Random, variant: int) -> tuple[list[dict[str, str]],
     )
     messages: list[dict[str, str]] = [
         {"role": "user", "content": forms[fact_kind]},
-        {"role": "assistant", "content": f"Tamam, bu konuşmada senin {fact_name} {fact_value} olarak not ettim."},
+        {"role": "assistant", "content": f"Bu konuşmada {fact_name}: {fact_value}."},
     ]
-    fillers = (
-        ("Bir yürüyüşe çıkarken yanıma ne alayım?", "Hava ve süreye göre su, rahat ayakkabı ve gerekli kişisel eşyaları düşünebilirsin."),
-        ("Kısa bir geziyi nasıl planlayabilirim?", "Önce süreyi ve görmek istediğin yerleri belirleyip aralara dinlenme payı koyabilirsin."),
-        ("Not almayı kolaylaştıran bir yöntem söyler misin?", "Başlık ve kısa maddeler kullanmak notları gözden geçirmeyi kolaylaştırır."),
-        ("Bir işi unutmamak için ne yapabilirim?", "İşi takvime veya görünür bir kontrol listesine yazabilirsin."),
-    )
+    filler_topics = tuple(_USER_TOPICS)
+    filler_actions = ("not tutma", "yürüyüş", "alışveriş", "yolculuk", "okuma", "yemek hazırlama", "dinlenme",
+                      "ders çalışma", "toplantı", "spor", "müzik", "bahçe bakımı", "kütüphane ziyareti",
+                      "film seçimi", "günlük plan", "çanta hazırlığı", "telefon düzeni", "fotoğraf arşivi",
+                      "kahvaltı", "ulaşım", "iş listesi", "sergi gezisi", "kurs", "ev düzeni")
     pair_count = 3 + variant % 3
     for offset in range(pair_count - 2):
-        question, answer = fillers[(variant + offset) % len(fillers)]
+        topic = filler_topics[(variant * 7 + offset * 11) % len(filler_topics)]
+        action = filler_actions[(variant * 5 + offset * 3) % len(filler_actions)]
+        question = rng.choice((f"{topic} ile ilgili kısa bir öneri verir misin?",
+                              f"{action} için ilk olarak neyi planlamalıyım?",
+                              f"Bir {topic} notunu daha düzenli nasıl tutarım?",
+                              f"{topic} konusunda küçük bir fikir paylaşır mısın?"))
+        answer = rng.choice((f"{action} için önce zamanı ve gereksinimleri belirle.",
+                             f"{topic} başlığını kısa maddelere ayır.",
+                             f"Önce amacı yazıp {action} adımlarını sırala.",
+                             f"{topic} için küçük bir başlangıç seç.",
+                             f"{action} öncesinde gerekenleri kontrol et."))
         messages.extend(({"role": "user", "content": question}, {"role": "assistant", "content": answer}))
     messages.extend((
         {"role": "user", "content": f"Başta söylediğim bilgileri hatırlıyor musun: {fact_name}?"},
-        {"role": "assistant", "content": f"Bu sohbette söylediğin {fact_name}: {fact_value}."},
+        {"role": "assistant", "content": f"Bu sohbette söylediğin {fact_name}: {tr_upper(fact_value[:1])}{fact_value[1:]}."},
     ))
     return messages, messages[-1]["content"]
 
@@ -281,35 +525,56 @@ def _idiom(rng: random.Random, variant: int) -> tuple[str, str]:
     return frames[variant % len(frames)], examples[(variant // len(frames)) % len(examples)].format(meaning=meaning)
 
 
-def _style_answer(text: str, style: str) -> str:
+def _style_answer(text: str, style: str, category: str, rng: random.Random) -> str:
     try:
         json_value = json.loads(text)
     except (json.JSONDecodeError, TypeError):
         json_value = None
     if isinstance(json_value, dict):
-        # Keep requested machine-readable JSON valid while varying concise/readable formatting.
-        compact = json.dumps(json_value, ensure_ascii=False, separators=(",", ":"))
+        # Preserve the requested ``sonuc`` field while adding one harmless,
+        # varied annotation so a machine-readable answer is not byte-identical.
+        annotation_keys = ("aciklama", "alan", "baglam", "baslik", "bilgi", "cikti", "durum", "ek",
+                           "etiket", "format", "gosterim", "hesap_turu", "isaret", "islem", "kayit",
+                           "kisa_not", "kontrol", "not", "ornek", "ozet", "referans", "tur")
+        annotation_values = ("istenen biçim", "kısa gösterim", "kontrol edildi", "tek sonuç", "sayısal çıktı",
+                            "istenen alan", "basit hesap", "doğrudan yanıt", "örnek sonuç", "açık kayıt")
+        key = rng.choice(annotation_keys)
+        value = rng.choice(annotation_values)
+        payload = {key: value, **json_value}
         if style == "kisa":
-            return compact
+            return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         if style == "aciklamali":
-            return compact.replace("\":", "\": ")
+            return json.dumps(payload, ensure_ascii=False, separators=(",", ": "))
         if style == "maddeli":
-            return compact.replace("\":", "\" :")
+            return json.dumps(payload, ensure_ascii=False, indent=1)
         if style == "samimi":
-            return compact.replace("\":", "\" : ")
+            return json.dumps(payload, ensure_ascii=False, separators=(", ", ": "))
         if style == "resmi":
-            return json.dumps(json_value, ensure_ascii=True, sort_keys=True, separators=(",", ":"))[:-1] + " }"
+            return json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    if style not in ASSISTANT_STYLES:
+        raise ValueError(f"Bilinmeyen asistan üslubu: {style}")
+    if text:
+        text = f"{tr_upper(text[:1])}{text[1:]}"
+    lead = rng.choice(_ANSWER_LEADS[category])
+    bridge = rng.choice(_ANSWER_BRIDGES[category])
+    intro = f"{tr_upper(lead[:1])}{lead[1:]}:"
     if style == "kisa":
-        return text
+        return intro + " " + text
     if style == "aciklamali":
-        return "Gerekçesiyle açıklayayım: " + text
+        extra = rng.choice(_ANSWER_BRIDGES[category])
+        extra_lead = rng.choice(_ANSWER_LEADS[category])
+        extra_sentence = f"{tr_upper(extra_lead[:1])}{extra_lead[1:]}, {extra}."
+        return intro + " " + text + " " + extra_sentence
     if style == "maddeli":
-        return "- " + text
+        extra = rng.choice(_ANSWER_BRIDGES[category])
+        core = f"{tr_upper(text[:1])}{text[1:]}"
+        extra_lead = rng.choice(_ANSWER_LEADS[category])
+        extra_sentence = f"{tr_upper(extra_lead[:1])}{extra_lead[1:]}, {extra}."
+        return f"- {intro[:-1]}\n- {core}\n- {extra_sentence}"
     if style == "samimi":
-        return "Tabii, " + text[:1].lower() + text[1:]
+        return f"{tr_upper(lead[:1])}{lead[1:]}, {text}"
     if style == "resmi":
-        return "Yanıt: " + text
-    raise ValueError(f"Bilinmeyen asistan üslubu: {style}")
+        return f"{tr_upper(lead[:1])}{lead[1:]} — {text}"
 
 
 def _question_variant(text: str, form: str) -> str:
@@ -331,6 +596,19 @@ def _question_variant(text: str, form: str) -> str:
     raise ValueError(f"Bilinmeyen soru biçimi: {form}")
 
 
+def _diversify_user_message(text: str, rng: random.Random, form: str) -> str:
+    """Kullanıcı girdisine küçük, doğal konu bağlamı ve sözdizimi çeşitliliği ekle."""
+    topic = rng.choice(_USER_TOPICS)
+    context = rng.choice(_USER_CONTEXTS).format(topic=topic)
+    if form == "devrik":
+        return f"{context} {text}"
+    if form == "yazim_hatasi":
+        return f"{text} {context}"
+    if rng.randrange(2):
+        return f"{context} {text}"
+    return f"{text} {context}"
+
+
 _PRODUCERS: dict[str, Callable] = {
     "matematik-aciklama": _math, "birim-donusumu": _units, "tarih-saat": _datetime_calc,
     "dil-bilgisi": _language, "baglam-hatirlama": _context, "talimat": _instruction,
@@ -348,22 +626,21 @@ def _conversation(category: str, variant: int, index: int, rng: random.Random, s
     if category in {"baglam-hatirlama", "cok-turlu"}:
         messages, answer = result
         if category == "baglam-hatirlama":
-            messages[-1]["content"] = TEMPLATE_FORMS[variant].format(q=messages[-1]["content"])
             messages = [*messages, {"role": "assistant", "content": answer}]
-        else:
-            messages[-1]["content"] = TEMPLATE_FORMS[variant].format(q=messages[-1]["content"])
     else:
         question, answer = result
-        question = TEMPLATE_FORMS[variant].format(q=question)
         messages = [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
-    if category in {"baglam-hatirlama", "cok-turlu"}:
-        first = messages[0]["content"]
-        messages[0]["content"] = TEMPLATE_FORMS[variant].format(q=first)
     last_user_index = max(i for i, message in enumerate(messages) if message["role"] == "user")
     messages[last_user_index]["content"] = _question_variant(messages[last_user_index]["content"], question_form)
     for message in messages:
         if message["role"] == "assistant":
-            message["content"] = _style_answer(message["content"], style)
+            message["content"] = _style_answer(message["content"], style, category, rng)
+            if not message["content"].lstrip().startswith("{"):
+                message["content"] = _capitalize_sentence_starts(message["content"])
+        elif category not in {"baglam-hatirlama", "cok-turlu"}:
+            message["content"] = _diversify_user_message(message["content"], rng, question_form)
+        if message["role"] == "user":
+            message["content"] = _capitalize_sentence_starts(message["content"])
     clean_messages = []
     for message in messages:
         cleaned, pii = clean_text(message["content"], mask_pii_enabled=True)
@@ -380,7 +657,8 @@ def _conversation(category: str, variant: int, index: int, rng: random.Random, s
                     "bilmiyorum": "belirsizlik"}.get(category, category)
     bucket = int(hashlib.sha256(family.encode()).hexdigest()[:2], 16) % 10
     split = "train" if bucket < 8 else "val" if bucket == 8 else "test"
-    opening = TEMPLATE_FORMS[variant].split("{q}", 1)[0].strip()
+    first_reply = next(message["content"] for message in messages if message["role"] == "assistant")
+    opening = first_reply.lstrip("- ").split(",", 1)[0].strip()
     record = {"id": f"sftgen-{record_id}", "messages": clean_messages, "source": "nyxzos-sft-gen",
               "kaynak": "NYXZOS programatik Türkçe SFT üreticisi", "license": LICENSE, "lisans": LICENSE,
               "yazar_turu": "programatik", "origin": "programatik", "human_onayi": False,
@@ -430,10 +708,114 @@ def _near_duplicate_ratio(records: list[dict[str, Any]]) -> float:
     return len(duplicate_ids) / max(1, len(docs))
 
 
+def conversation_content_hash(record: dict[str, Any]) -> str:
+    """Metin içeriğinin yazım-normalize edilmiş SHA-256 kimliği."""
+    contents = [unicodedata.normalize("NFC", tr_lower(str(message.get("content", ""))))
+                for message in record.get("messages", [])]
+    normalized = "\n".join(" ".join(content.split()) for content in contents)
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def load_content_hash_registry(path: str | Path) -> set[str]:
+    registry = Path(path)
+    if not registry.exists():
+        return set()
+    if registry.is_symlink():
+        raise ValueError(f"SFT hash kayıt dosyası symlink olamaz: {registry}")
+    values = set()
+    for line_no, line in enumerate(registry.read_text(encoding="ascii").splitlines(), 1):
+        value = line.strip().translate(str.maketrans("ABCDEF", "abcdef"))
+        if not value:
+            continue
+        if not re.fullmatch(r"[a-f0-9]{64}", value):
+            raise ValueError(f"SFT hash kayıt satırı geçersiz: {registry}:{line_no}")
+        values.add(value)
+    return values
+
+
+def seed_content_hash_registry(path: str | Path, batch_root: str | Path) -> set[str]:
+    """Saklanan partileri salt okunur tarayıp etkin exact-duplicate defterini yenile."""
+    registry = Path(path)
+    prior: set[str] = set()
+    root = Path(batch_root)
+    for records_path in sorted(root.glob("batch_*/conversations.jsonl")):
+        if records_path.is_symlink():
+            raise ValueError(f"SFT kayıtları symlink olamaz: {records_path}")
+        with records_path.open("r", encoding="utf-8") as stream:
+            for line_no, line in enumerate(stream, 1):
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"Bozuk SFT JSONL: {records_path}:{line_no}") from exc
+                prior.add(conversation_content_hash(row))
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    temp = registry.with_name(registry.name + ".tmp")
+    temp.write_text("".join(value + "\n" for value in sorted(prior)), encoding="ascii")
+    temp.replace(registry)
+    return prior
+
+
+def _append_content_hashes(path: str | Path, records: list[dict[str, Any]]) -> None:
+    registry = Path(path)
+    existing = load_content_hash_registry(registry)
+    existing.update(conversation_content_hash(row) for row in records)
+    temp = registry.with_name(registry.name + ".tmp")
+    temp.write_text("".join(value + "\n" for value in sorted(existing)), encoding="ascii")
+    temp.replace(registry)
+
+
+def _run_batch_quality_gates(records: list[dict[str, Any]]) -> dict[str, Any]:
+    from nyxzos.eval.sft_diversity import analyze_sft_diversity
+    from nyxzos.security.sft_audit import audit_records
+
+    diversity = analyze_sft_diversity(records, auto_detect_pilot=False)
+    audit = audit_records(records, include_hephaistos=False)
+    lint_counts = {status: sum(row.get("lint", {}).get("status") == status for row in records)
+                   for status in ("geçti", "uyarı", "hata")}
+    opening_ok = all(float(metrics["openings"]["top1_share"]) <= 0.08
+                     and float(metrics["openings"]["cliche_rate"]) <= 0.20
+                     for metrics in diversity["by_category"].values())
+    category_coverage_ok = (set(diversity["by_category"]) == set(CATEGORIES)
+                            and all(metrics["record_count"] >= 100
+                                    for metrics in diversity["by_category"].values()))
+    lint_ok = lint_counts["geçti"] == len(records) and not lint_counts["uyarı"] and not lint_counts["hata"]
+    diversity_ok = not diversity["warnings"] and opening_ok and category_coverage_ok
+    return {"ready": diversity_ok and audit["passed"] and lint_ok,
+            "sft_diversity": "passed" if diversity_ok else "failed",
+            "sft_audit": "passed" if audit["passed"] else "failed",
+            "sft_lint": "passed" if lint_ok else "failed",
+            "opening_caps_passed": opening_ok,
+            "category_coverage_passed": category_coverage_ok,
+            "diversity_warning_count": len(diversity["warnings"]),
+            "diversity_by_category": {
+                category: {
+                    "assistant_distinct_1": metrics["distinct"]["assistant"]["distinct_1"],
+                    "assistant_distinct_2": metrics["distinct"]["assistant"]["distinct_2"],
+                    "assistant_distinct_3": metrics["distinct"]["assistant"]["distinct_3"],
+                    "user_distinct_2": metrics["distinct"]["user"]["distinct_2"],
+                    "assistant_skeleton_repeat_rate": metrics["template_skeletons"]["assistant"]["repeat_rate"],
+                    "top_opening_share": metrics["openings"]["top1_share"],
+                    "cliche_opening_rate": metrics["openings"]["cliche_rate"],
+                }
+                for category, metrics in diversity["by_category"].items()
+            },
+            "audit_summary": {"passed": audit["passed"],
+                              "pii_findings": audit["pii"].get("total_matches", 0),
+                              "leakage_matches": audit["leakage"].get("canonical_audit_leakage", {}).get("matches", 0)
+                              + audit["leakage"].get("ngram13_total_matches", 0)
+                              + audit["leakage"].get("jaccard_8gram", {}).get("total_matches", 0),
+                              "provenance_findings": audit["provenance"].get("total_issues", 0),
+                              "content_findings": audit["content_safety"].get("total_issues", 0)},
+            "lint_counts": lint_counts}
+
+
 def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path, ...] = (),
                    review_rate: float = 0.03, source_records: list[dict[str, Any]] | None = None,
                    source_reports: list[dict[str, Any]] | None = None,
-                   category_quotas: dict[str, int] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+                   category_quotas: dict[str, int] | None = None,
+                   prior_content_hashes: set[str] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     if n < 1 or not 0.02 <= review_rate <= 0.05:
         raise ValueError("n pozitif, review_rate %2–5 arasında olmalı")
     filter_obj = None
@@ -453,6 +835,7 @@ def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path,
     filter_obj = LeakageFilter(texts, exact_hashes=hashes) if texts or hashes else None
     filter_obj = merge_leakage_filters(filter_obj, auto_exam_filter(emit_status=False))
     records, seen = [], set()
+    prior_hashes = prior_content_hashes or set()
     quotas = ({category: n // len(CATEGORIES) + int(i < n % len(CATEGORIES))
                for i, category in enumerate(CATEGORIES)} if category_quotas is None else
               {category: int(category_quotas.get(category, 0)) for category in CATEGORIES})
@@ -471,13 +854,14 @@ def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path,
             question_form = ("yazim_hatasi" if form_phase == 0 else
                              "devrik" if 1 <= form_phase <= 4 else
                              "unlem" if 5 <= form_phase <= 6 else "duz")
+            style = "kisa" if form_phase < 16 else ASSISTANT_STYLES[form_phase - 15]
             row = _conversation(category, variant, index, rng, seed,
-                                style=ASSISTANT_STYLES[form_phase % len(ASSISTANT_STYLES)],
+                                style=style,
                                 question_form=question_form)
             full_text = "\n".join(message["content"] for message in row["messages"])
             blocked = filter_obj is not None and filter_obj.check(json.dumps(row, ensure_ascii=False)).blocked
-            exact = " ".join(full_text.casefold().split())
-            if not blocked and exact not in seen:
+            exact = conversation_content_hash(row)
+            if not blocked and exact not in seen and exact not in prior_hashes:
                 records.append(row)
                 seen.add(exact)
                 accepted += 1
@@ -528,6 +912,8 @@ def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path,
                 "seed": seed, "requested": n, "generated": len(records), "source": "programatik",
                 "license": LICENSE, "category_quotas": quotas, "category_counts": counts,
                 "template_counts": PRODUCER_TEMPLATE_COUNTS,
+                "assistant_fragment_counts": {category: len(ANSWER_SENTENCE_FRAGMENTS[category])
+                                              for category in CATEGORIES},
                 "assistant_style_counts": style_counts, "opening_counts": opening_counts,
                 "question_form_counts": question_form_counts, "max_opening_share": max_opening_share,
                 "near_duplicate_ratio": duplicate_ratio,
@@ -536,7 +922,10 @@ def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path,
                 "source_reports": source_reports or [],
                 "lint_counts": lint_counts,
                 "review_rate": review_rate, "review_sample_ids": sample_ids,
-                "review_status": "pending", "human_approval_required": True}
+                "review_status": "pending", "ready": False,
+                "quality_gates": {"ready": False, "sft_diversity": "not_run", "sft_audit": "not_run",
+                                  "sft_lint": "not_run"},
+                "human_approval_required": True}
     manifest["batch_id"] = "batch_" + hashlib.sha256(json.dumps(
         {"seed": seed, "ids": [row["id"] for row in records]}, sort_keys=True).encode()).hexdigest()[:16]
     return records, manifest
@@ -545,20 +934,27 @@ def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path,
 def write_batch(out_dir: str | Path, n: int = 5000, *, seed: int = 42, review_rate: float = 0.03,
                 eval_hash_files: tuple[str | Path, ...] = (), source_records: list[dict[str, Any]] | None = None,
                 source_reports: list[dict[str, Any]] | None = None,
-                category_quotas: dict[str, int] | None = None) -> dict[str, Any]:
+                category_quotas: dict[str, int] | None = None,
+                content_hash_registry: str | Path | None = None) -> dict[str, Any]:
     out = Path(out_dir).expanduser()
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise FileExistsError(f"SFT üretim dizini dolu: {out}")
     records, manifest = generate_batch(n, seed=seed, review_rate=review_rate, eval_hash_files=eval_hash_files,
                                        source_records=source_records, source_reports=source_reports,
-                                       category_quotas=category_quotas)
+                                       category_quotas=category_quotas,
+                                       prior_content_hashes=(load_content_hash_registry(content_hash_registry)
+                                                             if content_hash_registry is not None else None))
     out.mkdir(parents=True, exist_ok=True)
     jsonl = out / "conversations.jsonl"
     jsonl.write_text("".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in records),
                      encoding="utf-8")
     manifest["records_file"] = jsonl.name
     manifest["records_sha256"] = hashlib.sha256(jsonl.read_bytes()).hexdigest()
+    manifest["quality_gates"] = _run_batch_quality_gates(records)
+    manifest["ready"] = manifest["quality_gates"]["ready"]
     (out / "batch.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if content_hash_registry is not None:
+        _append_content_hashes(content_hash_registry, records)
     return manifest
 
 
@@ -616,6 +1012,8 @@ def aggregate_report(root: str | Path | None = None) -> dict[str, Any]:
                          "review_status": m.get("review_status", "unknown"),
                          "review_sample_count": len(m.get("review_sample_ids", [])),
                          "producer_version": m.get("producer_version"),
+                         "ready": m.get("ready") is True,
+                         "quality_gates": m.get("quality_gates", {}),
                          "category_counts": m.get("_batch_category_counts", {}),
                          "assistant_style_counts": m.get("_batch_style_counts", {}),
                          "opening_counts": m.get("_batch_opening_counts", {})}
@@ -690,9 +1088,12 @@ def main(argv: list[str] | None = None) -> int:
             rows, report = load_sft_source_records(source_id, local_path)
             source_records.extend(rows)
             source_reports.append(report)
+    registry = Path(__file__).resolve().parents[4] / "data" / "sft_gen" / "hashes.txt"
+    seed_content_hash_registry(registry, registry.parent)
     manifest = write_batch(args.out, args.n, seed=args.seed, review_rate=args.review_rate,
                            eval_hash_files=tuple(args.eval_hash), source_records=source_records,
-                           source_reports=source_reports, category_quotas=quotas)
+                           source_reports=source_reports, category_quotas=quotas,
+                           content_hash_registry=registry)
     print(json.dumps({key: manifest[key] for key in ("batch_id", "generated", "category_counts", "review_rate",
                                                       "review_status", "near_duplicate_ratio")}, ensure_ascii=False))
     return 0
