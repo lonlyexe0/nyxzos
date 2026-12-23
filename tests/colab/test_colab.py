@@ -252,7 +252,14 @@ def test_sft2_learn_pool_combines_review_and_sample_approved_package(tmp_path, m
     monkeypatch.setenv("NYXZOS_SFT_REPLAY_DATA", str(replay))
     captured = {}
     import nyxzos.train.learn as learn_module
-    monkeypatch.setattr(learn_module, "main", lambda argv: captured.update(argv=argv) or 0)
+    def fake_learn_main(argv):  # gerçek learn --dry-run gibi raporu yazar (çağıran onu okur)
+        captured.update(argv=argv)
+        out_dir = Path(argv[argv.index("--out") + 1])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "learn_report.json").write_text(json.dumps({"dry_run": True, "durum": "kuru"}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(learn_module, "main", fake_learn_main)
     result = colab._run_sft2_learn_dry(colab.StepContext(tmp_path, tmp_path / "sft2", False, False,
                                                         colab.FIXTURES), tmp_path / "sft-run", package)
     assert result["training_started"] is False and result["pool"]["combined_approved_records"] == 2
