@@ -43,7 +43,7 @@ def test_web_research_memory_review_and_learn_require_all_gates(tmp_path):
     try:
         url = f"http://127.0.0.1:{server.server_port}/claim"
         client = ReadOnlyResearchClient(enabled=True, allowed_domains=["127.0.0.1"], request_budget=4,
-                                        reliability=1.0)
+                                        reliability=1.0, allow_loopback=True)
         low = client.fetch(url)
         assert low["untrusted"] is True and low["code_executed"] is False
 
