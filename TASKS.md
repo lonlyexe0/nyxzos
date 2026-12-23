@@ -2,7 +2,7 @@
 
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
-| Tur 44: E38c2 EI koruması yanlış alarmı (bileşik görev talimat metni eğitimdeki başka aileyle aynı) → aile + (talimat, test) çifti denetimi; sınav hash durumu stderr testi | claude | mimari | bitti | train/recipes.py |
+| Tur 45: pyrun sandbox sertleştirme (imzalı ayrı sonuç borusu, iç gözlem/okuma/silme/kill/import kısıtları, bellek tavanı ya da red) — 7 xfail bulgusu kalıcı geçiş; E38 ölçümleri etkilenmedi (yeniden puanlama 0 değişim) | claude | mimari | bitti | tools/pyrun.py, tests/security/test_pyrun_adversarial.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
 | P0.5 GPU profili (zaman dökümü, A100-40/80, L4) | antigravity | guvenlik | bekliyor | kota 22.12 21:10 |
