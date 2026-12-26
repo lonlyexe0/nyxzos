@@ -73,6 +73,7 @@
 - Not: tests/integration/test_sft_sonrasi.py::test_tiny_cpu_sft_from_parent_to_validation yük altında 1 kez düştü, tek başına geçiyor (kararsız — guvenlik test süresi incelemesine ekle).
 - 21:00 mimari tur 4 BİRLEŞTİ (0aac11f) [ÖLÇÜLDÜ, M5]: sft-gen-v8 dolgusuz, batch_008 (6.000), v4_nopilot 5.690 / v4_pilot 5.920. v4+KL0,2 kol: dolgu 0,98→0, istem geri çağırma 0,10→0,25, suite F1 0,011→0,071, ppl oranı 1,70→1,25 (kapı ≤1,10 GEÇMEDİ), 5 cevaptan 1 uygun/2 kısmen/2 yanlış (yersiz ret, 12-5 yanlış). mimari tur 5: KL 0,5 kolu + pilotlu kol + yersiz ret oranı + basit matematik doğruluğu.
 - 21:25 21:18 kuyruğu DAĞITILDI (veri: insan yazımı TR set; egitim: Colab SFT2 zinciri v4×replay×KL; bilis: n≥50 alt kümeler + dikiş dedektörü; guvenlik: mimari tur 2-4 + v7.1 incelemesi + test süresi). Codex danış (mimari bugünkü commitler): 4 P1 (shard önbellek anahtarı, aynı adla resume, KL ağırlıklandırma, taban düz metin vs SFT şablon) + 4 P2 → mimari'ye ACİL; v4+KL0,2 ölçümünün dialog satırları biçim farkı içeriyor (yeniden ölçülecek).
+- BEKLEYEN MESAJ (ajan çalışıyordu, teslim edilmedi): egitim ← forgetting.py 5,0 puan rollback kayan nokta, eşitlik denetimi yalnız rollback'te, sft_sweep kol dizini ebeveyn karması, göreli run yolu (versions.py). veri ← sft_package include_hephaistos=False, satır sınırı 13-gram kaybı. (Codex danış 21:35)
 - Kalan: (mimari, TcpTransport allow_remote); Codex 21:18 sonrası: 5 dal için geriye dönük `ekip incele`; veri: sft_gen v7 (batch_005 3 kategori).
 
 ## Döngü V5.1 SFT — Tur 2 (2026-12-26 17:10)
