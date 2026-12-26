@@ -77,3 +77,17 @@ def test_forgetting_rejects_missing_old_metric():
         assert "eksik eski görev" in str(exc)
     else:
         raise AssertionError("eksik kategori sessizce kabul edildi")
+
+
+def test_separated_wilson_needs_same_exam_and_sufficient_equal_samples():
+    def package(score, ci, n, exam):
+        return {"scores": {"math:d3": score}, "wilson": {"math:d3": ci},
+                "sample_sizes": {"math:d3": n}, "evaluation": {"math_evaluation_id": exam}}
+
+    for n, m, exam in [(20, 20, "a"), (1569, 1569, "a"), (1570, 1600, "a"), (1570, 1570, "b")]:
+        report = compare_package_metrics(package(100, [83, 100], n, "a"), package(0, [0, 17], m, exam),
+                                         thresholds={"small_sample_warning_n": 1})
+        assert report["decision"] == "review"
+        assert report["rollback_blocked_samples"] == ["math:d3"]
+    assert compare_package_metrics(package(100, [99, 100], 1570, "a"),
+                                   package(0, [0, 1], 1570, "a"))["decision"] == "rollback"

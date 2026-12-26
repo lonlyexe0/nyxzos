@@ -120,8 +120,8 @@ def test_ddp_nonfinite_decision_consistent_across_ranks(tmp_path):
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     mp.spawn(_ddp_nonfinite_worker, args=(port, str(tmp_path / "run"), str(tmp_path)), nprocs=2, join=True)
-    a, b = torch.load(tmp_path / "rank0.pt"), torch.load(tmp_path / "rank1.pt")
+    a, b = torch.load(tmp_path / "rank0.pt", weights_only=True), torch.load(tmp_path / "rank1.pt", weights_only=True)
     assert all(torch.equal(a[k], b[k]) for k in a)  # rank0 de adım atmadı → ağırlıklar ayrışmadı
     assert all(torch.isfinite(v).all() for v in a.values())
-    r0, r1 = torch.load(tmp_path / "res0.pt"), torch.load(tmp_path / "res1.pt")
+    r0, r1 = torch.load(tmp_path / "res0.pt", weights_only=True), torch.load(tmp_path / "res1.pt", weights_only=True)
     assert r0["nonfinite_skipped"] == r1["nonfinite_skipped"] == 1 and r0["step"] == r1["step"] == 4

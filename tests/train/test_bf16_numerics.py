@@ -77,7 +77,7 @@ def _worker(rank, port, out):
 def test_fsdp_mixed_bf16_keeps_block_inputs_fp32(tmp_path):
     out = tmp_path / "r.pt"
     mp.spawn(_worker, args=(_port(), str(out)), nprocs=2)
-    r = torch.load(out)
+    r = torch.load(out, weights_only=True)
     assert r["seen"] and all(s == ["torch.float32"] * 3 for s in r["seen"])  # cast_forward_inputs=False
     assert r["grads"] == ["torch.float32"]
     micro, _ = _batches()
