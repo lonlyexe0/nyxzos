@@ -9,7 +9,15 @@ from typing import Any
 import pytest
 
 from nyxzos.data.leakage import GSM8K_CANARY_GUID
-from nyxzos.security import SftAuditGateError, gate_sft_package
+from nyxzos.security import (
+    OWNER_PILOT_EXCEPTION_FILE_SHA256,
+    OWNER_PILOT_EXCEPTION_LABEL,
+    OWNER_PILOT_EXCEPTION_RECORDS,
+    SftAuditGateError,
+    build_category_sample_report,
+    format_category_sample_report,
+    gate_sft_package,
+)
 from nyxzos.security.sft_audit import (
     audit_content_safety,
     audit_leakage_sft,
@@ -561,13 +569,6 @@ def test_gate_sft_package_integrates_with_build_sft_package_output(tmp_path: Pat
                     "sft_lint": "passed",
                 },
                 "source_counts": {"nyxzos-sft-gen": 6},
-                "ready": True,
-                "quality_gates": {
-                    "ready": True,
-                    "sft_diversity": "passed",
-                    "sft_audit": "passed",
-                    "sft_lint": "passed",
-                },
             },
             ensure_ascii=False,
         ),
@@ -582,5 +583,445 @@ def test_gate_sft_package_integrates_with_build_sft_package_output(tmp_path: Pat
     assert gate["passed"] is True
     assert gate["summary"]["total_records"] == 6
     assert gate["summary"]["tool_verified_checks"]["math"] == 6
+
+
+def _write_approved_batch_fixture(
+    root: Path,
+    *,
+    batch_id: str = "batch_gate_ok",
+    rows: list[dict[str, Any]] | None = None,
+    ready: bool = True,
+    quality_gates: dict[str, Any] | None = None,
+    review_status: str = "approved",
+) -> Path:
+    batch_dir = root / batch_id
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    if rows is None:
+        rows = [
+            _make_record(
+                f"{batch_id}-{i}",
+                user=f"Soru {i}: {10 + i} + {20 + i} kaçtır?",
+                assistant=f"Hesap: {10 + i} + {20 + i} = {30 + 2 * i}. Sonuç: {30 + 2 * i}.",
+                kategori="matematik-aciklama",
+                mix_kategori="matematik-aciklama",
+                producer_category="matematik-aciklama",
+                family_id=f"mat:t{i}",
+                human_onayi=True,
+                insan_onayi=True,
+                parti_orneklem_onayi=True,
+                review_label="parti_orneklem_onayi",
+                onaylayan="sahip",
+                meta={
+                    "source": "NYXZOS programatik Türkçe SFT üreticisi",
+                    "license": "CC0-1.0",
+                    "family_id": f"mat:t{i}",
+                    "human_onayi": True,
+                    "review": {"status": "approved", "label": "parti_orneklem_onayi", "reviewer": "sahip"},
+                },
+            )
+            for i in range(6)
+        ]
+    jsonl_path = _write_jsonl(batch_dir / "conversations.jsonl", rows)
+    sha = hashlib.sha256(jsonl_path.read_bytes()).hexdigest()
+    gates = (
+        quality_gates
+        if quality_gates is not None
+        else {
+            "ready": ready,
+            "sft_diversity": "passed" if ready else "failed",
+            "sft_audit": "passed",
+            "sft_lint": "passed",
+        }
+    )
+    (batch_dir / "batch.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "nyxzos-sft-gen-batch/1",
+                "batch_id": batch_id,
+                "producer_version": "sft-gen-v5",
+                "generated": len(rows),
+                "records_file": "conversations.jsonl",
+                "records_sha256": sha,
+                "review_status": review_status,
+                "review_label": "parti_orneklem_onayi" if review_status == "approved" else "pending",
+                "reviewer": "sahip" if review_status == "approved" else None,
+                "reviewed_at": "2026-12-26T00:00:00Z" if review_status == "approved" else None,
+                "review_sample_ids": [rows[0]["id"]] if review_status == "approved" else [],
+                "ready": ready,
+                "quality_gates": gates,
+                "source_counts": {"nyxzos-sft-gen": len(rows)},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return batch_dir
+
+
+def test_category_sample_report_is_deterministic_stratified_and_cli_supported(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    rows: list[dict[str, Any]] = []
+    for cat in ("gundelik", "mantik", "matematik-aciklama"):
+        for idx in range(40):
+            rows.append(
+                _make_record(
+                    f"{cat}-{idx:03d}",
+                    user=f"{cat} sorusu {idx}: {idx + 2} + 3 kaçtır?",
+                    assistant=f"Hesap: {idx + 2} + 3 = {idx + 5}. Sonuç: {idx + 5}.",
+                    kategori="soru-cevap" if cat == "mantik" else cat,
+                    producer_category=cat,
+                    assistant_style="kisa" if idx % 2 == 0 else "aciklamali",
+                )
+            )
+    # Girdi sırası tersine çevrilse de sabit tohum aynı 30/kategori örneklemini seçmeli
+    rep_a = build_category_sample_report(rows, per_category=30, seed=42)
+    rep_b = build_category_sample_report(list(reversed(rows)), per_category=30, seed=42)
+    assert rep_a["categories_count"] == 3
+    assert rep_a["total_sampled"] == 90
+    assert rep_a["clean_sampled"] == 90
+    assert rep_a["flagged_sampled"] == 0
+    for cat in ("gundelik", "mantik", "matematik-aciklama"):
+        ids_a = [item["id"] for item in rep_a["categories"][cat]["samples"]]
+        ids_b = [item["id"] for item in rep_b["categories"][cat]["samples"]]
+        assert len(ids_a) == 30
+        assert ids_a == ids_b
+
+    table = format_category_sample_report(rep_a)
+    assert "Kategori Örneklem Raporu — tohum=42, hedef=30/kategori" in table
+    assert "matematik-aciklama" in table
+
+    # CLI --sample-per-category 30 --sample-seed 42 --sample-out
+    data_file = _write_jsonl(tmp_path / "sample_data.jsonl", rows)
+    sample_out = tmp_path / "sample_report.json"
+    code = main(
+        [
+            "--data",
+            str(data_file),
+            "--no-hephaistos",
+            "--sample-per-category",
+            "30",
+            "--sample-seed",
+            "42",
+            "--sample-out",
+            str(sample_out),
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "hedef=30/kategori" in out
+    written = json.loads(sample_out.read_text(encoding="utf-8"))
+    assert written["seed"] == 42
+    assert written["total_sampled"] == 90
+
+
+def test_gate_sft_package_blocks_unready_batch_model_taslak_and_leaked_batch(tmp_path: Path):
+    from nyxzos.eval.chain import generate_chain_set
+
+    # 1) ready=False / kalite kapısı geçmemiş parti `gate_sft_package` kapısından geçemez
+    unready_batch = _write_approved_batch_fixture(tmp_path, batch_id="batch_unready", ready=False)
+    with pytest.raises(SftAuditGateError) as exc_unready:
+        gate_sft_package(unready_batch, include_hephaistos=False)
+    assert exc_unready.value.gate_result["summary"]["counts"]["batch_not_ready"] == 1
+    assert "ready_degil" in str(exc_unready.value)
+
+    # 2) Onaylı görünse bile `yazar_turu="model-taslak"` içeren parti kapıdan geçemez
+    model_rows = [
+        _make_record(
+            "m-0",
+            user="Kısa bir selamlaşma yazar mısın?",
+            assistant="Merhaba, nasıl yardımcı olabilirim?",
+            yazar_turu="model-taslak",
+            origin="model-taslak",
+            human_onayi=True,
+            insan_onayi=True,
+            parti_orneklem_onayi=True,
+            review_label="parti_orneklem_onayi",
+            onaylayan="sahip",
+            meta={
+                "source": "NYXZOS programatik Türkçe SFT üreticisi",
+                "license": "CC0-1.0",
+                "review": {"status": "approved", "label": "parti_orneklem_onayi", "reviewer": "sahip"},
+            },
+        )
+    ]
+    model_batch = _write_approved_batch_fixture(tmp_path, batch_id="batch_model_taslak", rows=model_rows, ready=True)
+    with pytest.raises(SftAuditGateError) as exc_model:
+        gate_sft_package(model_batch, include_hephaistos=False)
+    assert exc_model.value.gate_result["summary"]["counts"]["provenance"] >= 1
+
+    # 3) Sızıntılı parti (`chain` benchmark sorusu) kapıdan geçemez
+    leaked_q = generate_chain_set(200, seed=0)[0]["question"]
+    leaked_rows = [
+        _make_record(
+            "leak-0",
+            user=leaked_q,
+            assistant="Sonuç hesaplanır.",
+            human_onayi=True,
+            insan_onayi=True,
+            parti_orneklem_onayi=True,
+            review_label="parti_orneklem_onayi",
+            onaylayan="sahip",
+            meta={
+                "source": "NYXZOS programatik Türkçe SFT üreticisi",
+                "license": "CC0-1.0",
+                "review": {"status": "approved", "label": "parti_orneklem_onayi", "reviewer": "sahip"},
+            },
+        )
+    ]
+    leaked_batch = _write_approved_batch_fixture(tmp_path, batch_id="batch_leaked", rows=leaked_rows, ready=True)
+    with pytest.raises(SftAuditGateError) as exc_leak:
+        gate_sft_package(leaked_batch, include_hephaistos=False)
+    counts = exc_leak.value.gate_result["summary"]["counts"]
+    assert counts["leakage_canonical"] + counts["leakage_13gram"] + counts["leakage_8gram_jaccard"] >= 1
+
+
+def test_sft_package_blocks_unready_batches_in_build_and_preview(tmp_path: Path):
+    """`build_sft_package` ve `preview_sft_package` ready olmayan partiyi paketleyemez."""
+    from nyxzos.data.sft_package import build_sft_package, preview_sft_package
+
+    pilot = tmp_path / "pilot.jsonl"
+    pilot.write_text("", encoding="utf-8")
+
+    # 1) Onaylı işaretlense bile ready=False olan parti reddedilir
+    approved_not_ready = _write_approved_batch_fixture(
+        tmp_path, batch_id="batch_approved_unready", ready=False, review_status="approved"
+    )
+    out_unready = tmp_path / "pkg_unready"
+    with pytest.raises(PermissionError):
+        build_sft_package([approved_not_ready], pilot, out_unready)
+    assert not (out_unready / "sft_training.jsonl.gz").exists()
+
+    # 2) ready=True ama sft_diversity="failed" olan parti reddedilir
+    bad_gate = _write_approved_batch_fixture(
+        tmp_path,
+        batch_id="batch_failed_div",
+        ready=True,
+        quality_gates={
+            "ready": True,
+            "sft_diversity": "failed",
+            "sft_audit": "passed",
+            "sft_lint": "passed",
+        },
+        review_status="approved",
+    )
+    with pytest.raises(PermissionError):
+        build_sft_package([bad_gate], pilot, tmp_path / "pkg_failed_div")
+
+    # 3) Kuru önizleme de ready=False partiyi reddeder
+    pending_unready = _write_approved_batch_fixture(
+        tmp_path, batch_id="batch_pending_unready", ready=False, review_status="pending"
+    )
+    with pytest.raises(PermissionError):
+        preview_sft_package([pending_unready], pilot, tmp_path / "pkg_preview_unready")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="BULGU [P1 Yasak Model Kökeni — veri]: data/sft_package.py build_sft_package onaylı parti/pilot içindeki yazar_turu='model-taslak' kayıtlarını reddetmeden paketliyor",
+)
+def test_finding_sft_package_blocks_model_taslak_author_type(tmp_path: Path):
+    from nyxzos.data.sft_package import build_sft_package
+
+    clean_batch = _write_approved_batch_fixture(tmp_path, batch_id="batch_clean_for_pilot", ready=True)
+    pilot_model = _write_jsonl(
+        tmp_path / "pilot_model_taslak.jsonl",
+        [
+            _make_record(
+                "pilot-mt-1",
+                user="Kısa bir selamlaşma yazar mısın?",
+                assistant="Merhaba, nasıl yardımcı olabilirim?",
+                yazar_turu="model-taslak",
+                origin="model-taslak",
+                kaynak="el-yazımı",
+                lisans="CC BY 4.0",
+                license="CC BY 4.0",
+                human_onayi=True,
+                insan_onayi=True,
+                onaylayan="sahip",
+                meta={
+                    "source": "el-yazımı",
+                    "license": "CC BY 4.0",
+                    "review": {"status": "approved", "reviewer": "sahip"},
+                },
+            )
+        ],
+    )
+    out_dir = tmp_path / "pkg_model_taslak"
+    with pytest.raises((ValueError, PermissionError, RuntimeError)):
+        build_sft_package([clean_batch], pilot_model, out_dir, val_ratio=0.2)
+    assert not (out_dir / "sft_training.jsonl.gz").exists()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="BULGU [P1 Sızıntılı Parti — veri]: data/sft_package.py build_sft_package gate_sft_package son kapısını çağırmadığı için eval_v5/chain sızıntılı partiyi paketliyor",
+)
+def test_finding_sft_package_blocks_leaked_batch(tmp_path: Path):
+    from nyxzos.data.sft_package import build_sft_package
+    from nyxzos.eval.chain import generate_chain_set
+
+    leaked_q = generate_chain_set(200, seed=0)[0]["question"]
+    rows = [
+        _make_record(
+            f"leak-b-{i}",
+            user=leaked_q if i == 0 else f"Temiz soru {i}: {15 + i} + 4 kaçtır?",
+            assistant="Sonuç hesaplanır." if i == 0 else f"Hesap: {15 + i} + 4 = {19 + i}. Sonuç: {19 + i}.",
+            kategori="matematik-aciklama",
+            mix_kategori="matematik-aciklama",
+            producer_category="matematik-aciklama",
+            family_id=f"mat:t{i}",
+            human_onayi=True,
+            insan_onayi=True,
+            parti_orneklem_onayi=True,
+            review_label="parti_orneklem_onayi",
+            onaylayan="sahip",
+            meta={
+                "source": "NYXZOS programatik Türkçe SFT üreticisi",
+                "license": "CC0-1.0",
+                "family_id": f"mat:t{i}",
+                "human_onayi": True,
+                "review": {"status": "approved", "label": "parti_orneklem_onayi", "reviewer": "sahip"},
+            },
+        )
+        for i in range(6)
+    ]
+    leaked_batch = _write_approved_batch_fixture(tmp_path, batch_id="batch_leaked_pkg", rows=rows, ready=True)
+    pilot = tmp_path / "pilot.jsonl"
+    pilot.write_text("", encoding="utf-8")
+    out_dir = tmp_path / "pkg_leaked"
+    with pytest.raises((ValueError, PermissionError, RuntimeError)):
+        build_sft_package([leaked_batch], pilot, out_dir, val_ratio=0.2)
+    assert not (out_dir / "sft_training.jsonl.gz").exists()
+
+
+# ---------------------------------------------------------------------------
+# 7. Sahip istisnası 2026-12-26 (`data/sft_pilot/pilot_v1.jsonl` + `pilot_v2.jsonl`)
+# ---------------------------------------------------------------------------
+
+def test_owner_pilot_exception_2026_12_26_allows_only_frozen_pilot_v1_v2_and_blocks_spoofing(tmp_path: Path):
+    repo_root = Path(__file__).resolve().parents[2]
+    pilot_dir = repo_root / "data" / "sft_pilot"
+    assert len(OWNER_PILOT_EXCEPTION_RECORDS) == 230
+
+    # Dondurulmuş dosya SHA-256 doğrulaması: pilot_v1/v2 sessizce değiştirilemez
+    for fname, expected_sha in OWNER_PILOT_EXCEPTION_FILE_SHA256.items():
+        actual_sha = hashlib.sha256((pilot_dir / fname).read_bytes()).hexdigest()
+        assert actual_sha == expected_sha, f"Dondurulmuş pilot dosyası değişti: {fname}"
+
+    # 1) 230 dondurulmuş pilot_v1/v2 kaydı `sahip istisnası 2026-12-26` ile geçer, yazar_turu dürüst kalır
+    rep = audit_sft_paths([pilot_dir], include_hephaistos=False)
+    assert rep["passed"] is True
+    prov = rep["provenance"]
+    assert prov["distributions"]["yazar_turu"] == {"model-taslak": 230}
+    assert prov["owner_exceptions"]["label"] == OWNER_PILOT_EXCEPTION_LABEL
+    assert prov["owner_exceptions"]["applied_count"] == 230
+    assert prov["owner_exceptions"]["applied_by_batch"] == {"pilot_v1": 30, "pilot_v2": 200}
+    assert prov["pilot_share"] == {
+        "records": 230,
+        "total_records": 230,
+        "ratio": 1.0,
+        "by_batch": {"pilot_v1": 30, "pilot_v2": 200},
+    }
+    table = format_report_table(rep)
+    assert OWNER_PILOT_EXCEPTION_LABEL in table
+    assert "pilot_v1=30, pilot_v2=200" in table
+
+    # 2) Pilotsuz ablasyon / sıkı kipte (`allow_owner_pilot_exception=False`) 230 pilot kaydı reddedilir
+    strict_rep = audit_sft_paths([pilot_dir], include_hephaistos=False, allow_owner_pilot_exception=False)
+    assert strict_rep["passed"] is False
+    assert strict_rep["provenance"]["counts"]["forbidden_model_origin"] == 230
+    assert strict_rep["provenance"]["owner_exceptions"]["applied_count"] == 0
+
+    # 3) Kimlik taklidi (farklı metinle `pilot-001`), yeni `pilot-v3`, başka `model-taslak` kesin REDDEDİLİR
+    spoofed_id = _make_record(
+        "pilot-001",
+        user="Yeni bir YZ taslağı sorusu.",
+        assistant="Bu metin dondurulmuş pilot-001 ile eşleşmiyor.",
+        yazar_turu="model-taslak",
+        origin="model-taslak",
+        kaynak="el-yazımı",
+        lisans="CC0-1.0",
+        license="CC0-1.0",
+    )
+    new_pilot = _make_record(
+        "pilot-v3-01",
+        user="Yeni YZ konuşması.",
+        assistant="Yeni model taslağı yanıtı.",
+        yazar_turu="model-taslak",
+        origin="model-taslak",
+    )
+    other_model = _make_record(
+        "sftgen-other-mt",
+        user="Kısa soru.",
+        assistant="Kısa yanıt.",
+        yazar_turu="model-taslak",
+        origin="model-taslak",
+    )
+    for bad_rec in (spoofed_id, new_pilot, other_model):
+        issues = check_provenance_record(bad_rec, allow_owner_pilot_exception=True)
+        assert any(i["kind"] == "forbidden_model_origin" for i in issues), (
+            f"İstisna dışı model-taslak reddedilmedi: {bad_rec['id']}"
+        )
+
+    # 4) İstisna kapsamındaki pilot kaydında bile kısıtlayıcı lisans (CC-BY-NC) veya PII REDDEDİLİR
+    first_pilot = json.loads((pilot_dir / "pilot_v1.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    nc_pilot = dict(first_pilot, lisans="CC-BY-NC-4.0")
+    nc_issues = check_provenance_record(nc_pilot, allow_owner_pilot_exception=True)
+    assert any(i["kind"] == "invalid_or_pending_lisans" for i in nc_issues)
+
+    # CLI --no-owner-pilot-exception bayrağı çıkış kodu 1 verir
+    assert main(["--data", str(pilot_dir), "--no-hephaistos"]) == 0
+    assert main(["--data", str(pilot_dir), "--no-hephaistos", "--no-owner-pilot-exception"]) == 1
+
+
+def test_gate_sft_package_supports_pilot_exception_ablation_and_rejects_other_model_taslak(tmp_path: Path):
+    from nyxzos.data.sft_package import build_sft_package
+
+    repo_root = Path(__file__).resolve().parents[2]
+    pilot_dir = repo_root / "data" / "sft_pilot"
+    clean_batch = _write_approved_batch_fixture(tmp_path, batch_id="batch_with_pilot", ready=True)
+
+    # 1) Pilotlu paket (programatik parti + dondurulmuş pilot_v1/v2): gate_sft_package GEÇER ve pilot payını raporlar
+    pkg_pilotlu = tmp_path / "pkg_pilotlu"
+    build_sft_package([clean_batch], pilot_dir, pkg_pilotlu, val_ratio=0.2)
+    gate_pilotlu = gate_sft_package(pkg_pilotlu, include_hephaistos=False, allow_owner_pilot_exception=True)
+    assert gate_pilotlu["passed"] is True
+    assert gate_pilotlu["summary"]["owner_exceptions"]["label"] == OWNER_PILOT_EXCEPTION_LABEL
+    assert gate_pilotlu["summary"]["owner_exceptions"]["applied_count"] > 0
+    assert gate_pilotlu["summary"]["pilot_share"]["records"] == gate_pilotlu["summary"]["owner_exceptions"]["applied_count"]
+    assert 0.0 < gate_pilotlu["summary"]["pilot_share"]["ratio"] < 1.0
+    assert set(gate_pilotlu["summary"]["pilot_share"]["by_batch"]) == {"pilot_v1", "pilot_v2"}
+
+    # 2) Aynı pilotlu paket sıkı pilotsuz ablasyon kapısında (`allow_owner_pilot_exception=False`) REDDEDİLİR
+    with pytest.raises(SftAuditGateError) as exc_ablation:
+        gate_sft_package(pkg_pilotlu, include_hephaistos=False, allow_owner_pilot_exception=False)
+    assert exc_ablation.value.gate_result["summary"]["counts"]["provenance"] > 0
+
+    # 3) Pilotsuz paket (boş pilot): her iki kipte de GEÇER ve pilot_share.records == 0
+    empty_pilot = tmp_path / "empty_pilot.jsonl"
+    empty_pilot.write_text("", encoding="utf-8")
+    pkg_pilotsuz = tmp_path / "pkg_pilotsuz"
+    build_sft_package([clean_batch], empty_pilot, pkg_pilotsuz, val_ratio=0.2)
+    gate_pilotsuz = gate_sft_package(pkg_pilotsuz, include_hephaistos=False, allow_owner_pilot_exception=False)
+    assert gate_pilotsuz["passed"] is True
+    assert gate_pilotsuz["summary"]["pilot_share"]["records"] == 0
+    assert gate_pilotsuz["summary"]["pilot_share"]["ratio"] == 0.0
+
+    # 4) İstisna açık olsa bile başka bir model-taslak (yeni metin / taklit ID) son kapıda REDDEDİLİR
+    bad_rows = [
+        _make_record("ok-prog", "10 + 5 kaçtır?", "Hesap: 10 + 5 = 15. Sonuç: 15."),
+        _make_record(
+            "pilot-001",
+            user="Taklit kimlikle yeni LLM sorusu.",
+            assistant="Taklit yanıt.",
+            yazar_turu="model-taslak",
+            origin="model-taslak",
+        ),
+    ]
+    with pytest.raises(SftAuditGateError) as exc_spoof:
+        gate_sft_package(bad_rows, include_hephaistos=False, allow_owner_pilot_exception=True)
+    assert exc_spoof.value.gate_result["summary"]["counts"]["provenance"] >= 1
+    assert "pilot-001" in exc_spoof.value.gate_result["summary"]["sample_ids"]["provenance"]
 
 
