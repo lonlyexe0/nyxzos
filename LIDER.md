@@ -50,6 +50,12 @@
 - 22.12 sabah: main 1136 test. Birleşenler: P1.3 SFT (mimari; tek şablon format_chat, taban koruma, pilot 30 model-taslak → insan onayı olmadan eğitime girmez), sft_mix + parquet çok kaynaklı karışım + eval_v5 ≥1000 (veri), eval/chain + araçlı/araçsız + Urania --seed/Wilson (egitim). V4 diyalog tabanı: EM %0, F1 0,022, döngü %8. Tur 5: mimari P2.1 zincir beyin; veri Mnemosyne v2; egitim yönetim paneli arka ucu. E22 (toplama+çıkarma ≤5 bsm) koşuyor.
 - Deneyler: E20b karışık işlem+Abacus/NoPE: 3 bsm toplama %96,2, çıkarma %92,2, bölme %76,2, çarpma %2,6. E18 olumsuz (6 bsm %14,8); E19 yalnız çarpma 2/3 bsm %17/%2,4; E20 karışık işlem + Abacus/NoPE/ters işlenen koşuyor.
 
+## Döngü V5.1 SFT — Tur 1 (2026-12-26 16:40)
+- mimari 07a3a3f incelendi (Codex: 3 P2, curriculum raporlama) + tests/train geçti → main'e birleşti (94c3f3e). P2'ler mimari'ye gönderildi.
+- main tam pytest: 2 kırık (önceden de kırık, 5e4e1dc'de doğrulandı): test_conversation_memory::test_new_statement_marks_old_conflicting, test_kalliope27_fixes::test_recall_from_conversation_memory_and_history → mimari.
+- Gönderilen: mimari (P2 + 2 test + chain/word_solver/arith RCE-DoS); veri (dar 5 kategori, sft-package manifest+sızıntı 0, synth_math/code_tasks güvenlik, insan yazımı TR set envanteri — indirme yok); egitim (LR×adım tarama komutu, CI tabanlı unutma kapısı, sft_sonrasi eksik uzman, torch.load weights_only, duman); bilis (sft_diversity ortak N + batch_005/006 ölçümü, units ReDoS, eval.dialog şablon testi); guvenlik (batch_005/006 audit + örneklem, son kapı testi, xfail durum testi).
+- Sıradaki: ekip bekle → incele → birleştir → tam pytest.
+
 ## SAHİBE SORULAR
 - SFT pilot 230 örnek (pilot_v1/v2) MODEL TASLAĞI (ekip yazdı; Claude incelemesiyle onaylandı) — guvenlik sft_audit bunları 'model kökenli' diye işaretliyor (politika: yazar_turu model-taslak reddedilir). SFT 2. koşuda pilotu dahil edelim mi, yoksa yalnız programatik partiler + OASST1 mi?
 - Val 23.500 sıçraması (3,82→3,68, sabit LR): değerlendirme her seferinde aynı val0 pencereleri (örnekleme değil). Ezber mi? VM'de lütfen: `python -m nyxzos val-leak --val-shards <val shard dizini> --tok <tokenizer> --parquet <eğitimde 23.000–23.500 arasında okunan dosya(lar)> <rastgele 2 erken dosya> --sample-rows 5000 --out val_leak.json` (hangi dosyaların o aralıkta okunduğu Colab günlüğündeki dosya açılış satırlarından). Tam eşleşme oranı > %1 ise val ezberleniyor demektir; o zaman soğuma/yeni oturumlarda `--exclude-val-docs` (varsayılan açık) + `--val-extra-windows 4` ile ölçeriz.
