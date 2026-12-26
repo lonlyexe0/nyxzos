@@ -19,3 +19,4 @@ where = ["src"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-q --import-mode=importlib"
+markers = ["slow: >20 sn süren test (hızlı tur: -m \"not slow\"; tam koşu yine hepsini çalıştırır)"]

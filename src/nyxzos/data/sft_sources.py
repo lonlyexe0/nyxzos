@@ -88,7 +88,20 @@ def _read_json_rows(path: Path) -> Iterable[dict[str, Any]]:
                 yield value
 
 
-def _oasst_rows(path: Path) -> Iterable[dict[str, Any]]:
+def _oasst_messages(path: Path) -> Iterable[dict[str, Any]]:
+    """Yerel HF /filter yanıtı veya önceden sağlanmış Parquet. Ağ erişimi yok."""
+    if path.suffix.lower() == ".json":
+        if path.stat().st_size > 5_000_000:
+            raise ValueError("OASST JSON üst sınırı 5 MB")
+        payload = json.loads(path.read_bytes())
+        if not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
+            raise ValueError("OASST /filter yanıtı bekleniyor")
+        for item in payload["rows"]:
+            if not isinstance(item, dict) or not isinstance(item.get("row"), dict) or item.get("truncated_cells"):
+                raise ValueError("OASST mesajı eksik veya kesilmiş")
+            yield item["row"]
+        return
+
     import pyarrow.parquet as pq
 
     parquet = pq.ParquetFile(path)
@@ -96,24 +109,31 @@ def _oasst_rows(path: Path) -> Iterable[dict[str, Any]]:
     missing = required - set(parquet.schema_arrow.names)
     if missing:
         raise ValueError(f"OASST Parquet sütunları eksik: {sorted(missing)}")
+    for batch in parquet.iter_batches(batch_size=2048):
+        yield from batch.to_pylist()
+
+
+def _oasst_rows(path: Path) -> Iterable[dict[str, Any]]:
     by_id: dict[str, dict[str, Any]] = {}
     children: dict[str | None, list[str]] = {}
-    for batch in parquet.iter_batches(batch_size=2048):
-        rows = batch.to_pylist()
-        for row in rows:
-            if (row.get("lang") != "tr" or row.get("deleted") is not False or row.get("synthetic") is not False
-                    or row.get("model_name") not in (None, "")):
-                continue
-            if row.get("review_result") is not True:
-                continue
-            if row.get("role") not in {"prompter", "assistant"}:
-                continue
-            mid = str(row.get("message_id", ""))
-            if not mid:
-                continue
-            parent = str(row["parent_id"]) if row.get("parent_id") else None
-            by_id[mid] = row
-            children.setdefault(parent, []).append(mid)
+    for row in _oasst_messages(path):
+        if (row.get("lang") != "tr" or row.get("deleted") is not False or row.get("synthetic") is not False
+                or row.get("model_name") not in (None, "") or row.get("review_result") is not True):
+            continue
+        if row.get("role") not in {"prompter", "assistant"}:
+            continue
+        mid = row.get("message_id")
+        if not isinstance(mid, str) or not mid or not row.get("message_tree_id") or "parent_id" not in row:
+            continue
+        if not isinstance(row.get("text"), str) or not row["text"].strip():
+            continue
+        if mid in by_id:
+            raise ValueError("Yinelenen OASST mesaj kimliği")
+        parent = row["parent_id"]
+        if parent is not None and not isinstance(parent, str):
+            continue
+        by_id[mid] = row
+        children.setdefault(parent, []).append(mid)
     for root_id in sorted(children.get(None, [])):
         root = by_id.get(root_id)
         if not root or root.get("role") != "prompter":
@@ -146,11 +166,13 @@ def _oasst_rows(path: Path) -> Iterable[dict[str, Any]]:
                         bad_author = "model-taslak"
                     authoring = bad_author if bad_author is not None else (path_authors[0] if path_authors else "insan_kitle")
                     yield {"id": tree_id + ":" + str(path_rows[-1]["message_id"]), "messages": messages,
-                           "family_id": tree_id, "tree_id": tree_id, "yazar_turu": authoring}
+                           "family_id": tree_id, "tree_id": tree_id, "yazar_turu": authoring,
+                           "message_ids": [item["message_id"] for item in path_rows],
+                           "rank": path_rows[-1].get("rank")}
                 continue
             for child_id in next_ids:
                 child = by_id.get(child_id)
-                if child is None or len(path_rows) >= 12:
+                if child is None or child["message_tree_id"] != tree_id or len(path_rows) >= 12:
                     continue
                 stack.append((child_id, path_rows + [child]))
 
@@ -165,6 +187,8 @@ def load_sft_source_records(source_id: str, local_path: str | Path, *, limit: in
     if not str(source.get("status", "")).startswith("eligible"):
         raise PermissionError(f"SFT kaynağı kullanım için uygun değil: {source_id}: {source.get('status')}")
     license_name = str(source.get("license", "")).strip()
+    if source.get("commercial_use") is False or "NC" in license_name.upper().split("-"):
+        raise PermissionError(f"Ticari kullanım kısıtlı: {source_id}")
     if not license_name or license_name.casefold() in {"unknown", "unknown_not_declared"}:
         raise PermissionError(f"Lisans doğrulanmadı: {source_id}")
     path = Path(local_path).expanduser()
@@ -173,8 +197,8 @@ def load_sft_source_records(source_id: str, local_path: str | Path, *, limit: in
     if limit is not None and limit < 1:
         raise ValueError("limit pozitif olmalı")
     if source.get("local_format") == "parquet_messages":
-        if path.suffix.lower() != ".parquet":
-            raise ValueError(f"{source_id} için yerel Parquet dosyası gerekli")
+        if path.suffix.lower() not in {".parquet", ".json"}:
+            raise ValueError(f"{source_id} için yerel Parquet veya /filter JSON dosyası gerekli")
         raw_rows = _oasst_rows(path)
     elif path.suffix.lower() in {".json", ".jsonl", ".gz"}:
         raw_rows = _read_json_rows(path)
@@ -225,7 +249,7 @@ def load_sft_source_records(source_id: str, local_path: str | Path, *, limit: in
             stats["invalid"] += 1
             continue
         conversation_text = "\n".join(message["content"] for message in messages)
-        if leak.check(conversation_text).blocked:
+        if leak.check(conversation_text).blocked or any(leak.check(m["content"]).blocked for m in messages):
             stats["leakage_rejected"] += 1
             continue
         digest = hashlib.sha256(" ".join(conversation_text.casefold().split()).encode()).hexdigest()
@@ -247,6 +271,8 @@ def load_sft_source_records(source_id: str, local_path: str | Path, *, limit: in
                   "meta": {"source": source_id, "license": license_name, "authoring": source["authoring"],
                            "producer_version": "local-source-v1", "family_id": f"{source_id}:{tree}",
                            "pii_masked_count": pii_total, "review": {"status": "pending"}}}
+        if "message_ids" in raw:
+            record["meta"].update(message_ids=raw["message_ids"], rank=raw["rank"], url=source["url"])
         try:
             validate_pilot_record(record)
         except ValueError:

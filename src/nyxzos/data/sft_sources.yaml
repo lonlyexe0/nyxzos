@@ -14,6 +14,8 @@ sources:
     authoring: human_crowdsourced
     status: eligible_after_owner_materializes_local_file
     local_format: parquet_messages
+    local_alternative: hf_filter_json
+    commercial_use: true
     size: "161443 messages, 454 Turkish across all trees; 88838 messages in ready trees across all languages"
     quality: "Human crowd-sourced prompt/reply trees with review metadata; Turkish is a small subset, quality varies; filter lang=tr, synthetic=false, deleted=false, PII and eval leakage."
     limitations: "Message-level rows must be rebuilt into user/assistant paths. Inspect license notices and provenance before any use."
@@ -31,6 +33,7 @@ sources:
     repository: boun-tabi/squad_tr
     url: https://huggingface.co/datasets/boun-tabi/squad_tr
     license: CC-BY-NC-ND-4.0
+    commercial_use: false
     authoring: machine_translated
     status: excluded_not_human_authored
     size: "61,293 QA pairs; 18,776 paragraphs (dataset record)"

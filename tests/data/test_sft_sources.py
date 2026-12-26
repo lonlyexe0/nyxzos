@@ -86,3 +86,86 @@ def test_human_queue_is_metadata_only_and_requires_human_messages():
         assert source["url"].endswith(source["name"])
         assert source["license"] == "Apache-2.0"
         assert 0 < source["tr_messages"] < source["all_messages"]
+
+
+def _filter_response(path, *messages):
+    import json
+
+    path.write_text(json.dumps({"rows": [{"row": row, "truncated_cells": []} for row in messages]}),
+                    encoding="utf-8")
+
+
+def _tr_message(mid, text, parent=None, **changes):
+    return {"message_id": mid, "parent_id": parent, "text": text, "lang": "tr",
+            "message_tree_id": "tree", "role": "assistant" if parent else "prompter",
+            "review_result": True, "synthetic": False, "deleted": False, **changes}
+
+
+@pytest.mark.parametrize("change", [
+    {"review_result": None}, {"review_result": False}, {"review_result": 1},
+    {"synthetic": True}, {"synthetic": None}, {"deleted": True}, {"lang": "en"},
+    {"model_name": "gpt"}, {"yazar_turu": "model-taslak"}, {"authoring": "ai_assisted"},
+    {"message_tree_id": "other"}, {"origin": "teacher"},
+])
+def test_json_message_path_rejects_nonhuman_or_unreviewed_reply(tmp_path, change):
+    path = tmp_path / "filter.json"
+    _filter_response(path, _tr_message("a", "Kitap seçelim mi?", yazar_turu="insan"),
+                     _tr_message("b", "Önce bir tür belirleyelim.", "a", **change))
+    rows, _ = load_sft_source_records("openassistant_oasst1_tr", path)
+    assert rows == []
+
+
+def test_json_message_path_filters_individual_turns_and_masks_pii(tmp_path, monkeypatch):
+    import json
+
+    path = tmp_path / "filter.json"
+    question = "Kısa bir gezi için çantama ilk olarak hangi eşyaları koymalıyım?"
+    _filter_response(path, _tr_message("a", question),
+                     _tr_message("b", "Liste için 0555 123 4567 numarasını kullan.", "a"))
+    source = "openassistant_oasst1_tr"
+    rows, stats = load_sft_source_records(source, path)
+    assert stats["pii_matches_masked"] > 0 and "0555" not in json.dumps(rows)
+    assert rows[0]["meta"]["message_ids"] == ["a", "b"]
+    assert load_sft_source_records(source, path, eval_filter=LeakageFilter([question]))[0] == []
+    exam = tmp_path / "exam"
+    exam.mkdir()
+    (exam / "test.jsonl").write_text(json.dumps({"question": question}) + "\n")
+    monkeypatch.setenv("NYXZOS_EXAM_DIR", str(exam))
+    monkeypatch.setenv("NYXZOS_EXAM_CACHE_DIR", str(tmp_path / "cache"))
+    rows, stats = load_sft_source_records(source, path)
+    assert not rows and stats["leakage_rejected"] == 1
+
+
+def test_human_batch_keeps_provenance_and_excludes_registered_text(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    from pathlib import Path
+    from nyxzos.data.sft_gen import conversation_content_hash, load_content_hash_registry
+    from nyxzos.data.sft_human import write_human_batch
+
+    path = tmp_path / "tr.json"
+    _filter_response(path, _tr_message("a", "Kısa notları nasıl saklayabilirim?"),
+                     _tr_message("b", "Notlarını tarih sırasına göre bir dosyada saklayabilirsin.", "a"))
+    exam = tmp_path / "exam"
+    exam.mkdir()
+    (exam / "test.txt").write_text("Otobüsteki yolcuların yarısı durakta inince toplam kaç kişi kalır?")
+    monkeypatch.setenv("NYXZOS_EXAM_DIR", str(exam))
+    monkeypatch.setenv("NYXZOS_EXAM_CACHE_DIR", str(tmp_path / "cache"))
+    batch = Path(__file__).resolve().parents[2] / "data/sft_gen/batch_human_001/batch.json"
+    license_file = tmp_path / "license"
+    license_file.write_text(json.loads(batch.read_text())["license_text"])
+    out = tmp_path / "batch_fixture"
+    info = write_human_batch(path, out, selected_ids={"b"}, license_file=license_file)
+    payload = (out / info["records_file"]).read_bytes()
+    assert info["generated"] == 1 and info["records_sha256"] == hashlib.sha256(payload).hexdigest()
+    assert info["review_status"] == "pending" and not info["ready"]
+    assert info["sft_audit"]["exam_dir_loaded"]
+    assert info["sft_audit"]["ngram13_by_suite"]["exam"] == 0
+    assert info["sft_audit"]["ngram13_by_suite"]["eval_v5"] == 0
+    row = json.loads(payload)
+    assert row["yazar_turu"] == "insan" and row["lisans"] == info["license"] == "Apache-2.0"
+    assert row["url"] == info["url"] and row["kaynak"] == info["source"]
+    assert row["content_sha256"] == conversation_content_hash(row)
+    assert row["content_sha256"] in load_content_hash_registry(tmp_path / "hashes.txt")
+    with pytest.raises(ValueError, match="yeni insan kaydı yok"):
+        write_human_batch(path, tmp_path / "other", selected_ids={"b"}, license_file=license_file)
