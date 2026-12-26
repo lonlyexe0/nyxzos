@@ -23,59 +23,8 @@ SECURITY_TESTS_DIR = Path(__file__).resolve().parent
 _TARGET_LINE_RE = re.compile(r"^(?P<path>[^:]+):(?P<start>\d+)(?:-(?P<end>\d+))?$")
 
 # Kalan tüm `xfail(strict=True)` bulgularının tek kanonik envanteri (dosya:satır + sahip görev)
-# Not: SEC-01..04 (mimari/bilis) ve SEC-10..15 (veri/egitim) düzeltilerek kalıcı regresyon testine terfi etti.
+# Not: SEC-01..08 ve SEC-10..15 düzeltilerek kalıcı regresyon testine terfi etti; yalnız SEC-09 açık.
 XFAIL_FINDINGS: tuple[dict[str, Any], ...] = (
-    {
-        "id": "SEC-05",
-        "severity": "P2",
-        "owner": "egitim",
-        "targets": (
-            "src/nyxzos/ui/static/app.js:76",
-            "src/nyxzos/ui/static/app.js:1057",
-            "src/nyxzos/ui/static/app.js:2250",
-            "src/nyxzos/ui/static/app.js:2330",
-        ),
-        "test_file": "tests/security/test_brain_tools_ui_xss_and_memory_authz.py",
-        "test_name": "test_finding_ui_app_js_eliminates_remaining_innerhtml_sinks_and_style_attr",
-        "summary": "ui/static/app.js kalan .innerHTML atamaları ve appendSafeMarkup 'style' niteliği",
-    },
-    {
-        "id": "SEC-06",
-        "severity": "P1",
-        "owner": "egitim",
-        "targets": (
-            "src/nyxzos/ui/server.py:1243-1254",
-            "src/nyxzos/ui/server.py:1567-1576",
-        ),
-        "test_file": "tests/security/test_brain_tools_ui_xss_and_memory_authz.py",
-        "test_name": "test_finding_memory_delete_api_and_slash_unut_protect_research_namespace",
-        "summary": "DELETE /api/memory/<id> ve /unut komutu doğrulanmış research kayıtlarını onaysız silebiliyor",
-    },
-    {
-        "id": "SEC-07",
-        "severity": "P1",
-        "owner": "egitim/veri",
-        "targets": (
-            "src/nyxzos/ui/server.py:1326-1346",
-            "src/nyxzos/memory/store.py:1092-1120",
-        ),
-        "test_file": "tests/security/test_brain_tools_ui_xss_and_memory_authz.py",
-        "test_name": "test_finding_memory_patch_cannot_promote_user_record_to_verified_research",
-        "summary": "PATCH /api/memory/<id> user kaydını verified research namespace'ine yükseltebiliyor",
-    },
-    {
-        "id": "SEC-08",
-        "severity": "P1",
-        "owner": "egitim",
-        "targets": (
-            "src/nyxzos/ui/server.py:801-820",
-            "src/nyxzos/ui/server.py:1160-1172",
-            "src/nyxzos/ui/server.py:1285-1312",
-        ),
-        "test_file": "tests/security/test_brain_tools_ui_xss_and_memory_authz.py",
-        "test_name": "test_finding_persona_api_blocks_cross_origin_csrf_rollback_and_implicit_patch",
-        "summary": "POST /api/persona/rollback basit CSRF kabul ediyor ve PATCH /api/persona explicit=False izin veriyor",
-    },
     {
         "id": "SEC-09",
         "severity": "P2",

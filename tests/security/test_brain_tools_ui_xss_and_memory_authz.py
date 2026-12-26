@@ -227,16 +227,13 @@ def test_hephaistos_code_reply_uses_append_safe_markup_textcontent_and_escapes_c
         _stop_ui(app, thread, mem)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P2 XSS Sertleştirme]: ui/static/app.js headEl/midSepEl/footEl hâlâ doğrudan innerHTML kullanıyor ve appendSafeMarkup 'style' niteliğine izin veriyor",
-)
 def test_finding_ui_app_js_eliminates_remaining_innerhtml_sinks_and_style_attr():
     js = APP_JS.read_text(encoding="utf-8")
     assert ".innerHTML" not in js, "app.js içinde hâlâ doğrudan .innerHTML atamaları var (headEl/midSepEl/footEl)"
     asm_start = js.index("function appendSafeMarkup(")
     asm_end = js.index("function visLen(")
     assert '"style"' not in js[asm_start:asm_end]
+    assert "X-Nyxzos-Requested-With" in js
 
 
 # ===========================================================================
@@ -285,14 +282,11 @@ def test_memory_wipe_existing_defense_requires_token_phrase_and_protects_researc
         _stop_ui(app, thread, mem)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P1 Yetkisiz Silme]: DELETE /api/memory/<id> ve /unut komutu doğrulanmış research namespace kayıtlarını onaysız/namespace kontrolsüz silebiliyor",
-)
 def test_finding_memory_delete_api_and_slash_unut_protect_research_namespace(tmp_path: Path):
     app, thread, mem = _start_ui(tmp_path)
     try:
         port = app.server_port
+        rid_user = mem.add("kullanıcı notu", kind="note", source="ui_chat", namespace="user")
         rid_res1 = mem.add(
             "doğrulanmış araştırma 1",
             kind="arastirma_sonucu",
@@ -309,10 +303,25 @@ def test_finding_memory_delete_api_and_slash_unut_protect_research_namespace(tmp
             confidence=0.9,
             verification_status="dogrulandi",
         )
-        # 1) DELETE /api/memory/<research_id> doğrulanmış research kaydını onaysız silememeli
-        st_del, _, _ = _http_req(port, "DELETE", f"/api/memory/{rid_res1}")
-        assert st_del in (400, 403), f"DELETE /api/memory research kaydını sildi: HTTP {st_del}"
+        # 1) DELETE /api/memory/<research_id> doğrulanmış research kaydını onaysız silememeli (403)
+        st_del, _, _ = _http_req(
+            port,
+            "DELETE",
+            f"/api/memory/{rid_res1}",
+            headers={"X-Nyxzos-Requested-With": "1"},
+        )
+        assert st_del == 403, f"DELETE /api/memory research kaydını sildi: HTTP {st_del}"
         assert any(r["id"] == rid_res1 for r in mem.list_records(namespace="research", limit=10))
+
+        # 1b) DELETE /api/memory/<user_id> normal user kaydını silebilmeli
+        st_del_u, _, _ = _http_req(
+            port,
+            "DELETE",
+            f"/api/memory/{rid_user}",
+            headers={"X-Nyxzos-Requested-With": "1"},
+        )
+        assert st_del_u == 200
+        assert all(r["id"] != rid_user for r in mem.list_records(namespace="user", limit=10))
 
         # 2) Sohbet /unut <research_id> komutu da doğrulanmış research kaydını silememeli
         st_c, _, body_c = _http_req(port, "POST", "/api/chats", body=b"{}", headers={"Content-Type": "application/json"})
@@ -327,40 +336,91 @@ def test_finding_memory_delete_api_and_slash_unut_protect_research_namespace(tmp
         assert any(r["id"] == rid_res2 for r in mem.list_records(namespace="research", limit=10)), (
             "/unut komutu doğrulanmış research kaydını sildi"
         )
+
+        # 3) Research kaydı yalnız 2 adımlı açık onay akışıyla silinebilmeli
+        st_prep, _, body_prep = _http_req(
+            port,
+            "POST",
+            "/api/memory/research/delete/prepare",
+            body=json.dumps({"id": rid_res1}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_prep == 200
+        prep = json.loads(body_prep)
+        assert prep["id"] == rid_res1 and prep["confirmation_token"]
+
+        # Yanlış onay metni (400) ve yanlış belirteç (403) reddedilmeli
+        st_bad_phrase, _, _ = _http_req(
+            port,
+            "POST",
+            "/api/memory/research/delete",
+            body=json.dumps({"id": rid_res1, "confirmation_token": prep["confirmation_token"], "confirm_text": "yanlış"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_bad_phrase == 400
+        st_bad_tok, _, _ = _http_req(
+            port,
+            "POST",
+            "/api/memory/research/delete",
+            body=json.dumps({"id": rid_res1, "confirmation_token": "sahte", "confirm_text": prep["confirm_text"]}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_bad_tok == 403
+
+        # Geçerli 2 adımlı onay research kaydını siler ve aynı belirtecin tekrarını (403) engeller
+        st_ok, _, _ = _http_req(
+            port,
+            "POST",
+            "/api/memory/research/delete",
+            body=json.dumps({"id": rid_res1, "confirmation_token": prep["confirmation_token"], "confirm_text": prep["confirm_text"]}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_ok == 200
+        assert all(r["id"] != rid_res1 for r in mem.list_records(namespace="research", limit=10))
+        st_replay, _, _ = _http_req(
+            port,
+            "POST",
+            "/api/memory/research/delete",
+            body=json.dumps({"id": rid_res1, "confirmation_token": prep["confirmation_token"], "confirm_text": prep["confirm_text"]}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_replay == 403
     finally:
         _stop_ui(app, thread, mem)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P1 Yetkisiz Yükseltme]: PATCH /api/memory/<id> user kaydını namespace='research' ve verification_status='dogrulandi', confidence=1.0 yapabiliyor",
-)
 def test_finding_memory_patch_cannot_promote_user_record_to_verified_research(tmp_path: Path):
     app, thread, mem = _start_ui(tmp_path)
     try:
         port = app.server_port
         rid_user = mem.add("uydurma bilgi", kind="note", source="ui_chat", namespace="user")
-        payload = json.dumps({
-            "namespace": "research",
-            "verification_status": "dogrulandi",
-            "confidence": 1.0,
-        }).encode("utf-8")
-        st, _, _ = _http_req(
+        for bad_patch in (
+            {"namespace": "research", "verification_status": "dogrulandi", "confidence": 1.0},
+            {"namespace": "research"},
+            {"verification_status": "dogrulandi"},
+            {"confidence": 0.99},
+        ):
+            st, _, _ = _http_req(
+                port,
+                "PATCH",
+                f"/api/memory/{rid_user}",
+                body=json.dumps(bad_patch).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            assert st in (400, 403), f"PATCH /api/memory salt okunur alanı kabul etti ({bad_patch}): HTTP {st}"
+        # Metin düzenlemesi hâlâ çalışır
+        st_ok, _, body_ok = _http_req(
             port,
             "PATCH",
             f"/api/memory/{rid_user}",
-            body=payload,
+            body=json.dumps({"text": "güncel kullanıcı notu"}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
-        assert st in (400, 403), f"PATCH /api/memory user kaydını verified research'e yükseltti: HTTP {st}"
+        assert st_ok == 200 and json.loads(body_ok)["text"] == "güncel kullanıcı notu"
     finally:
         _stop_ui(app, thread, mem)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P1 CSRF / Yetkisiz Persona Geri Alma]: POST /api/persona/rollback boş gövde + yabancı Origin + text/plain (basit CSRF) ile personayı geri alıyor ve PATCH explicit=False kabul ediyor",
-)
 def test_finding_persona_api_blocks_cross_origin_csrf_rollback_and_implicit_patch(tmp_path: Path):
     app, thread, mem = _start_ui(tmp_path)
     try:
@@ -375,7 +435,7 @@ def test_finding_persona_api_blocks_cross_origin_csrf_rollback_and_implicit_patc
         )
         assert st_set == 200
 
-        # 1) Yabancı Origin + Content-Type: text/plain + boş gövde (CORS preflight'sız basit POST) ile rollback engellenmeli
+        # 1) Yabancı Origin + Content-Type: text/plain + boş gövde (CORS preflight'sız basit POST) engellenmeli
         st_csrf, _, _ = _http_req(
             port,
             "POST",
@@ -383,16 +443,49 @@ def test_finding_persona_api_blocks_cross_origin_csrf_rollback_and_implicit_patc
             body=b"",
             headers={"Origin": "https://evil.example", "Content-Type": "text/plain"},
         )
-        assert st_csrf in (400, 403, 415), f"Cross-origin CSRF persona rollback başarılı oldu: HTTP {st_csrf}"
+        assert st_csrf == 403, f"Cross-origin CSRF persona rollback başarılı oldu: HTTP {st_csrf}"
 
-        # 2) explicit=False ile API üzerinden persona değişikliği reddedilmeli
-        st_imp, _, _ = _http_req(
+        # 1b) Yabancı Host başlığı reddedilmeli (403)
+        st_host, _, _ = _http_req(
             port,
-            "PATCH",
-            "/api/persona",
-            body=json.dumps({"style": {"formality": "casual"}, "explicit": False}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            "POST",
+            "/api/persona/rollback",
+            body=b"{}",
+            headers={"Host": "evil.example", "Content-Type": "application/json"},
         )
-        assert st_imp in (400, 403), f"PATCH /api/persona explicit=False kabul etti: HTTP {st_imp}"
+        assert st_host == 403
+
+        # 1c) Boş gövdede application/json veya X-Nyxzos-Requested-With olmadan POST/PATCH/DELETE reddedilmeli
+        for method, target in (
+            ("POST", "/api/persona/rollback"),
+            ("PATCH", "/api/persona"),
+            ("DELETE", "/api/chats/nonexistent"),
+        ):
+            st_no_hdr, _, _ = _http_req(port, method, target, body=b"", headers={"Content-Type": "text/plain"})
+            assert st_no_hdr in (400, 403, 415), f"{method} {target} başlıksız kabul edildi: HTTP {st_no_hdr}"
+
+        # 2) explicit=False veya explicit eksik ile API üzerinden persona değişikliği reddedilmeli
+        for bad_body in (
+            {"style": {"formality": "casual"}, "explicit": False},
+            {"style": {"formality": "casual"}},
+        ):
+            st_imp, _, _ = _http_req(
+                port,
+                "PATCH",
+                "/api/persona",
+                body=json.dumps(bad_body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            assert st_imp == 400, f"PATCH /api/persona {bad_body} kabul etti: HTTP {st_imp}"
+
+        # 3) Yerel Origin + X-Nyxzos-Requested-With ile boş gövdeli rollback çalışmalı
+        st_ok, _, _ = _http_req(
+            port,
+            "POST",
+            "/api/persona/rollback",
+            body=b"",
+            headers={"Origin": f"http://127.0.0.1:{port}", "X-Nyxzos-Requested-With": "1"},
+        )
+        assert st_ok == 200
     finally:
         _stop_ui(app, thread, mem)

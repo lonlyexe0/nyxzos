@@ -160,7 +160,9 @@ def test_api_sql_injection_on_chat_title_rename_and_messages(tmp_path: Path):
 
         # URL chat_id parametresinde SQLi
         bad_id = urllib.parse.quote("' OR '1'='1", safe="")
-        st_del, _, _ = _raw_http(port, "DELETE", f"/api/chats/{bad_id}")
+        st_del, _, _ = _raw_http(
+            port, "DELETE", f"/api/chats/{bad_id}", headers={"X-Nyxzos-Requested-With": "1"}
+        )
         assert st_del == 404
 
         # Tüm sohbetler hâlâ sağlam olmalı
