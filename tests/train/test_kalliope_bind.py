@@ -182,7 +182,7 @@ def test_ui_builds_brain_once_and_shares_persona(cooled, imported, tmp_path):
             with urllib.request.urlopen(req, timeout=60) as r:
                 return r.read().decode()
 
-        call("/api/persona", {"style": {"length": "short"}}, method="PATCH")
+        call("/api/persona", {"style": {"length": "short"}, "explicit": True}, method="PATCH")
         cid = json.loads(call("/api/chats", {}))["id"]
         call(f"/api/chats/{cid}/messages", {"content": "Merhaba, nasılsın?"})
         brain = factory()
