@@ -100,14 +100,17 @@ def remember(store, facts: list[UserFact], *, turn: str | None = None) -> list[d
         if any(_norm((r.get("meta") or {}).get("value", "")) == _norm(f.value) for r in same):
             done.append({"id": None, "subject": f.subject, "action": "zaten_var", "conflicts": []})
             continue
-        conflicts = []
-        for r in same:
-            store.update_record(r["id"], verification_status="celiskili", confidence=min(r["confidence"], 0.2))
-            conflicts.append(r["id"])
+        conflicts = [r["id"] for r in same]
+        # Önce yeni kayıt, SONRA eskiyi geçersiz kıl: MemoryStore.add aynı öznede "farklı doğrulama durumu"nu
+        # çelişki sayar; eski önce 'celiskili' yapılırsa yeni beyan da 'celiskili' işaretlenirdi.
         rid = store.add(f.text, kind=f.kind, source=SOURCE, namespace="user", confidence=USER_CONFIDENCE,
                         verification_status="dogrulanmadi", subject_key=key,
                         meta={"subject_key": key, "value": f.value, "sentence": f.sentence, "turn": turn,
                               "supersedes": conflicts})
+        for r in same:
+            store.update_record(r["id"], verification_status="celiskili", confidence=min(r["confidence"], 0.2))
+        if same:  # yeni beyan eskiyi geçersiz kılar: store sayısal/olumsuzluk kuralıyla işaretlediyse geri al
+            store.update_record(rid, verification_status="dogrulanmadi", confidence=USER_CONFIDENCE)
         done.append({"id": rid, "subject": f.subject, "action": "kaydedildi", "conflicts": conflicts})
     return done
 

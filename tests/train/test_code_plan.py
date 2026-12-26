@@ -131,6 +131,47 @@ def test_e41_recipe_code_bpe_plan_curriculum_smoke(tmp_path):
                             tok_kind="code-bpe", code_plan="comment", curriculum="primitives", seq_len=256,
                             max_new_tokens=16)
     assert oz["tokenizer"] == "code-bpe" and oz["curriculum"]["mod"] == "primitives"
+    cur = oz["curriculum"]
+    assert cur["asama1_adim"] >= 1 and cur["asama2_adim"] >= 1 and cur["asama1_adim"] + cur["asama2_adim"] == 4
+    assert isinstance(oz["train"]["uzun_atilan_asama"], list) and oz["train"]["uzun_atilan"] <= sum(oz["train"]["uzun_atilan_asama"])
     assert oz["code_plan"]["plan_olan_egitim_gorevi"] == oz["train"]["n"]  # veri planları geliyor
     assert set(oz["bilesim_kirilimi"]) >= {"aile_ayrik"} and "yeni_bilesim" in oz["bilesim_kirilimi"]["aile_ayrik"]
     assert max(v for v in oz["tokenizer_gorulmemis_istem_token_pct"].values() if v is not None) < 10
+
+
+def test_curriculum_boundary_never_erases_a_stage():
+    assert R.curriculum_boundary(0.4, 10) == 4
+    assert R.curriculum_boundary(0.01, 4) == 1      # round → 0 olurdu: aşama 1 silinmez
+    assert R.curriculum_boundary(0.99, 4) == 3      # round → 4 olurdu: aşama 2 silinmez
+    assert R.curriculum_boundary(0.0, 2) == 1 and R.curriculum_boundary(1.0, 2) == 1
+    assert R.curriculum_boundary(0.5, 1) in (0, 1)  # tek adımda iki aşama sığmaz
+
+
+def test_code_stream_dropped_not_double_counted_and_kept_tasks():
+    from nyxzos.common.interfaces import ByteTokenizer
+
+    short = T | {"primitive_skills": ["liste_dolas"]}
+    long_prim = T | {"solution": "def solve(items):\n" + "    x = 1\n" * 80 + "    return x",
+                     "primitive_skills": ["liste_dolas"]}
+    combo = T | {"primitive_skills": ["liste_dolas", "filtre"]}
+    tasks = [short, long_prim, combo]
+    stages, _ = R.primitive_curriculum(tasks, 0.5)
+    assert long_prim in stages[0] and long_prim in stages[1]
+    s = R.CodeTaskStream(ByteTokenizer(), tasks, 2, 200, stages=stages, boundaries=[1])
+    rep = s.dropped_report()
+    assert rep == {"toplam": 1, "asama": [1, 1]}    # aynı görev iki aşamada atıldı → bir kez sayılır
+    trained = s.trained_tasks()
+    assert long_prim not in trained and short in trained and combo in trained and len(trained) == 2
+
+
+def test_composition_breakdown_uses_only_trained_tasks():
+    from nyxzos.common.interfaces import ByteTokenizer
+
+    ok = T | {"primitive_skills": ["liste_dolas"]}
+    too_long = T | {"solution": "def solve(items):\n" + "    y = 2\n" * 80 + "    return y",
+                    "primitive_skills": ["metin_bol", "sayac"]}
+    s = R.CodeTaskStream(ByteTokenizer(), [ok, too_long], 2, 200)
+    rows = [{"primitive_skills": ["metin_bol", "sayac"], "ok": True}]
+    assert R.composition_breakdown(rows, [ok, too_long])["bilinen_bilesim"]["n"] == 1   # eski (yanlış) davranış
+    b = R.composition_breakdown(rows, s.trained_tasks())
+    assert b["yeni_bilesim"]["n"] == 1 and b["bilinen_bilesim"]["n"] == 0            # süzgeçte atılan görülmedi

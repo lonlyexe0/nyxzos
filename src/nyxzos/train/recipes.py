@@ -2074,16 +2074,41 @@ class CodeTaskStream(CurriculumProblemStream):
         """stages verilirse (ilkel beceri müfredatı) aşama i batch < boundaries[i] iken; yoksa tek aşama (eski)."""
         groups = stages if stages else [tasks]
         self.enc, self.dropped = [], []
+        self.kept_tasks: list[list[dict]] = []  # aşama başına uzunluk süzgecinden GEÇEN görevler
+        self.dropped_tasks: list[list[dict]] = []
         for group in groups:
-            enc = [encode_code_task(tok, t, plan_mode) for t in group]
-            kept = [e for e in enc if len(e[0]) <= seq_len + 1]
-            self.enc.append(kept)
-            self.dropped.append(len(enc) - len(kept))
+            pairs = [(t, encode_code_task(tok, t, plan_mode)) for t in group]
+            kept = [(t, e) for t, e in pairs if len(e[0]) <= seq_len + 1]
+            self.enc.append([e for _, e in kept])
+            self.kept_tasks.append([t for t, _ in kept])
+            self.dropped_tasks.append([t for t, e in pairs if len(e[0]) > seq_len + 1])
+            self.dropped.append(len(pairs) - len(kept))
             if not kept:
                 raise ValueError(f"hiçbir kod görevi seq_len={seq_len}'e sığmıyor")
         self.boundaries: list[int] = list(boundaries or [])
         self.B, self.T, self.seed = batch_size, seq_len, seed
         self.n = 0
+
+    def trained_tasks(self) -> list[dict]:
+        """Herhangi bir aşamada eğitime GİREN görevler (kimliğe göre tekil; aşamalar alt küme olabilir)."""
+        seen, out = set(), []
+        for st in self.kept_tasks:
+            for t in st:
+                if id(t) not in seen:
+                    seen.add(id(t))
+                    out.append(t)
+        return out
+
+    def dropped_report(self) -> dict:
+        """Uzunluk süzgecinde atılanlar: tekil toplam (aşamalar çakışsa da bir kez) + aşama başına ayrı."""
+        uniq = {id(t) for st in self.dropped_tasks for t in st}
+        return {"toplam": len(uniq), "asama": list(self.dropped)}
+
+
+def curriculum_boundary(frac: float, steps: int) -> int:
+    """Aşama 1 → 2 sınırı (adım). steps >= 2 iken her aşama en az 1 adım alır (yuvarlama bir aşamayı silmez)."""
+    b = round(frac * steps)
+    return min(max(b, 1), steps - 1) if steps >= 2 else b
 
 
 def split_code_by_family(tasks: list[dict], val_ratio: float = 0.2, seed: int = 21) -> tuple[list[dict], list[dict]]:
@@ -2453,8 +2478,11 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
     cur_report = None
     if curriculum == "primitives":
         stages, cur_report = primitive_curriculum(train_t, curriculum_frac)
+        bnd = curriculum_boundary(curriculum_frac, steps)
         stream = CodeTaskStream(tok, train_t, batch, seq_len, seed=seed, plan_mode=code_plan, stages=stages,
-                                boundaries=[round(curriculum_frac * steps)])
+                                boundaries=[bnd])
+        cur_report |= {"asama1_adim": bnd, "asama2_adim": steps - bnd,
+                       "etkin_asama1_oran": bnd / steps if steps else None}
     else:
         stream = CodeTaskStream(tok, train_t, batch, seq_len, seed=seed, plan_mode=code_plan)
     train_started = time.perf_counter()
@@ -2498,7 +2526,8 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
                       "family_count": len(train_family_ids),
                       "instruction_template_count": len({t.get("instruction_template_id") for t in train_t}),
                       "benzersiz_egitim_metni": len(set(texts)), "benzersiz_oran": oran,
-                      "uzun_atilan": sum(stream.dropped), "augmentations": augmentation,
+                      "uzun_atilan": stream.dropped_report()["toplam"],
+                      "uzun_atilan_asama": stream.dropped_report()["asama"], "augmentations": augmentation,
                       "extra_code_data": external_report},
             "val": {"deger_ayrik": {"n": len(val_value), "families": sorted({t["family_id"] for t in val_value}),
                                      "sablonlar": sorted({t.get("instruction_template_id") for t in val_value}),
@@ -2531,7 +2560,8 @@ def hephaistos_smoke(out: Path, steps: int = 1500, batch: int = 32, seq_len: int
                 **({"bilesik_ayrik": ev_composite} if ev_composite is not None else {})},
             "curriculum": {"mod": curriculum, **(cur_report or {})},
             # ilkellerin YENİ bileşimleri: aile-ayrık / bileşik-ayrık sonuç eğitimde görülen ↔ görülmeyen bileşime göre
-            "bilesim_kirilimi": {name: composition_breakdown([r for r in preds if r["set"] == name], train_t)
+            "bilesim_kirilimi": {name: composition_breakdown([r for r in preds if r["set"] == name],
+                                                             stream.trained_tasks())
                                  for name in ("aile_ayrik", "bilesik_ayrik")
                                  if any(r["set"] == name for r in preds)},
             "code_plan": {"mod": code_plan, "plan_olan_egitim_gorevi": sum(bool(plan_lines(t)) for t in train_t),

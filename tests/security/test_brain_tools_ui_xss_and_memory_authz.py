@@ -111,10 +111,6 @@ def test_math_verify_and_arith_block_code_exec_and_large_exponents():
             arith_evaluate(bad_arith)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P1 RCE]: orchestrator/chain.py _parse() / extract_formula() sympy.parse_expr (eval) ile __import__('os').getpid() çalıştırıyor",
-)
 def test_finding_chain_parse_expr_blocks_arbitrary_code_execution():
     marker: list[int] = []
     sys.modules["_nyx_chain_rce_probe"] = marker  # type: ignore[assignment]
@@ -131,10 +127,6 @@ def test_finding_chain_parse_expr_blocks_arbitrary_code_execution():
         sys.modules.pop("_nyx_chain_rce_probe", None)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P1 Yasak sympify RCE]: orchestrator/word_solver.py _Steps.__call__ (L60) sympy.sympify ile güvenli ayrıştırıcı yerine eval tabanlı çağrı yapıyor",
-)
 def test_finding_word_solver_avoids_sympify_code_execution():
     marker: list[int] = []
     sys.modules["_nyx_ws_rce_probe"] = marker  # type: ignore[assignment]
@@ -150,10 +142,6 @@ def test_finding_word_solver_avoids_sympify_code_execution():
         sys.modules.pop("_nyx_ws_rce_probe", None)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P2 DoS]: orchestrator/arith.py derin parantezde RecursionError fırlatıyor, atom()'da _MAX_ABS denetlemiyor ve 400K+ bit paydalı kesirlere izin veriyor",
-)
 def test_finding_arith_blocks_recursion_crash_bare_huge_atom_and_tiny_denominator_dos():
     # 1) Derin parantez RecursionError yerine ArithError fırlatmalı
     with pytest.raises(ArithError):
