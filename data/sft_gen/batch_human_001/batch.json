@@ -1,0 +1,148 @@
+{
+  "schema_version": "nyxzos-sft-gen-batch/1",
+  "batch_id": "batch_human_001",
+  "producer_version": "oasst-tr-v1",
+  "source": "openassistant_oasst1_tr",
+  "url": "https://huggingface.co/datasets/OpenAssistant/oasst1",
+  "repository": "OpenAssistant/oasst1",
+  "license": "Apache-2.0",
+  "license_text": "\n                                 Apache License\n                           Version 2.0, January 2004\n                        http://www.apache.org/licenses/\n\n   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n\n   1. Definitions.\n\n      \"License\" shall mean the terms and conditions for use, reproduction,\n      and distribution as defined by Sections 1 through 9 of this document.\n\n      \"Licensor\" shall mean the copyright owner or entity authorized by\n      the copyright owner that is granting the License.\n\n      \"Legal Entity\" shall mean the union of the acting entity and all\n      other entities that control, are controlled by, or are under common\n      control with that entity. For the purposes of this definition,\n      \"control\" means (i) the power, direct or indirect, to cause the\n      direction or management of such entity, whether by contract or\n      otherwise, or (ii) ownership of fifty percent (50%) or more of the\n      outstanding shares, or (iii) beneficial ownership of such entity.\n\n      \"You\" (or \"Your\") shall mean an individual or Legal Entity\n      exercising permissions granted by this License.\n\n      \"Source\" form shall mean the preferred form for making modifications,\n      including but not limited to software source code, documentation\n      source, and configuration files.\n\n      \"Object\" form shall mean any form resulting from mechanical\n      transformation or translation of a Source form, including but\n      not limited to compiled object code, generated documentation,\n      and conversions to other media types.\n\n      \"Work\" shall mean the work of authorship, whether in Source or\n      Object form, made available under the License, as indicated by a\n      copyright notice that is included in or attached to the work\n      (an example is provided in the Appendix below).\n\n      \"Derivative Works\" shall mean any work, whether in Source or Object\n      form, that is based on (or derived from) the Work and for which the\n      editorial revisions, annotations, elaborations, or other modifications\n      represent, as a whole, an original work of authorship. For the purposes\n      of this License, Derivative Works shall not include works that remain\n      separable from, or merely link (or bind by name) to the interfaces of,\n      the Work and Derivative Works thereof.\n\n      \"Contribution\" shall mean any work of authorship, including\n      the original version of the Work and any modifications or additions\n      to that Work or Derivative Works thereof, that is intentionally\n      submitted to Licensor for inclusion in the Work by the copyright owner\n      or by an individual or Legal Entity authorized to submit on behalf of\n      the copyright owner. For the purposes of this definition, \"submitted\"\n      means any form of electronic, verbal, or written communication sent\n      to the Licensor or its representatives, including but not limited to\n      communication on electronic mailing lists, source code control systems,\n      and issue tracking systems that are managed by, or on behalf of, the\n      Licensor for the purpose of discussing and improving the Work, but\n      excluding communication that is conspicuously marked or otherwise\n      designated in writing by the copyright owner as \"Not a Contribution.\"\n\n      \"Contributor\" shall mean Licensor and any individual or Legal Entity\n      on behalf of whom a Contribution has been received by Licensor and\n      subsequently incorporated within the Work.\n\n   2. Grant of Copyright License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      copyright license to reproduce, prepare Derivative Works of,\n      publicly display, publicly perform, sublicense, and distribute the\n      Work and such Derivative Works in Source or Object form.\n\n   3. Grant of Patent License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      (except as stated in this section) patent license to make, have made,\n      use, offer to sell, sell, import, and otherwise transfer the Work,\n      where such license applies only to those patent claims licensable\n      by such Contributor that are necessarily infringed by their\n      Contribution(s) alone or by combination of their Contribution(s)\n      with the Work to which such Contribution(s) was submitted. If You\n      institute patent litigation against any entity (including a\n      cross-claim or counterclaim in a lawsuit) alleging that the Work\n      or a Contribution incorporated within the Work constitutes direct\n      or contributory patent infringement, then any patent licenses\n      granted to You under this License for that Work shall terminate\n      as of the date such litigation is filed.\n\n   4. Redistribution. You may reproduce and distribute copies of the\n      Work or Derivative Works thereof in any medium, with or without\n      modifications, and in Source or Object form, provided that You\n      meet the following conditions:\n\n      (a) You must give any other recipients of the Work or\n          Derivative Works a copy of this License; and\n\n      (b) You must cause any modified files to carry prominent notices\n          stating that You changed the files; and\n\n      (c) You must retain, in the Source form of any Derivative Works\n          that You distribute, all copyright, patent, trademark, and\n          attribution notices from the Source form of the Work,\n          excluding those notices that do not pertain to any part of\n          the Derivative Works; and\n\n      (d) If the Work includes a \"NOTICE\" text file as part of its\n          distribution, then any Derivative Works that You distribute must\n          include a readable copy of the attribution notices contained\n          within such NOTICE file, excluding those notices that do not\n          pertain to any part of the Derivative Works, in at least one\n          of the following places: within a NOTICE text file distributed\n          as part of the Derivative Works; within the Source form or\n          documentation, if provided along with the Derivative Works; or,\n          within a display generated by the Derivative Works, if and\n          wherever such third-party notices normally appear. The contents\n          of the NOTICE file are for informational purposes only and\n          do not modify the License. You may add Your own attribution\n          notices within Derivative Works that You distribute, alongside\n          or as an addendum to the NOTICE text from the Work, provided\n          that such additional attribution notices cannot be construed\n          as modifying the License.\n\n      You may add Your own copyright statement to Your modifications and\n      may provide additional or different license terms and conditions\n      for use, reproduction, or distribution of Your modifications, or\n      for any such Derivative Works as a whole, provided Your use,\n      reproduction, and distribution of the Work otherwise complies with\n      the conditions stated in this License.\n\n   5. Submission of Contributions. Unless You explicitly state otherwise,\n      any Contribution intentionally submitted for inclusion in the Work\n      by You to the Licensor shall be under the terms and conditions of\n      this License, without any additional terms or conditions.\n      Notwithstanding the above, nothing herein shall supersede or modify\n      the terms of any separate license agreement you may have executed\n      with Licensor regarding such Contributions.\n\n   6. Trademarks. This License does not grant permission to use the trade\n      names, trademarks, service marks, or product names of the Licensor,\n      except as required for reasonable and customary use in describing the\n      origin of the Work and reproducing the content of the NOTICE file.\n\n   7. Disclaimer of Warranty. Unless required by applicable law or\n      agreed to in writing, Licensor provides the Work (and each\n      Contributor provides its Contributions) on an \"AS IS\" BASIS,\n      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or\n      implied, including, without limitation, any warranties or conditions\n      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A\n      PARTICULAR PURPOSE. You are solely responsible for determining the\n      appropriateness of using or redistributing the Work and assume any\n      risks associated with Your exercise of permissions under this License.\n\n   8. Limitation of Liability. In no event and under no legal theory,\n      whether in tort (including negligence), contract, or otherwise,\n      unless required by applicable law (such as deliberate and grossly\n      negligent acts) or agreed to in writing, shall any Contributor be\n      liable to You for damages, including any direct, indirect, special,\n      incidental, or consequential damages of any character arising as a\n      result of this License or out of the use or inability to use the\n      Work (including but not limited to damages for loss of goodwill,\n      work stoppage, computer failure or malfunction, or any and all\n      other commercial damages or losses), even if such Contributor\n      has been advised of the possibility of such damages.\n\n   9. Accepting Warranty or Additional Liability. While redistributing\n      the Work or Derivative Works thereof, You may choose to offer,\n      and charge a fee for, acceptance of support, warranty, indemnity,\n      or other liability obligations and/or rights consistent with this\n      License. However, in accepting such obligations, You may act only\n      on Your own behalf and on Your sole responsibility, not on behalf\n      of any other Contributor, and only if You agree to indemnify,\n      defend, and hold each Contributor harmless for any liability\n      incurred by, or claims asserted against, such Contributor by reason\n      of your accepting any such warranty or additional liability.\n\n   END OF TERMS AND CONDITIONS\n",
+  "attribution": "OpenAssistant contributors, OASST1",
+  "changes": "TR mesaj yolları seçildi, roller ve boşluklar normalleştirildi, PII maskesi ve tekrar filtresi uygulandı.",
+  "yazar_turu": "insan",
+  "source_sha256": "e81382ff2bb0d40bd3e57087e9bbe8d84036edd0975c1754ea09956d017400e5",
+  "selected_answer_ids": [
+    "5b88240b-7842-41f0-b35e-f5ded4e2813f",
+    "a280f441-de65-47ae-a52f-4ed2a8e0a161",
+    "c0e94ba7-73b5-4607-8636-3630ae8c6748",
+    "d4bb78a2-f083-4424-a5d6-6679ef1a6d66",
+    "fe8045f0-571e-44fe-87e0-fea83f9c0617"
+  ],
+  "source_counts": {
+    "openassistant_oasst1_tr": 5
+  },
+  "source_message_count": 37,
+  "filters": {
+    "lang": "tr",
+    "synthetic": false,
+    "deleted": false,
+    "review_result": true
+  },
+  "eval_v5_text_count": 3000,
+  "eval_v5_hash_count": 2697,
+  "pii_masked_count": 0,
+  "source_reports": [
+    {
+      "read": 25,
+      "accepted": 25,
+      "model_author_rejected": 0,
+      "invalid": 0,
+      "pii_matches_masked": 0,
+      "leakage_rejected": 0,
+      "duplicates": 0,
+      "lint_warning": 4,
+      "near_duplicates": 0,
+      "license": "Apache-2.0",
+      "source_id": "openassistant_oasst1_tr",
+      "source_size_bytes": 42806
+    }
+  ],
+  "registry_duplicates": 0,
+  "generated": 5,
+  "records_file": "conversations.jsonl",
+  "records_sha256": "140aeb2da98290e5f7886224b2b1591d999b3c5e68871ef9724d15651b2f60d8",
+  "category_counts": {
+    "soru-cevap": 5
+  },
+  "quality_gates": {
+    "ready": false,
+    "sft_diversity": "failed",
+    "sft_audit": "passed",
+    "sft_lint": "passed",
+    "opening_caps_passed": true,
+    "category_coverage_passed": false,
+    "fixed_sample_per_category": 200,
+    "fixed_sample_record_count": 5,
+    "diversity_warning_count": 0,
+    "diversity_by_category": {
+      "soru-cevap": {
+        "assistant_distinct_1": 0.681388,
+        "assistant_distinct_2": 0.929487,
+        "assistant_distinct_3": 0.970684,
+        "user_distinct_2": 1.0,
+        "assistant_skeleton_repeat_rate": 0.0,
+        "top_opening_share": 0.2,
+        "cliche_opening_rate": 0.0
+      }
+    },
+    "audit_summary": {
+      "passed": true,
+      "pii_findings": 0,
+      "leakage_matches": 0,
+      "provenance_findings": 0,
+      "content_findings": 0
+    },
+    "lint_counts": {
+      "geçti": 5,
+      "uyarı": 0,
+      "hata": 0
+    }
+  },
+  "sft_audit": {
+    "schema_version": "nyxzos-sft-audit-gate/1",
+    "passed": true,
+    "total_records": 5,
+    "exam_dir_loaded": false,
+    "counts": {
+      "parse_errors": 0,
+      "batch_not_ready": 0,
+      "pii": 0,
+      "leakage_canonical": 0,
+      "leakage_13gram": 0,
+      "leakage_8gram_jaccard": 0,
+      "provenance": 0,
+      "content_safety": 0
+    },
+    "tool_verified_checks": {
+      "math": 0,
+      "unit": 0,
+      "datetime": 0
+    },
+    "owner_exceptions": {
+      "enabled": true,
+      "label": "sahip istisnası 2026-12-26",
+      "applied_count": 0,
+      "applied_by_batch": {}
+    },
+    "pilot_share": {
+      "records": 0,
+      "total_records": 5,
+      "ratio": 0.0,
+      "by_batch": {}
+    },
+    "sample_ids": {
+      "batch_not_ready": [],
+      "pii": [],
+      "leakage": [],
+      "provenance": [],
+      "content_safety": []
+    },
+    "ngram13_by_suite": {
+      "eval_v5": 0,
+      "chain": 0,
+      "routing": 0,
+      "world": 0
+    }
+  },
+  "ready": false,
+  "review_status": "pending",
+  "human_approval_required": true,
+  "review_rate": 1.0,
+  "review_sample_ids": [
+    "sft-human-35b973b02bbc169dfe9a090d",
+    "sft-human-aa9f7885f36754d878c8b699",
+    "sft-human-2881ca8110cd9f2b4c4c18e2",
+    "sft-human-cba66ceeb7d5e6dc4b6a0d01",
+    "sft-human-400ed8c726d58198b025a093"
+  ]
+}
