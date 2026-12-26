@@ -109,20 +109,6 @@ XFAIL_FINDINGS: tuple[dict[str, Any], ...] = (
         "summary": "sft_gen._question_variant devrik biçimi sondaki '.' işaretini silmediği için '., sence?' üretiyor (batch_008: 476 kayıt)",
     },
     {
-        "id": "SEC-35",
-        "severity": "P2",
-        "owner": "bilis",
-        "targets": (
-            "src/nyxzos/data/sft_gen/v7_pools.py:216",
-            "src/nyxzos/data/sft_gen/v7_pools.py:238",
-            "src/nyxzos/data/sft_gen/v7_pools.py:523-529",
-            "src/nyxzos/data/sft_gen/v7_pools.py:605-615",
-        ),
-        "test_file": "tests/security/test_tur6_code_review_findings.py",
-        "test_name": "test_finding_v7_pools_terminal_duplication_time_contradiction_and_proper_noun_lowering",
-        "summary": "v7_pools 'ana gar girişi girişinden' tekrarı, gece treni/sabah yürüyüşü saat çelişkisi (27 kayıt) ve özel ad küçükleştirme",
-    },
-    {
         "id": "SEC-36",
         "severity": "P2",
         "owner": "bilis",

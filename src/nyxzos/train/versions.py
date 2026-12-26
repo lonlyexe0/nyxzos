@@ -32,9 +32,12 @@ def _atomic_json(path: Path, value: dict[str, Any]) -> None:
 def record_version(run: str | Path, generation: str | Path, *, evaluation: dict[str, Any],
                    accepted: bool, parent: str | None = None) -> dict[str, Any]:
     root = Path(run).resolve()
-    candidate = Path(generation)
-    candidate = candidate if candidate.is_absolute() else root / candidate
-    candidate = candidate.resolve()
+    raw = Path(generation)
+    if raw.is_absolute():
+        candidate = raw.resolve()
+    else:
+        direct = raw.resolve()
+        candidate = direct if direct.parent == root else (root / raw).resolve()
     if candidate.parent != root or not _GEN.fullmatch(candidate.name) or not verify_generation(candidate):
         raise ValueError("sürüm kaydı yalnız run içindeki doğrulanmış gen-* nesli olabilir")
     path = root / "versions.json"

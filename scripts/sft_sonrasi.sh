@@ -235,10 +235,12 @@ else:
     learn_decision = {"accepted": False, "eski_gorevler": old_tasks, "nedenler": ["NYXZOS_LEARN_POOL verilmedi; yeni bilgi ölçümü yapılamadı"]}
 from nyxzos.train.checkpoint import latest_checkpoint
 from nyxzos.train.versions import record_version
-candidate = latest_checkpoint(Path(run))
-parent_generation = latest_checkpoint(Path(base))
+run_dir = Path(run).resolve()
+base_dir = Path(base).resolve()
+candidate = latest_checkpoint(run_dir)
+parent_generation = latest_checkpoint(base_dir)
 if candidate is not None:
-    record_version(Path(run), candidate, evaluation={"decision": decision, "learn_decision": learn_decision,
+    record_version(run_dir, candidate.resolve(), evaluation={"decision": decision, "learn_decision": learn_decision,
                    "source": "sft_sonrasi.learn_policy"}, accepted=accepted,
                    parent=parent_generation.name if parent_generation else None)
 limits = policy["accept"]["old_tasks"]

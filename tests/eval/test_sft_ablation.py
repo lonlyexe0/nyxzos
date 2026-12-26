@@ -133,9 +133,9 @@ def test_ablation_from_reports_single_table_json_and_ci_forgetting(tmp_path: Pat
     assert diff["tr_eval_ppl_delta"] == pytest.approx(-0.7)
     assert diff["tr_eval_bpb_delta"] == pytest.approx(-0.006)
 
-    # Her iki SFT de tabandan iyileşti ve PPL oranı <= 1.10 -> CI unutma kapısı 'accept'
-    assert saved_json["forgetting"]["sft_pilotsuz"]["decision"] == "accept"
-    assert saved_json["forgetting"]["sft_pilotlu"]["decision"] == "accept"
+    # Küçük örneklemde (n_per_cat=20 < 1570) otomatik 'accept' verilmez -> 'review' (P1(b))
+    assert saved_json["forgetting"]["sft_pilotsuz"]["decision"] == "review"
+    assert saved_json["forgetting"]["sft_pilotlu"]["decision"] == "review"
 
     # --json bayrağı stdout'a geçerli JSON döner
     rc2 = ablation_main([
@@ -180,7 +180,7 @@ def test_ablation_ci_forgetting_distinguishes_review_vs_rollback() -> None:
     )
     rep_small = compare_ablation_reports(base_small, cand_small_drop, cand_ok)
     assert rep_small["forgetting"]["sft_pilotsuz"]["decision"] == "review"
-    assert rep_small["forgetting"]["sft_pilotlu"]["decision"] == "accept"
+    assert rep_small["forgetting"]["sft_pilotlu"]["decision"] == "review"  # N=20 < 1570: küçük örneklem asla 'accept' olmaz
 
     # 2) Büyük örneklem (N=MIN_ROLLBACK_N=1570), aynı sınav kimliği ve ayrık Wilson düşüşü -> 'rollback'
     n = MIN_ROLLBACK_N

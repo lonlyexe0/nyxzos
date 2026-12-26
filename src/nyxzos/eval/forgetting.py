@@ -59,18 +59,36 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
             if disjoint_decline:
                 clear_declines[key] = float(old_ci[0]) - float(new_ci[1])
     ci_worst_drop = max((max(0.0, -value["delta_conservative_pp"][0]) for value in intervals.values()), default=0.0)
-    point_rollback_keys = {key for key, drop in decision["drops"].items() if drop > limits["review_max_drop"]}
+    accept_dec = _to_finite_decimal(limits["accept_max_drop"], "accept_max_drop")
+    review_dec = _to_finite_decimal(limits["review_max_drop"], "review_max_drop")
+    point_rollback_keys = {
+        key for key, drop in decision["drops"].items()
+        if _to_finite_decimal(drop, f"drops[{key!r}]") > review_dec + _THRESHOLD_TOL
+    }
     separated = point_rollback_keys.intersection(clear_declines)
     rollback_blocked = bool(point_rollback_keys) and not separated
     before_eval = before.get("evaluation") if isinstance(before.get("evaluation"), dict) else {}
     after_eval = after.get("evaluation") if isinstance(after.get("evaluation"), dict) else {}
     before_sizes = before.get("sample_sizes") if isinstance(before.get("sample_sizes"), dict) else {}
     after_sizes = after.get("sample_sizes") if isinstance(after.get("sample_sizes"), dict) else {}
-    blocked_samples = []
-    missing_exam_ids = []
-    for key in sorted(separated):
-        n = before_sizes.get(key)
-        m = after_sizes.get(key)
+
+    # Sınav kimliği ve örneklem eşitliği/yeterliliği YALNIZ rollback için değil, HER karar için denetlenir.
+    missing_exam_all: list[str] = []
+    exam_mismatch_metrics: list[str] = []
+    size_mismatch_metrics: list[str] = []
+    small_sample_metrics: list[dict[str, Any]] = []
+    uncertain_metrics: list[str] = []
+    blocked_samples: list[str] = []
+    missing_exam_ids: list[str] = []
+    for key in sorted(old_scores):
+        old_n = before_sizes.get(key)
+        new_n = after_sizes.get(key)
+        old_n_ok = type(old_n) is int and old_n > 0
+        new_n_ok = type(new_n) is int and new_n > 0
+        if not old_n_ok or not new_n_ok or min(old_n, new_n) < warning_n:
+            small_sample_metrics.append({"metric": key, "before_n": old_n, "after_n": new_n})
+        if not old_n_ok or not new_n_ok or old_n != new_n:
+            size_mismatch_metrics.append(key)
         exam = "math_evaluation_id" if key.startswith("math:") else "dialog_subset_id"
         b_exam = before_eval.get(exam)
         a_exam = after_eval.get(exam)
@@ -80,9 +98,17 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
         )
         same_exam = has_exam_ids and b_exam == a_exam
         if not has_exam_ids:
-            missing_exam_ids.append(key)
-        if type(n) is not int or type(m) is not int or n != m or n < MIN_ROLLBACK_N or not same_exam:
-            blocked_samples.append(key)
+            missing_exam_all.append(key)
+        elif not same_exam:
+            exam_mismatch_metrics.append(key)
+        if _to_finite_decimal(decision["drops"].get(key, 0.0), f"drops[{key!r}]") > accept_dec + _THRESHOLD_TOL and key not in clear_declines:
+            uncertain_metrics.append(key)
+        if key in separated:
+            if not has_exam_ids:
+                missing_exam_ids.append(key)
+            if not old_n_ok or not new_n_ok or old_n != new_n or old_n < MIN_ROLLBACK_N or not same_exam:
+                blocked_samples.append(key)
+
     rollback_keys = sorted(separated.difference(blocked_samples))
     if rollback_keys:
         decision["decision"] = "rollback"
@@ -108,32 +134,38 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
                 if name in target_categories or name.removeprefix("dialog:") in target_categories}
     target_keys = target_categories | {f"dialog:{name}" for name in target_categories}
     old_drops = {name: max(0.0, -delta) for name, delta in category_deltas.items() if name not in target_keys}
-    negative_transfer = {name: drop for name, drop in old_drops.items() if drop > limits["accept_max_drop"]}
+    negative_transfer = {
+        name: drop for name, drop in old_drops.items()
+        if _to_finite_decimal(drop, f"old_drops[{name!r}]") > accept_dec + _THRESHOLD_TOL
+    }
     quality_ok = (ppl_ratio is None or ppl_ratio <= limits["max_ppl_ratio"])
     repeat_ok = (repeat_delta_pp is None or repeat_delta_pp <= limits["max_repeat_increase_pp"])
-    accepted = decision["decision"] == "accept" and quality_ok and repeat_ok and not negative_transfer
+    comparable_ok = not missing_exam_all and not exam_mismatch_metrics and not size_mismatch_metrics
+    sample_size_ok = not small_sample_metrics
+    accepted = (
+        decision["decision"] == "accept"
+        and quality_ok
+        and repeat_ok
+        and not negative_transfer
+        and comparable_ok
+        and sample_size_ok
+    )
     if accepted:
         final = "accept"
     elif decision["decision"] in {"rollback", "kanıt yok"}:
         final = decision["decision"]
     else:
         final = "review"
-    sample_sizes_before = before_sizes
-    sample_sizes_after = after_sizes
-    small_sample_metrics = []
-    uncertain_metrics = []
-    for key in old_scores:
-        old_n, new_n = sample_sizes_before.get(key), sample_sizes_after.get(key)
-        if (not isinstance(old_n, int) or isinstance(old_n, bool) or
-                not isinstance(new_n, int) or isinstance(new_n, bool) or
-                min(old_n, new_n) < warning_n):
-            small_sample_metrics.append({"metric": key, "before_n": old_n, "after_n": new_n})
-        if decision["drops"].get(key, 0.0) > limits["accept_max_drop"] and key not in clear_declines:
-            uncertain_metrics.append(key)
-    warnings = ([f"küçük örneklem: {len(small_sample_metrics)} metrikte N < {warning_n} veya N bilinmiyor"]
+    warnings = ([f"küçük örneklem: {len(small_sample_metrics)} metrikte N < {warning_n} veya N bilinmiyor (otomatik kabul yok)"]
                 if small_sample_metrics else [])
+    if exam_mismatch_metrics:
+        warnings.append(f"farklı sınav kimliği: otomatik kabul/rollback engellendi: {exam_mismatch_metrics}")
+    if size_mismatch_metrics:
+        warnings.append(f"örneklem sayısı uyumsuz (before N != after N veya geçersiz): {size_mismatch_metrics}")
     if missing_exam_ids:
         warnings.append(f"kanıt yok: sabit sınav kimliği eksik veya boş; otomatik rollback engellendi: {missing_exam_ids}")
+    elif missing_exam_all:
+        warnings.append(f"sabit sınav kimliği eksik veya boş; otomatik kabul engellendi: {missing_exam_all}")
     if blocked_samples:
         warnings.append(f"rollback için aynı sınav ve eşit N ≥ {MIN_ROLLBACK_N} gerekli: {blocked_samples}")
     if rollback_blocked:
@@ -143,6 +175,8 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
     return {"decision": final, "accepted": accepted, "score_decision": decision,
             "wilson_comparison": intervals, "wilson_conservative_worst_drop_pp": ci_worst_drop,
             "rollback_blocked_samples": blocked_samples, "missing_exam_id_metrics": missing_exam_ids,
+            "exam_mismatch_metrics": exam_mismatch_metrics, "size_mismatch_metrics": size_mismatch_metrics,
+            "missing_exam_all_metrics": missing_exam_all,
             "min_rollback_n": MIN_ROLLBACK_N,
             "rollback_clear_decline_metrics": rollback_keys, "rollback_blocked_by_wilson_overlap": rollback_blocked,
             "uncertain_metrics": uncertain_metrics, "small_sample_metrics": small_sample_metrics, "warnings": warnings,
@@ -243,10 +277,12 @@ def main(argv: list[str] | None = None) -> int:
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     from nyxzos.train.checkpoint import latest_checkpoint
     from nyxzos.train.versions import record_version
-    parent = latest_checkpoint(args.before)
-    candidate = latest_checkpoint(args.after)
+    before_dir = args.before.resolve()
+    after_dir = args.after.resolve()
+    parent = latest_checkpoint(before_dir)
+    candidate = latest_checkpoint(after_dir)
     if candidate is not None:
-        record_version(args.after, candidate, evaluation=comparison, accepted=comparison["accepted"],
+        record_version(after_dir, candidate.resolve(), evaluation=comparison, accepted=comparison["accepted"],
                        parent=parent.name if parent else None)
     print(json.dumps({"decision": comparison["decision"], "out": str(args.out)}, ensure_ascii=False))
     return 0 if comparison["accepted"] else 1

@@ -246,16 +246,7 @@ def test_finding_sft_gen_v8_question_variant_devrik_creates_period_comma():
     assert ".," not in out, f"bozuk noktalama üretildi: {out!r}"
 
 
-# --------------------------------------------------------------------------- bilis: v7_pools.py (v7.1)
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P2 — bilis] src/nyxzos/data/sft_gen/v7_pools.py:216,238,523-529,605-615: "
-        "(1) _TRAVEL_MODES 'ana gar girişi' öğesi '{terminal} girişinden' şablonunda 'ana gar girişi girişinden' üretiyor; "
-        "(2) gece treni / masa oyunu akşamı / sabah yürüyüşü tüm _TIMES saatleriyle çelişkili eşleşiyor (batch_007'de 27 kayıt); "
-        "(3) style_v7_reply samimi/resmi özel ad ve kısaltmaların ilk harfini küçültüyor ('Ankara' -> 'ankara', 'TDK' -> 'tDK')."
-    ),
-)
+# --------------------------------------------------------------------------- bilis: v7_pools.py (v7.1 -> SEC-35 kapandı)
 def test_finding_v7_pools_terminal_duplication_time_contradiction_and_proper_noun_lowering():
     from nyxzos.data.sft_gen import v7_pools as V7
 
