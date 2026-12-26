@@ -148,6 +148,19 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
     resource_lock = threading.RLock()
     memory_wipe_tokens: dict[str, float] = {}
     memory_wipe_lock = threading.Lock()
+    research_delete_tokens: dict[str, tuple[str, float]] = {}
+    research_delete_lock = threading.Lock()
+    _local_hosts = frozenset({"127.0.0.1", "localhost", "::1"})
+    _readonly_memory_fields = frozenset({"namespace", "verification_status", "confidence"})
+
+    def _memory_record_namespace(memory, rid: str) -> str | None:
+        if hasattr(memory, "list_records"):
+            for ns in ("research", "user"):
+                for item in memory.list_records(namespace=ns, limit=100_000):
+                    if item.get("id") == rid:
+                        return str(item.get("namespace") or ns)
+            return None
+        return "user"
     expert_status_lock = threading.Lock()
     expert_status_cache = None
     expert_details_cache = None
@@ -798,6 +811,27 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
             self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        def _check_local_csrf(self):
+            host_hdr = (self.headers.get("Host") or "").strip()
+            if host_hdr:
+                parsed_host = urlsplit(f"http://{host_hdr}").hostname
+                if parsed_host not in _local_hosts:
+                    self._json(403, {"error": "Yalnız yerel Host kabul edilir"})
+                    return False
+            origin = (self.headers.get("Origin") or "").strip()
+            if origin:
+                parsed_origin = urlsplit(origin)
+                if (parsed_origin.scheme != "http"
+                        or parsed_origin.hostname not in _local_hosts
+                        or (parsed_origin.port is not None and parsed_origin.port != server.server_port)):
+                    self._json(403, {"error": "Yalnız yerel Origin kabul edilir"})
+                    return False
+            content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+            requested_with = (self.headers.get("X-Nyxzos-Requested-With") or "").strip()
+            if content_type != "application/json" and not requested_with:
+                self._json(400, {"error": "POST/PATCH/DELETE/PUT isteklerinde Content-Type: application/json veya X-Nyxzos-Requested-With başlığı zorunludur"})
+                return False
+            return True
         def _body(self):
             try:
                 if self.headers.get_all("Transfer-Encoding"):
@@ -1126,10 +1160,58 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
             self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
         def do_POST(self):
+            if not self._check_local_csrf():
+                return
             path=urlsplit(self.path).path
             try: data=self._body()
             except PayloadTooLarge as e: return self._json(413,{"error":str(e)})
             except ValueError as e: return self._json(400,{"error":str(e)})
+            if path == "/api/memory/research/delete/prepare":
+                if not isinstance(data, dict) or set(data) != {"id"} or not isinstance(data.get("id"), str) or not data["id"].strip():
+                    return self._json(400, {"error": "Hazırlık isteği yalnız geçerli bir id içermelidir"})
+                rid = data["id"].strip()
+                memory = memory_resource()
+                if memory is None:
+                    return self._json(404, {"error": "Bellek kaydı bulunamadı"})
+                ns = _memory_record_namespace(memory, rid)
+                if ns is None:
+                    return self._json(404, {"error": "Bellek kaydı bulunamadı"})
+                if ns != "research":
+                    return self._json(400, {"error": "Bu uç yalnız research namespace kayıtları içindir"})
+                token = secrets.token_urlsafe(32)
+                with research_delete_lock:
+                    now = time.monotonic()
+                    for old_tok in [k for k, (_, exp) in research_delete_tokens.items() if exp < now]:
+                        research_delete_tokens.pop(old_tok, None)
+                    research_delete_tokens[token] = (rid, now + 300.0)
+                return self._json(200, {
+                    "confirmation_token": token,
+                    "id": rid,
+                    "confirm_text": f"ARASTIRMA KAYDINI SIL {rid}",
+                    "expires_in_s": 300,
+                    "warning": "Geri alınamaz: doğrulanmış research kaydı kalıcı silinecek.",
+                })
+            if path == "/api/memory/research/delete":
+                rid = data.get("id")
+                token = data.get("confirmation_token")
+                phrase = data.get("confirm_text")
+                if not isinstance(rid, str) or not rid.strip() or not isinstance(token, str) or not isinstance(phrase, str):
+                    return self._json(400, {"error": "id, confirmation_token ve confirm_text gerekli"})
+                rid = rid.strip()
+                if phrase != f"ARASTIRMA KAYDINI SIL {rid}":
+                    return self._json(400, {"error": "Onay metni eşleşmiyor"})
+                with research_delete_lock:
+                    entry = research_delete_tokens.pop(token, None)
+                if entry is None or entry[0] != rid or entry[1] < time.monotonic():
+                    return self._json(403, {"error": "Onay belirteci geçersiz veya süresi dolmuş; yeniden hazırlayın"})
+                memory = memory_resource()
+                if memory is None or _memory_record_namespace(memory, rid) != "research":
+                    return self._json(404, {"error": "Araştırma kaydı bulunamadı"})
+                try:
+                    ok = memory.delete(rid)
+                    return self._json(200, {"ok": True, "id": rid, "namespace": "research"}) if ok else self._json(404, {"error": "Araştırma kaydı bulunamadı"})
+                except Exception as exc:
+                    return self._json(500, {"error": f"Araştırma kaydı silinemedi: {exc}"})
             if path == "/api/memory/wipe/prepare":
                 if data:
                     return self._json(400, {"error": "Hazırlık isteği boş JSON nesnesi olmalı"})
@@ -1241,18 +1323,27 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 return self._donate_chat(parts[2], data)
             return self._json(404,{"error":"Bulunamadı"})
         def do_DELETE(self):
+            if not self._check_local_csrf():
+                return
             parts=urlsplit(self.path).path.strip("/").split("/")
             if len(parts)==3 and parts[:2]==["api","memory"]:
                 try:
                     memory=memory_resource()
                     if memory is None: return self._json(404,{"error":"Bellek kaydı bulunamadı"})
                     rid=unquote(parts[2])
+                    ns = _memory_record_namespace(memory, rid)
+                    if ns is None:
+                        return self._json(404,{"error":"Bellek kaydı bulunamadı"})
+                    if ns != "user":
+                        return self._json(403,{"error":"Doğrulanmış araştırma (research) kayıtları doğrudan silinemez; 2 adımlı onay (/api/memory/research/delete/prepare) gerekir"})
                     return self._json(200,{"ok":True}) if memory.delete(rid) else self._json(404,{"error":"Bellek kaydı bulunamadı"})
                 except Exception as exc:
                     return self._json(500,{"error":f"Bellek kaydı silinemedi: {exc}"})
             if len(parts)!=3 or parts[:2]!=["api","chats"]: return self._json(404,{"error":"Bulunamadı"})
             return self._json(200,{"ok":True}) if store.delete_chat(parts[2]) else self._json(404,{"error":"Sohbet bulunamadı"})
         def do_PATCH(self):
+            if not self._check_local_csrf():
+                return
             parts = urlsplit(self.path).path.strip("/").split("/")
             if len(parts) == 3 and parts[:2] == ["api", "sft-batches"]:
                 try:
@@ -1296,6 +1387,8 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 explicit = data.pop("explicit", False)
                 if not isinstance(explicit, bool):
                     return self._json(400, {"error": "explicit boolean olmalı"})
+                if explicit is not True:
+                    return self._json(400, {"error": "API üzerinden persona güncellemesi için explicit=true zorunludur"})
                 source = data.pop("source", None)
                 if source is not None and not isinstance(source, str):
                     return self._json(400, {"error": "source metin olmalı"})
@@ -1333,6 +1426,9 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 return self._json(400, {"error": str(exc)})
             if not isinstance(data, dict):
                 return self._json(400, {"error": "JSON nesnesi gerekli"})
+            readonly_hits = sorted(set(data) & _readonly_memory_fields)
+            if readonly_hits:
+                return self._json(400, {"error": f"Salt okunur bellek alanları API üzerinden değiştirilemez: {', '.join(readonly_hits)}"})
             if any(isinstance(value, str) and len(value) > 10_000 for value in data.values()):
                 return self._json(400, {"error": "Bellek alanları en fazla 10000 karakter olabilir"})
             memory = memory_resource()
@@ -1346,6 +1442,8 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
             except Exception as exc:
                 return self._json(500, {"error": f"Bellek kaydı güncellenemedi: {exc}"})
         def do_PUT(self):
+            if not self._check_local_csrf():
+                return
             if urlsplit(self.path).path!="/api/settings": return self._json(404,{"error":"Bulunamadı"})
             try: data=self._body()
             except PayloadTooLarge as e: return self._json(413,{"error":str(e)})
@@ -1566,6 +1664,11 @@ def create_app(db_path, brain_factory, static_dir, *, port=8765, donation_path=N
                 return f"Kaydedildi: {rid}","bellek"
             if cmd=="/unut":
                 if not arg: return "Kullanım: /unut <id>","bellek"
+                ns = _memory_record_namespace(memory, arg)
+                if ns is None:
+                    return f"Kayıt bulunamadı: {arg}","bellek"
+                if ns != "user":
+                    return "Doğrulanmış araştırma (research) kaydı /unut ile silinemez; yalnız user kayıtları silinebilir.","bellek"
                 return (f"Silindi: {arg}" if memory.delete(arg) else f"Kayıt bulunamadı: {arg}"),"bellek"
             if cmd=="/bellek":
                 if not arg:
