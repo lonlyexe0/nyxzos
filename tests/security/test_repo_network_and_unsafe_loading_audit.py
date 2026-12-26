@@ -161,10 +161,6 @@ def test_runtime_network_inventory_is_bounded_and_pandora_ui_default_safe():
         assert pkg not in pyproject_text
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P2 Açık Uzak Ağ Bayrağı Eksik]: world/protocol.py TcpTransport(host=...) allow_remote=False varsayılan koruması olmadan 127.0.0.1 dışı hosta bağlanmayı deniyor",
-)
 def test_finding_tcp_transport_requires_explicit_opt_in_for_non_loopback_hosts():
     conftest = _get_conftest_module()
     # TcpTransport uzak bir adrese açık `allow_remote=True` olmadan ValueError/PermissionError ile engel koymalı;
@@ -251,10 +247,6 @@ def test_repo_audit_scanner_detects_synthetic_unsafe_patterns_without_false_posi
     assert "src/nyxzos/bad.py" in table
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P1 RCE]: data/synth_math.py verify_word_multi_sympy (L566) sympy.sympify ile güvenilmeyen problem sözlüğünde keyfi kod yürütebiliyor",
-)
 def test_finding_synth_math_verify_avoids_sympify_code_execution():
     marker: list[int] = []
     sys.modules["_nyx_synth_math_rce_probe"] = marker  # type: ignore[assignment]
@@ -272,30 +264,18 @@ def test_finding_synth_math_verify_avoids_sympify_code_execution():
         sys.modules.pop("_nyx_synth_math_rce_probe", None)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P1 Yasak eval-tabanlı SymPy]: src/nyxzos/ içinde 4 sympify/parse_expr çağrısı var (data/synth_math.py:566, orchestrator/word_solver.py:60, orchestrator/chain.py:149,181)",
-)
 def test_finding_src_has_zero_sympify_or_parse_expr_calls():
     findings = scan_unsafe_loading(ROOT, subdirs=("src/nyxzos", "scripts"), include_tests=False)
     sympy_hits = [f for f in findings if f["category"] == "sympy_eval_parser"]
     assert sympy_hits == [], f"Eval-tabanlı SymPy ayrıştırıcı çağrıları: {sympy_hits}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P2 Süreç İçi exec]: collect/code_tasks.py _expected_generated_solution (L1039) pyrun kum havuzu yerine ebeveyn süreçte zaman aşımısız exec() çağırıyor",
-)
 def test_finding_src_has_no_in_process_exec_outside_pyrun_sandbox():
     findings = scan_unsafe_loading(ROOT, subdirs=("src/nyxzos", "scripts"), include_tests=False)
     in_proc = [f for f in findings if f["category"] == "in_process_exec"]
     assert in_proc == [], f"Kum havuzu dışı süreç-içi exec() çağrısı: {in_proc}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P2 Güvensiz torch.load]: tests/train/ içinde 8 torch.load() çağrısında weights_only=True eksik (test_bf16_numerics.py:80, test_fsdp_cpu.py:101/122/151, test_ddp_cpu.py:123x2/126x2)",
-)
 def test_finding_tests_torch_load_calls_enforce_weights_only_true():
     report = audit_repo(ROOT)
     assert report["test_unsafe_loaders"] == [], f"weights_only=True eksik torch.load çağrıları: {report['test_unsafe_loaders']}"

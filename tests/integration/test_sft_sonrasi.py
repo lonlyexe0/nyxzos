@@ -66,8 +66,10 @@ def test_sft_sonrasi_smoke_with_fixture_tiny_runs(tmp_path):
     assert len(report["brain_scenarios"]) == 6
     by_name = {item["scenario"]: item for item in report["brain_scenarios"]}
     assert "mat atlandı (uzman yok)" in done.stderr
-    assert by_name["baskent"]["missing_experts"] == ["mat"]
-    assert by_name["baskent"]["status"] == "atlandı (uzman yok)"
+    assert by_name["baskent"]["status"] == "tamam"
+    assert by_name["adim_ali_neydi"]["status"] == "tamam"
+    assert "Ali" in by_name["adim_ali_neydi"]["turns"][0]["answer"]
+    assert by_name["fizik_zinciri"]["missing_experts"] == ["fizik", "mat"]
     assert by_name["fizik_zinciri"]["status"] == "atlandı (uzman yok)"
     assert by_name["selam"]["status"] == "tamam"
 

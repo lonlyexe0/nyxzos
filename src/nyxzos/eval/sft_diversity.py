@@ -385,6 +385,47 @@ def tag_conversation_topics(
 
 
 @dataclass(frozen=True)
+class NormalizationRule:
+    """Kategori, üretici ve genel çeşitlilik için tek ortak sabit-N/tohum normalizasyon kuralı."""
+
+    sample_size: int = 200
+    repeats: int = 5
+    seed: int = 42
+    seed_stride: int = 1009
+    use_for_warnings: bool = True
+    scope: str = "per_category_and_group"
+
+    def __post_init__(self) -> None:
+        if self.sample_size < 1:
+            raise ValueError("sample_size >= 1 olmalı")
+        if self.repeats < 1:
+            raise ValueError("repeats >= 1 olmalı")
+        if self.seed_stride < 1:
+            raise ValueError("seed_stride >= 1 olmalı")
+
+    def subsample_indices(self, n_records: int) -> tuple[list[int], ...]:
+        """n_records kayıt içinden sabit N ve sabit tohumla belirlenimci alt örneklem indeksleri üretir."""
+        if n_records <= 0:
+            return ()
+        if n_records <= self.sample_size:
+            return (list(range(n_records)),)
+        population = list(range(n_records))
+        return tuple(
+            random.Random(self.seed + rep * self.seed_stride).sample(population, self.sample_size)
+            for rep in range(self.repeats)
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+DEFAULT_NORMALIZATION_RULE = NormalizationRule()
+DEFAULT_NORMALIZED_SAMPLE_SIZE: int = DEFAULT_NORMALIZATION_RULE.sample_size
+DEFAULT_NORMALIZED_SAMPLE_REPEATS: int = DEFAULT_NORMALIZATION_RULE.repeats
+DEFAULT_SAMPLE_SEED: int = DEFAULT_NORMALIZATION_RULE.seed
+
+
+@dataclass(frozen=True)
 class DiversityConfig:
     """'çok tekrarlı' üretici/kategori uyarıları ve rapor eşikleri."""
 
@@ -406,12 +447,12 @@ class DiversityConfig:
     min_assistant_mattr_2: float = 0.78
     min_assistant_mtld: float = 25.0
     min_user_mattr: float = 0.55
-    distinct_sample_size: int = 200
-    distinct_sample_repeats: int = 5
-    sample_seed: int = 42
+    distinct_sample_size: int = DEFAULT_NORMALIZATION_RULE.sample_size
+    distinct_sample_repeats: int = DEFAULT_NORMALIZATION_RULE.repeats
+    sample_seed: int = DEFAULT_NORMALIZATION_RULE.seed
     mattr_window: int = 50
     mtld_threshold: float = 0.72
-    use_normalized_distinct_for_warnings: bool = True
+    use_normalized_distinct_for_warnings: bool = DEFAULT_NORMALIZATION_RULE.use_for_warnings
     reference_distinct_ratio: float = 0.50
     reference_mattr_ratio: float = 0.70
     reference_mtld_ratio: float = 0.50
@@ -519,6 +560,17 @@ class DiversityConfig:
             else:
                 kwargs[key] = float(value)
         return cls(**kwargs)
+
+    @property
+    def normalization_rule(self) -> NormalizationRule:
+        """Bu yapılandırmanın tüm gruplar/kategoriler için tek ortak normalizasyon kuralı."""
+        return NormalizationRule(
+            sample_size=self.distinct_sample_size,
+            repeats=self.distinct_sample_repeats,
+            seed=self.sample_seed,
+            seed_stride=DEFAULT_NORMALIZATION_RULE.seed_stride,
+            use_for_warnings=self.use_normalized_distinct_for_warnings,
+        )
 
     def compiled_topic_pool(self) -> dict[str, tuple[re.Pattern[str], ...]]:
         if self.topic_pool is None:
@@ -935,14 +987,37 @@ def _lexical_diversity_stats(token_lists: Sequence[list[str]], config: Diversity
     }
 
 
+def _resolve_normalization_rule(
+    rule: NormalizationRule | None,
+    *,
+    sample_size: int | None,
+    repeats: int | None,
+    seed: int | None,
+) -> NormalizationRule:
+    base = rule if rule is not None else DEFAULT_NORMALIZATION_RULE
+    if sample_size is None and repeats is None and seed is None:
+        return base
+    return NormalizationRule(
+        sample_size=base.sample_size if sample_size is None else sample_size,
+        repeats=base.repeats if repeats is None else repeats,
+        seed=base.seed if seed is None else seed,
+        seed_stride=base.seed_stride,
+        use_for_warnings=base.use_for_warnings,
+        scope=base.scope,
+    )
+
+
 def _normalized_distinct_stats(
     record_token_lists: Sequence[list[list[str]]],
     *,
-    sample_size: int,
-    repeats: int,
-    seed: int,
+    rule: NormalizationRule | None = None,
+    sample_size: int | None = None,
+    repeats: int | None = None,
+    seed: int | None = None,
+    subsamples: Sequence[Sequence[int]] | None = None,
 ) -> dict[str, Any]:
     """Örneklem büyüklüğünden arındırılmış sabit N kayıtlık alt örneklem distinct-1/2/3."""
+    active_rule = _resolve_normalization_rule(rule, sample_size=sample_size, repeats=repeats, seed=seed)
     n_records = len(record_token_lists)
     if n_records == 0:
         return {
@@ -952,12 +1027,13 @@ def _normalized_distinct_stats(
             "distinct_1_std": 0.0,
             "distinct_2_std": 0.0,
             "distinct_3_std": 0.0,
-            "sample_size": sample_size,
+            "sample_size": active_rule.sample_size,
             "effective_sample_size": 0,
             "repeats": 0,
+            "seed": active_rule.seed,
             "subsampled": False,
         }
-    if n_records <= sample_size:
+    if n_records <= active_rule.sample_size:
         flat_msgs = [msg for rec_msgs in record_token_lists for msg in rec_msgs]
         raw = _distinct_stats(flat_msgs)
         return {
@@ -967,18 +1043,17 @@ def _normalized_distinct_stats(
             "distinct_1_std": 0.0,
             "distinct_2_std": 0.0,
             "distinct_3_std": 0.0,
-            "sample_size": sample_size,
+            "sample_size": active_rule.sample_size,
             "effective_sample_size": n_records,
             "repeats": 1,
+            "seed": active_rule.seed,
             "subsampled": False,
         }
+    draws = subsamples if subsamples is not None else active_rule.subsample_indices(n_records)
     d1s: list[float] = []
     d2s: list[float] = []
     d3s: list[float] = []
-    indices = list(range(n_records))
-    for rep in range(repeats):
-        rng = random.Random(seed + rep * 1009)
-        chosen = rng.sample(indices, sample_size)
+    for chosen in draws:
         sub_msgs = [msg for idx in chosen for msg in record_token_lists[idx]]
         stats = _distinct_stats(sub_msgs)
         d1s.append(stats["distinct_1"])
@@ -991,9 +1066,10 @@ def _normalized_distinct_stats(
         "distinct_1_std": round(statistics.pstdev(d1s), 6) if len(d1s) > 1 else 0.0,
         "distinct_2_std": round(statistics.pstdev(d2s), 6) if len(d2s) > 1 else 0.0,
         "distinct_3_std": round(statistics.pstdev(d3s), 6) if len(d3s) > 1 else 0.0,
-        "sample_size": sample_size,
-        "effective_sample_size": sample_size,
-        "repeats": repeats,
+        "sample_size": active_rule.sample_size,
+        "effective_sample_size": active_rule.sample_size,
+        "repeats": len(draws),
+        "seed": active_rule.seed,
         "subsampled": True,
     }
 
@@ -1001,23 +1077,24 @@ def _normalized_distinct_stats(
 def _normalized_skeleton_repeat_rate(
     record_skeletons: Sequence[list[str]],
     *,
-    sample_size: int,
-    repeats: int,
-    seed: int,
+    rule: NormalizationRule | None = None,
+    sample_size: int | None = None,
+    repeats: int | None = None,
+    seed: int | None = None,
+    subsamples: Sequence[Sequence[int]] | None = None,
 ) -> float:
+    active_rule = _resolve_normalization_rule(rule, sample_size=sample_size, repeats=repeats, seed=seed)
     n_records = len(record_skeletons)
     if n_records == 0:
         return 0.0
-    if n_records <= sample_size:
+    if n_records <= active_rule.sample_size:
         all_skels = [s for rec_s in record_skeletons for s in rec_s]
         if not all_skels:
             return 0.0
         return round((len(all_skels) - len(set(all_skels))) / len(all_skels), 6)
+    draws = subsamples if subsamples is not None else active_rule.subsample_indices(n_records)
     rates: list[float] = []
-    indices = list(range(n_records))
-    for rep in range(repeats):
-        rng = random.Random(seed + rep * 1009)
-        chosen = rng.sample(indices, sample_size)
+    for chosen in draws:
         sub = [s for idx in chosen for s in record_skeletons[idx]]
         if sub:
             rates.append((len(sub) - len(set(sub))) / len(sub))
@@ -1526,26 +1603,26 @@ def compute_group_metrics(
     total_user_words = sum(user_word_counts.values())
     total_assistant_words = sum(assistant_word_counts.values())
 
+    norm_rule = config.normalization_rule
+    subsamples = norm_rule.subsample_indices(total_records)
+
     all_skel_stats = _skeleton_stats(all_skeletons, config.top_k_skeletons)
     user_skel_stats = _skeleton_stats(user_skeletons, config.top_k_skeletons)
     asst_skel_stats = _skeleton_stats(assistant_skeletons, config.top_k_skeletons)
     all_skel_stats["normalized_repeat_rate"] = _normalized_skeleton_repeat_rate(
         record_all_skeletons,
-        sample_size=config.distinct_sample_size,
-        repeats=config.distinct_sample_repeats,
-        seed=config.sample_seed,
+        rule=norm_rule,
+        subsamples=subsamples,
     )
     user_skel_stats["normalized_repeat_rate"] = _normalized_skeleton_repeat_rate(
         record_user_skeletons,
-        sample_size=config.distinct_sample_size,
-        repeats=config.distinct_sample_repeats,
-        seed=config.sample_seed,
+        rule=norm_rule,
+        subsamples=subsamples,
     )
     asst_skel_stats["normalized_repeat_rate"] = _normalized_skeleton_repeat_rate(
         record_assistant_skeletons,
-        sample_size=config.distinct_sample_size,
-        repeats=config.distinct_sample_repeats,
-        seed=config.sample_seed,
+        rule=norm_rule,
+        subsamples=subsamples,
     )
 
     return {
@@ -1557,15 +1634,13 @@ def compute_group_metrics(
             "assistant": _distinct_stats(assistant_token_lists),
             "normalized_user": _normalized_distinct_stats(
                 record_user_tokens,
-                sample_size=config.distinct_sample_size,
-                repeats=config.distinct_sample_repeats,
-                seed=config.sample_seed,
+                rule=norm_rule,
+                subsamples=subsamples,
             ),
             "normalized_assistant": _normalized_distinct_stats(
                 record_assistant_tokens,
-                sample_size=config.distinct_sample_size,
-                repeats=config.distinct_sample_repeats,
-                seed=config.sample_seed,
+                rule=norm_rule,
+                subsamples=subsamples,
             ),
         },
         "lexical_diversity": {
@@ -2078,6 +2153,7 @@ def analyze_sft_diversity(
             warnings.append(warn)
             flagged_producers.append(prod)
 
+    category_status: dict[str, dict[str, Any]] = {}
     for cat, metrics in by_category.items():
         is_pilot_cat = all(rec.get("is_pilot") for rec in by_category_rows[cat])
         c_cmp = pilot_comparison["by_category"].get(cat) if pilot_comparison["available"] else None
@@ -2085,6 +2161,18 @@ def analyze_sft_diversity(
         if warn is not None:
             warnings.append(warn)
             flagged_categories.append(cat)
+        nad = metrics["distinct"]["normalized_assistant"]
+        category_status[cat] = {
+            "passed": warn is None,
+            "evaluated": int(metrics.get("record_count", 0)) >= cfg.min_records_for_warning,
+            "record_count": int(metrics["record_count"]),
+            "sample_size": int(nad["sample_size"]),
+            "effective_sample_size": int(nad["effective_sample_size"]),
+            "subsampled": bool(nad["subsampled"]),
+            "seed": int(cfg.sample_seed),
+            "warning_count": len(warn["reasons"]) if warn is not None else 0,
+            "reasons": [r["message"] for r in warn["reasons"]] if warn is not None else [],
+        }
 
     if len(by_producer) > 1:
         for key, metrics in by_producer_category.items():
@@ -2098,9 +2186,11 @@ def analyze_sft_diversity(
         "record_count": len(data),
         "pilot_record_count": len(explicit_pilot),
         "pilot_source": pilot_source,
+        "normalization_rule": cfg.normalization_rule.to_dict(),
         "config": cfg.to_dict(),
         "overall": overall_metrics,
         "by_category": by_category,
+        "category_status": category_status,
         "by_producer": by_producer,
         "by_producer_category": by_producer_category,
         "pilot_comparison": pilot_comparison,
@@ -2118,9 +2208,14 @@ def format_summary(report: Mapping[str, Any]) -> str:
     nd_user = ov["distinct"]["normalized_user"]
     lex_asst = ov["lexical_diversity"]["assistant"]
     lex_user = ov["lexical_diversity"]["user"]
+    norm_rule_meta = report.get("normalization_rule") or {}
+    rule_n = norm_rule_meta.get("sample_size", nd_asst.get("sample_size", DEFAULT_NORMALIZATION_RULE.sample_size))
+    rule_rep = norm_rule_meta.get("repeats", nd_asst.get("repeats", DEFAULT_NORMALIZATION_RULE.repeats))
+    rule_seed = norm_rule_meta.get("seed", nd_asst.get("seed", DEFAULT_NORMALIZATION_RULE.seed))
     lines = [
         f"SFT Çeşitlilik Raporu — toplam {report['record_count']} kayıt"
-        + (f" (pilot referans: {report['pilot_record_count']})" if report["pilot_record_count"] else ""),
+        + (f" (pilot referans: {report['pilot_record_count']})" if report["pilot_record_count"] else "")
+        + f" | normalizasyon: N={rule_n}, tekrar={rule_rep}, tohum={rule_seed}",
         (
             f"Genel | ham asst d1/d2/d3: {ov['distinct']['assistant']['distinct_1']:.3f}/"
             f"{ov['distinct']['assistant']['distinct_2']:.3f}/{ov['distinct']['assistant']['distinct_3']:.3f} | "
@@ -2194,12 +2289,17 @@ def format_summary(report: Mapping[str, Any]) -> str:
 
     if report["by_category"]:
         lines.append("\nKategoriler:")
+        cat_status_map = report.get("category_status") or {}
+        flagged_cat_set = set(report.get("flagged_categories") or ())
         for cat, metrics in report["by_category"].items():
             nad = metrics["distinct"]["normalized_assistant"]
             lex = metrics["lexical_diversity"]["assistant"]
             ask = metrics["template_skeletons"]["assistant"]
+            status_entry = cat_status_map.get(cat)
+            passed = status_entry["passed"] if isinstance(status_entry, Mapping) else (cat not in flagged_cat_set)
+            badge = "GEÇTİ" if passed else "KALDI"
             lines.append(
-                f"  - {cat} (n={metrics['record_count']}): norm(N={nad['effective_sample_size']}) d1/d2/d3="
+                f"  - [{badge}] {cat} (n={metrics['record_count']}): norm(N={nad['effective_sample_size']}) d1/d2/d3="
                 f"{nad['distinct_1']:.3f}/{nad['distinct_2']:.3f}/{nad['distinct_3']:.3f}, "
                 f"MATTR={lex['mattr']:.3f}/MTLD={lex['mtld']:.1f}, "
                 f"iskelet={ask['normalized_repeat_rate']:.1%}, vocab={metrics['vocabulary']['all_size']}"
@@ -2312,6 +2412,224 @@ def format_tasks_finding(
     )
 
 
+def diagnose_categories(
+    records: Iterable[Mapping[str, Any]],
+    report: Mapping[str, Any] | None = None,
+    *,
+    categories: Sequence[str] | None = None,
+    config: DiversityConfig | None = None,
+    top_k: int = 5,
+) -> dict[str, Any]:
+    """Kalan (veya seçili) kategoriler için hangi metriğin neden kaldığını ve en baskın tekrar kaynaklarını çıkarır."""
+    if top_k < 1:
+        raise ValueError("top_k >= 1 olmalı")
+    data = _normalize_records(records)
+    cfg = config or DiversityConfig()
+    active_report = report if report is not None else analyze_sft_diversity(data, config=cfg, auto_detect_pilot=False)
+
+    by_cat_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for rec in data:
+        by_cat_rows[rec["category"]].append(rec)
+
+    cat_warnings: dict[str, dict[str, Any]] = {}
+    for warn in active_report.get("warnings", ()):
+        if warn.get("scope") == "category":
+            cat_warnings[str(warn["name"])] = warn
+
+    if categories is not None:
+        target_cats = [str(c) for c in categories if str(c) in by_cat_rows]
+    else:
+        target_cats = sorted(cat_warnings.keys())
+
+    entries: dict[str, dict[str, Any]] = {}
+    for cat in target_cats:
+        rows = by_cat_rows[cat]
+        metrics = active_report.get("by_category", {}).get(cat) or compute_group_metrics(rows, cfg)
+        warn = cat_warnings.get(cat)
+        reasons = warn["reasons"] if warn is not None else []
+
+        user_bigrams: Counter[str] = Counter()
+        asst_unigrams: Counter[str] = Counter()
+        asst_bigrams: Counter[str] = Counter()
+        total_user_bigrams = 0
+        total_asst_tokens = 0
+        total_asst_bigrams = 0
+
+        for rec in rows:
+            for msg in rec.get("messages", ()):
+                role = msg.get("role")
+                toks = tokenize_words(str(msg.get("content", "")))
+                if role == "user":
+                    if len(toks) >= 2:
+                        bgs = [f"{toks[i]} {toks[i + 1]}" for i in range(len(toks) - 1)]
+                        user_bigrams.update(bgs)
+                        total_user_bigrams += len(bgs)
+                elif role == "assistant":
+                    asst_unigrams.update(toks)
+                    total_asst_tokens += len(toks)
+                    if len(toks) >= 2:
+                        bgs = [f"{toks[i]} {toks[i + 1]}" for i in range(len(toks) - 1)]
+                        asst_bigrams.update(bgs)
+                        total_asst_bigrams += len(bgs)
+
+        top_user_bigrams = [
+            {
+                "bigram": bg,
+                "count": count,
+                "share": round(count / total_user_bigrams, 6) if total_user_bigrams else 0.0,
+                "record_rate": round(count / len(rows), 4) if rows else 0.0,
+            }
+            for bg, count in user_bigrams.most_common(top_k)
+        ]
+        top_asst_unigrams = [
+            {
+                "token": tok,
+                "count": count,
+                "share": round(count / total_asst_tokens, 6) if total_asst_tokens else 0.0,
+            }
+            for tok, count in asst_unigrams.most_common(top_k)
+        ]
+        top_asst_bigrams = [
+            {
+                "bigram": bg,
+                "count": count,
+                "share": round(count / total_asst_bigrams, 6) if total_asst_bigrams else 0.0,
+            }
+            for bg, count in asst_bigrams.most_common(top_k)
+        ]
+        top_openings = list(metrics["openings"]["top_openings"][:top_k])
+        top_asst_skels = list(metrics["template_skeletons"]["assistant"]["top_skeletons"][:top_k])
+        top_user_skels = list(metrics["template_skeletons"]["user"]["top_skeletons"][:top_k])
+
+        failed_metrics: list[dict[str, Any]] = []
+        action_hints: list[str] = []
+        for reason in reasons:
+            metric = str(reason["metric"])
+            val = float(reason["value"])
+            thr = float(reason["threshold"])
+            comp = str(reason["comparison"])
+            gap = round(val - thr, 6)
+            drivers: list[str] = []
+            if metric in {"assistant_distinct_1", "assistant_distinct_2", "assistant_distinct_3"}:
+                if top_asst_unigrams:
+                    toks_txt = ", ".join(f"'{x['token']}'({x['count']})" for x in top_asst_unigrams[:4])
+                    drivers.append(f"en sık asistan sözcükleri: {toks_txt}")
+                if top_asst_skels:
+                    sk = top_asst_skels[0]
+                    drivers.append(f"en sık asistan iskeleti: '{sk['skeleton']}' ({sk['share']:.1%})")
+                action_hints.append(
+                    f"{metric} +{abs(gap):.3f} artır: asistan şablon/sözcük havuzunu genişlet ve sabit kalıp sözcükleri azalt"
+                )
+            elif metric == "user_distinct_2":
+                if top_user_bigrams:
+                    bgs_txt = ", ".join(
+                        f"'{x['bigram']}'({x['count']}/{len(rows)})" for x in top_user_bigrams[:4]
+                    )
+                    drivers.append(f"en sık kullanıcı 2-gramları: {bgs_txt}")
+                if top_user_skels:
+                    sk = top_user_skels[0]
+                    drivers.append(f"en sık kullanıcı iskeleti: '{sk['skeleton']}' ({sk['share']:.1%})")
+                action_hints.append(
+                    f"user_distinct_2 +{abs(gap):.3f} artır: tekrar eden sabit kullanıcı kalıplarını çeşitlendir"
+                )
+            elif metric in {"top_opening_share", "cliche_opening_rate"}:
+                if top_openings:
+                    op_txt = ", ".join(
+                        f"'{x['opening']}'({x['count']}, {x['share']:.1%})" for x in top_openings[:3]
+                    )
+                    drivers.append(f"en sık açılışlar: {op_txt}")
+                if top_openings:
+                    action_hints.append(
+                        f"en sık açılış '{top_openings[0]['opening']}' payını {abs(gap) * 100:.1f} pp düşür (≤ {thr:.0%})"
+                    )
+            elif "skeleton" in metric:
+                if top_asst_skels:
+                    sk_txt = ", ".join(f"'{x['skeleton']}'({x['share']:.1%})" for x in top_asst_skels[:3])
+                    drivers.append(f"en sık iskeletler: {sk_txt}")
+                action_hints.append(f"{metric} değerini {abs(gap) * 100:.1f} pp düşür")
+            else:
+                drivers.append(reason["message"])
+                action_hints.append(f"{metric} eşiğini karşıla ({comp} {thr:.3f})")
+
+            failed_metrics.append({
+                "metric": metric,
+                "value": val,
+                "threshold": thr,
+                "comparison": comp,
+                "gap": gap,
+                "message": reason["message"],
+                "drivers": drivers,
+            })
+
+        nad = metrics["distinct"]["normalized_assistant"]
+        nud = metrics["distinct"]["normalized_user"]
+        entries[cat] = {
+            "category": cat,
+            "passed": len(failed_metrics) == 0,
+            "record_count": len(rows),
+            "normalized_sample_size": int(nad["effective_sample_size"]),
+            "seed": int(nad.get("seed", cfg.sample_seed)),
+            "metrics_snapshot": {
+                "norm_asst_d1": nad["distinct_1"],
+                "norm_asst_d2": nad["distinct_2"],
+                "norm_asst_d3": nad["distinct_3"],
+                "norm_user_d2": nud["distinct_2"],
+                "asst_mattr": metrics["lexical_diversity"]["assistant"]["mattr"],
+                "asst_mtld": metrics["lexical_diversity"]["assistant"]["mtld"],
+                "asst_skel_norm_repeat": metrics["template_skeletons"]["assistant"]["normalized_repeat_rate"],
+                "top_opening_share": metrics["openings"]["top1_share"],
+                "cliche_opening_rate": metrics["openings"]["cliche_rate"],
+            },
+            "failed_metrics": failed_metrics,
+            "top_drivers": {
+                "user_bigrams": top_user_bigrams,
+                "assistant_unigrams": top_asst_unigrams,
+                "assistant_bigrams": top_asst_bigrams,
+                "openings": top_openings,
+                "assistant_skeletons": top_asst_skels,
+                "user_skeletons": top_user_skels,
+            },
+            "action_hints": action_hints,
+        }
+
+    return {
+        "normalization_rule": active_report.get("normalization_rule", cfg.normalization_rule.to_dict()),
+        "failed_category_count": sum(1 for item in entries.values() if not item["passed"]),
+        "categories": entries,
+    }
+
+
+def format_category_diagnosis(diagnosis: Mapping[str, Any]) -> str:
+    """Kalan kategorilerin neden kaldığını kısa ve doğrudan aksiyon alınabilir metin olarak biçimler."""
+    rule = diagnosis.get("normalization_rule") or {}
+    cats = diagnosis.get("categories") or {}
+    header = (
+        f"Kategori Tanı Özeti (normalizasyon: N={rule.get('sample_size', DEFAULT_NORMALIZATION_RULE.sample_size)}, "
+        f"tekrar={rule.get('repeats', DEFAULT_NORMALIZATION_RULE.repeats)}, "
+        f"tohum={rule.get('seed', DEFAULT_NORMALIZATION_RULE.seed)})"
+    )
+    if not cats:
+        return f"{header}\nKalan kategori yok."
+    lines = [header]
+    for cat, item in cats.items():
+        badge = "GEÇTİ" if item["passed"] else "KALDI"
+        lines.append(f"\n[{badge}] {cat} (n={item['record_count']}, N={item['normalized_sample_size']})")
+        if not item["failed_metrics"]:
+            lines.append("  Tüm eşikler geçti.")
+            continue
+        for fm in item["failed_metrics"]:
+            need_sign = "+" if fm["comparison"] == "<" else "-"
+            lines.append(
+                f"  - {fm['metric']}: {fm['value']:.3f} ({fm['comparison']} {fm['threshold']:.3f}, "
+                f"gereken {need_sign}{abs(fm['gap']):.3f})"
+            )
+            for drv in fm["drivers"]:
+                lines.append(f"      neden: {drv}")
+        if item["action_hints"]:
+            lines.append("  hedef: " + " | ".join(item["action_hints"]))
+    return "\n".join(lines)
+
+
 def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -2352,7 +2670,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--sample-size",
         type=int,
         default=None,
-        help="Sabit N kayıtlık normalize distinct-n örneklem büyüklüğü (varsayılan: 200).",
+        help=(
+            f"Sabit N kayıtlık normalize distinct-n örneklem büyüklüğü "
+            f"(varsayılan: {DEFAULT_NORMALIZATION_RULE.sample_size})."
+        ),
+    )
+    parser.add_argument(
+        "--sample-seed",
+        type=int,
+        default=None,
+        help=f"Normalize alt örneklem için sabit tohum (varsayılan: {DEFAULT_NORMALIZATION_RULE.seed}).",
     )
     parser.add_argument(
         "--use-reference-thresholds",
@@ -2382,6 +2709,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Verilirse TASKS.md İstekler biçiminde tek satırlık [bilis → veri] bulgu satırı da yazdırır.",
     )
+    parser.add_argument(
+        "--diagnose",
+        action="store_true",
+        help="Kalan kategoriler için hangi metriğin neden kaldığını gösteren kısa tanı çıktısı üret.",
+    )
+    parser.add_argument(
+        "--diagnose-categories",
+        nargs="+",
+        default=None,
+        help="Tanı çıktısını belirtilen kategorilerle sınırla (varsayılan: kalan kategoriler).",
+    )
     args = parser.parse_args(argv)
 
     config = load_diversity_config(args.config)
@@ -2394,6 +2732,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.sample_size < 1:
             parser.error("--sample-size en az 1 olmalı")
         cfg_overrides["distinct_sample_size"] = args.sample_size
+    if args.sample_seed is not None:
+        cfg_overrides["sample_seed"] = args.sample_seed
     if cfg_overrides:
         cfg_dict = config.to_dict()
         cfg_dict.update(cfg_overrides)
@@ -2414,11 +2754,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         "config": str(args.config) if args.config else None,
     }
 
+    diagnosis: dict[str, Any] | None = None
+    if args.diagnose or args.diagnose_categories:
+        diagnosis = diagnose_categories(
+            records,
+            report,
+            categories=args.diagnose_categories,
+            config=config,
+        )
+        report["diagnosis"] = diagnosis
+
     if args.out is not None:
         _write_json_atomic(args.out, report)
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
+    elif diagnosis is not None:
+        print(format_category_diagnosis(diagnosis))
+        if args.out is not None:
+            print(f"JSON: {args.out}")
     elif args.finding_label:
         print(format_tasks_finding(report, label=args.finding_label))
     else:

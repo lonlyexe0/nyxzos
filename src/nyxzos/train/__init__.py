@@ -9,6 +9,9 @@
           tokenizer_hash="", resume=True, stop_after: int | None = None,
           on_checkpoint=None, growth_trial_hook=None) -> dict
         # stop_after: test için N adım sonra (checkpoint yazıp) çık — kesinti simülasyonu
+        # isteğe bağlı (eklemeli, varsayılan kapalı): train(..., trainable_top_layers=N, kl_to_base=λ) — SFT unutma
+        #   düzenlileştirmesi (train.regularize): yalnız üst N blok eğitilir / kayba λ·KL(taban‖model); CLI
+        #   --trainable-top-layers N --kl-to-base λ (taban = --init-from)
     # bulut yüklemesi (V5 P0.4): nyxzos.train.upload — UploadBackend/LocalDirBackend, CheckpointUploader
     #   (on_checkpoint(gen_path, state=None, tags=()) eğitim kancası; arka plan kuyruğu, A/B yuva, kilometre
     #   taşları, oturum kilidi, close(final=...)), restore_latest(backend, run, dest_root) -> dict | None

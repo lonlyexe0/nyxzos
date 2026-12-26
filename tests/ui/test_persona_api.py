@@ -33,9 +33,13 @@ def test_persona_api_patch_confidence_history_and_rollback(tmp_path):
     try:
         status, initial = _request(base + "/api/persona")
         assert status == 200 and initial["version"] == 0
+        # API üzerinden explicit=True olmadan güncelleme reddedilir
+        status, implicit_err = _request(base + "/api/persona", "PATCH",
+                                        {"style": {"length": "short"}, "interests": ["müzik"]})
+        assert status == 400 and "explicit" in implicit_err["error"]
         status, first = _request(base + "/api/persona", "PATCH",
-                                 {"style": {"length": "short"}, "interests": ["müzik"]})
-        assert status == 200 and first["preferences"]["confidence"]["style.length"] == 0.35
+                                 {"style": {"length": "short"}, "interests": ["müzik"], "explicit": True})
+        assert status == 200 and first["preferences"]["confidence"]["style.length"] == 0.95
         status, second = _request(base + "/api/persona", "PATCH",
                                   {"style": {"formality": "casual"}, "explicit": True})
         assert status == 200 and second["preferences"]["confidence"]["style.formality"] == 0.95
@@ -44,7 +48,7 @@ def test_persona_api_patch_confidence_history_and_rollback(tmp_path):
         assert rolled["preferences"]["style"]["length"] == "short"
         assert rolled["preferences"]["style"]["formality"] == "neutral"
         assert rolled["summary"]
-        status, bad = _request(base + "/api/persona", "PATCH", {"style": {"length": "endless"}})
+        status, bad = _request(base + "/api/persona", "PATCH", {"style": {"length": "endless"}, "explicit": True})
         assert status == 400 and "style.length" in bad["error"]
     finally:
         app.shutdown()

@@ -1,7 +1,7 @@
 import json
 
 from nyxzos.collect.code_tasks import (
-    _STRUCTURAL_VARIANTS, _family_specs, _make_task, augment_training_tasks, diversity_report,
+    _STRUCTURAL_VARIANTS, _family_specs, _make_task, _make_tasks, augment_training_tasks, diversity_report,
     family_novelty_report, load_extra_code_tasks, split_tasks_v5,
     generate_tasks, generate_primitive_tasks, validate_task_plan, verify_task, write_jsonl,
 )
@@ -58,7 +58,7 @@ def test_all_equivalent_structural_variants_pass_their_family_tests():
 
 def test_three_thousand_solutions_exceed_eighty_percent_unique_and_have_both_validation_modes():
     specs = _family_specs()
-    tasks = [_make_task(index, seed=43) for index in range(3000)]
+    tasks = _make_tasks(range(3000), seed=43)
     report = diversity_report(tasks)
     assert report["examples"] == 3000
     assert report["unique_solution_ratio"] >= 0.8
@@ -77,7 +77,7 @@ def test_three_thousand_solutions_exceed_eighty_percent_unique_and_have_both_val
 
 
 def test_hephaistos_has_four_turkish_templates_per_family_and_three_disjoint_heldouts():
-    tasks = [_make_task(index, seed=43) for index in range(3000)]
+    tasks = _make_tasks(range(3000), seed=43)
     assert len(_family_specs()) >= 30
     by_family = {}
     for task in tasks:
@@ -231,3 +231,53 @@ def test_training_augmentation_renames_identifiers_shuffles_instructions_and_che
     assert len({row["solution"] for row in augmented}) >= 2
     assert len({row["instruction"] for row in augmented}) >= 2
     assert all(verify_task(row, timeout=2)[0] for row in augmented)
+
+
+def test_parametric_results_require_successful_pyrun_and_literal_output(monkeypatch):
+    import pytest
+    from nyxzos.collect.code_tasks import _expected_generated_solution
+    from nyxzos.tools import pyrun
+
+    source = "def solve(x):\n    return x"
+    calls = []
+    response = {"ok": True, "tests_passed": True, "stdout": "('örnek', [2])\n", "stderr": ""}
+
+    def runner(code, tests):
+        calls.append((code, tests))
+        return response
+
+    monkeypatch.setattr(pyrun, "run_python", runner)
+    assert _expected_generated_solution(source, "a'b") == ("örnek", [2])
+
+    assert calls == [(source, """print(repr(solve("a'b")))""")]
+    response["stdout"] = "solve(1)"
+    with pytest.raises(ValueError):
+        _expected_generated_solution(source, 1)
+    response.update(ok=False, tests_passed=False, stdout="42", reddedildi=True)
+    with pytest.raises(RuntimeError):
+        _expected_generated_solution(source, 1)
+    with pytest.raises(ValueError):
+        _expected_generated_solution("import os", 1)
+    assert len(calls) == 3
+
+
+def test_batched_pyrun_uses_few_subprocesses_and_preserves_timeout():
+    import time
+    from nyxzos.collect.code_tasks import _eval_and_verify_batch_in_pyrun
+
+    # (1) 60 görev toplu pyrun ile tek alt süreçte hızlıca doğrulanmalı (< 10 sn)
+    t0 = time.perf_counter()
+    tasks = generate_tasks(60, seed=21, timeout=2.0)
+    elapsed = time.perf_counter() - t0
+    assert len(tasks) == 60
+    assert elapsed < 10.0, f"generate_tasks(60) çok yavaş: {elapsed:.2f}s"
+
+    # (2) Zaman aşımına düşen öğe toplu koşuda güvenli tekil geri dönüşle yakalanmalı (zaman aşımı korunur)
+    items = [
+        ("def solve(x):\n    return x + 1", [2], [(1, 2)]),
+        ("def solve(x):\n    while True:\n        pass", [1], [(1, 1)]),
+    ]
+    res = _eval_and_verify_batch_in_pyrun(items, timeout=0.2, verify_cases=True)
+    assert len(res) == 2
+    assert res[0]["verified"] is True and res[0]["eval"] == [(True, 3)]
+    assert res[1]["verified"] is False and res[1]["error"] == "timeout"

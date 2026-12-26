@@ -10,6 +10,7 @@ import gzip
 import hashlib
 import json
 import os
+import random
 import re
 import sys
 import tempfile
@@ -30,6 +31,13 @@ from nyxzos.data.leakage import (
 )
 from nyxzos.eval.math_verify import verify as verify_math_expr
 from nyxzos.eval.units import parse_physical_unit, same_dimension
+from nyxzos.security.pilot_exception import (
+    OWNER_PILOT_EXCEPTION_BATCHES,
+    OWNER_PILOT_EXCEPTION_FILE_SHA256,
+    OWNER_PILOT_EXCEPTION_LABEL,
+    OWNER_PILOT_EXCEPTION_RECORDS,
+    match_owner_pilot_exception,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -817,10 +825,15 @@ def _has_forbidden_model_marker(value: Any) -> bool:
     return bool(tokens & _FORBIDDEN_AUTHOR_TOKENS)
 
 
-def check_provenance_record(rec: dict[str, Any]) -> list[dict[str, str]]:
+def check_provenance_record(
+    rec: dict[str, Any],
+    *,
+    allow_owner_pilot_exception: bool = True,
+) -> list[dict[str, str]]:
     """Tek bir kaydın yazar_turu, lisans, yasak model kökeni ve kaynak tutarlılığını denetler."""
     issues: list[dict[str, str]] = []
     meta = rec.get("meta") if isinstance(rec.get("meta"), dict) else {}
+    pilot_exc = match_owner_pilot_exception(rec) if allow_owner_pilot_exception else None
 
     yazar_raw = rec.get("yazar_turu")
     yazar = str(yazar_raw).strip() if isinstance(yazar_raw, str) else ""
@@ -831,18 +844,24 @@ def check_provenance_record(rec: dict[str, Any]) -> list[dict[str, str]]:
     source_raw = rec.get("source")
     source = str(source_raw).strip() if isinstance(source_raw, str) else ""
 
+    known_pilot_v2_pending_lic = (
+        pilot_exc is not None
+        and pilot_exc["batch"] == "pilot_v2"
+        and lisans == "CC BY 4.0 (insan onayı bekliyor)"
+    )
+
     # 1) Zorunlu alanlar
     if not yazar:
         issues.append({"kind": "missing_yazar_turu", "detail": "yazar_turu alanı eksik veya boş"})
     if not lisans:
         issues.append({"kind": "missing_lisans", "detail": "lisans alanı eksik veya boş"})
     else:
-        if _PENDING_OR_UNKNOWN_LICENSE_RE.search(lisans):
+        if _PENDING_OR_UNKNOWN_LICENSE_RE.search(lisans) and not known_pilot_v2_pending_lic:
             issues.append({"kind": "invalid_or_pending_lisans", "detail": f"lisans belirsiz veya onay bekliyor: {lisans!r}"})
         if _RESTRICTIVE_LICENSE_RE.search(lisans):
             issues.append({"kind": "invalid_or_pending_lisans", "detail": f"kısıtlayıcı/uyumsuz lisans: {lisans!r}"})
 
-    # 2) Yasak model/llm/teacher kökeni
+    # 2) Yasak model/llm/teacher kökeni (yalnız 230 dondurulmuş pilot_v1/v2 kaydı sahip istisnası 2026-12-26 kapsamındadır)
     model_fields = {
         "yazar_turu": rec.get("yazar_turu"),
         "origin": rec.get("origin"),
@@ -855,7 +874,7 @@ def check_provenance_record(rec: dict[str, Any]) -> list[dict[str, str]]:
     hit_fields = [f"{k}={v!r}" for k, v in model_fields.items() if _has_forbidden_model_marker(v)]
     if rec.get("synthetic") is True and _tr_lower(yazar) != "programatik":
         hit_fields.append("synthetic=True")
-    if hit_fields:
+    if hit_fields and pilot_exc is None:
         issues.append({
             "kind": "forbidden_model_origin",
             "detail": "yasak model/LLM/teacher kökeni: " + ", ".join(hit_fields),
@@ -871,10 +890,15 @@ def check_provenance_record(rec: dict[str, Any]) -> list[dict[str, str]]:
     yazar_low = _tr_lower(yazar)
 
     # kaynak vs yazar_turu çelişkisi
+    known_pilot_v1_source = (
+        pilot_exc is not None
+        and pilot_exc["batch"] == "pilot_v1"
+        and kaynak_low in {"el-yazımı", "el-yazimi"}
+    )
     if kaynak_low and yazar_low:
         kaynak_claims_human = any(tok in kaynak_low for tok in ("el-yazımı", "el yazımı", "el-yazimi", "el yazimi", "insan yazımı"))
         kaynak_claims_prog = "programatik" in kaynak_low
-        if kaynak_claims_human and yazar_low not in {"insan", "insan_kitle", "human", "human_crowdsourced"}:
+        if kaynak_claims_human and yazar_low not in {"insan", "insan_kitle", "human", "human_crowdsourced"} and not known_pilot_v1_source:
             issues.append({
                 "kind": "source_inconsistency",
                 "detail": f"kaynak={kaynak!r} insan yazımı iddia ediyor ancak yazar_turu={yazar!r}",
@@ -930,7 +954,7 @@ def check_provenance_record(rec: dict[str, Any]) -> list[dict[str, str]]:
             "kind": "source_inconsistency",
             "detail": f"insan_onayi={insan_onayi} ile human_onayi={human_onayi} çelişiyor",
         })
-    if insan_onayi is True or human_onayi is True:
+    if (insan_onayi is True or human_onayi is True) and pilot_exc is None:
         notu = _tr_lower(str(rec.get("inceleme_notu", "")))
         onaylayan_tokens = _ascii_norm_tokens(rec.get("onaylayan"))
         if "insan incelemesi değil" in notu or (onaylayan_tokens & _LLM_APPROVER_TOKENS):
@@ -939,7 +963,11 @@ def check_provenance_record(rec: dict[str, Any]) -> list[dict[str, str]]:
                 "detail": f"insan_onayi=True ancak onaylayan={rec.get('onaylayan')!r} / inceleme notu insan incelemesi değil diyor",
             })
 
-    if str(rec.get("inceleme_durumu", "")).strip().casefold() == "onayli" and _PENDING_OR_UNKNOWN_LICENSE_RE.search(lisans):
+    if (
+        str(rec.get("inceleme_durumu", "")).strip().casefold() == "onayli"
+        and _PENDING_OR_UNKNOWN_LICENSE_RE.search(lisans)
+        and not known_pilot_v2_pending_lic
+    ):
         issues.append({
             "kind": "source_inconsistency",
             "detail": f"inceleme_durumu='onayli' ancak lisans={lisans!r} hâlâ onay bekliyor",
@@ -959,6 +987,7 @@ def audit_provenance(
     batch_manifests: Sequence[tuple[Path, Path]] = (),
     *,
     sample_limit: int = 20,
+    allow_owner_pilot_exception: bool = True,
 ) -> dict[str, Any]:
     """Tüm kayıtlarda lisans, yazar_turu, model kökeni ve kaynak tutarlılığını denetler."""
     kinds = (
@@ -979,6 +1008,8 @@ def audit_provenance(
     lisans_dist: Counter[str] = Counter()
     kaynak_dist: Counter[str] = Counter()
     seen_ids: dict[str, str] = {}
+    exempted_ids: list[str] = []
+    exempted_by_batch: Counter[str] = Counter()
 
     for rec in records:
         rid = str(rec.get("_audit_id") or rec.get("id") or "<id-yok>")
@@ -986,7 +1017,12 @@ def audit_provenance(
         lisans_dist[str(rec.get("lisans", "<eksik>"))] += 1
         kaynak_dist[str(rec.get("kaynak", "<eksik>"))] += 1
 
-        issues = check_provenance_record(rec)
+        pilot_exc = match_owner_pilot_exception(rec) if allow_owner_pilot_exception else None
+        if pilot_exc is not None:
+            exempted_ids.append(pilot_exc["pilot_id"])
+            exempted_by_batch[pilot_exc["batch"]] += 1
+
+        issues = check_provenance_record(rec, allow_owner_pilot_exception=allow_owner_pilot_exception)
         raw_id = rec.get("id")
         if isinstance(raw_id, str) and raw_id.strip():
             if raw_id in seen_ids:
@@ -1052,6 +1088,21 @@ def audit_provenance(
             "yazar_turu": dict(yazar_dist.most_common()),
             "lisans": dict(lisans_dist.most_common()),
             "kaynak": dict(kaynak_dist.most_common()),
+        },
+        "owner_exceptions": {
+            "enabled": allow_owner_pilot_exception,
+            "label": OWNER_PILOT_EXCEPTION_LABEL,
+            "batch_ids": list(OWNER_PILOT_EXCEPTION_BATCHES),
+            "pinned_record_count": len(OWNER_PILOT_EXCEPTION_RECORDS),
+            "applied_count": len(exempted_ids),
+            "applied_by_batch": dict(sorted(exempted_by_batch.items())),
+            "sample_ids": exempted_ids[:sample_limit],
+        },
+        "pilot_share": {
+            "records": len(exempted_ids),
+            "total_records": len(records),
+            "ratio": round(len(exempted_ids) / len(records), 6) if records else 0.0,
+            "by_batch": dict(sorted(exempted_by_batch.items())),
         },
         "passed": total_issues == 0,
     }
@@ -1144,7 +1195,8 @@ _NUM_OPERAND = r"\(*\s*\d+(?:[.,]\d+)?\s*\)*"
 _ARITH_EQ_RE = re.compile(
     rf"(?<![A-Za-zÇĞİÖŞÜçğıöşü\d.,])"
     rf"(?P<lhs>(?:[+\-−]\s*)?{_NUM_OPERAND}(?:\s*[+\-−×*/÷]\s*{_NUM_OPERAND})+)"
-    rf"\s*=\s*(?P<rhs>[+\-−]?\d+(?:[.,]\d+)?(?:/\d+)?)"
+    rf"(?:\s*=\s*|\s+eşittir\s+)(?P<rhs>[+\-−]?\d+(?:[.,]\d+)?(?:/\d+)?)",
+    re.IGNORECASE,
 )
 _ALGEBRAIC_PREFIX_RE = re.compile(r"[A-Za-zÇĞİÖŞÜçğıöşü]\s*[+\-−×*/÷]\s*$")
 _ISO_DATE_RE = re.compile(r"\b(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})\b")
@@ -1154,7 +1206,7 @@ _DATE_OFFSET_Q_RE = re.compile(
 )
 _TIME_OFFSET_Q_RE = re.compile(
     r"(?i)saat\s+(?P<h>\d{1,2}):(?P<m>\d{2})['’]?[a-zçğıöşü]*\s+(?P<n>\d+)\s+"
-    r"(?P<unit>dakika|dk|saat)\s+(?P<op>ekler\w*|sonra\w*|çıkar\w*|önce\w*)"
+    r"(?P<unit>dakika|dakka|dk|saat)\s+(?P<op>ekler\w*|sonra\w*|çıkar\w*|önce\w*)"
 )
 _TIME_VAL_RE = re.compile(r"\b(?P<h>\d{1,2}):(?P<m>\d{2})\b")
 
@@ -1607,6 +1659,261 @@ def load_sft_records(
     return records, jsonl_paths, parse_errors, batch_manifests
 
 
+_REQUIRED_QUALITY_GATES: tuple[str, ...] = ("sft_diversity", "sft_audit", "sft_lint")
+_SYNTH_NOTU_FILLER_RE = re.compile(
+    r"[A-ZÇĞİÖŞÜ][a-zçğıöşü]+'in\s+[A-ZÇĞİÖŞÜ][a-zçğıöşü]+'d[ae]\s+[^\n.]{2,48}?\s+notu"
+)
+
+
+def _record_category(rec: dict[str, Any], field: str = "auto") -> str:
+    if field != "auto":
+        val = rec.get(field)
+        return str(val).strip() if isinstance(val, str) and val.strip() else "bilinmiyor"
+    meta = rec.get("meta") if isinstance(rec.get("meta"), dict) else {}
+    for candidate in (
+        rec.get("producer_category"),
+        rec.get("mix_kategori"),
+        rec.get("kategori"),
+        meta.get("mix_kategori"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return "bilinmiyor"
+
+
+def _record_quality_notes(rec: dict[str, Any]) -> list[str]:
+    """İnsan/sahip örneklem incelemesi için engelleyici olmayan kalite gözlem notları üretir."""
+    notes: list[str] = []
+    messages = rec.get("messages")
+    if not isinstance(messages, list):
+        return notes
+    user_texts = [str(m.get("content", "")) for m in messages if isinstance(m, dict) and m.get("role") == "user"]
+    asst_texts = [str(m.get("content", "")) for m in messages if isinstance(m, dict) and m.get("role") == "assistant"]
+    if any(_SYNTH_NOTU_FILLER_RE.search(t) for t in asst_texts):
+        notes.append("synthetic_notu_filler")
+    if any("yalnız sonucunu" in _tr_lower(u) for u in user_texts):
+        if any(_SYNTH_NOTU_FILLER_RE.search(a) or len(a.strip()) > 60 for a in asst_texts):
+            notes.append("talimat_only_result_verbose")
+    return notes
+
+
+def _preview_text(text: str, limit: int) -> str:
+    compact = " ".join(text.split())
+    if limit <= 0 or len(compact) <= limit:
+        return compact
+    return compact[: max(1, limit - 1)] + "…"
+
+
+def _collect_leaked_ids(leakage_report: dict[str, Any] | None) -> set[str]:
+    if not isinstance(leakage_report, dict):
+        return set()
+    ids: set[str] = set()
+    for suite_ids in leakage_report.get("ngram13_sample_ids_by_suite", {}).values():
+        ids.update(str(x) for x in suite_ids)
+    j8 = leakage_report.get("jaccard_8gram", {})
+    for suite_ids in j8.get("sample_ids_by_suite", {}).values():
+        ids.update(str(x) for x in suite_ids)
+    return ids
+
+
+def build_category_sample_report(
+    records: Sequence[dict[str, Any]],
+    *,
+    per_category: int = 30,
+    seed: int = 42,
+    category_field: str = "auto",
+    leaked_ids: Iterable[str] = (),
+    preview_chars: int = 240,
+    allow_owner_pilot_exception: bool = True,
+) -> dict[str, Any]:
+    """Kategori başına sabit tohumlu rastgele örneklem (varsayılan 30/kategori) raporu üretir."""
+    if per_category < 1:
+        raise ValueError("per_category pozitif olmalı")
+
+    leaked_set = {str(x) for x in leaked_ids}
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for rec in records:
+        cat = _record_category(rec, field=category_field)
+        grouped.setdefault(cat, []).append(rec)
+
+    rng = random.Random(seed)
+    categories_out: dict[str, dict[str, Any]] = {}
+    total_sampled = 0
+    clean_sampled = 0
+    flagged_sampled = 0
+    quality_totals: Counter[str] = Counter()
+
+    for cat in sorted(grouped):
+        cat_rows = sorted(
+            grouped[cat],
+            key=lambda r: (
+                str(r.get("id") or ""),
+                str(r.get("_audit_id") or ""),
+                str(r.get("_audit_file") or ""),
+                int(r.get("_audit_line") or 0),
+            ),
+        )
+        k = min(per_category, len(cat_rows))
+        chosen = rng.sample(cat_rows, k)
+
+        style_counts: Counter[str] = Counter()
+        finding_counts: Counter[str] = Counter()
+        cat_quality_counts: Counter[str] = Counter()
+        samples_list: list[dict[str, Any]] = []
+        cat_clean = 0
+        cat_flagged = 0
+        user_char_sum = 0
+        asst_char_sum = 0
+
+        for rec in chosen:
+            rid = str(rec.get("_audit_id") or rec.get("id") or "<id-yok>")
+            messages = rec.get("messages") if isinstance(rec.get("messages"), list) else []
+            user_msgs = [str(m.get("content", "")) for m in messages if isinstance(m, dict) and m.get("role") == "user"]
+            asst_msgs = [str(m.get("content", "")) for m in messages if isinstance(m, dict) and m.get("role") == "assistant"]
+            combined = "\n".join(str(m.get("content", "")) for m in messages if isinstance(m, dict))
+            u_text = user_msgs[0] if user_msgs else ""
+            a_text = asst_msgs[-1] if asst_msgs else ""
+            user_char_sum += len(u_text)
+            asst_char_sum += len(a_text)
+
+            style = str(rec.get("assistant_style") or "belirsiz")
+            style_counts[style] += 1
+
+            pii_hits = scan_pii_text(combined)
+            pii_total = sum(pii_hits.values())
+            prov_issues = check_provenance_record(
+                rec, allow_owner_pilot_exception=allow_owner_pilot_exception
+            )
+            safety_issues = check_content_safety_record(rec)
+            factual_issues, factual_checked = check_factual_record(rec)
+            leak_hit = rid in leaked_set or str(rec.get("id") or "") in leaked_set
+            q_notes = _record_quality_notes(rec)
+            for note in q_notes:
+                cat_quality_counts[note] += 1
+                quality_totals[note] += 1
+
+            if pii_total:
+                finding_counts["pii"] += 1
+            if leak_hit:
+                finding_counts["leakage"] += 1
+            if prov_issues:
+                finding_counts["provenance"] += 1
+            if safety_issues:
+                finding_counts["content_safety"] += 1
+            if factual_issues:
+                finding_counts["factual"] += 1
+
+            rec_passed = (
+                pii_total == 0
+                and not leak_hit
+                and not prov_issues
+                and not safety_issues
+                and not factual_issues
+            )
+            if rec_passed:
+                cat_clean += 1
+            else:
+                cat_flagged += 1
+
+            samples_list.append({
+                "id": str(rec.get("id") or rid),
+                "category": cat,
+                "file": str(rec.get("_audit_file") or "<bellek>"),
+                "split": str(rec.get("split") or ""),
+                "assistant_style": style,
+                "yazar_turu": str(rec.get("yazar_turu") or ""),
+                "lisans": str(rec.get("lisans") or ""),
+                "kaynak": str(rec.get("kaynak") or ""),
+                "turns": len(messages),
+                "user_chars": len(u_text),
+                "assistant_chars": len(a_text),
+                "user_preview": _preview_text(u_text, preview_chars),
+                "assistant_preview": _preview_text(a_text, preview_chars),
+                "checks": {
+                    "passed": rec_passed,
+                    "pii_matches": pii_total,
+                    "leakage_hit": leak_hit,
+                    "provenance_issues": len(prov_issues),
+                    "content_issues": len(safety_issues),
+                    "factual_issues": len(factual_issues),
+                    "tool_verified_checks": factual_checked,
+                },
+                "quality_notes": q_notes,
+            })
+
+        total_sampled += k
+        clean_sampled += cat_clean
+        flagged_sampled += cat_flagged
+        categories_out[cat] = {
+            "total": len(cat_rows),
+            "sampled": k,
+            "clean_sampled": cat_clean,
+            "flagged_sampled": cat_flagged,
+            "style_counts": dict(sorted(style_counts.items())),
+            "avg_user_chars": round(user_char_sum / k, 1) if k else 0.0,
+            "avg_assistant_chars": round(asst_char_sum / k, 1) if k else 0.0,
+            "finding_counts": dict(sorted(finding_counts.items())),
+            "quality_note_counts": dict(sorted(cat_quality_counts.items())),
+            "samples": samples_list,
+        }
+
+    return {
+        "schema_version": "nyxzos-sft-category-sample/1",
+        "seed": seed,
+        "per_category": per_category,
+        "category_field": category_field,
+        "total_records": len(records),
+        "categories_count": len(categories_out),
+        "total_sampled": total_sampled,
+        "clean_sampled": clean_sampled,
+        "flagged_sampled": flagged_sampled,
+        "quality_note_totals": dict(sorted(quality_totals.items())),
+        "categories": categories_out,
+    }
+
+
+def format_category_sample_report(
+    sample_report: dict[str, Any],
+    *,
+    max_examples_per_category: int = 1,
+) -> str:
+    """Kategori başına sabit tohumlu rastgele örneklem raporunu okunaklı tablo olarak biçimlendirir."""
+    lines = [
+        "",
+        (
+            f"Kategori Örneklem Raporu — tohum={sample_report['seed']}, "
+            f"hedef={sample_report['per_category']}/kategori, "
+            f"{sample_report['categories_count']} kategori, "
+            f"örneklenen={sample_report['total_sampled']} "
+            f"(temiz={sample_report['clean_sampled']}, bulgulu={sample_report['flagged_sampled']})"
+        ),
+    ]
+    q_totals = sample_report.get("quality_note_totals") or {}
+    if q_totals:
+        q_str = ", ".join(f"{k}={v}" for k, v in q_totals.items())
+        lines.append(f"Kalite gözlem notları (engelleyici değil): {q_str}")
+    lines.extend([
+        "",
+        f"{'Kategori':<22} {'Toplam':>6} {'Örnek':>6} {'Temiz':>6} {'Bulgu':>6}  {'Ort.Asst':>8}  Kalite Notları",
+        f"{'-' * 22} {'-' * 6} {'-' * 6} {'-' * 6} {'-' * 6}  {'-' * 8}  {'-' * 30}",
+    ])
+    for cat, stats in sample_report["categories"].items():
+        q_notes = stats.get("quality_note_counts") or {}
+        q_text = ", ".join(f"{k}={v}" for k, v in q_notes.items()) if q_notes else "-"
+        lines.append(
+            f"{cat:<22} {stats['total']:>6} {stats['sampled']:>6} "
+            f"{stats['clean_sampled']:>6} {stats['flagged_sampled']:>6}  "
+            f"{stats['avg_assistant_chars']:>8.1f}  {q_text}"
+        )
+        for sample in stats["samples"][:max_examples_per_category]:
+            lines.append(
+                f"   [{sample['id']}] ({sample['assistant_style']}) "
+                f"U: {_preview_text(sample['user_preview'], 80)} | "
+                f"A: {_preview_text(sample['assistant_preview'], 95)}"
+            )
+    return "\n".join(lines)
+
+
 def audit_records(
     records: Sequence[dict[str, Any]],
     *,
@@ -1620,6 +1927,10 @@ def audit_records(
     sample_limit: int = 20,
     extra_suites: dict[str, list[str]] | None = None,
     extra_hash_files: Sequence[str | Path] = (),
+    sample_per_category: int = 0,
+    sample_seed: int = 42,
+    category_field: str = "auto",
+    allow_owner_pilot_exception: bool = True,
 ) -> dict[str, Any]:
     """Bellekteki SFT kayıtları üzerinde 4 boyutlu tam denetim çalıştırır."""
     pii = audit_pii(records, sample_limit=sample_limit)
@@ -1634,7 +1945,12 @@ def audit_records(
         extra_suites=extra_suites,
         extra_hash_files=extra_hash_files,
     )
-    provenance = audit_provenance(records, batch_manifests=batch_manifests, sample_limit=sample_limit)
+    provenance = audit_provenance(
+        records,
+        batch_manifests=batch_manifests,
+        sample_limit=sample_limit,
+        allow_owner_pilot_exception=allow_owner_pilot_exception,
+    )
     content = audit_content_safety(records, sample_limit=sample_limit)
 
     file_counts: Counter[str] = Counter(str(r.get("_audit_file", "<bellek>")) for r in records)
@@ -1645,7 +1961,7 @@ def audit_records(
         and provenance["passed"]
         and content["passed"]
     )
-    return {
+    report: dict[str, Any] = {
         "schema_version": 1,
         "total_records": len(records),
         "files_scanned": [str(p) for p in jsonl_paths],
@@ -1657,6 +1973,16 @@ def audit_records(
         "content_safety": content,
         "passed": passed,
     }
+    if sample_per_category > 0:
+        report["category_sample"] = build_category_sample_report(
+            records,
+            per_category=sample_per_category,
+            seed=sample_seed,
+            category_field=category_field,
+            leaked_ids=_collect_leaked_ids(leakage),
+            allow_owner_pilot_exception=allow_owner_pilot_exception,
+        )
+    return report
 
 
 def audit_sft_paths(
@@ -1669,6 +1995,10 @@ def audit_sft_paths(
     sample_limit: int = 20,
     extra_suites: dict[str, list[str]] | None = None,
     extra_hash_files: Sequence[str | Path] = (),
+    sample_per_category: int = 0,
+    sample_seed: int = 42,
+    category_field: str = "auto",
+    allow_owner_pilot_exception: bool = True,
 ) -> dict[str, Any]:
     """Verilen dosya/dizinlerdeki tüm SFT verilerini 4 boyutta denetler."""
     records, jsonl_paths, parse_errors, batch_manifests = load_sft_records(paths)
@@ -1684,6 +2014,10 @@ def audit_sft_paths(
         sample_limit=sample_limit,
         extra_suites=extra_suites,
         extra_hash_files=extra_hash_files,
+        sample_per_category=sample_per_category,
+        sample_seed=sample_seed,
+        category_field=category_field,
+        allow_owner_pilot_exception=allow_owner_pilot_exception,
     )
 
 
@@ -1693,6 +2027,55 @@ class SftAuditGateError(ValueError):
     def __init__(self, message: str, *, gate_result: dict[str, Any]) -> None:
         super().__init__(message)
         self.gate_result = gate_result
+
+
+def _check_manifest_readiness(manifest_paths: Sequence[Path]) -> list[dict[str, str]]:
+    """Parti (`batch.json`) ve paket (`package.json`) manifestlerinin ready + kalite kapılarını doğrular."""
+    issues: list[dict[str, str]] = []
+    seen: set[Path] = set()
+    for mpath in manifest_paths:
+        resolved = mpath.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        try:
+            manifest = json.loads(mpath.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            issues.append({"id": mpath.parent.name, "detail": f"manifest okunamadı: {exc}"})
+            continue
+        if not isinstance(manifest, dict):
+            issues.append({"id": mpath.parent.name, "detail": "manifest JSON nesnesi değil"})
+            continue
+
+        if mpath.name == "batch.json":
+            bid = str(manifest.get("batch_id") or mpath.parent.name)
+            gates = manifest.get("quality_gates") if isinstance(manifest.get("quality_gates"), dict) else {}
+            failed = [g for g in _REQUIRED_QUALITY_GATES if gates.get(g) != "passed"]
+            if manifest.get("ready") is not True or gates.get("ready") is not True or failed:
+                detail_parts: list[str] = []
+                if manifest.get("ready") is not True:
+                    detail_parts.append(f"ready={manifest.get('ready')!r}")
+                if gates.get("ready") is not True:
+                    detail_parts.append(f"quality_gates.ready={gates.get('ready')!r}")
+                if failed:
+                    detail_parts.append("kapılar=" + ",".join(f"{g}:{gates.get(g, 'eksik')}" for g in failed))
+                issues.append({"id": bid, "detail": "parti ready değil: " + "; ".join(detail_parts)})
+        elif mpath.name == "package.json":
+            approved_batches = manifest.get("approved_batches")
+            if isinstance(approved_batches, list):
+                for entry in approved_batches:
+                    if not isinstance(entry, dict):
+                        issues.append({"id": mpath.parent.name, "detail": "approved_batches girdisi geçersiz"})
+                        continue
+                    bid = str(entry.get("batch_id") or "<parti>")
+                    gates = entry.get("quality_gates") if isinstance(entry.get("quality_gates"), dict) else {}
+                    failed = [g for g in _REQUIRED_QUALITY_GATES if gates.get(g) != "passed"]
+                    if entry.get("ready") is not True or gates.get("ready") is not True or failed:
+                        issues.append({
+                            "id": bid,
+                            "detail": f"paket içindeki parti ready değil (ready={entry.get('ready')!r}, failed={failed})",
+                        })
+    return issues
 
 
 def gate_sft_package(
@@ -1705,23 +2088,32 @@ def gate_sft_package(
     raise_on_fail: bool = True,
     sample_limit: int = 20,
     repo_root: Path = REPO_ROOT,
+    batch_manifests: Sequence[str | Path] = (),
+    allow_owner_pilot_exception: bool = True,
 ) -> dict[str, Any]:
-    """`sft-package` son kapı sözleşmesi: bellek içi son satırlar veya paket dizini/dosyasını denetler.
+    """`sft-package` son kapı sözleşmesi: bellek içi son satırlar veya paket/parti dizinini denetler.
 
     Başarısız olursa (varsayılan `raise_on_fail=True`) `SftAuditGateError` (ValueError alt sınıfı)
     fırlatır; başarılı olursa `{"passed": True, "summary": {...}, "report": {...}}` döndürür.
     `summary` doğrudan `package.json["sft_audit"]` içine gömülecek kompakt JSON sözlüğüdür.
     """
     extra_hashes: tuple[str | Path, ...] = (eval_hash_path,) if eval_hash_path is not None else ()
+    manifest_paths_to_check: list[Path] = [Path(m).expanduser() for m in batch_manifests]
     if isinstance(rows_or_path, (str, Path)):
-        report = audit_sft_paths(
-            [rows_or_path],
+        records, jsonl_paths, parse_errors, discovered_manifests = load_sft_records([rows_or_path])
+        manifest_paths_to_check.extend(mpath for mpath, _rpath in discovered_manifests)
+        report = audit_records(
+            records,
+            jsonl_paths=jsonl_paths,
+            parse_errors=parse_errors,
+            batch_manifests=discovered_manifests,
             jaccard_threshold=jaccard_threshold,
             include_hephaistos=include_hephaistos,
             exam_dir=exam_dir,
             repo_root=repo_root,
             sample_limit=sample_limit,
             extra_hash_files=extra_hashes,
+            allow_owner_pilot_exception=allow_owner_pilot_exception,
         )
     else:
         normalized_rows: list[dict[str, Any]] = []
@@ -1741,7 +2133,10 @@ def gate_sft_package(
             repo_root=repo_root,
             sample_limit=sample_limit,
             extra_hash_files=extra_hashes,
+            allow_owner_pilot_exception=allow_owner_pilot_exception,
         )
+
+    readiness_issues = _check_manifest_readiness(manifest_paths_to_check)
 
     pii = report["pii"]
     leak = report["leakage"]
@@ -1755,14 +2150,19 @@ def gate_sft_package(
     for suite_ids in j8["sample_ids_by_suite"].values():
         leak_ids.extend(suite_ids)
     leak_ids = list(dict.fromkeys(leak_ids))[:sample_limit]
+    readiness_ids = list(dict.fromkeys(item["id"] for item in readiness_issues))[:sample_limit]
 
+    owner_exc = prov.get("owner_exceptions", {})
+    pilot_share = prov.get("pilot_share", {"records": 0, "total_records": int(report["total_records"]), "ratio": 0.0, "by_batch": {}})
+    gate_passed = bool(report["passed"]) and len(readiness_issues) == 0
     summary = {
         "schema_version": "nyxzos-sft-audit-gate/1",
-        "passed": bool(report["passed"]),
+        "passed": gate_passed,
         "total_records": int(report["total_records"]),
         "exam_dir_loaded": bool(leak["exam_dir_loaded"]),
         "counts": {
             "parse_errors": len(report["parse_errors"]),
+            "batch_not_ready": len(readiness_issues),
             "pii": int(pii["affected_records"]),
             "leakage_canonical": int(leak["canonical_audit_leakage"]["matches"]),
             "leakage_13gram": int(leak["ngram13_total_matches"]),
@@ -1771,19 +2171,34 @@ def gate_sft_package(
             "content_safety": int(cont["total_issues"]),
         },
         "tool_verified_checks": dict(cont["tool_verified_checks"]),
+        "owner_exceptions": {
+            "enabled": bool(owner_exc.get("enabled", allow_owner_pilot_exception)),
+            "label": str(owner_exc.get("label", OWNER_PILOT_EXCEPTION_LABEL)),
+            "applied_count": int(owner_exc.get("applied_count", 0)),
+            "applied_by_batch": dict(owner_exc.get("applied_by_batch", {})),
+        },
+        "pilot_share": dict(pilot_share),
         "sample_ids": {
+            "batch_not_ready": readiness_ids,
             "pii": list(pii["sample_ids"][:sample_limit]),
             "leakage": leak_ids,
             "provenance": list(prov["sample_ids"][:sample_limit]),
             "content_safety": list(cont["sample_ids"][:sample_limit]),
         },
     }
-    result = {"passed": summary["passed"], "summary": summary, "report": report}
+    result = {
+        "passed": summary["passed"],
+        "summary": summary,
+        "report": report,
+        "batch_readiness_issues": readiness_issues,
+    }
 
     if raise_on_fail and not summary["passed"]:
         reasons: list[str] = []
         if summary["counts"]["parse_errors"]:
             reasons.append(f"parse_errors={summary['counts']['parse_errors']}")
+        if summary["counts"]["batch_not_ready"]:
+            reasons.append(f"ready_degil={summary['counts']['batch_not_ready']} ({','.join(readiness_ids[:3])})")
         if summary["counts"]["pii"]:
             reasons.append(f"pii={summary['counts']['pii']} ({','.join(summary['sample_ids']['pii'][:3])})")
         leak_sum = (
@@ -1851,6 +2266,15 @@ def format_report_table(report: dict[str, Any], *, max_ids: int = 5) -> str:
         f"{'3) Lisans / Kaynak':<30} {'GEÇTİ' if prov['passed'] else 'BULGU':<8} {prov['total_issues']:>8}  "
         f"etkilenen={prov['affected_records']} | {_ids_str(prov['sample_ids'])}"
     )
+    owner_exc = prov.get("owner_exceptions") or {}
+    if owner_exc.get("applied_count", 0) > 0:
+        pilot_share = prov.get("pilot_share") or {}
+        by_b = ", ".join(f"{k}={v}" for k, v in sorted((owner_exc.get("applied_by_batch") or {}).items()))
+        ratio_pct = 100.0 * float(pilot_share.get("ratio", 0.0))
+        lines.append(
+            f"   - istisna:{owner_exc.get('label', OWNER_PILOT_EXCEPTION_LABEL):<18} {'İSTİSNA':<8} "
+            f"{owner_exc['applied_count']:>8}  {by_b} (pilot payı=%{ratio_pct:.2f}, yazar_turu=model-taslak)"
+        )
     for kind, cnt in prov["counts"].items():
         if cnt:
             lines.append(f"   - kaynak:{kind:<18} {'BULGU':<8} {cnt:>8}  {_ids_str(prov['sample_ids_by_kind'][kind])}")
@@ -1888,12 +2312,37 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--exam-dir", type=Path, help="İsteğe bağlı sınav dizini (yoksa NYXZOS_EXAM_DIR kullanılır)")
     parser.add_argument("--eval-hashes", action="append", type=Path, default=[], help="Ek SHA-256 sınav/eval hash dosyası")
     parser.add_argument("--no-hephaistos", action="store_true", help="Hephaistos test aileleri taramasını atla")
+    parser.add_argument(
+        "--sample-per-category",
+        type=int,
+        default=0,
+        help="Kategori başına sabit tohumlu rastgele örneklem sayısı (ör. 30; 0=kapalı)",
+    )
+    parser.add_argument("--sample-seed", type=int, default=42, help="Kategori örneklemi için sabit rastgele tohum (varsayılan: 42)")
+    parser.add_argument(
+        "--category-field",
+        type=str,
+        default="auto",
+        help="Örneklem gruplama alanı (auto: producer_category→mix_kategori→kategori)",
+    )
+    parser.add_argument("--sample-out", type=Path, help="İsteğe bağlı kategori örneklem JSON raporu çıktı yolu")
+    parser.add_argument(
+        "--no-owner-pilot-exception",
+        action="store_true",
+        help="pilot_v1/v2 için 2026-12-26 sahip istisnasını devre dışı bırak (sıkı pilotsuz ablasyon kipi)",
+    )
     args = parser.parse_args(argv)
 
     if not 0.0 < args.jaccard_threshold <= 1.0:
         parser.error("--jaccard-threshold (0, 1] aralığında olmalı")
     if args.sample_ids < 1:
         parser.error("--sample-ids pozitif olmalı")
+    if args.sample_per_category < 0:
+        parser.error("--sample-per-category negatif olamaz")
+
+    effective_sample_n = args.sample_per_category
+    if args.sample_out is not None and effective_sample_n == 0:
+        effective_sample_n = 30
 
     try:
         report = audit_sft_paths(
@@ -1903,12 +2352,24 @@ def main(argv: list[str] | None = None) -> int:
             exam_dir=args.exam_dir,
             sample_limit=args.sample_ids,
             extra_hash_files=tuple(args.eval_hashes),
+            sample_per_category=effective_sample_n,
+            sample_seed=args.sample_seed,
+            category_field=args.category_field,
+            allow_owner_pilot_exception=not args.no_owner_pilot_exception,
         )
     except (FileNotFoundError, ValueError) as exc:
         print(f"Hata: {exc}", file=sys.stderr)
         return 2
 
     print(format_report_table(report))
+    if "category_sample" in report:
+        print(format_category_sample_report(report["category_sample"]))
+        if args.sample_out is not None:
+            args.sample_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sample_out.write_text(
+                json.dumps(report["category_sample"], ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

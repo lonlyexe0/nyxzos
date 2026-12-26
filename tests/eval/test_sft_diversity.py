@@ -8,9 +8,14 @@ from pathlib import Path
 import pytest
 
 from nyxzos.eval.sft_diversity import (
+    DEFAULT_NORMALIZATION_RULE,
+    DEFAULT_NORMALIZED_SAMPLE_REPEATS,
+    DEFAULT_NORMALIZED_SAMPLE_SIZE,
+    DEFAULT_SAMPLE_SEED,
     DEFAULT_TOPIC_POOL,
     STYLE_LABELS,
     DiversityConfig,
+    NormalizationRule,
     analyze_sft_diversity,
     classify_reply_style,
     compile_topic_pool,
@@ -18,8 +23,10 @@ from nyxzos.eval.sft_diversity import (
     compute_mattr,
     compute_mattr_ngrams,
     compute_mtld,
+    diagnose_categories,
     extract_opening,
     extract_sentence_skeletons,
+    format_category_diagnosis,
     format_summary,
     format_tasks_finding,
     load_diversity_config,
@@ -678,5 +685,122 @@ def test_fixed_n_normalized_distinct_and_reference_calibration(tmp_path: Path, c
     assert out_obj["reference_calibration"]["applied_to_warnings"] is True
     assert out_obj["reference_calibration"]["oasst_included"] is True
     assert out_obj["config"]["distinct_sample_size"] == 12
+
+
+def test_single_normalization_rule_and_category_pass_fail_report(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Varsayılan tek ortak normalizasyon kuralı: kategori başına N=200, sabit tohum=42.
+    assert DEFAULT_NORMALIZATION_RULE.sample_size == 200
+    assert DEFAULT_NORMALIZATION_RULE.repeats == 5
+    assert DEFAULT_NORMALIZATION_RULE.seed == 42
+    assert DEFAULT_NORMALIZED_SAMPLE_SIZE == DEFAULT_NORMALIZATION_RULE.sample_size
+    assert DEFAULT_NORMALIZED_SAMPLE_REPEATS == DEFAULT_NORMALIZATION_RULE.repeats
+    assert DEFAULT_SAMPLE_SEED == DEFAULT_NORMALIZATION_RULE.seed
+
+    cfg = DiversityConfig()
+    assert cfg.normalization_rule == DEFAULT_NORMALIZATION_RULE
+    assert cfg.distinct_sample_size == DEFAULT_NORMALIZATION_RULE.sample_size
+    assert cfg.distinct_sample_repeats == DEFAULT_NORMALIZATION_RULE.repeats
+    assert cfg.sample_seed == DEFAULT_NORMALIZATION_RULE.seed
+
+    # Aynı tohumda belirlenimci, farklı tohumda farklı alt örneklem indeksleri.
+    rule_a = NormalizationRule(sample_size=10, repeats=3, seed=7)
+    rule_b = NormalizationRule(sample_size=10, repeats=3, seed=7)
+    rule_c = NormalizationRule(sample_size=10, repeats=3, seed=99)
+    assert rule_a.subsample_indices(30) == rule_b.subsample_indices(30)
+    assert rule_a.subsample_indices(30) != rule_c.subsample_indices(30)
+    assert rule_a.subsample_indices(6) == ([0, 1, 2, 3, 4, 5],)
+    assert rule_a.subsample_indices(0) == ()
+
+    rep = _repetitive_records(12, category="matematik-aciklama", producer="sablon_bot")
+    div = _diverse_records(category="gundelik", producer="pilot_insan", is_pilot=False)
+    report = analyze_sft_diversity(rep + div, auto_detect_pilot=False)
+
+    assert report["normalization_rule"] == DEFAULT_NORMALIZATION_RULE.to_dict()
+    assert report["overall"]["distinct"]["normalized_assistant"]["seed"] == DEFAULT_NORMALIZATION_RULE.seed
+    assert report["category_status"]["gundelik"]["passed"] is True
+    assert report["category_status"]["gundelik"]["warning_count"] == 0
+    assert report["category_status"]["matematik-aciklama"]["passed"] is False
+    assert report["category_status"]["matematik-aciklama"]["warning_count"] > 0
+    assert report["category_status"]["matematik-aciklama"]["sample_size"] == 200
+    assert report["category_status"]["matematik-aciklama"]["seed"] == 42
+
+    summary = format_summary(report)
+    assert "normalizasyon: N=200, tekrar=5, tohum=42" in summary
+    assert "[GEÇTİ] gundelik" in summary
+    assert "[KALDI] matematik-aciklama" in summary
+
+    data_file = _write_jsonl(tmp_path / "mix.jsonl", rep + div)
+    rc = main(["--data", str(data_file), "--sample-size", "10", "--sample-seed", "123", "--json"])
+    assert rc == 0
+    cli_report = json.loads(capsys.readouterr().out)
+    assert cli_report["normalization_rule"]["sample_size"] == 10
+    assert cli_report["normalization_rule"]["seed"] == 123
+    assert cli_report["category_status"]["gundelik"]["seed"] == 123
+
+
+def test_diagnose_categories_explains_failing_metrics_and_cli_diagnose(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rep = _repetitive_records(12, category="matematik-aciklama", producer="sablon_bot")
+    low_d = [
+        _make_record(
+            f"lowd-{i}",
+            "Bu sohbet içinde hatırla: yanıt tercihim kısa olsun, az önce söylediğim adım neydi?",
+            "Tamam, not aldım; bu sohbet için yanıt notu kaydedildi.",
+            category="baglam-hatirlama",
+            producer="sablon_bot",
+        )
+        for i in range(30)
+    ]
+    div = _diverse_records(category="gundelik", producer="pilot_insan", is_pilot=False)
+    rows = rep + low_d + div
+
+    report = analyze_sft_diversity(rows, auto_detect_pilot=False)
+    diag = diagnose_categories(rows, report)
+    assert diag["failed_category_count"] == 2
+    assert set(diag["categories"].keys()) == {"matematik-aciklama", "baglam-hatirlama"}
+
+    mat_entry = diag["categories"]["matematik-aciklama"]
+    assert mat_entry["passed"] is False
+    mat_failed = {fm["metric"] for fm in mat_entry["failed_metrics"]}
+    assert "assistant_skeleton_repeat_rate" in mat_failed
+    assert "top_opening_share" in mat_failed
+    assert mat_entry["top_drivers"]["openings"][0]["opening"] == "tabii"
+
+    ctx_entry = diag["categories"]["baglam-hatirlama"]
+    assert ctx_entry["passed"] is False
+    ctx_failed = {fm["metric"] for fm in ctx_entry["failed_metrics"]}
+    assert "assistant_distinct_1" in ctx_failed
+    assert "user_distinct_2" in ctx_failed
+    assert ctx_entry["top_drivers"]["user_bigrams"]
+    assert ctx_entry["top_drivers"]["assistant_unigrams"]
+    assert ctx_entry["action_hints"]
+
+    text = format_category_diagnosis(diag)
+    assert "Kategori Tanı Özeti" in text
+    assert "[KALDI] matematik-aciklama" in text
+    assert "[KALDI] baglam-hatirlama" in text
+    assert "neden:" in text
+    assert "hedef:" in text
+
+    data_file = _write_jsonl(tmp_path / "diag_mix.jsonl", rows)
+    rc = main(["--data", str(data_file), "--diagnose"])
+    assert rc == 0
+    cli_out = capsys.readouterr().out
+    assert "[KALDI] matematik-aciklama" in cli_out
+    assert "[KALDI] baglam-hatirlama" in cli_out
+    assert "gundelik" not in cli_out
+
+    # Seçili kategori (geçmiş olan) istendiğinde de tanı raporu döner.
+    rc2 = main(["--data", str(data_file), "--diagnose-categories", "gundelik", "--json"])
+    assert rc2 == 0
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed["diagnosis"]["categories"]["gundelik"]["passed"] is True
+
+
 
 

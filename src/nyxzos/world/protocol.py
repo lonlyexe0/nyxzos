@@ -212,7 +212,13 @@ class StdioTransport:
 class TcpTransport(StdioTransport):
     """TCP üzerinden satır mesajları (Unity sunucusuna istemci). Bağlantı yalnız açıkça kurulunca açılır."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 7777, timeout: float = 10.0):
+    LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 7777, timeout: float = 10.0, *,
+                 allow_remote: bool = False):
+        """Varsayılan yalnız yerel döngü (127.0.0.1/::1/localhost); uzak host açık allow_remote=True ister."""
+        if not allow_remote and str(host).strip().lower() not in self.LOOPBACK:
+            raise ValueError(f"TcpTransport: uzak host '{host}' için açık allow_remote=True gerekli")
         self.sock = socket.create_connection((host, port), timeout=timeout)
         f = self.sock.makefile("rw", encoding="utf-8", newline="\n")
         super().__init__(f, f)

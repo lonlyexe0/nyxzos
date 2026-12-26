@@ -354,7 +354,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
           position_info: dict | None = None, fresh: bool = False, divergence: str = "raise",
           max_nonfinite_skips: int = 20, val_spike_factor: float | None = 1.5, max_rollbacks: int = 3,
           fsdp: str | None = None, reshard: bool = False, ema_decay: float | None = None,
-          ema_dir=None) -> dict:
+          ema_dir=None, trainable_top_layers: int | None = None, kl_to_base: float = 0.0) -> dict:
     """init_from: ince ayar için ebeveyn run dizini veya gen-* nesli. Yalnız `out_dir`'de devam
     edilecek checkpoint YOKSA kullanılır: ağırlıklar (ve mimari) ebeveynden, optimizer/adım/veri
     imleci sıfırdan; state.json'a "parent" kaydı ve ebeveynin growth_history'si yazılır.
@@ -368,6 +368,9 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
     (abacus_positions satır); abacus_rand_offset K > 0 → eğitim adımlarında örnek başına 0..K basamak
     indeksi ofseti (eval'de 0). Devam/ebeveyn checkpoint'i abacus taşıyorsa kendiliğinden kurulur.
     nope=True → RoPE kapalı (model.disable_rope; checkpoint'ten de kurulur).
+    trainable_top_layers N / kl_to_base λ (SFT unutma düzenlileştirmesi, train.regularize; varsayılan kapalı):
+    yalnız en üst N blok + son norm eğitilir / eğitim kaybına λ·KL(taban ‖ model) eklenir (taban = init_from
+    ebeveyni; devamda state.parent'tan). İkisi de train_options'a yazılır, devamda aynı olmalı.
     Örnekleme seçenekleri (rand_pos_offset, rand_pos_mode, abacus_rand_offset) state.json "train_options"a
     yazılır; devamda verilmezse (None) kayıttan geri yüklenir, kayıttan farklı verilirse ValueError (sessiz
     dağılım değişimi yerine). Kayıt yoksa (eski checkpoint) varsayılan 0 / "offset"."""
@@ -508,6 +511,28 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
 
         fsdp_wrap(model, strategy=fsdp, mixed_bf16=train_cfg.dtype == "bfloat16" and device.startswith("cuda"),
                   device_type="cuda" if device.startswith("cuda") else "cpu")
+    reg_opts = {"trainable_top_layers": trainable_top_layers, "kl_to_base": float(kl_to_base or 0.0)}
+    for k, v in reg_opts.items():
+        if ckpt is not None and k in saved_opts and saved_opts[k] != v:
+            raise ValueError(f"devam: {k}={v!r} checkpoint'teki {saved_opts[k]!r} ile uyuşmuyor (yeni out_dir kullanın)")
+    if trainable_top_layers is not None or reg_opts["kl_to_base"] > 0:
+        if fsdp is not None or distributed:
+            raise NotImplementedError("trainable_top_layers / kl_to_base yalnız tek süreçte destekleniyor")
+        from nyxzos.train import regularize
+
+        if trainable_top_layers is not None:
+            regularize.freeze_lower_layers(model, int(trainable_top_layers))
+        if reg_opts["kl_to_base"] > 0:
+            base_src = parent_ckpt
+            if base_src is None and ckpt is not None:
+                prior_parent = json.loads((ckpt / CKPT_STATE).read_text(encoding="utf-8")).get("parent") or {}
+                base_src = Path(prior_parent["path"]) if prior_parent.get("path") else None
+            if base_src is None:
+                raise ValueError("kl_to_base için init_from (taban ebeveyn) gerekli")
+            base_model = Transformer(model_cfg).to(device)
+            prepare_model_for_checkpoint(base_model, base_src)
+            load_checkpoint(base_src, base_model, None)
+            regularize.attach_kl_to_base(model, base_model, reg_opts["kl_to_base"])
     optimizer = make_optimizer(model, train_cfg)
     train_model = model
     if distributed and fsdp is None:
@@ -684,7 +709,10 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                                  if model.rows is not None else {}),
                               "gradient_checkpointing": train_cfg.gradient_checkpointing,
                               "torch_compile": train_cfg.torch_compile,
-                              "position_coupling": position_info},
+                              "position_coupling": position_info,
+                              **({k: v for k, v in reg_opts.items()}
+                                 if (reg_opts["trainable_top_layers"] is not None or reg_opts["kl_to_base"] > 0)
+                                 else {})},
             "stability": stab,
             "params": model_param_counts(model),
         }

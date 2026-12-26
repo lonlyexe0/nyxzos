@@ -130,6 +130,7 @@ _SUPERSCRIPT_MAP = str.maketrans(
 )
 
 _TOKEN_RE = re.compile(r"^(?P<sym>[A-Za-zΩωçğıöşüÇĞİÖŞÜ]+)(?:\^(?P<exp>[+-]?\d+))?$")
+MAX_UNIT_RAW_LEN = 256
 
 
 @dataclass(frozen=True)
@@ -159,9 +160,10 @@ def _normalize_unit_expr(raw: str) -> str:
     s = s.replace("⁻¹", "^-1").replace("⁻²", "^-2").replace("⁻³", "^-3")
     s = s.translate(_SUPERSCRIPT_MAP)
     s = s.replace("^^", "^")
-    s = re.sub(r"\s*/\s*", "/", s)
-    s = re.sub(r"\s*\*\s*", "*", s)
+    # O(N²) geri izlemeyi önlemek için önce tüm boşlukları doğrusal olarak tek boşluğa sıkıştır.
     s = re.sub(r"\s+", " ", s)
+    s = s.replace(" / ", "/").replace(" /", "/").replace("/ ", "/")
+    s = s.replace(" * ", "*").replace(" *", "*").replace("* ", "*")
     return s.strip(" .,:;!?)]}\"'")
 
 
@@ -200,7 +202,7 @@ def _parse_product_group(group: str) -> tuple[Dim, Fraction] | None:
 
 def parse_physical_unit(unit: str | None) -> PhysicalUnit | None:
     """Metin biriminden `PhysicalUnit` döndürür; tanınmayan birimse `None` döner."""
-    if unit is None:
+    if unit is None or len(unit) > MAX_UNIT_RAW_LEN:
         return None
     expr = _normalize_unit_expr(unit)
     if not expr or len(expr) > 48:

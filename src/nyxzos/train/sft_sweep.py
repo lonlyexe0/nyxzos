@@ -292,8 +292,22 @@ def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list
             row["replay_ratio"] = replay_ratio
             writer.writerow(dict(row, actual_steps=row["train"]["step"], sft_val_loss=row["train"]["sft_val_loss"]))
 
-    eligible = [row for row in rows if row.get("status") == "complete" and
-                isinstance(row["train"]["sft_val_loss"], (int, float))]
+    def _is_finite_number(value: Any) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+    def _json_clean(value: Any) -> Any:
+        if isinstance(value, float) and not math.isfinite(value):
+            return None
+        if isinstance(value, dict):
+            return {k: _json_clean(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [_json_clean(v) for v in value]
+        return value
+
+    eligible = [
+        row for row in rows
+        if row.get("status") == "complete" and _is_finite_number(row["train"]["sft_val_loss"])
+    ]
     recommended = min(eligible, key=lambda row: row["train"]["sft_val_loss"]) if eligible else None
     report = {"schema_version": 1, "baseline_run": str(baseline_run), "model_params": params,
               "max_params": max_params, "val_text": str(val_text), "dialog_data": str(dialog_data),
@@ -303,7 +317,10 @@ def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list
               "recommendation": (None if recommended is None else {"lr": recommended["lr"],
                   "steps": recommended["steps"], "selection": "en düşük SFT val_loss; dialog-only metrics yanında incelenmeli",
                   "caution": "küçük tarama sonucu tek başına Colab ölçeğinde kalite garantisi değildir"})}
-    (out_dir / "sft_sweep.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (out_dir / "sft_sweep.json").write_text(
+        json.dumps(_json_clean(report), ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
     return report
 
 

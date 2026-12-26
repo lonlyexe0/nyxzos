@@ -43,13 +43,25 @@ def test_large_point_drop_rolls_back_only_when_wilson_decline_is_separated():
     before_ci = rate_with_wilson(3000, 3000)["wilson_95_pct"]
     after_ci = rate_with_wilson(2800, 3000)["wilson_95_pct"]
     before = {"scores": {"math:d4": 100.0}, "wilson": {"math:d4": before_ci},
-              "sample_sizes": {"math:d4": 3000}}
+              "sample_sizes": {"math:d4": 3000}, "evaluation": {"math_evaluation_id": "fixed-math"}}
     after = {"scores": {"math:d4": 2800 / 30}, "wilson": {"math:d4": after_ci},
-             "sample_sizes": {"math:d4": 3000}}
+             "sample_sizes": {"math:d4": 3000}, "evaluation": {"math_evaluation_id": "fixed-math"}}
     assert compare_package_metrics(before, after)["decision"] == "rollback"
     after["wilson"]["math:d4"] = [0.0, 100.0]
     report = compare_package_metrics(before, after)
     assert report["decision"] == "review" and report["rollback_blocked_by_wilson_overlap"] is True
+
+
+def test_missing_or_null_exam_id_returns_no_evidence_instead_of_rollback():
+    before = {"scores": {"math:d4": 90.0}, "wilson": {"math:d4": [88.0, 92.0]}, "sample_sizes": {"math:d4": 2000}}
+    after = {"scores": {"math:d4": 70.0}, "wilson": {"math:d4": [68.0, 72.0]}, "sample_sizes": {"math:d4": 2000}}
+    missing = compare_package_metrics(before, after)
+    assert missing["decision"] == "kanıt yok"
+    assert missing["accepted"] is False
+    assert missing["rollback_blocked_samples"] == ["math:d4"]
+    none_eval = compare_package_metrics({"evaluation": None, **before}, {"evaluation": None, **after})
+    assert none_eval["decision"] == "kanıt yok"
+    assert none_eval["rollback_blocked_samples"] == ["math:d4"]
 
 
 def test_forgetting_package_reports_gain_retention_ppl_repeat_and_wilson():

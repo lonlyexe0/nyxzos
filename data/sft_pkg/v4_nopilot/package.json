@@ -1,0 +1,152 @@
+{
+  "approved_batches": [
+    {
+      "batch_id": "batch_e526ecc62602eab7",
+      "producer_version": "sft-gen-v8",
+      "quality_gates": {
+        "ready": true,
+        "sft_audit": "passed",
+        "sft_diversity": "passed",
+        "sft_lint": "passed"
+      },
+      "ready": true,
+      "records": 6000,
+      "review_sample_count": 180,
+      "review_status": "pending"
+    },
+    {
+      "batch_id": "batch_929207d8d6c256e6",
+      "producer_version": "sft-gen-v7",
+      "quality_gates": {
+        "ready": true,
+        "sft_audit": "passed",
+        "sft_diversity": "passed",
+        "sft_lint": "passed"
+      },
+      "ready": true,
+      "records": 1800,
+      "review_sample_count": 54,
+      "review_status": "pending"
+    }
+  ],
+  "approved_pilot_files": {},
+  "category_counts": {
+    "baglam-hatirlama": 780,
+    "belirsizlik": 780,
+    "cok-turlu": 780,
+    "deyim": 428,
+    "gundelik": 428,
+    "hata-duzeltme": 428,
+    "mantik": 428,
+    "matematik-aciklama": 429,
+    "soru-cevap": 780,
+    "talimat": 429
+  },
+  "content_sha256": "f90f94a0b2a12b0b8a016097f27a54252b5ef78e93b79ff363728a95a8072852",
+  "eval_hash_file": "tests/fixtures/eval_v5/hashes.txt",
+  "family_overlap_count": 0,
+  "file": "sft_training.jsonl.gz",
+  "human_approval_required": true,
+  "oasst": null,
+  "owner_approval_pending": true,
+  "package_id": "sftpkg-e8eb0930625a021a3645",
+  "pii_findings": 0,
+  "pilot": {
+    "by_batch": {},
+    "enabled": false,
+    "exception_id": null,
+    "files": {},
+    "ids": [],
+    "owner_exception": null,
+    "records": 0,
+    "share": 0.0,
+    "supervised_tokens": 0,
+    "token_share": 0.0,
+    "token_unit": "byte_format_chat",
+    "tokens": 0,
+    "total_supervised_tokens": 1232173,
+    "total_tokens": 2507388,
+    "yazar_turu": null
+  },
+  "producer_version": "sft-package-v1",
+  "records": 5690,
+  "schema_version": "nyxzos-sft-package/1",
+  "sft_audit": {
+    "benchmark_short_lines": 268,
+    "counts": {
+      "batch_not_ready": 0,
+      "content_safety": 0,
+      "leakage_13gram": 0,
+      "leakage_8gram_jaccard": 0,
+      "leakage_canonical": 0,
+      "parse_errors": 0,
+      "pii": 0,
+      "provenance": 0
+    },
+    "exam_dir_loaded": false,
+    "ngram13_by_suite": {
+      "benchmark": 0,
+      "chain": 0,
+      "eval_v5": 0,
+      "routing": 0,
+      "world": 0
+    },
+    "ngram8_benchmark_short": 0,
+    "owner_exceptions": {
+      "applied_by_batch": {},
+      "applied_count": 0,
+      "enabled": false,
+      "label": "sahip istisnası 2026-12-26"
+    },
+    "passed": true,
+    "pilot_share": {
+      "by_batch": {},
+      "ratio": 0.0,
+      "records": 0,
+      "total_records": 5690
+    },
+    "sample_ids": {
+      "batch_not_ready": [],
+      "content_safety": [],
+      "leakage": [],
+      "pii": [],
+      "provenance": []
+    },
+    "schema_version": "nyxzos-sft-audit-gate/1",
+    "suite_sizes": {
+      "benchmark": 720,
+      "chain": 397,
+      "eval_v5": 3144,
+      "exam": 0,
+      "hephaistos": 0,
+      "routing": 1252,
+      "world": 600
+    },
+    "tool_verified_checks": {
+      "datetime": 296,
+      "math": 974,
+      "unit": 185
+    },
+    "total_records": 5690
+  },
+  "sha256": "e8eb0930625a021a364564e863940e70d0b21d730b924a4c76f746ca33675067",
+  "size_bytes": 1207028,
+  "source_license_counts": {
+    "NYXZOS programatik Türkçe SFT üreticisi|CC0-1.0": 5690
+  },
+  "sources": [
+    {
+      "kaynak": "NYXZOS programatik Türkçe SFT üreticisi",
+      "lisans": "CC0-1.0",
+      "records": 5690,
+      "yazar_turu": "programatik"
+    }
+  ],
+  "split_counts": {
+    "train": 5291,
+    "val": 399
+  },
+  "supervised_tokens": 1232173,
+  "token_unit": "byte_format_chat",
+  "tokens": 2507388
+}

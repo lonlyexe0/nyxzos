@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import ast
+import operator
 import hashlib
 import json
 import os
@@ -554,21 +556,39 @@ def _gen_word_multi_tr(rng: random.Random, max_digits: int, template_id: int | N
             "origin": "programatik", "family_id": f"word_multi_tr:t{tid}:s{len(steps)}"}
 
 
-def verify_word_multi_sympy(problem: dict[str, Any]) -> bool:
-    """Bağımsız test/denetim yardımcısı: tüm ara işlemleri SymPy ile yeniden hesaplar."""
-    import sympy
+def _step_value(expression: str) -> Fraction:
+    """Üretecin dört işlemini sınırlı boyutta, tam kesirlerle hesapla."""
+    if not isinstance(expression, str) or len(expression) > 128 or not re.fullmatch(r"[0-9 +*/()-]+", expression):
+        raise ValueError("Geçersiz işlem")
+    operations = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 
+    def visit(node: ast.expr) -> Fraction:
+        if isinstance(node, ast.Constant) and type(node.value) is int:
+            return Fraction(node.value)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            val = visit(node.operand)
+            return -val if isinstance(node.op, ast.USub) else val
+        if isinstance(node, ast.BinOp) and type(node.op) in operations:
+            return operations[type(node.op)](visit(node.left), visit(node.right))
+        raise ValueError("Desteklenmeyen işlem")
+
+    return visit(ast.parse(expression.strip(), mode="eval").body)
+
+
+def verify_word_multi_sympy(problem: dict[str, Any]) -> bool:
+    """Eski API adı korunur. Serbest metin SymPy ayrıştırıcısına verilmez."""
     steps = problem.get("intermediate_steps")
     if not isinstance(steps, list) or not 2 <= len(steps) <= 5:
         return False
     try:
         for step in steps:
-            actual = sympy.sympify(step["expression"], rational=True)
-            expected = sympy.Rational(str(step["result"]))
-            if sympy.simplify(actual - expected) != 0:
+            result = str(step["result"])
+            if len(result) > 128 or not re.fullmatch(r"-?[0-9]+(?:/[0-9]+)?", result):
+                return False
+            if _step_value(step["expression"]) != Fraction(result):
                 return False
         return str(steps[-1]["result"]) == str(problem.get("answer"))
-    except (KeyError, TypeError, ValueError, sympy.SympifyError, ZeroDivisionError):
+    except (KeyError, TypeError, ValueError, SyntaxError, ZeroDivisionError):
         return False
 
 

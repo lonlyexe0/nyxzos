@@ -26,13 +26,17 @@ def test_sft_gen_builds_diverse_linted_5000_record_batch(tmp_path):
     assert all("\u0307" not in "".join(m["content"] for m in row["messages"]) for row in records)
     assert all(validate_pilot_record(row) is None and lint_record(row)["status"] == "geçti" for row in records)
     assert all(GSM8K_CANARY_GUID not in json.dumps(row, ensure_ascii=False) for row in records)
-    context = next(row for row in records if row["producer_category"] == "baglam-hatirlama")
-    assert len(context["messages"]) == 4
-    long_context = next(row for row in records if row["producer_category"] == "cok-turlu")
-    assert 3 <= len(long_context["messages"]) // 2 <= 5
+    context_rows = [row for row in records if row["producer_category"] == "baglam-hatirlama"]
+    assert context_rows and all(2 <= len(row["messages"]) // 2 <= 3 for row in context_rows)
+    assert {len(row["messages"]) // 2 for row in context_rows} == {2, 3}
+    long_context_rows = [row for row in records if row["producer_category"] == "cok-turlu"]
+    assert long_context_rows and all(3 <= len(row["messages"]) // 2 <= 5 for row in long_context_rows)
+    assert {len(row["messages"]) // 2 for row in long_context_rows} == {3, 4, 5}
+    long_context = long_context_rows[0]
     assert long_context["messages"][-1]["role"] == "assistant"
-    assert long_context["messages"][-1]["content"].rsplit(": ", 1)[-1].rstrip(".") in \
-        long_context["messages"][0]["content"] + long_context["messages"][1]["content"]
+    turn1_tokens = set(tr_lower(long_context["messages"][0]["content"]).split())
+    recall_tokens = [w.strip(".,!?;:()") for w in tr_lower(long_context["messages"][-1]["content"]).split()]
+    assert any(len(w) >= 3 and w in turn1_tokens for w in recall_tokens)
     logic_rows = [row for row in records if row["producer_category"] == "mantik"]
     assert logic_rows and all("çık" in row["messages"][-1]["content"].casefold()
                               or "sıra:" in row["messages"][-1]["content"].casefold()
@@ -95,7 +99,7 @@ def test_producer_version_writes_new_batches_without_mutating_old_party(tmp_path
     manifest = write_batch(output, 20, seed=93)
     record_bytes = (output / "conversations.jsonl").read_bytes()
     manifest_bytes = (output / "batch.json").read_bytes()
-    assert manifest["producer_version"] == PRODUCER_VERSION == "sft-gen-v5"
+    assert manifest["producer_version"] == PRODUCER_VERSION == "sft-gen-v8"
     with pytest.raises(FileExistsError):
         write_batch(output, 20, seed=94)
     assert (output / "conversations.jsonl").read_bytes() == record_bytes
@@ -143,3 +147,171 @@ def test_sft_gen_hash_registry_seeds_old_batches_without_mutating_them(tmp_path)
     assert len(registry.read_text().splitlines()) == len(hashes)
     assert "f" * 64 not in hashes
     assert (tmp_path / "batch_001" / "conversations.jsonl").read_bytes() == before
+
+
+def test_v51_new_tasks_are_grounded_in_the_prompt():
+    import random
+    from nyxzos.data.sft_gen import _context, _language, _logic, _multi_turn, _refusal
+
+    rng = random.Random(517)
+    assert "çoğul" in _language(rng, 0)[0]
+    assert "yazım" in _language(rng, 1)[1]
+    assert "hazırlayamam" in _refusal(rng, 0)[1]
+    for variant in range(20):
+        messages, answer = _multi_turn(rng, variant)
+        turn1_text = tr_lower(messages[0]["content"])
+        answer_words = [w.strip(".,!?;:()'") for w in tr_lower(answer).split()]
+        matched_words = [w for w in answer_words if (w.isdigit() or len(w) >= 3) and w in turn1_text]
+        assert len(set(matched_words)) >= 2
+        if variant % 2:
+            turns, reply = _context(rng, variant)
+            assert any(word.strip(".,!?;:()") in tr_lower(turns[0]["content"])
+                       for word in tr_lower(reply).split() if len(word.strip(".,!?;:()")) >= 3)
+        if variant % 4 == 3:
+            question, solution = _logic(rng, variant)
+            colors = question.split("Renkler ")[1].split(".")[0].split(" ve ")
+            assert solution.endswith(f"{colors[-1]} olanı aldı.")
+
+
+def test_v7_three_categories_avoid_legacy_boilerplate_and_have_turkish_harmony():
+    from nyxzos.data.sft_gen.v7_pools import tr_ablative, tr_dative, tr_genitive, tr_locative
+
+    assert tr_locative("Şırnak") == "Şırnak'ta" and tr_locative("Eskişehir") == "Eskişehir'de"
+    assert tr_ablative("Kars") == "Kars'tan" and tr_ablative("İzmir") == "İzmir'den"
+    assert tr_dative("Ankara") == "Ankara'ya" and tr_dative("İzmir") == "İzmir'e"
+    assert tr_genitive("Esra") == "Esra'nın" and tr_genitive("Mert") == "Mert'in"
+
+    quotas = {"baglam-hatirlama": 60, "cok-turlu": 60, "kibar-ret": 60}
+    rows, manifest = generate_batch(180, seed=711, category_quotas=quotas)
+    assert len(rows) == 180
+    assert manifest["lint_counts"] == {"geçti": 180, "uyarı": 0, "hata": 0}
+    all_text = "\n".join(m["content"] for r in rows for m in r["messages"]).casefold()
+    assert "bu sohbet içinde hatırla" not in all_text
+    assert "bu sohbette" not in all_text
+    assert "adımları anlatır mısın" not in all_text
+    assert "küçük not:" not in all_text
+    assert {len(r["messages"]) // 2 for r in rows if r["producer_category"] == "baglam-hatirlama"} == {2, 3}
+    assert {len(r["messages"]) // 2 for r in rows if r["producer_category"] == "cok-turlu"} == {3, 4, 5}
+
+
+def test_v7_refusal_style_isolated_and_natural_recall_without_seams():
+    import re
+
+    quotas = {"baglam-hatirlama": 150, "cok-turlu": 150, "kibar-ret": 150}
+    rows, manifest = generate_batch(450, seed=719, category_quotas=quotas)
+
+    # 1) Ret üslubu ('Güvenli sınır' / 'Nedeni:') yalnız kibar-ret kategorisinde olabilir.
+    for row in rows:
+        cat = row["producer_category"]
+        asst_text = "\n".join(m["content"] for m in row["messages"] if m["role"] == "assistant")
+        low = tr_lower(asst_text)
+        if cat != "kibar-ret":
+            assert "güvenli sınır" not in low, f"{cat} içinde ret üslubu sızdı: {asst_text}"
+            assert "nedeni:" not in low, f"{cat} içinde 'Nedeni:' sızdı: {asst_text}"
+
+    # 2) Hatırlama cevapları yankı/virgüllü liste iskeleti içermez ve sorudaki her alanı taşır.
+    forbidden_skeletons = (
+        "verdiğin değer:",
+        "netleşti:",
+        "başlangıç verisi:",
+        "başta belirttiğin değer:",
+        "hatırlatma notu:",
+        "konu başlığın netleşti",
+    )
+    comma_paste_re = re.compile(r":\s*[^.:\n]+,\s*[^.:\n]+\.$")
+    stop_words = {
+        "ve", "ile", "bir", "bu", "da", "de", "için", "idi", "olarak", "günü", "saat",
+        "olacaktı", "planlanmıştı", "belirlenmişti", "geçiyordu", "seçmiştin", "almıştın",
+        "yapacaktın", "kullanacaktın", "hazırlamıştın", "paylaşacaktın", "tutacaktın",
+        "başlangıç", "günün", "gününüz", "hedefin", "planın", "konun", "yerin",
+    }
+    for row in rows:
+        cat = row["producer_category"]
+        if cat not in {"baglam-hatirlama", "cok-turlu"}:
+            continue
+        turn1 = tr_lower(row["messages"][0]["content"])
+        final_q = tr_lower(row["messages"][-2]["content"])
+        final_a = row["messages"][-1]["content"]
+        final_a_low = tr_lower(final_a)
+        for bad in forbidden_skeletons:
+            assert bad not in final_a_low, f"Yankı iskeleti kaldı ({bad}): {final_a}"
+        for msg in row["messages"]:
+            if msg["role"] == "assistant":
+                msg_low = tr_lower(msg["content"])
+                for bad in forbidden_skeletons:
+                    assert bad not in msg_low
+                assert not comma_paste_re.search(msg["content"].strip()), f"Virgüllü yapıştırma: {msg['content']}"
+        # İlk mesajda geçen içerik sözcükleri (sayılar dahil) hatırlama cevabında da doğrulanmalı.
+        ans_tokens = [w.strip(".,!?;:()'") for w in final_a_low.split()]
+        grounded = [w for w in ans_tokens if (w.isdigit() or len(w) >= 3) and w not in stop_words and w in turn1]
+        if cat == "cok-turlu" and " ve " in final_q:
+            # İki ayrı alan sorulduğunda her iki alanı temsil eden en az iki farklı içerik sözcüğü bulunmalı.
+            assert len(set(grounded)) >= 2, f"Çok turlu hatırlamada eksik alan: Q={final_q} A={final_a} T1={turn1}"
+        else:
+            assert len(grounded) >= 1, f"Hatırlama cevabı ilk turla örtüşmüyor: A={final_a} T1={turn1}"
+
+    # 3) kibar-ret kategori eşlemesi manifest içinde açıkça belgelenmeli.
+    mapping = manifest.get("category_mapping_notes", {})
+    assert "kibar-ret" in mapping
+    assert mapping["kibar-ret"]["kategori"] == "soru-cevap"
+    assert mapping["kibar-ret"]["mix_kategori"] == "belirsizlik"
+    assert mapping["kibar-ret"]["reason"]
+
+    # 4) Zaman çelişkisi, kısaltma bozulması ve çift ortaç / mastar-isim dikişleri olmamalı.
+    all_texts = [m["content"] for r in rows for m in r["messages"]]
+    for text in all_texts:
+        assert "Harici ssd" not in text and " ssd" not in text
+        assert "kararlaştırdığımız seçtiğim" not in text and "aktardığım seçtiğim" not in text
+        assert "okuması okuyup" not in text
+        assert "yapmamda" not in text
+        assert not re.search(r"m[ae]k\s+(mimarisi|yolunu|tekniği|taslağı|betiği|otomasyonuna)\b", text)
+        m_sabah = re.search(r"sabahı[^.?!]{0,80}\b(\d{2})\.\d{2}\b", text)
+        if m_sabah:
+            assert int(m_sabah.group(1)) < 12, f"Sabah/saat çelişkisi: {text}"
+        m_aksam = re.search(r"akşamı[^.?!]{0,80}\b(\d{2})\.\d{2}\b", text)
+        if m_aksam:
+            assert int(m_aksam.group(1)) >= 12, f"Akşam/saat çelişkisi: {text}"
+
+
+
+def test_v8_no_prompt_independent_filler_and_diverse_openings():
+    """v8 (mimari tur 4 kök nedeni): 2.000 örnekte istemde geçmeyen özel adla başlayan cevap < %2, en sık 4 kelimelik
+    asistan öneki < %5, '{ad}'in {şehir}'de {nesne} notu' dolgusu yok; üslup meta'da (paket korur)."""
+    import collections
+    import re
+
+    from nyxzos.data.sft_gen import PRODUCER_VERSION, generate_batch
+    from nyxzos.train.sft_diagnose import filler_share, words
+
+    rows, _ = generate_batch(2000, seed=808)
+    assert PRODUCER_VERSION == "sft-gen-v8"
+    lead_name = re.compile(r"^[\s\-–•]*(?:[A-ZÇĞİÖŞÜ][a-zçğıöşü]+:\s*)?([A-ZÇĞİÖŞÜ][a-zçğıöşü]+)'")
+    replies, bad, prefixes = [], 0, collections.Counter()
+    for row in rows:
+        assert row["meta"]["assistant_style"] == row["assistant_style"]
+        for i, m in enumerate(row["messages"]):
+            if m["role"] != "assistant":
+                continue
+            replies.append(m["content"])
+            prompt = " ".join(x["content"] for x in row["messages"][:i])
+            hit = lead_name.match(m["content"])
+            bad += bool(hit and hit.group(1) not in prompt)
+            prefixes[" ".join(words(m["content"])[:4])] += 1
+    assert bad / len(replies) < 0.02
+    assert prefixes.most_common(1)[0][1] / len(replies) < 0.05
+    assert filler_share(replies) == 0.0
+    assert not any("not kodumu" in r or "başlığını" in r and "bir örnektir" in r for r in replies)
+
+
+def test_v8_style_reply_keeps_core_first_and_genitive_harmony():
+    import random
+
+    from nyxzos.data.sft_gen import _example_context, style_v8_reply
+
+    rng = random.Random(0)
+    for style in ("kisa", "aciklamali", "maddeli", "samimi", "resmi"):
+        out = style_v8_reply("sonuç: 42 elma", style, "matematik-aciklama", rng)
+        assert out.lstrip("- ").startswith("Sonuç: 42 elma.")
+    assert style_v8_reply("Tamam.", "kisa", "gundelik", rng) == "Tamam."
+    ctx = {_example_context(random.Random(s)) for s in range(200)}
+    assert not any("'in " in c and c.split("'")[0][-1] in "aıou" for c in ctx)  # Serkan'ın / Bora'nın, 'in değil

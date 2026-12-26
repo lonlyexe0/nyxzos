@@ -62,20 +62,37 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
     point_rollback_keys = {key for key, drop in decision["drops"].items() if drop > limits["review_max_drop"]}
     separated = point_rollback_keys.intersection(clear_declines)
     rollback_blocked = bool(point_rollback_keys) and not separated
+    before_eval = before.get("evaluation") if isinstance(before.get("evaluation"), dict) else {}
+    after_eval = after.get("evaluation") if isinstance(after.get("evaluation"), dict) else {}
+    before_sizes = before.get("sample_sizes") if isinstance(before.get("sample_sizes"), dict) else {}
+    after_sizes = after.get("sample_sizes") if isinstance(after.get("sample_sizes"), dict) else {}
     blocked_samples = []
+    missing_exam_ids = []
     for key in sorted(separated):
-        n = before.get("sample_sizes", {}).get(key)
-        m = after.get("sample_sizes", {}).get(key)
+        n = before_sizes.get(key)
+        m = after_sizes.get(key)
         exam = "math_evaluation_id" if key.startswith("math:") else "dialog_subset_id"
-        same_exam = before.get("evaluation", {}).get(exam) == after.get("evaluation", {}).get(exam)
+        b_exam = before_eval.get(exam)
+        a_exam = after_eval.get(exam)
+        has_exam_ids = (
+            isinstance(b_exam, str) and bool(b_exam.strip())
+            and isinstance(a_exam, str) and bool(a_exam.strip())
+        )
+        same_exam = has_exam_ids and b_exam == a_exam
+        if not has_exam_ids:
+            missing_exam_ids.append(key)
         if type(n) is not int or type(m) is not int or n != m or n < MIN_ROLLBACK_N or not same_exam:
             blocked_samples.append(key)
     rollback_keys = sorted(separated.difference(blocked_samples))
     if rollback_keys:
         decision["decision"] = "rollback"
     elif point_rollback_keys:
-        # Point estimates alone (especially a one-item change in a small set) do not trigger rollback.
-        decision["decision"] = "review"
+        if separated and missing_exam_ids and set(missing_exam_ids) == set(separated):
+            # Sabit sınav kimliği eksik/boşsa aynı sınav kanıtı yoktur; otomatik rollback yerine 'kanıt yok'.
+            decision["decision"] = "kanıt yok"
+        else:
+            # Point estimates alone (especially a one-item change in a small set) do not trigger rollback.
+            decision["decision"] = "review"
     old_ppl, new_ppl = before.get("val_ppl"), after.get("val_ppl")
     ppl_ratio = (new_ppl / old_ppl) if isinstance(old_ppl, (int, float)) and old_ppl > 0 and isinstance(new_ppl, (int, float)) else None
     old_repeat = before.get("repeat_ratio")
@@ -95,9 +112,14 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
     quality_ok = (ppl_ratio is None or ppl_ratio <= limits["max_ppl_ratio"])
     repeat_ok = (repeat_delta_pp is None or repeat_delta_pp <= limits["max_repeat_increase_pp"])
     accepted = decision["decision"] == "accept" and quality_ok and repeat_ok and not negative_transfer
-    final = "accept" if accepted else ("rollback" if decision["decision"] == "rollback" else "review")
-    sample_sizes_before = before.get("sample_sizes", {})
-    sample_sizes_after = after.get("sample_sizes", {})
+    if accepted:
+        final = "accept"
+    elif decision["decision"] in {"rollback", "kanıt yok"}:
+        final = decision["decision"]
+    else:
+        final = "review"
+    sample_sizes_before = before_sizes
+    sample_sizes_after = after_sizes
     small_sample_metrics = []
     uncertain_metrics = []
     for key in old_scores:
@@ -110,6 +132,8 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
             uncertain_metrics.append(key)
     warnings = ([f"küçük örneklem: {len(small_sample_metrics)} metrikte N < {warning_n} veya N bilinmiyor"]
                 if small_sample_metrics else [])
+    if missing_exam_ids:
+        warnings.append(f"kanıt yok: sabit sınav kimliği eksik veya boş; otomatik rollback engellendi: {missing_exam_ids}")
     if blocked_samples:
         warnings.append(f"rollback için aynı sınav ve eşit N ≥ {MIN_ROLLBACK_N} gerekli: {blocked_samples}")
     if rollback_blocked:
@@ -118,7 +142,8 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
         warnings.append("belirsiz/inceleme: Wilson aralıkları düşüşü ayırt etmiyor: " + ", ".join(uncertain_metrics))
     return {"decision": final, "accepted": accepted, "score_decision": decision,
             "wilson_comparison": intervals, "wilson_conservative_worst_drop_pp": ci_worst_drop,
-            "rollback_blocked_samples": blocked_samples, "min_rollback_n": MIN_ROLLBACK_N,
+            "rollback_blocked_samples": blocked_samples, "missing_exam_id_metrics": missing_exam_ids,
+            "min_rollback_n": MIN_ROLLBACK_N,
             "rollback_clear_decline_metrics": rollback_keys, "rollback_blocked_by_wilson_overlap": rollback_blocked,
             "uncertain_metrics": uncertain_metrics, "small_sample_metrics": small_sample_metrics, "warnings": warnings,
             "new_knowledge_gain_pp": new_gain,
