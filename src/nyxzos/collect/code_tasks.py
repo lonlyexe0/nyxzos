@@ -935,9 +935,107 @@ def _make_task(index: int, seed: int) -> dict[str, str]:
             "value_id": value_id,
             "variant_index": str(variant_index), "variant_id": f"{family}:{variant_index}",
             "origin": "programatik", "primitive_skills": primitive_skills,
+            "primitive_degree": min(3, max(1, len(primitive_skills))),
             "plan": _make_plan(primitive_skills), "composite": composite,
             "composite_holdout": family in _COMPOSITE_HELDOUT if composite else False,
             "composition_id": "+".join(primitive_skills) if composite else None}
+
+
+_PRIMITIVE_TASKS = {
+    # Each curriculum family isolates one learning objective. The reference implementation
+    # may use ordinary Python syntax around it (for example, a return statement); the label
+    # names the taught operation and is checked to be present in the solution AST.
+    "liste_dolas": ("def solve(values):\n    return [value * 2 for value in values]",
+                    "Bir listedeki her sayıyı iki katına çıkarıp sırayı koruyarak döndür."),
+    "kosullu_filtre": ("def solve(values):\n    return [value for value in values if value > 0]",
+                       "Listedeki pozitif sayıları sırayı koruyarak seç."),
+    "sayac": ("def solve(values):\n    return sum(1 for value in values if value % 2 == 0)",
+              "Listedeki çift değerlerin sayısını bul."),
+    "sozluk_say": ("def solve(values):\n    result = {}\n    for value in values:\n        result[value] = result.get(value, 0) + 1\n    return result",
+                   "Listedeki değerlerin frekans sözlüğünü oluştur."),
+    "siralama": ("def solve(values):\n    return sorted(values)",
+                 "Sayıları küçükten büyüğe sırala."),
+    "metin_bol": ("def solve(data):\n    return data[0].split(data[1])",
+                  "Metni verilen ayıraca göre parçalara böl."),
+    "ozyineleme": ("def solve(number):\n    if number <= 0:\n        return 0\n    return number + solve(number - 1)",
+                   "Birden n'e kadar olan sayıların toplamını özyinelemeyle hesapla."),
+    "birikimli_toplam": ("def solve(values):\n    total = 0\n    for value in values:\n        total += value\n    return total",
+                         "Listedeki değerleri bir ara toplamda biriktir."),
+    "sonuc_donusumu": ("def solve(value):\n    return value * 3 + 1",
+                       "Verilen sayıyı üçle çarpıp bir ekleyerek sonucu döndür."),
+}
+
+
+def generate_primitive_tasks(per_primitive: int = 20, seed: int = 21, *, timeout: float = 2.0) -> list[dict]:
+    """Build a deterministic, sandbox-verified singleton-primitive curriculum.
+
+    These tasks are an explicit add-on so existing ``generate_tasks(n)`` counts and
+    historical recipe behavior remain stable. Families are primitive-specific, while
+    parameter variants remain in the same family for family-heldout splitting.
+    """
+    if per_primitive < 20:
+        raise ValueError("her ilkel beceri için en az 20 görev gerekir")
+    rng = random.Random(seed)
+    tasks = []
+    for skill, (solution, description) in sorted(_PRIMITIVE_TASKS.items()):
+        for variant in range(per_primitive):
+            values = [rng.randint(-30, 60) for _ in range(6)]
+            text_values = ["elma", "kitap", "mavi", "yol", "soru", "kahve"]
+            if skill == "liste_dolas":
+                arg = values[:4]; expected = [x * 2 for x in arg]
+            elif skill == "kosullu_filtre":
+                arg = values[:5]; expected = [x for x in arg if x > 0]
+            elif skill == "sayac":
+                arg = values[:5]; expected = sum(x % 2 == 0 for x in arg)
+            elif skill == "sozluk_say":
+                arg = [text_values[(variant + i) % len(text_values)] for i in range(variant % 5 + 2)]
+                expected = {item: arg.count(item) for item in dict.fromkeys(arg)}
+            elif skill == "siralama":
+                arg = values[:5]; expected = sorted(arg)
+            elif skill == "metin_bol":
+                arg = ["|".join(text_values[:variant % 4 + 2]), "|"]
+                expected = arg[0].split(arg[1])
+            elif skill == "ozyineleme":
+                arg = variant % 12; expected = sum(range(arg + 1))
+            elif skill == "birikimli_toplam":
+                arg = values[:variant % 5 + 1]; expected = sum(arg)
+            else:
+                arg = values[0]; expected = arg * 3 + 1
+            if skill in {"liste_dolas", "kosullu_filtre", "sayac", "siralama", "birikimli_toplam"}:
+                alternatives = [values[:2], values[2:5]]
+            elif skill == "sozluk_say":
+                alternatives = [[text_values[variant % len(text_values)]], []]
+            elif skill == "metin_bol":
+                alternatives = [["tek|parça", "|"], ["boş ayraç yok", "|"]]
+            elif skill == "ozyineleme":
+                alternatives = [0, 1 + variant % 5]
+            else:
+                alternatives = [0, -variant - 1]
+            cases = [(arg, expected)]
+            cases.extend((other, _expected_generated_solution(solution, other)) for other in alternatives)
+            tests = _case_tests(cases)
+            language = "tr" if variant % 2 == 0 else "en"
+            instruction = (description if language == "tr" else f"Implement this operation: {description}")
+            task = {
+                "instruction": instruction, "solution": solution, "tests": tests,
+                "family_id": f"primitive_{skill}", "split": "train", "family_split": "train",
+                "origin": "programatik", "primitive_skills": [skill], "primitive_degree": 1,
+                "composition_id": skill, "composite": False, "composite_holdout": False,
+                "variant_index": str(variant), "variant_id": f"primitive_{skill}:{variant}",
+                "instruction_language": language, "instruction_template_id": f"primitive_{skill}:{language}:{variant % 4}",
+                "plan": _make_plan([skill]),
+            }
+            ok, reason = verify_task(task, timeout=timeout)
+            if not ok:
+                raise RuntimeError(f"ilkel görev sandbox doğrulaması başarısız ({skill}/{variant}): {reason}")
+            if not validate_task_plan(task):
+                raise RuntimeError(f"ilkel görev planı AST ile uyuşmuyor ({skill}/{variant})")
+            tasks.append(task)
+    from nyxzos.data.leakage import filter_generated_records
+    filtered = filter_generated_records(tasks, lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True))
+    if len(filtered) != len(tasks):
+        raise ValueError("Sınav sızıntı filtresi ilkel kod görevlerini reddetti")
+    return tasks
 
 
 def _family_split_map(seed: int) -> dict[str, str]:

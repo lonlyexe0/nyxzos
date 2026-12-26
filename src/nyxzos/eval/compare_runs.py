@@ -8,6 +8,7 @@ import argparse
 import glob
 import json
 import math
+import re
 import statistics
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,10 @@ _T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365,
         15: 2.131, 16: 2.120, 17: 2.110, 18: 2.101, 19: 2.093, 20: 2.086,
         21: 2.080, 22: 2.074, 23: 2.069, 24: 2.064, 25: 2.060, 26: 2.056,
         27: 2.052, 28: 2.048, 29: 2.045}
+_MATH_KINDS = ("signed_simplify", "frac_simplify", "signed_add", "signed_sub", "signed_mul",
+               "carry_add", "borrow_sub", "frac_add", "frac_sub", "frac_mul", "div_rem",
+               "unit_conv", "geometry", "word2_tr", "decimal", "algebra", "mixed", "paren",
+               "word2", "add", "sub", "mul", "div")
 
 
 def _json(path: Path) -> dict[str, Any] | None:
@@ -262,9 +267,121 @@ def _seed_summary(seed_runs: list[str | Path], *, expected: int) -> dict[str, An
             "runs": rows, "metrics": metrics, **({"reason": reason} if reason else {})}
 
 
+def _count_metric(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    correct, total = value.get("correct"), value.get("total")
+    if (not isinstance(correct, int) or isinstance(correct, bool) or not isinstance(total, int) or
+            isinstance(total, bool) or total <= 0 or not 0 <= correct <= total):
+        return None
+    low, high = wilson_ci(correct, total)
+    return {"correct": correct, "total": total, "accuracy_pct": 100 * correct / total,
+            "wilson_95_pct": [100 * low, 100 * high]}
+
+
+def _math_kind(set_name: str, item: dict[str, Any]) -> str | None:
+    explicit = item.get("kind") or item.get("islem")
+    if isinstance(explicit, str) and explicit:
+        return explicit
+    name = set_name.removesuffix("_sablon")
+    for kind in sorted(_MATH_KINDS, key=len, reverse=True):
+        if name == kind or name.startswith(kind + "_"):
+            return kind
+    return None
+
+
+def _math_suite_sets(run_data: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Normalize one output run from math_suite.json or train.recipes mat_smoke results.json."""
+    sets = run_data.get("sets")
+    if isinstance(sets, dict):
+        return sets
+    held = run_data.get("ayrik")
+    return held if isinstance(held, dict) else {}
+
+
+def _one_urania(path_value: str | Path) -> dict[str, Any]:
+    path = Path(path_value)
+    candidates = [path] if path.is_file() else [path / "math_suite.json", path / "results.json", path / "ozet.json"]
+    source = next(((candidate, _json(candidate)) for candidate in candidates
+                   if candidate.is_file() and _json(candidate) is not None), None)
+    row: dict[str, Any] = {"id": path.parent.name if path.is_file() else path.name,
+                           "source": None, "status": "eksik", "by_kind": []}
+    if source is None:
+        row["reason"] = "math_suite.json/results.json/ozet.json yok veya bozuk"
+        return row
+    file, payload = source
+    assert payload is not None
+    run_map = payload.get("runs") if isinstance(payload.get("runs"), dict) else {}
+    # math_suite artifacts can contain several checkpoint aliases; recipe results have bpe/byte variants.
+    data_rows = []
+    for model_name, run_data in run_map.items():
+        if not isinstance(run_data, dict):
+            continue
+        for set_name, result in _math_suite_sets(run_data).items():
+            if not isinstance(result, dict):
+                continue
+            kind = _math_kind(str(set_name), result)
+            if kind is None:
+                continue
+            split = "sablon_ayrik" if str(set_name).endswith("_sablon") else "deger_ayrik"
+            if "aracsiz" in result or "arac" in result:
+                model = _count_metric(result.get("aracsiz"))
+                tool = result.get("arac") if isinstance(result.get("arac"), dict) else {}
+                system = _count_metric(tool.get("system")) or _count_metric(result.get("aracli_sistem"))
+                step = None
+            else:
+                model = _count_metric(result)
+                system = _count_metric(result.get("aracli_sistem"))
+                step = result.get("ara_adim") if isinstance(result.get("ara_adim"), dict) else None
+            data_rows.append({"model_run": str(model_name), "set_name": str(set_name), "kind": kind, "split": split,
+                              "model": model, "system": system, "step": step})
+    if not data_rows:
+        row.update({"source": str(file), "reason": "tür bazlı ayrık matematik ölçümü bulunamadı"})
+        return row
+
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for metric in data_rows:
+        grouped.setdefault((metric["kind"], metric["split"]), []).append(metric)
+
+    def combine_metrics(items: list[dict[str, Any]], key: str) -> dict[str, Any] | None:
+        measured = [item[key] for item in items if isinstance(item.get(key), dict)]
+        if not measured:
+            return None
+        correct = sum(item["correct"] for item in measured)
+        total = sum(item["total"] for item in measured)
+        return _count_metric({"correct": correct, "total": total})
+
+    by_kind = []
+    for kind in sorted({key[0] for key in grouped}):
+        record = {"kind": kind}
+        for split in ("deger_ayrik", "sablon_ayrik"):
+            items = grouped.get((kind, split), [])
+            if not items:
+                record[split] = None
+                continue
+            step_items = [item["step"] for item in items if isinstance(item.get("step"), dict)]
+            step_n = sum(int(item.get("n", 0) or 0) for item in step_items)
+            def weighted_step(field: str) -> float | None:
+                vals = [(float(item[field]), int(item.get("n", 0) or 0)) for item in step_items
+                        if isinstance(item.get(field), (int, float)) and int(item.get("n", 0) or 0) > 0]
+                den = sum(weight for _, weight in vals)
+                return sum(value * weight for value, weight in vals) / den if den else None
+            record[split] = {"model": combine_metrics(items, "model"),
+                             "system": combine_metrics(items, "system"),
+                             "intermediate": {"n": step_n, "line_accuracy_pct": weighted_step("satir_dogrulugu_pct"),
+                                              "all_steps_accuracy_pct": weighted_step("tum_adimlar_dogru_pct")}
+                             if step_items else None,
+                             "sets": [item["set_name"] for item in items if "set_name" in item]}
+        by_kind.append(record)
+    row.update({"source": str(file), "status": "tamam", "evaluation_id": payload.get("evaluation_id"),
+                "seed": payload.get("seed"), "by_kind": by_kind})
+    return row
+
+
 def compare_runs(runs: list[str | Path], seed_runs: list[str | Path] | None = None, *,
-                 expected_seeds: int = 3) -> dict[str, Any]:
-    return {"schema_version": 1, "hephaistos": [_one_hephaistos(path) for path in runs],
+                 expected_seeds: int = 3, urania_runs: list[str | Path] | None = None) -> dict[str, Any]:
+    return {"schema_version": 2, "hephaistos": [_one_hephaistos(path) for path in runs],
+            "urania_runs": [_one_urania(path) for path in (urania_runs or [])],
             "urania": _seed_summary(seed_runs or [], expected=expected_seeds)}
 
 
@@ -300,6 +417,32 @@ def render_table(report: dict[str, Any]) -> str:
                          f"{show_subset('kolay_transfer')} / {show_subset('gercekten_yeni')}")
         elif novelty:
             lines.append(f"  aile yenilik: eksik ({novelty.get('reason', 'veri yok')})")
+    lines += ["", "URANIA (tür bazlı matematik; araçsız = model, araçlı = sistem)",
+              "koşu | tür | değer-ayrık model | değer-ayrık sistem | değer ara adım | şablon-ayrık model | "
+              "şablon-ayrık sistem | şablon ara adım",
+              "--- | --- | ---: | ---: | ---: | ---: | ---: | ---:"]
+    def pct(metric):
+        if not isinstance(metric, dict): return "veri yok"
+        low, high = metric["wilson_95_pct"]
+        return f"{metric['accuracy_pct']:.1f}% [{low:.1f},{high:.1f}]"
+    def steps(metric):
+        if not isinstance(metric, dict): return "veri yok"
+        value = metric.get("line_accuracy_pct")
+        all_value = metric.get("all_steps_accuracy_pct")
+        if value is None and all_value is None: return "veri yok"
+        return f"satır {value:.1f}% / tümü {all_value:.1f}% (n={metric.get('n', 0)})"
+    for run in report.get("urania_runs", []):
+        if run.get("status") != "tamam":
+            lines.append(f"{run['id']} | — | {run.get('reason', 'eksik')} | — | — | — | — | —")
+            continue
+        for kind in run["by_kind"]:
+            value, template = kind.get("deger_ayrik"), kind.get("sablon_ayrik")
+            lines.append(f"{run['id']} | {kind['kind']} | {pct((value or {}).get('model'))} | "
+                         f"{pct((value or {}).get('system'))} | {steps((value or {}).get('intermediate'))} | "
+                         f"{pct((template or {}).get('model'))} | {pct((template or {}).get('system'))} | "
+                         f"{steps((template or {}).get('intermediate'))}")
+    if not report.get("urania_runs"):
+        lines.append("Urania run verilmedi (--urania-runs); tür tablosu yok.")
     lines += ["", "URANIA (tohumlar)", f"durum: {report['urania']['status']} · {report['urania'].get('reason', 'veri tamam')}"]
     for mode, metrics in report["urania"]["metrics"].items():
         lines.append(f"{mode}:")
@@ -327,20 +470,26 @@ def commit_summary(report: dict[str, Any]) -> str:
         mode = urania["metrics"].get("aracsiz", {})
         summary = next(iter(mode.values()), None)
         utext = "Urania araçsız ortalama " + (f"%{summary['mean_pct']:.1f}" if summary else "metrik veri yok")
-    return f"Hephaistos: {heph}; {utext}."
+    general = [row for row in report.get("urania_runs", []) if row.get("status") == "tamam"]
+    general_text = f"; Urania tür tablosu {len(general)} run" if general else ""
+    return f"Hephaistos: {heph}; {utext}{general_text}."
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Hephaistos ve Urania deney koşularını karşılaştır")
-    parser.add_argument("--runs", nargs="+", required=True, metavar="RUN")
+    parser.add_argument("--runs", nargs="*", default=[], metavar="RUN", help="Hephaistos koşuları")
+    parser.add_argument("--urania-runs", nargs="*", default=[], metavar="RUN",
+                        help="Urania mat_smoke/math_suite JSON taşıyan koşu dizinleri")
     parser.add_argument("--seeds-glob", default=None, help="Urania results.json koşuları için glob")
     parser.add_argument("--expected-seeds", type=int, default=3)
     parser.add_argument("--out", type=Path, default=Path("runs/compare_runs.json"))
     args = parser.parse_args(argv)
     if args.expected_seeds < 1:
         parser.error("--expected-seeds pozitif olmalı")
+    if not args.runs and not args.urania_runs:
+        parser.error("--runs veya --urania-runs gerekli")
     seeds = sorted(glob.glob(args.seeds_glob)) if args.seeds_glob else []
-    report = compare_runs(args.runs, seeds, expected_seeds=args.expected_seeds)
+    report = compare_runs(args.runs, seeds, expected_seeds=args.expected_seeds, urania_runs=args.urania_runs)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(render_table(report))

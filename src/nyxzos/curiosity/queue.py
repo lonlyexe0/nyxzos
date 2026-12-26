@@ -8,7 +8,9 @@ Bu modül tamamen CPU üzerinde, saf Python standart kütüphanesiyle çalışı
 from __future__ import annotations
 
 import hashlib
+import heapq
 import math
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
@@ -40,7 +42,8 @@ def _clamp01(x: float) -> float:
 
 
 def _canonical_topic_hash(topic: str) -> str:
-    norm = " ".join(topic.strip().lower().split())
+    norm = unicodedata.normalize("NFC", topic).replace("İ", "i").replace("I", "ı").lower()
+    norm = " ".join(norm.strip().split())
     return f"sha256:{hashlib.sha256(norm.encode('utf-8')).hexdigest()[:16]}"
 
 
@@ -48,6 +51,7 @@ def _canonical_topic_hash(topic: str) -> str:
 class _QueueItem:
     item_id: str
     research_id: str
+    seq_num: int
     topic: str
     canonical_hash: str
     novelty: float
@@ -115,7 +119,12 @@ class CuriosityQueue:
         self._seq = 0
         self._items: dict[str, _QueueItem] = {}
         self._by_hash: dict[str, str] = {}
+        self._heap: list[tuple[float, int, str]] = []
         self._stopped = False
+
+    def _push_active(self, item: _QueueItem) -> None:
+        if item.status in ("planned", "in_progress"):
+            heapq.heappush(self._heap, (-item.score, item.seq_num, item.item_id))
 
     def stop(self) -> None:
         """Acil durdurma: yeni iş seçimini anında keser."""
@@ -147,6 +156,7 @@ class CuriosityQueue:
         item = _QueueItem(
             item_id=rid,
             research_id=rid,
+            seq_num=self._seq,
             topic=clean_topic,
             canonical_hash=chash,
             novelty=_clamp01(novelty),
@@ -158,6 +168,7 @@ class CuriosityQueue:
         )
         self._items[rid] = item
         self._by_hash[chash] = rid
+        self._push_active(item)
         return rid
 
     def add_source(
@@ -214,19 +225,22 @@ class CuriosityQueue:
         return max(0, self.budget_steps - self.steps_spent)
 
     def next(self) -> dict[str, Any] | None:
-        """Bütçe bitmediyse ve durdurulmadıysa en yüksek puanlı aktif konuyu döner."""
+        """Bütçe bitmediyse ve durdurulmadıysa en yüksek puanlı aktif konuyu O(log N) ile döner."""
         if self._stopped or self.steps_spent >= self.budget_steps:
             return None
 
-        candidates = [
-            it for it in self._items.values() if it.status in ("planned", "in_progress")
-        ]
-        if not candidates:
-            return None
-
-        # En yüksek puan; eşitlikte daha erken önerilen (daha küçük research_id) önce.
-        best = max(candidates, key=lambda it: (it.score, -int(it.research_id.split("-")[1])))
-        return best.to_public_dict()
+        while self._heap:
+            neg_score, _seq_num, item_id = self._heap[0]
+            item = self._items.get(item_id)
+            if item is None or item.status not in ("planned", "in_progress"):
+                heapq.heappop(self._heap)
+                continue
+            if abs(-neg_score - item.score) > 1e-12:
+                heapq.heappop(self._heap)
+                self._push_active(item)
+                continue
+            return item.to_public_dict()
+        return None
 
     def report(self, item_id: str, learned: bool, info_gain: float) -> None:
         """Bir deneme adımını işler; `max_attempts` art arda öğrenilemeyen öğeyi park eder.
@@ -279,6 +293,7 @@ class CuriosityQueue:
                 item.status = "parked_unlearnable"
             else:
                 item.status = "in_progress"
+                self._push_active(item)
 
     def log_entry(self, item_id: str) -> dict[str, Any]:
         """`CURIOSITY_ENGINE.md` §6 şemasına uygun doğrulanmış araştırma günlüğü döner."""

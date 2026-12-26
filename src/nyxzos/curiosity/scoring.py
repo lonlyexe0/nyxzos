@@ -64,9 +64,14 @@ class TopicCooldown:
         self._values: dict[str, tuple[int, float]] = {}
         self._db = None
         if path is not None:
-            if str(path) != ":memory:":
+            is_mem = str(path) == ":memory:"
+            if not is_mem:
                 Path(path).expanduser().parent.mkdir(parents=True, exist_ok=True)
             self._db = sqlite3.connect(str(path), timeout=10)
+            self._db.execute("PRAGMA busy_timeout=10000")
+            if not is_mem:
+                self._db.execute("PRAGMA journal_mode=WAL")
+                self._db.execute("PRAGMA synchronous=NORMAL")
             self._db.execute("CREATE TABLE IF NOT EXISTS curiosity_topic_attempts(topic_key TEXT PRIMARY KEY, attempts INTEGER NOT NULL, last_at REAL NOT NULL)")
             self._db.commit()
 

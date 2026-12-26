@@ -99,3 +99,52 @@ def test_compare_runs_adds_family_transfer_and_primitive_subset_scores(tmp_path)
     assert "kolay_transfer" in {item["subset"] for item in novelty["families"]}
     assert "gercekten_yeni" in {item["subset"] for item in novelty["families"]}
     assert novelty["pass_at_1_by_subset"]["kolay_transfer"]["wilson_95_pct"]
+
+
+def _write_math_recipe_run(run, *, offset=0):
+    run.mkdir()
+    held = {
+        "add_d2": {"correct": 6 + offset, "total": 10,
+                   "aracli_sistem": {"correct": 9, "total": 10, "arac_kullanildi": True}},
+        "add_d2_sablon": {"correct": 4 + offset, "total": 10,
+                          "ara_adim": {"n": 10, "satir_dogrulugu_pct": 60.0 + offset,
+                                       "tum_adimlar_dogru_pct": 40.0 + offset}},
+        "mul_d2": {"correct": 5, "total": 10,
+                   "aracli_sistem": {"correct": 8, "total": 10}},
+    }
+    (run / "results.json").write_text(json.dumps({"recipe": "mat_smoke", "seed": 14 + offset,
+        "runs": {"bpe": {"ayrik": held}}}), encoding="utf-8")
+
+
+def test_compare_runs_renders_urania_type_model_system_steps_and_seed_summary(tmp_path, capsys):
+    e36b, e39a, e40 = (tmp_path / name for name in ("E36b", "E39a", "E40"))
+    _write_math_recipe_run(e36b, offset=0)
+    _write_math_recipe_run(e39a, offset=1)
+    e40.mkdir()
+    (e40 / "math_suite.json").write_text(json.dumps({"evaluation_id": "fixed-e40", "runs": {
+        "Urania": {"sets": {
+            "add_d2": {"aracsiz": {"correct": 8, "total": 10},
+                       "arac": {"system": {"correct": 10, "total": 10}, "arac_kullanildi": True}},
+            "add_d2_sablon": {"aracsiz": {"correct": 7, "total": 10},
+                              "arac": {"system": {"correct": 9, "total": 10}}},
+        }}}}), encoding="utf-8")
+    seeds = [tmp_path / f"E40_seed_{seed}" for seed in (1, 2, 3)]
+    for i, path in enumerate(seeds):
+        _write_seed(path, i + 1)
+
+    out = tmp_path / "combined.json"
+    assert main(["--urania-runs", str(e36b), str(e39a), str(e40), "--seeds-glob",
+                 str(tmp_path / "E40_seed_*"), "--out", str(out)]) == 0
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert [row["id"] for row in report["urania_runs"]] == ["E36b", "E39a", "E40"]
+    e36_add = next(row for row in report["urania_runs"][0]["by_kind"] if row["kind"] == "add")
+    assert e36_add["deger_ayrik"]["model"]["accuracy_pct"] == 60
+    assert e36_add["deger_ayrik"]["system"]["accuracy_pct"] == 90
+    assert e36_add["sablon_ayrik"]["intermediate"]["all_steps_accuracy_pct"] == 40
+    e40_add = report["urania_runs"][2]["by_kind"][0]
+    assert e40_add["deger_ayrik"]["model"]["accuracy_pct"] == 80
+    assert e40_add["deger_ayrik"]["system"]["accuracy_pct"] == 100
+    assert report["urania"]["status"] == "tamam"
+    output = capsys.readouterr().out
+    assert "E36b | add" in output and "E39a | add" in output and "E40 | add" in output
+    assert "araçsız = model, araçlı = sistem" in output and "tohum %95" in output

@@ -113,7 +113,19 @@ def _is_global_ip(ip_str: str) -> bool:
     )
 
 
-def _resolve_pinned_ip(host: str, port: int, *, allow_private_ips: bool) -> str:
+def _is_loopback_ip(ip_str: str) -> bool:
+    cleaned = ip_str.strip("[]").split("%", 1)[0]
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return bool(addr.is_loopback)
+
+
+def _resolve_pinned_ip(host: str, port: int, *, allow_private_ips: bool,
+                       allow_loopback: bool = False, loopback_only: bool = False) -> str:
     """DNS çözümlemesi yapıp tüm dönen IP'leri doğrular; bağlantı için sabitlenecek IP'yi döndürür."""
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -125,31 +137,51 @@ def _resolve_pinned_ip(host: str, port: int, *, allow_private_ips: bool) -> str:
     resolved_ips: list[str] = []
     for _family, _socktype, _proto, _canonname, sockaddr in infos:
         ip_str = str(sockaddr[0])
-        if not allow_private_ips and not _is_global_ip(ip_str):
-            raise ResearchFetchError(f"Özel/yerel IP adresi engellendi: {host} -> {ip_str}")
+        if loopback_only:
+            if not _is_loopback_ip(ip_str):
+                raise ResearchFetchError(f"Özel/yerel IP adresi engellendi: {host} -> {ip_str}")
+        elif not allow_private_ips:
+            if allow_loopback and _is_loopback_ip(ip_str):
+                pass
+            elif not _is_global_ip(ip_str):
+                raise ResearchFetchError(f"Özel/yerel IP adresi engellendi: {host} -> {ip_str}")
         resolved_ips.append(ip_str)
     return resolved_ips[0]
 
 
 class _PinnedHTTPConnection(http.client.HTTPConnection):
-    def __init__(self, host: str, port: int | None = None, *, allow_private_ips: bool = False, **kwargs):
+    def __init__(self, host: str, port: int | None = None, *, allow_private_ips: bool = False,
+                 allow_loopback: bool = False, **kwargs):
         super().__init__(host, port, **kwargs)
         self._allow_private_ips = allow_private_ips
+        self._allow_loopback = allow_loopback
 
     def connect(self) -> None:
-        pinned_ip = _resolve_pinned_ip(self.host, self.port, allow_private_ips=self._allow_private_ips)
+        pinned_ip = _resolve_pinned_ip(
+            self.host,
+            self.port,
+            allow_private_ips=self._allow_private_ips,
+            allow_loopback=self._allow_loopback,
+        )
         self.sock = socket.create_connection((pinned_ip, self.port), self.timeout, self.source_address)
         if self._tunnel_host:
             self._tunnel()
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
-    def __init__(self, host: str, port: int | None = None, *, allow_private_ips: bool = False, **kwargs):
+    def __init__(self, host: str, port: int | None = None, *, allow_private_ips: bool = False,
+                 allow_loopback: bool = False, **kwargs):
         super().__init__(host, port, **kwargs)
         self._allow_private_ips = allow_private_ips
+        self._allow_loopback = allow_loopback
 
     def connect(self) -> None:
-        pinned_ip = _resolve_pinned_ip(self.host, self.port, allow_private_ips=self._allow_private_ips)
+        pinned_ip = _resolve_pinned_ip(
+            self.host,
+            self.port,
+            allow_private_ips=self._allow_private_ips,
+            allow_loopback=self._allow_loopback,
+        )
         sock = socket.create_connection((pinned_ip, self.port), self.timeout, self.source_address)
         if self._tunnel_host:
             self.sock = sock
@@ -161,25 +193,38 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
 
 class _PinnedHTTPHandler(HTTPHandler):
-    def __init__(self, *, allow_private_ips: bool = False):
+    def __init__(self, *, allow_private_ips: bool = False, allow_loopback: bool = False):
         super().__init__()
         self._allow_private_ips = allow_private_ips
+        self._allow_loopback = allow_loopback
 
     def http_open(self, req):
         return self.do_open(
-            lambda host, **kw: _PinnedHTTPConnection(host, allow_private_ips=self._allow_private_ips, **kw),
+            lambda host, **kw: _PinnedHTTPConnection(
+                host,
+                allow_private_ips=self._allow_private_ips,
+                allow_loopback=self._allow_loopback,
+                **kw,
+            ),
             req,
         )
 
 
 class _PinnedHTTPSHandler(HTTPSHandler):
-    def __init__(self, *, allow_private_ips: bool = False, context: ssl.SSLContext | None = None):
+    def __init__(self, *, allow_private_ips: bool = False, allow_loopback: bool = False,
+                 context: ssl.SSLContext | None = None):
         super().__init__(context=context)
         self._allow_private_ips = allow_private_ips
+        self._allow_loopback = allow_loopback
 
     def https_open(self, req):
         return self.do_open(
-            lambda host, **kw: _PinnedHTTPSConnection(host, allow_private_ips=self._allow_private_ips, **kw),
+            lambda host, **kw: _PinnedHTTPSConnection(
+                host,
+                allow_private_ips=self._allow_private_ips,
+                allow_loopback=self._allow_loopback,
+                **kw,
+            ),
             req,
             context=self._context,
         )
@@ -234,7 +279,7 @@ class ReadOnlyResearchClient:
     def __init__(self, *, enabled: bool = False, allowed_domains: list[str] | tuple[str, ...] = (),
                  max_bytes: int = 1_000_000, timeout: float = 5.0, request_budget: int = 8,
                  user_agent: str = "NYXZOS-research/1.0", reliability: float = 0.5,
-                 clock=time.time, allow_private_ips: bool = False,
+                 clock=time.time, allow_loopback: bool = False, allow_private_ips: bool = False,
                  allowed_ports: list[int] | tuple[int, ...] | frozenset[int] | None = None,
                  max_redirects: int = 0):
         if max_bytes < 1 or timeout <= 0 or request_budget < 1:
@@ -244,15 +289,18 @@ class ReadOnlyResearchClient:
         if max_redirects != 0:
             raise ValueError("Yönlendirme takibi güvenlik gereği kapalıdır (max_redirects=0 olmalı)")
         self.enabled = bool(enabled)
+        # Yalnız kod içinden açıkça verilebilir; ortam değişkenleriyle açılamaz.
+        self.allow_loopback = bool(allow_loopback)
         self.allow_private_ips = bool(allow_private_ips)
         self.max_redirects = int(max_redirects)
+        self._explicit_allowed_ports = allowed_ports is not None
         if allowed_ports is not None:
             ports = frozenset(int(p) for p in allowed_ports)
             if not ports or any(p < 1 or p > 65535 for p in ports):
                 raise ValueError("allowed_ports 1..65535 aralığında olmalı")
             self.allowed_ports: frozenset[int] | None = ports
         elif self.allow_private_ips:
-            # Yalnız açık yerel test kullanımında (allow_private_ips=True) geçici loopback portlarına izin verilir.
+            # Yalnız açık yerel test kullanımında (allow_private_ips=True) geçici portlara izin verilir.
             self.allowed_ports = None
         else:
             self.allowed_ports = STANDARD_WEB_PORTS
@@ -269,8 +317,8 @@ class ReadOnlyResearchClient:
         self._opener = build_opener(
             _DisabledProxyHandler(),
             _NoRedirect,
-            _PinnedHTTPHandler(allow_private_ips=self.allow_private_ips),
-            _PinnedHTTPSHandler(allow_private_ips=self.allow_private_ips),
+            _PinnedHTTPHandler(allow_private_ips=self.allow_private_ips, allow_loopback=self.allow_loopback),
+            _PinnedHTTPSHandler(allow_private_ips=self.allow_private_ips, allow_loopback=self.allow_loopback),
         )
 
     def _validated(self, url: str):
@@ -284,11 +332,18 @@ class ReadOnlyResearchClient:
         except ValueError as exc:
             raise ResearchFetchError(f"Geçersiz port: {url}") from exc
         effective_port = explicit_port if explicit_port is not None else (443 if parsed.scheme == "https" else 80)
-        if self.allowed_ports is not None and effective_port not in self.allowed_ports:
-            raise ResearchFetchError(f"İzin verilmeyen port: {effective_port} (yalnız {sorted(self.allowed_ports)})")
         host = parsed.hostname.lower().rstrip(".")
-        if not self.allow_private_ips and _parse_ip_literal(host) is not None:
-            raise ResearchFetchError(f"IP sabitleri izin listesinde kullanılamaz: {host}")
+        ip_literal = _parse_ip_literal(host)
+        is_loopback_host = (ip_literal is not None and _is_loopback_ip(host)) or host == "localhost"
+        if self.allowed_ports is not None and effective_port not in self.allowed_ports:
+            # allow_loopback=True iken yalnızca loopback test sunucularının geçici portlarına izin verilir.
+            if not (self.allow_loopback and is_loopback_host and not self._explicit_allowed_ports):
+                raise ResearchFetchError(
+                    f"İzin verilmeyen port: {effective_port} (yalnız {sorted(self.allowed_ports)})"
+                )
+        if ip_literal is not None and not self.allow_private_ips:
+            if not (self.allow_loopback and _is_loopback_ip(host)):
+                raise ResearchFetchError(f"IP sabitleri izin listesinde kullanılamaz: {host}")
         if not self.allowed_domains or host not in self.allowed_domains:
             raise ResearchFetchError(f"Alan adı izin listesinde değil: {host}")
         return parsed, host
@@ -316,7 +371,19 @@ class ReadOnlyResearchClient:
         parsed, host = self._validated(url)
         effective_port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
         # DNS çözümlemesini bütçe düşmeden önce de doğrula (özel IP / rebinding engeli).
-        _resolve_pinned_ip(host, effective_port, allow_private_ips=self.allow_private_ips)
+        non_std_loopback = (
+            self.allow_loopback
+            and not self.allow_private_ips
+            and not self._explicit_allowed_ports
+            and effective_port not in STANDARD_WEB_PORTS
+        )
+        _resolve_pinned_ip(
+            host,
+            effective_port,
+            allow_private_ips=self.allow_private_ips,
+            allow_loopback=self.allow_loopback,
+            loopback_only=non_std_loopback,
+        )
         with self._lock:
             if self._remaining <= 0:
                 raise ResearchFetchError("İstek bütçesi bitti")
