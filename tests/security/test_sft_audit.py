@@ -816,10 +816,6 @@ def test_sft_package_blocks_unready_batches_in_build_and_preview(tmp_path: Path)
         preview_sft_package([pending_unready], pilot, tmp_path / "pkg_preview_unready")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P1 Yasak Model Kökeni — veri]: data/sft_package.py build_sft_package onaylı parti/pilot içindeki yazar_turu='model-taslak' kayıtlarını reddetmeden paketliyor",
-)
 def test_finding_sft_package_blocks_model_taslak_author_type(tmp_path: Path):
     from nyxzos.data.sft_package import build_sft_package
 
@@ -853,10 +849,6 @@ def test_finding_sft_package_blocks_model_taslak_author_type(tmp_path: Path):
     assert not (out_dir / "sft_training.jsonl.gz").exists()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P1 Sızıntılı Parti — veri]: data/sft_package.py build_sft_package gate_sft_package son kapısını çağırmadığı için eval_v5/chain sızıntılı partiyi paketliyor",
-)
 def test_finding_sft_package_blocks_leaked_batch(tmp_path: Path):
     from nyxzos.data.sft_package import build_sft_package
     from nyxzos.eval.chain import generate_chain_set

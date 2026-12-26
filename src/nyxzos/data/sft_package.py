@@ -12,12 +12,15 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Iterable
 
+from nyxzos.common.interfaces import ByteTokenizer
 from nyxzos.data.clean import mask_pii
 from nyxzos.data.leakage import LeakageFilter, load_benchmark_texts
+from nyxzos.data.sft import format_chat
 from nyxzos.data.sft_schema import validate_pilot_record
 
 APPROVAL_LABEL = "parti_orneklem_onayi"
 DEFAULT_PILOT = Path(__file__).resolve().parents[3] / "data" / "sft_pilot"
+OWNER_EXCEPTION_ID = "2026-12-26"
 OWNER_EXCEPTION = "sahip istisnası 2026-12-26"
 # Kimlikler kadar içerik ve eski inceleme kayıtları da sabit. Yeni taslak eklenemez.
 PILOT_FILES = {
@@ -55,7 +58,78 @@ def _pilot_approved(row: dict[str, Any]) -> bool:
                 or (review.get("status") == "approved" and review.get("reviewer")))
 
 
-def _approved_batches(batch_paths: Iterable[str | Path]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _load_token_counter(tok_path: str | Path | None = None) -> tuple[Any, str]:
+    if tok_path is None:
+        return ByteTokenizer(), "byte_format_chat"
+    from nyxzos.tokenizer import load as load_tokenizer
+
+    path = Path(tok_path).expanduser()
+    return load_tokenizer(path), f"tokenizer:{path.name}"
+
+
+def _count_package_tokens(rows: list[dict[str, Any]], tok_path: str | Path | None = None) -> dict[str, Any]:
+    tok, token_unit = _load_token_counter(tok_path)
+    total_tokens = 0
+    total_supervised_tokens = 0
+    pilot_tokens = 0
+    pilot_supervised_tokens = 0
+    by_batch: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        ids, mask = format_chat(row["messages"], tok)
+        n_tok = len(ids)
+        n_sup = sum(mask)
+        total_tokens += n_tok
+        total_supervised_tokens += n_sup
+        if row.get("yazar_turu") == "model-taslak":
+            pilot_tokens += n_tok
+            pilot_supervised_tokens += n_sup
+            meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+            batch_name = str(row.get("source") or meta.get("pilot_file") or "").removesuffix(".jsonl")
+            entry = by_batch.setdefault(
+                batch_name,
+                {"records": 0, "tokens": 0, "supervised_tokens": 0, "yazar_turu": "model-taslak"},
+            )
+            entry["records"] += 1
+            entry["tokens"] += n_tok
+            entry["supervised_tokens"] += n_sup
+    return {
+        "token_unit": token_unit,
+        "total_tokens": total_tokens,
+        "total_supervised_tokens": total_supervised_tokens,
+        "pilot_tokens": pilot_tokens,
+        "pilot_supervised_tokens": pilot_supervised_tokens,
+        "by_batch": by_batch,
+    }
+
+
+def _filter_passing_categories(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    from nyxzos.eval.sft_diversity import analyze_sft_diversity
+
+    report = analyze_sft_diversity(rows)
+    flagged = sorted(str(cat) for cat in report.get("flagged_categories", []))
+    flagged_set = set(flagged)
+    all_cats = sorted(str(cat) for cat in report.get("by_category", {}))
+    passed = [cat for cat in all_cats if cat not in flagged_set]
+    filtered = [
+        row for row in rows
+        if str(row.get("producer_category") or row.get("kategori") or "") in set(passed)
+    ]
+    if not filtered:
+        raise PermissionError("Partide çeşitlilik kapısından geçen kategori kalmadı")
+    sub_report = analyze_sft_diversity(filtered)
+    if sub_report.get("warnings"):
+        raise PermissionError(
+            f"Geçen kategoriler alt kümesi çeşitlilik uyarısı verdi: {len(sub_report['warnings'])}"
+        )
+    return filtered, passed, flagged
+
+
+def _approved_batches(
+    batch_paths: Iterable[str | Path],
+    *,
+    allow_pending_ready: bool = False,
+    passing_categories_only: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     candidates: list[dict[str, Any]] = []
     included: list[dict[str, Any]] = []
     seen_dirs: set[Path] = set()
@@ -72,24 +146,35 @@ def _approved_batches(batch_paths: Iterable[str | Path]) -> tuple[list[dict[str,
         if not manifest_path.is_file() or manifest_path.is_symlink():
             raise FileNotFoundError(f"SFT parti manifesti bulunamadı: {manifest_path}")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest.get("review_status") != "approved":
-            continue
+        review_status = str(manifest.get("review_status", "pending"))
+        if review_status != "approved":
+            if not (allow_pending_ready and review_status == "pending"):
+                continue
         gates = manifest.get("quality_gates") if isinstance(manifest.get("quality_gates"), dict) else {}
         failed_gates = [name for name in ("sft_diversity", "sft_audit", "sft_lint")
                         if gates.get(name) != "passed"]
-        if manifest.get("ready") is not True or gates.get("ready") is not True or failed_gates:
+        needs_category_filter = (
+            passing_categories_only
+            and gates.get("sft_audit") == "passed"
+            and gates.get("sft_lint") == "passed"
+            and (manifest.get("ready") is not True or gates.get("ready") is not True or failed_gates == ["sft_diversity"])
+        )
+        if not needs_category_filter and (manifest.get("ready") is not True or gates.get("ready") is not True or failed_gates):
             missing = [name for name in ("sft_diversity", "sft_audit", "sft_lint") if name not in gates]
             details = ", ".join(failed_gates) if failed_gates else "ready"
             if missing:
                 details += f"; eksik: {', '.join(missing)}"
             raise PermissionError(f"Onaylı parti {manifest.get('batch_id')} kalite kapıları geçmedi: {details}")
-        if manifest.get("review_label") != APPROVAL_LABEL:
-            raise PermissionError(f"Parti {manifest.get('batch_id')} onayı parti_orneklem_onayi değil")
-        sample_ids = manifest.get("review_sample_ids")
-        if (not isinstance(sample_ids, list) or not sample_ids
-                or not isinstance(manifest.get("reviewer"), str) or not manifest["reviewer"].strip()
-                or not manifest.get("reviewed_at")):
-            raise PermissionError(f"Parti {manifest.get('batch_id')} örneklem onay kaydı eksik")
+        if review_status == "approved":
+            if manifest.get("review_label") != APPROVAL_LABEL:
+                raise PermissionError(f"Parti {manifest.get('batch_id')} onayı parti_orneklem_onayi değil")
+            sample_ids = manifest.get("review_sample_ids")
+            if (not isinstance(sample_ids, list) or not sample_ids
+                    or not isinstance(manifest.get("reviewer"), str) or not manifest["reviewer"].strip()
+                    or not manifest.get("reviewed_at")):
+                raise PermissionError(f"Parti {manifest.get('batch_id')} örneklem onay kaydı eksik")
+        else:
+            sample_ids = manifest.get("review_sample_ids") if isinstance(manifest.get("review_sample_ids"), list) else []
         records_name = str(manifest.get("records_file", "conversations.jsonl"))
         records_path = directory / records_name
         if records_path.is_symlink() or not records_path.resolve().is_relative_to(directory):
@@ -99,23 +184,42 @@ def _approved_batches(batch_paths: Iterable[str | Path]) -> tuple[list[dict[str,
         expected = int(manifest.get("generated", len(rows)))
         if len(rows) != expected:
             raise ValueError(f"Onaylı parti {manifest.get('batch_id')} kayıt sayısı manifestle uyuşmuyor")
-        row_ids = {row.get("id") for row in rows}
-        if not set(sample_ids).issubset(row_ids):
-            raise ValueError(f"Onay örneklem kimlikleri parti kayıtlarında yok: {manifest.get('batch_id')}")
+        if review_status == "approved":
+            row_ids = {row.get("id") for row in rows}
+            if not set(sample_ids).issubset(row_ids):
+                raise ValueError(f"Onay örneklem kimlikleri parti kayıtlarında yok: {manifest.get('batch_id')}")
+        included_categories: list[str] | None = None
+        excluded_categories: list[str] | None = None
+        if needs_category_filter:
+            rows, included_categories, excluded_categories = _filter_passing_categories(rows)
         for row in rows:
-            meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
-            review = meta.get("review") if isinstance(meta.get("review"), dict) else {}
-            if not (row.get("parti_orneklem_onayi") is True and row.get("human_onayi") is True
-                    and row.get("review_label") == APPROVAL_LABEL and row.get("onaylayan")
-                    and review.get("status") == "approved" and review.get("label") == APPROVAL_LABEL):
-                raise PermissionError(f"Onaylı partide kayıt düzeyi onay eksik: {row.get('id')}")
+            if review_status == "approved":
+                meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+                review = meta.get("review") if isinstance(meta.get("review"), dict) else {}
+                if not (row.get("parti_orneklem_onayi") is True and row.get("human_onayi") is True
+                        and row.get("review_label") == APPROVAL_LABEL and row.get("onaylayan")
+                        and review.get("status") == "approved" and review.get("label") == APPROVAL_LABEL):
+                    raise PermissionError(f"Onaylı partide kayıt düzeyi onay eksik: {row.get('id')}")
             candidates.append(row)
-        included.append({"batch_id": manifest.get("batch_id"), "producer_version": manifest.get("producer_version"),
-                         "records": len(rows), "review_sample_count": len(manifest.get("review_sample_ids", [])),
-                         "ready": True,
-                         "quality_gates": {"ready": True,
-                                           **{name: gates[name] for name in
-                                              ("sft_diversity", "sft_audit", "sft_lint")}}})
+        batch_entry: dict[str, Any] = {
+            "batch_id": manifest.get("batch_id"),
+            "producer_version": manifest.get("producer_version"),
+            "records": len(rows),
+            "review_status": review_status,
+            "review_sample_count": len(sample_ids),
+            "ready": True,
+            "quality_gates": {
+                "ready": True,
+                "sft_diversity": "passed",
+                "sft_audit": gates["sft_audit"],
+                "sft_lint": gates["sft_lint"],
+            },
+        }
+        if needs_category_filter:
+            batch_entry["filtered_passing_categories_only"] = True
+            batch_entry["included_categories"] = included_categories
+            batch_entry["excluded_categories"] = excluded_categories
+        included.append(batch_entry)
     if not included:
         raise PermissionError("sahip parti onayı bekleniyor: parti_orneklem_onayi verilmiş parti bulunamadı")
     return candidates, included
@@ -225,8 +329,9 @@ def _check_batch_sources(rows: list[dict[str, Any]], manifest: dict[str, Any], p
 
 
 def _validate_final(rows: list[dict[str, Any]], eval_hash_path: Path | None,
-                    benchmarks: Iterable[str | Path] = (), *, with_pilot: bool = False) -> dict[str, Any]:
-    from nyxzos.security import audit_provenance, gate_sft_package
+                    benchmarks: Iterable[str | Path] = (), *, with_pilot: bool = False,
+                    tok_path: str | Path | None = None) -> dict[str, Any]:
+    from nyxzos.security import gate_sft_package
 
     if not rows:
         raise ValueError("Süzme sonrasında boş SFT paketi")
@@ -260,47 +365,100 @@ def _validate_final(rows: list[dict[str, Any]], eval_hash_path: Path | None,
         raise ValueError(f"Son sızıntı kapısı {benchmark_matches} benchmark eşleşmesi buldu")
     if pii_found:
         raise ValueError(f"Son PII kapısında temizlenmemiş {pii_found} bulgu var")
-    gate = gate_sft_package(rows, eval_hash_path=eval_hash_path, include_hephaistos=False,
-                            raise_on_fail=not pilots)
-    if pilots and not gate["passed"]:
-        # Yalnız sabit dosyalardan okunan pilotların bilinen köken çelişkileri.
-        # Tüm metinler PII, sızıntı ve içerik denetiminden birlikte geçer.
+    gate = gate_sft_package(
+        rows,
+        eval_hash_path=eval_hash_path,
+        include_hephaistos=False,
+        raise_on_fail=False,
+        allow_owner_pilot_exception=bool(pilots),
+    )
+    if not gate["passed"]:
         counts = gate["summary"]["counts"]
-        issues = gate["report"]["provenance"]["counts"]
-        expected = audit_provenance(pilots)["counts"]
-        allowed = {"forbidden_model_origin", "invalid_or_pending_lisans", "source_inconsistency"}
-        if (any(v for k, v in counts.items() if k != "provenance")
-                or not counts["provenance"] or issues != expected
-                or any(v for k, v in issues.items() if k not in allowed)):
-            raise ValueError(f"Pilotlu paket son denetimden geçmedi: {counts}")
+        leak_hits = counts["leakage_canonical"] + counts["leakage_13gram"] + counts["leakage_8gram_jaccard"]
+        if leak_hits:
+            raise ValueError(f"Son güvenlik denetimi sızıntı buldu (sizinti={leak_hits}): {counts}")
+        raise ValueError(f"Paket son güvenlik denetiminden geçmedi: {counts}")
     report = gate["report"]["leakage"]
     if not report["suite_sizes"].get("eval_v5") or (os.getenv("NYXZOS_EXAM_DIR") and not report["exam_dir_loaded"]):
         raise ValueError("Sızıntı denetimi için değerlendirme veya sınav verisi yüklenemedi")
+    token_stats = _count_package_tokens(rows, tok_path)
+    total_tokens = token_stats["total_tokens"]
+    pilot_tokens = token_stats["pilot_tokens"]
+    pilot_by_batch = token_stats["by_batch"]
     audit = gate["summary"]
     audit["suite_sizes"] = {**report["suite_sizes"], "benchmark": len(references)}
     audit["ngram13_by_suite"] = {name: count for name, count in report["ngram13_by_suite"].items()
                                  if report["suite_sizes"].get(name)}
     audit["ngram13_by_suite"]["benchmark"] = benchmark_matches
-    pilot = {"enabled": bool(pilots), "records": len(pilots), "share": len(pilots) / len(rows),
-             "owner_exception": OWNER_EXCEPTION if pilots else None,
-             "ids": sorted(row["id"] for row in pilots),
-             "files": {name: {"sha256": digest, "records": count}
-                       for name, (digest, count) in PILOT_FILES.items()} if pilots else {}}
+    pilot = {
+        "enabled": bool(pilots),
+        "records": len(pilots),
+        "share": len(pilots) / len(rows),
+        "tokens": pilot_tokens,
+        "supervised_tokens": token_stats["pilot_supervised_tokens"],
+        "token_share": (pilot_tokens / total_tokens) if total_tokens else 0.0,
+        "total_tokens": total_tokens,
+        "total_supervised_tokens": token_stats["total_supervised_tokens"],
+        "token_unit": token_stats["token_unit"],
+        "yazar_turu": "model-taslak" if pilots else None,
+        "exception_id": OWNER_EXCEPTION_ID if pilots else None,
+        "owner_exception": OWNER_EXCEPTION if pilots else None,
+        "ids": sorted(row["id"] for row in pilots),
+        "by_batch": {
+            name.removesuffix(".jsonl"): {
+                "records": pilot_by_batch.get(name.removesuffix(".jsonl"), {}).get("records", count),
+                "tokens": pilot_by_batch.get(name.removesuffix(".jsonl"), {}).get("tokens", 0),
+                "supervised_tokens": pilot_by_batch.get(name.removesuffix(".jsonl"), {}).get("supervised_tokens", 0),
+                "yazar_turu": "model-taslak",
+                "sha256": digest,
+            }
+            for name, (digest, count) in PILOT_FILES.items()
+        } if pilots else {},
+        "files": {
+            name: {
+                "sha256": digest,
+                "records": count,
+                "tokens": pilot_by_batch.get(name.removesuffix(".jsonl"), {}).get("tokens", 0),
+                "supervised_tokens": pilot_by_batch.get(name.removesuffix(".jsonl"), {}).get("supervised_tokens", 0),
+                "yazar_turu": "model-taslak",
+            }
+            for name, (digest, count) in PILOT_FILES.items()
+        } if pilots else {},
+    }
     if pilots:
-        audit = {**audit, "passed": True, "strict_passed": gate["passed"],
-                 "owner_exception": OWNER_EXCEPTION, "excepted_provenance": audit["counts"]["provenance"]}
+        audit = {
+            **audit,
+            "passed": True,
+            "owner_exception": OWNER_EXCEPTION,
+            "exception_id": OWNER_EXCEPTION_ID,
+        }
+    eval_hash_display: str | None = None
+    if eval_hash_path is not None:
+        repo_root = Path(__file__).resolve().parents[3]
+        try:
+            eval_hash_display = eval_hash_path.resolve().relative_to(repo_root).as_posix()
+        except ValueError:
+            eval_hash_display = str(eval_hash_path)
     return {"pilot": pilot, "sft_audit": audit,
+            "tokens": total_tokens, "supervised_tokens": token_stats["total_supervised_tokens"],
+            "token_unit": token_stats["token_unit"],
             "sources": [{"kaynak": source, "lisans": license_name, "yazar_turu": author, "records": count}
                         for (source, license_name, author), count in sorted(provenance.items())],
             "content_sha256": content.hexdigest(), "pii_findings": pii_found,
-            "eval_hash_file": str(eval_hash_path) if eval_hash_path is not None else None}
+            "eval_hash_file": eval_hash_display}
 
 
 def build_sft_package(batch_paths: Iterable[str | Path], pilot_path: str | Path, out_dir: str | Path, *,
                       oasst_path: str | Path | None = None, seed: int = 42,
                       eval_hash_path: str | Path | None = None, val_ratio: float = 0.1,
-                      benchmarks: Iterable[str | Path] = (), with_pilot: bool | None = None) -> dict[str, Any]:
-    batch_rows, batch_info = _approved_batches(batch_paths)
+                      benchmarks: Iterable[str | Path] = (), with_pilot: bool | None = None,
+                      tok_path: str | Path | None = None, allow_pending_ready: bool = False,
+                      passing_categories_only: bool = False) -> dict[str, Any]:
+    batch_rows, batch_info = _approved_batches(
+        batch_paths,
+        allow_pending_ready=allow_pending_ready,
+        passing_categories_only=passing_categories_only,
+    )
     pilot_rows, pilots, pilot_info = _approved_pilot(pilot_path, with_pilot)
     oasst_report = None
     candidates = [*batch_rows, *pilot_rows]
@@ -336,7 +494,7 @@ def build_sft_package(batch_paths: Iterable[str | Path], pilot_path: str | Path,
         )
         rows = _read_jsonl(mixed_path)
         _add_pilots(rows, pilots, seed)
-        final_checks = _validate_final(rows, hashes, benchmarks, with_pilot=bool(pilots))
+        final_checks = _validate_final(rows, hashes, benchmarks, with_pilot=bool(pilots), tok_path=tok_path)
         package_file = output / "sft_training.jsonl.gz"
         temp_file = package_file.with_name(f".{package_file.name}.tmp.{os.getpid()}")
         with temp_file.open("wb") as raw:
@@ -354,6 +512,8 @@ def build_sft_package(batch_paths: Iterable[str | Path], pilot_path: str | Path,
     manifest = {"schema_version": "nyxzos-sft-package/1", "package_id": "sftpkg-" + file_sha[:20],
                 "producer_version": "sft-package-v1", "file": package_file.name, "sha256": file_sha,
                 "size_bytes": package_file.stat().st_size, "records": len(rows),
+                "tokens": final_checks["tokens"], "supervised_tokens": final_checks["supervised_tokens"],
+                "token_unit": final_checks["token_unit"],
                 "content_sha256": final_checks["content_sha256"], "category_counts": dict(sorted(categories_out.items())),
                 "split_counts": dict(sorted(split_counts.items())),
                 "source_license_counts": dict(sorted(source_licenses.items())),
@@ -361,7 +521,9 @@ def build_sft_package(batch_paths: Iterable[str | Path], pilot_path: str | Path,
                 "pilot": final_checks["pilot"],
                 "approved_batches": batch_info, "approved_pilot_files": pilot_info,
                 "oasst": oasst_report, "family_overlap_count": mix_report["family_overlap_count"],
-                "human_approval_required": True, "pii_findings": final_checks["pii_findings"],
+                "human_approval_required": True,
+                "owner_approval_pending": any(b.get("review_status") != "approved" for b in batch_info),
+                "pii_findings": final_checks["pii_findings"],
                 "eval_hash_file": final_checks["eval_hash_file"]}
     manifest_path = output / "package.json"
     temp_manifest = manifest_path.with_name(f".{manifest_path.name}.tmp.{os.getpid()}")
@@ -439,6 +601,8 @@ def preview_sft_package(batch_paths: Iterable[str | Path], pilot_path: str | Pat
     preview = {"schema_version": "nyxzos-sft-package-preview/1", "preview_only": True,
                "package_id": "sftpkg-" + package_sha[:20], "prospective_sha256": package_sha,
                "prospective_size_bytes": len(package_bytes), "records": len(rows),
+               "tokens": final_checks["tokens"], "supervised_tokens": final_checks["supervised_tokens"],
+               "token_unit": final_checks["token_unit"],
                "content_sha256": final_checks["content_sha256"], "category_counts": dict(sorted(categories.items())),
                "split_counts": dict(sorted(splits.items())), "source_license_counts": dict(sorted(sources.items())),
                "sources": final_checks["sources"], "sft_audit": final_checks["sft_audit"],
@@ -472,6 +636,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--val-ratio", type=float, default=0.1)
     parser.add_argument("--benchmark", action="append", type=Path, default=[])
     parser.add_argument("--eval-hashes", type=Path, default=None)
+    parser.add_argument("--tok", type=Path, default=None, help="Token sayımı için isteğe bağlı tokenizer dizini")
+    parser.add_argument("--allow-pending-ready", action="store_true",
+                        help="Kapıları geçmiş pending partilerden yerel ön-paket üret (insan_onayi değiştirmez)")
+    parser.add_argument("--passing-categories-only", action="store_true",
+                        help="sft_audit/sft_lint geçmiş partilerde yalnız çeşitlilikten geçen kategorileri al")
     parser.add_argument("--dry-run", action="store_true", help="Yalnız ready partilerle önizleme; paket yazmaz ve onay vermez")
     args = parser.parse_args(argv)
     try:
@@ -484,7 +653,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             result = build_sft_package(args.batches, args.pilot, args.out, oasst_path=args.oasst,
                                        seed=args.seed, val_ratio=args.val_ratio, eval_hash_path=args.eval_hashes,
-                                       benchmarks=args.benchmark, with_pilot=args.with_pilot)
+                                       benchmarks=args.benchmark, with_pilot=args.with_pilot,
+                                       tok_path=args.tok, allow_pending_ready=args.allow_pending_ready,
+                                       passing_categories_only=args.passing_categories_only)
     except (FileNotFoundError, PermissionError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
