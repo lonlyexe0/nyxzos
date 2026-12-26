@@ -1,5 +1,5 @@
-"""Ayrık sohbet değerlendirme seti (`tests/fixtures/eval_v5`) ile SFT eğitim paketleri
-(`data/sft_gen/batch_005`, `batch_006`, `batch_007`, `data/sft_pilot`) arasında n-gram örtüşmesi 0 doğrulaması."""
+"""Ayrık sohbet değerlendirme seti (`tests/fixtures/eval_v5`, `sinir` dahil) ile SFT eğitim paketleri
+(`data/sft_gen/batch_005..008`, `data/sft_pilot`) arasında n-gram örtüşmesi 0 doğrulaması."""
 from __future__ import annotations
 
 import hashlib
@@ -11,7 +11,7 @@ from typing import Iterable
 import pytest
 
 from nyxzos.data.leakage import LeakageFilter, _scan_keys, load_benchmark_texts
-from nyxzos.eval.dialog import CATEGORIES
+from nyxzos.eval.dialog import BOUNDARY_CATEGORIES, CATEGORIES
 
 ROOT = Path(__file__).resolve().parents[2]
 EVAL_V5_DIR = ROOT / "tests" / "fixtures" / "eval_v5"
@@ -19,6 +19,7 @@ SFT_PACKAGES: tuple[tuple[str, Path], ...] = (
     ("batch_005", ROOT / "data" / "sft_gen" / "batch_005" / "conversations.jsonl"),
     ("batch_006", ROOT / "data" / "sft_gen" / "batch_006" / "conversations.jsonl"),
     ("batch_007", ROOT / "data" / "sft_gen" / "batch_007" / "conversations.jsonl"),
+    ("batch_008", ROOT / "data" / "sft_gen" / "batch_008" / "conversations.jsonl"),
     ("pilot_v1", ROOT / "data" / "sft_pilot" / "pilot_v1.jsonl"),
     ("pilot_v2", ROOT / "data" / "sft_pilot" / "pilot_v2.jsonl"),
 )
@@ -28,6 +29,7 @@ def _eval_v5_paths() -> list[Path]:
     paths = [EVAL_V5_DIR / f"{cat}.jsonl" for cat in CATEGORIES]
     for subset in ("zor", "en"):
         paths.extend(EVAL_V5_DIR / subset / f"{cat}.jsonl" for cat in CATEGORIES)
+    paths.extend(EVAL_V5_DIR / "sinir" / f"{cat}.jsonl" for cat in BOUNDARY_CATEGORIES)
     return paths
 
 
@@ -97,7 +99,7 @@ def _iter_sft_record_texts(path: Path):
 
 
 def test_disjoint_dialog_eval_has_zero_ngram_overlap_with_sft_packages() -> None:
-    """Ayrık sohbet değerlendirme seti (tr+zor+en) ile batch_005, batch_006 ve pilot_v1/v2 arasında
+    """Ayrık sohbet değerlendirme seti (tr+zor+en+sinir) ile batch_005..008 ve pilot_v1/v2 arasında
     tam eşleşme, SHA-256 ve n-gram (n=8, n=13) örtüşmesi kesin 0 olmalıdır."""
     benchmark_texts = load_benchmark_texts(_eval_v5_paths())
     assert len(benchmark_texts) >= 3000

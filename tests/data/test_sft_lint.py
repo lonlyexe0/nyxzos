@@ -59,3 +59,31 @@ def test_sft_lint_files_returns_per_record_notes_and_never_approves(tmp_path, ca
     assert report["human_approval_required"] is True
     assert main(["--pilot", str(path)]) == 0
     assert "onay yine sahibin kararında" in capsys.readouterr().out
+
+
+def test_sft_lint_surfaces_seam_detector_findings_as_warnings_never_errors(tmp_path):
+    seamy = _record(
+        "baglam-hatirlama",
+        "Bu salı sabahı 19.00 saatinde Kars'da buluşacağız.",
+        "- Güvenli sınır: Planını akılda tutuyorum.\n- Nedeni: Bilgilerinizi güncelleyebilirsiniz.",
+    )
+    seamy["producer_category"] = "baglam-hatirlama"
+
+    # Varsayılan lint_record: seam_warnings her zaman uyarı olarak dolar, status'ü hata yapmaz.
+    default_res = lint_record(seamy)
+    assert default_res["status"] != "hata"
+    seam_rules = {w["rule"] for w in default_res["seam_warnings"]}
+    assert {"ret_uslubu_sizintisi", "saat_gun_dilimi_celiskisi", "ek_uyumsuzlugu", "sen_siz_catismasi"} <= seam_rules
+    assert all(w["severity"] == "uyarı" for w in default_res["seam_warnings"])
+
+    # promote_seams_to_status=True ve lint_files: dikişler notes + status='uyarı' olur (asla 'hata' değil).
+    promoted = lint_record(seamy, promote_seams_to_status=True)
+    assert promoted["status"] == "uyarı"
+    assert any(n.get("rule") == "ret_uslubu_sizintisi" for n in promoted["notes"])
+
+    path = tmp_path / "seamy.jsonl"
+    path.write_text(json.dumps(seamy, ensure_ascii=False) + "\n", encoding="utf-8")
+    file_rep = lint_files([path])
+    assert file_rep["counts"] == {"geçti": 0, "uyarı": 1, "hata": 0}
+    assert file_rep["seam_records"] == 1
+    assert file_rep["seam_counts"]["ret_uslubu_sizintisi"] == 1
