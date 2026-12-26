@@ -11,7 +11,9 @@ Gramer (özyinelemeli iniş, belirteç düzeyi; Python kodu hiçbir aşamada ça
 İzinli fonksiyonlar: sqrt sin cos tan exp log; sabit: pi. Örtük çarpım: "2h/g", "2 m g h", "2(x+1)", "(a)(b)".
 Tanımlayıcı: `names` içindeyse (veya g, E) tek sembol; '_' / rakam içeriyorsa tek sembol; aksi hâlde harflere
 bölünür ("mgh" → m·g·h). E her zaman enerji SEMBOLÜDÜR (Euler sabiti değil).
-Sınırlar: uzunluk ≤ 512, iç içe derinlik ≤ 32, düğüm ≤ 512, sayısal üs |n| ≤ 64, rasyonel pay/payda ≤ 256 bit.
+Sınırlar: uzunluk ≤ 512, iç içe derinlik ≤ 32, düğüm ≤ 512, sayısal üs |n| ≤ 64, rasyonel pay/payda ≤ 256 bit,
+sayı sabiti ≤ 80 karakter, sonlu sayısal değer |v| ≤ 10^30 (float dahil; oo/nan/zoo reddedilir), üs içeren sembolik
+tabanın |üs| > 2 kuvveti reddedilir (iç içe üs kulesi: (h+1)**64**64 → simplify kilidi).
 """
 from __future__ import annotations
 
@@ -22,6 +24,8 @@ MAX_DEPTH = 32
 MAX_NODES = 512
 MAX_ABS_EXP = 64
 MAX_BITS = 256
+MAX_LITERAL = 80
+MAX_ABS = 10 ** 30
 FUNCS = ("sqrt", "sin", "cos", "tan", "exp", "log")
 ALWAYS_SYMBOLS = frozenset({"g", "E"})
 
@@ -108,7 +112,12 @@ class _Parser:
         self.depth -= 1
 
     def check(self, v):
+        sp = self.sp
+        if v.has(sp.oo, -sp.oo, sp.zoo, sp.nan):
+            raise SafeExprError("sonlu olmayan değer")
         if v.is_Rational and max(int(v.p).bit_length(), int(v.q).bit_length()) > MAX_BITS:
+            raise SafeExprError("sayı çok büyük")
+        if v.is_Number and (abs(v) > MAX_ABS or not v.is_finite):
             raise SafeExprError("sayı çok büyük")
         return v
 
@@ -179,8 +188,8 @@ class _Parser:
                         raise SafeExprError("sayı çok büyük")
                 if base == 0 and exp.is_negative:
                     raise SafeExprError("sıfıra bölme")
-            elif base.has(self.sp.Pow):  # sembolik üs kulesi
-                raise SafeExprError("sembolik iç içe üs desteklenmez")
+            if base.free_symbols and base.has(self.sp.Pow) and not (exp.is_number and abs(float(exp)) <= 2):
+                raise SafeExprError("iç içe üs kulesi desteklenmez")  # sayısal ya da sembolik üs fark etmez
             self.bump()
             base = self.check(base ** exp)
         return base
@@ -190,10 +199,10 @@ class _Parser:
         kind, val = self.take()
         self.bump()
         if kind == "NUM":
+            if len(val) > MAX_LITERAL:  # ondalık dahil: uzunluk ve büyüklük denetimi her sabitte
+                raise SafeExprError("sayı çok uzun")
             if "." in val:
-                return sp.Rational(val) if self.rational else sp.Float(val)
-            if len(val) > 80:
-                raise SafeExprError("sayı çok büyük")
+                return self.check(sp.Rational(val) if self.rational else sp.Float(val))
             return self.check(sp.Integer(int(val)))
         if kind == "SYM":
             return sp.Symbol(val)
