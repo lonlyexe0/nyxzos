@@ -57,6 +57,7 @@
 - Not: durum panelindeki 'DOSYA' = commit edilmemiş dosya sayısı (commit değil).
 - bilis tur 2 BİRLEŞTİ (eval/sft_ablation, eval_v5↔SFT örtüşme 0 testi, --diagnose). bilis tur 3: sft_gen v7 + batch_007 (3 kategori).
 - guvenlik tur 3 BİRLEŞTİ (860521f): SEC-05..08 UI kapandı; lider test_kalliope_bind explicit=True. guvenlik tur 4: veri/egitim/mimari tur 1 commitlerinin inceleme yerine geçen güvenlik/doğruluk incelemesi (Codex kotası yok).
+- bilis tur 3 BİRLEŞTİ (batch_007 1.800, 3/3 metrik GEÇTİ) ama lider örneklemi: ret üslubu sızıntısı (baglam/cok-turlu 120/600) + yankı cevaplar → bilis tur 4 düzeltme + yeniden üretim. batch_007 düzelene kadar SFT paketine ALINMAZ.
 - Kalan: SEC-09 (mimari, TcpTransport allow_remote); Codex 21:18 sonrası: 5 dal için geriye dönük `ekip incele`; veri: sft_gen v7 (batch_005 3 kategori).
 
 ## Döngü V5.1 SFT — Tur 2 (2026-12-26 17:10)
