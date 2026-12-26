@@ -53,8 +53,8 @@
 ## 21:18 KUYRUĞU (Codex + Antigravity kota açılınca — hepsine birden gönder)
 - Önce lider: `ekip incele` veri, egitim (tur 1 commitleri a10e94a/574c8d2) ve mimari/bilis/guvenlik bugünkü dallar (guvenlik tur 4 elle inceledi; Codex ikinci göz).
 - veri (codex): lisanslı İNSAN yazımı küçük TR sohbet seti (≤5 MB, ör. OASST1 TR alt kümesi) — zaman aşımlı küçük indirme serbest; sft_sources yükleyicisiyle batch_human_001 (yazar_turu=insan, lisans manifesti, PII/sızıntı 0, SEC-23 kuralları). Büyükse kuyruğa yaz.
-- egitim (codex): Colab SFT 2. koşu tek komut zinciri: v3_pilot/v3_nopilot × gerçek FineWeb2 replay %20 (replay_pool), LR 3e-5 / 1e-4, mimari'nin unutma önlemi bayrağı (KL/LoRA, gelirse), ablasyon raporu (eval.sft_ablation) Drive'a; fixture kuru çalıştırma testi. Başlatma YOK, sahip başlatır.
-- bilis (antigravity): tur 5 kotada kaybolan iş — otomatik dikiş dedektörü (18 dikiş türü + kullanıcı turu künye listeleri), batch_004..007 + pilot oran tablosu, sft_lint uyarısı; mimari'nin ezber kalıbı→üretici eşlemesini girdi al.
+- egitim (codex): Colab SFT 2. koşu tek komut zinciri: v4_pilot/v4_nopilot (dolgusuz v8) × gerçek FineWeb2 replay %20 (replay_pool), LR 3e-5 / 1e-4, mimari'nin unutma önlemi bayrağı (KL/LoRA, gelirse), ablasyon raporu (eval.sft_ablation) Drive'a; fixture kuru çalıştırma testi. Başlatma YOK, sahip başlatır.
+- bilis (antigravity): (0) eval.dialog 'bilmiyorum' ve yersiz-ret alt kümelerini n≥50'ye çıkar (n=5 gürültü), eval_v5↔SFT örtüşme testine batch_008 ekle; tur 5 kotada kaybolan iş — otomatik dikiş dedektörü (18 dikiş türü + kullanıcı turu künye listeleri), batch_004..007 + pilot oran tablosu, sft_lint uyarısı; mimari'nin ezber kalıbı→üretici eşlemesini girdi al.
 - guvenlik (antigravity): (1) mimari tur 2/3 (sft_ablation, SEC düzeltmeleri) + bilis v7.1 kod incelemesi; (2) test süresi: `pytest --durations=40` → en yavaş testler + öneri (slow işareti / küçültme); pyproject değişikliği istek olarak lidere.
 
 ## Döngü V5.1 SFT — Tur 3 (2026-12-26 18:10)
@@ -71,6 +71,7 @@
 - 20:00 guvenlik tur 5 (kotada kesildi) lider onardı+commit+BİRLEŞTİ: SEC-19..25 kapandı, v3_pilot 9.930 / v3_nopilot 9.700 (batch_007 dahil, sızıntı 0, PII 0). Codex+Antigravity 21:18'e kadar kotada.
 - 20:20 mimari tur 3 BİRLEŞTİ (aa79890): SEC-09/16/17/18/26 kapandı → TÜM SEC-01..26 kapalı (çakışma lider çözdü). TANI: pilotsuz SFT cevaplarının %98'i istemden bağımsız dolgu; KÖK NEDEN sft_gen _style_answer/_example_context — paket asistan mesajlarının %69'unun önüne '{ad}'in {şehir}'de {nesne} notu' ekleniyor (veri hatası). Unutma için kl_to_base / trainable_top_layers bayrakları (koşulmadı). mimari tur 4: sft-gen-v8 dolgusuz + batch_008 + v4 paketleri + tek kol Mac KL 0,2 koşusu.
 - Not: tests/integration/test_sft_sonrasi.py::test_tiny_cpu_sft_from_parent_to_validation yük altında 1 kez düştü, tek başına geçiyor (kararsız — guvenlik test süresi incelemesine ekle).
+- 21:00 mimari tur 4 BİRLEŞTİ (0aac11f) [ÖLÇÜLDÜ, M5]: sft-gen-v8 dolgusuz, batch_008 (6.000), v4_nopilot 5.690 / v4_pilot 5.920. v4+KL0,2 kol: dolgu 0,98→0, istem geri çağırma 0,10→0,25, suite F1 0,011→0,071, ppl oranı 1,70→1,25 (kapı ≤1,10 GEÇMEDİ), 5 cevaptan 1 uygun/2 kısmen/2 yanlış (yersiz ret, 12-5 yanlış). mimari tur 5: KL 0,5 kolu + pilotlu kol + yersiz ret oranı + basit matematik doğruluğu.
 - Kalan: (mimari, TcpTransport allow_remote); Codex 21:18 sonrası: 5 dal için geriye dönük `ekip incele`; veri: sft_gen v7 (batch_005 3 kategori).
 
 ## Döngü V5.1 SFT — Tur 2 (2026-12-26 17:10)
