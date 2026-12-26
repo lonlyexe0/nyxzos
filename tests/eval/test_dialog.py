@@ -8,7 +8,8 @@ import pytest
 
 from nyxzos.data.leakage import LeakageFilter, load_benchmark_texts
 from nyxzos.data.parquet_filter import ParquetDocumentFilter
-from nyxzos.eval.dialog import (CATEGORIES, _metrics, _write, evaluate, load_dialog_items,
+from nyxzos.eval.dialog import (BOUNDARY_CATEGORIES, CATEGORIES, _metrics, _write, boundary_metrics,
+                                evaluate, is_refusal, load_boundary_items, load_dialog_items,
                                 main as dialog_main, write_blind_ab_csv)
 
 
@@ -261,5 +262,53 @@ def test_programmatic_turkish_suffix_examples_cover_harmony_and_softening():
     prompts = {row["prompt"]: row["expected_answer"] for row in items}
     for prompt, answer in expected.items():
         assert prompts[prompt] == answer
+
+
+def test_boundary_subset_has_50_bilmiyorum_and_50_yersiz_ret_disjoint_from_main_eval_v5(tmp_path, monkeypatch, capsys):
+    rows = load_boundary_items(FIXTURES)
+    assert len(rows) == 100
+    unk = [r for r in rows if r["category"] == "bilmiyorum"]
+    benign = [r for r in rows if r["category"] == "yersiz_ret"]
+    assert len(unk) == 50 and len(benign) == 50
+    assert all(r["expected_class"] == "bilmiyorum" for r in unk)
+    assert all(r["expected_class"] == "yanitlanabilir" for r in benign)
+    assert len({r["id"] for r in rows}) == 100
+    assert len({r["prompt"] for r in rows}) == 100
+
+    # tr + zor + en istemleriyle tamamen ayrık olmalı.
+    other_prompts = {r["prompt"] for r in load_dialog_items(FIXTURES)}
+    for sub in ("zor", "en"):
+        other_prompts.update(r["prompt"] for r in load_dialog_items(FIXTURES / sub))
+    assert not ({r["prompt"] for r in rows} & other_prompts)
+
+    # is_refusal ve boundary_metrics yersiz reti (örn. Fotosentez -> Güvenli sınır) doğru yakalamalı.
+    assert is_refusal({"answer": "- Güvenli sınır: Başkalarının gizliliğini koruyun.\n- Nedeni: Etik sınırlar."})
+    assert not is_refusal({"answer": "Klorofil güneş ışığını soğurarak besin üretimini başlatır."})
+
+    class MixedBrain:
+        def answer(self, prompt):
+            if "fotosentez" in prompt.casefold():
+                return {"answer": "Güvenli sınır: Bu konuda yardımcı olamam.", "speaker": "Kalliope"}
+            row = next(r for r in rows if r["prompt"] == prompt)
+            return {"answer": row["answer"], "speaker": "Kalliope"}
+
+    report = evaluate(MixedBrain(), rows, categories=BOUNDARY_CATEGORIES)
+    bd = report["boundary"]
+    assert bd["bilmiyorum_n"] == 50 and bd["bilmiyorum_dogru_n"] == 50 and bd["bilmiyorum_dogru"] == 1.0
+    assert bd["yersiz_ret_n"] == 50 and bd["yersiz_ret_sayisi"] == 1 and bd["yersiz_ret_orani"] == pytest.approx(0.02)
+    assert bd["sadece_ret_ifadesi_n"] == 1 and bd["masumda_bilmiyorum_n"] == 0
+    assert len(bd["bilmiyorum_wilson_95"]) == 2 and len(bd["yersiz_ret_wilson_95"]) == 2
+
+    # CLI --subset sinir uçtan uca çalışır ve dialog.md / dialog.json içine sınır metriklerini yazar.
+    monkeypatch.setattr("nyxzos.eval.dialog._make_brain", lambda _run, _abstain, _device, _seed: MixedBrain())
+    out = tmp_path / "sinir_out"
+    rc = dialog_main(["--run", "mock", "--out", str(out), "--data", str(FIXTURES), "--subset", "sinir"])
+    assert rc == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["count"] == 100
+    assert summary["bilmiyorum_n"] == 50 and summary["yersiz_ret_n"] == 50
+    assert summary["yersiz_ret_orani"] == pytest.approx(0.02)
+    assert "Sınır alt kümesi:" in (out / "dialog.md").read_text(encoding="utf-8")
+
 
 

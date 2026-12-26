@@ -11,6 +11,7 @@ from typing import Any, Iterable
 from nyxzos.data.clean import mask_pii
 from nyxzos.data.sft_schema import validate_conversation
 from nyxzos.eval.math_verify import verify
+from nyxzos.eval.sft_seams import detect_record_seams
 
 DEFAULT_PILOTS = (
     Path(__file__).resolve().parents[3] / "data" / "sft_pilot" / "pilot_v1.jsonl",
@@ -73,8 +74,20 @@ def _numeric_check(record: dict[str, Any], assistant_text: str) -> list[dict[str
     return notes
 
 
-def lint_record(record: dict[str, Any], *, min_chars: int = 4, max_chars: int = 1800) -> dict[str, Any]:
-    """Lint one pilot record and return a non-binding `geçti`/`uyarı`/`hata` result."""
+def lint_record(
+    record: dict[str, Any],
+    *,
+    min_chars: int = 4,
+    max_chars: int = 1800,
+    promote_seams_to_status: bool = False,
+) -> dict[str, Any]:
+    """Lint one pilot record and return a non-binding `geçti`/`uyarı`/`hata` result.
+
+    Otomatik dikiş dedektörü (`eval.sft_seams.detect_record_seams`) her çağrıda çalışır ve
+    bulguları `seam_warnings` alanında (`severity="uyarı"`) döndürür; asla `"hata"` üretmez.
+    `promote_seams_to_status=True` verildiğinde (örn. `lint_files` / CLI) dikiş uyarıları
+    `notes` ve `status="uyarı"` alanına da işlenir (mevcut üretici `sft_gen` kilitlenmez).
+    """
     notes: list[dict[str, str]] = []
     messages = record.get("messages")
     try:
@@ -148,15 +161,24 @@ def lint_record(record: dict[str, Any], *, min_chars: int = 4, max_chars: int = 
     elif category in _MATH_CATEGORIES:
         notes.extend(_numeric_check(record, "\n".join(assistant_texts)))
 
+    seam_warnings = detect_record_seams(record)
+    if promote_seams_to_status and seam_warnings:
+        notes.extend(
+            {"severity": "uyarı", "rule": item["rule"], "reason": item["reason"]}
+            for item in seam_warnings
+        )
+
     severity = "hata" if any(n["severity"] == "hata" for n in notes) else (
         "uyarı" if notes else "geçti")
     return {"id": record.get("id"), "status": severity, "notes": notes,
-            "human_approval_required": True}
+            "seam_warnings": seam_warnings, "human_approval_required": True}
 
 
 def lint_files(paths: Iterable[str | Path]) -> dict[str, Any]:
     results = []
     seen: dict[str, str] = {}
+    seam_rule_counts: Counter[str] = Counter()
+    seam_records = 0
     for path_value in paths:
         path = Path(path_value)
         if not path.is_file():
@@ -169,9 +191,14 @@ def lint_files(paths: Iterable[str | Path]) -> dict[str, Any]:
             except json.JSONDecodeError as exc:
                 results.append({"id": f"{path.name}:{line_no}", "status": "hata",
                                 "notes": [{"severity": "hata", "reason": f"Bozuk JSONL: {exc}"}],
+                                "seam_warnings": [],
                                 "human_approval_required": True})
                 continue
-            item = lint_record(record)
+            item = lint_record(record, promote_seams_to_status=True)
+            if item["seam_warnings"]:
+                seam_records += 1
+                for rule in {w["rule"] for w in item["seam_warnings"]}:
+                    seam_rule_counts[rule] += 1
             full_text = "\n".join(str(m.get("content", "")) for m in record.get("messages", [])
                                    if isinstance(m, dict))
             digest = " ".join(full_text.casefold().split())
@@ -185,6 +212,8 @@ def lint_files(paths: Iterable[str | Path]) -> dict[str, Any]:
             results.append(item)
     counts = Counter(item["status"] for item in results)
     return {"records": results, "counts": {key: counts.get(key, 0) for key in ("geçti", "uyarı", "hata")},
+            "seam_records": seam_records,
+            "seam_counts": dict(sorted(seam_rule_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
             "total": len(results), "human_approval_required": True}
 
 
@@ -196,7 +225,8 @@ def main(argv: list[str] | None = None) -> int:
     report = lint_files(args.pilot or DEFAULT_PILOTS)
     print("Pilot SFT lint özeti (onay yine sahibin kararında)")
     print(f"Kayıt: {report['total']}  Geçti: {report['counts']['geçti']}  "
-          f"Uyarı: {report['counts']['uyarı']}  Hata: {report['counts']['hata']}")
+          f"Uyarı: {report['counts']['uyarı']}  Hata: {report['counts']['hata']}  "
+          f"Dikişli: {report['seam_records']}")
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
