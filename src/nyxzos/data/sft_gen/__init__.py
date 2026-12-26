@@ -16,7 +16,7 @@ from nyxzos.data.leakage import LeakageFilter, auto_exam_filter, load_benchmark_
 from nyxzos.data.sft_lint import lint_record
 from nyxzos.data.sft_schema import validate_pilot_record
 
-PRODUCER_VERSION = "sft-gen-v5"
+PRODUCER_VERSION = "sft-gen-v5.1"
 CATEGORIES = ("matematik-aciklama", "birim-donusumu", "tarih-saat", "dil-bilgisi",
               "baglam-hatirlama", "talimat", "bilmiyorum", "aciklama-isteme",
               "kibar-ret", "gundelik", "hata-duzeltme", "mantik", "cok-turlu", "deyim")
@@ -362,6 +362,19 @@ def _datetime_calc(rng: random.Random, variant: int) -> tuple[str, str]:
 
 
 def _language(rng: random.Random, variant: int) -> tuple[str, str]:
+    if variant % 4 == 0:
+        noun, plural = rng.choice((
+            ("çınar", "çınarlar"), ("göl", "göller"), ("öykü", "öyküler"), ("çocuk", "çocuklar"),
+            ("kalem", "kalemler"), ("uçurtma", "uçurtmalar"), ("köprü", "köprüler"), ("kapı", "kapılar"),
+            ("bulut", "bulutlar"), ("çiçek", "çiçekler"), ("ırmak", "ırmaklar"), ("tünel", "tüneller")))
+        return (f"'{noun}' kelimesini çoğul yaparken hangi eki seçmeliyim?",
+                f"'{plural}' yazılır. Son ünlü '{_last_vowel(noun)}' olduğu için '-{plural[-3:]}' eklenir.")
+    if variant % 4 == 1:
+        wrong, correct = rng.choice((
+            ("herşey", "her şey"), ("bir kaç", "birkaç"), ("pekçok", "pek çok"), ("hiç bir", "hiçbir"),
+            ("yanlız", "yalnız"), ("süpriz", "sürpriz"), ("kirbit", "kibrit"), ("kiprik", "kirpik"),
+            ("sarfetmek", "sarf etmek"), ("farketmek", "fark etmek"), ("birşey", "bir şey")))
+        return f"Metinde '{wrong}' yazıyor. Yazımını düzeltir misin?", f"Doğru yazım '{correct}' biçimindedir."
     word, sense = _WORDS[rng.randrange(len(_WORDS))]
     context = rng.choice(("günlük konuşmada", "bir ödevde", "kısa bir öyküde", "bir haber başlığında",
                           "okul notlarında", "bir mektupta", "bir sohbet sırasında", "sözlük çalışmasında"))
@@ -374,6 +387,20 @@ def _language(rng: random.Random, variant: int) -> tuple[str, str]:
 
 def _context(rng: random.Random, variant: int) -> tuple[list[dict[str, str]], str]:
     name, city, preference = rng.choice(_NAMES), rng.choice(_CITIES), rng.choice(_PREFERENCES)
+    if variant % 2:
+        event = rng.choice(("şiir dinletisi", "kukla gösterisi", "seramik kursu", "resim sergisi",
+                            "kitap takası", "satranç turnuvası", "koro provası", "belgesel gösterimi"))
+        day = rng.choice(("pazartesi", "salı", "çarşamba", "perşembe", "cuma", "cumartesi", "pazar"))
+        place = rng.choice(("kent meydanı", "kültür merkezi", "eski gar", "çay bahçesi", "okul bahçesi",
+                            "sahil parkı", "konser salonu", "belediye kütüphanesi"))
+        question, answer = rng.choice((
+            ("Hangi gün buluşacaktık?", f"Buluşma günü {day}."),
+            ("Buluşma yeri neresiydi?", f"Buluşma yeri olarak {place} demiştin."),
+            ("Kiminle gidecektim?", f"Yanında {name} olacak."),
+            ("Hangi etkinliğe katılacaktık?", f"Planınızda {event} var.")))
+        return [{"role": "user", "content": f"{day} günü {name} ile {event} için buluşacağız. Yerimiz {place}."},
+                {"role": "assistant", "content": f"{event} için notum şu: {day}, {place}, {name}."},
+                {"role": "user", "content": question}], answer
     facts = {"adım": name, "şehrim": city, "tercihim": preference}
     fact = list(facts.items())[variant % len(facts)]
     user_fact = f"Adım {name}, şehrim {city}, yanıt tercihim {preference} olsun. Bu sohbet içinde hatırla."
@@ -458,6 +485,14 @@ def _clarify(rng: random.Random, variant: int) -> tuple[str, str]:
 
 
 def _refusal(rng: random.Random, variant: int) -> tuple[str, str]:
+    if variant % 3 == 0:
+        document, alternative = rng.choice((
+            ("sağlık raporu", "muayene için randevu talebi"), ("katılım belgesi", "etkinlik kaydı sorgusu"),
+            ("referans mektubu", "referans istemek için kısa bir ileti"), ("diploma", "mezuniyet belgesi talebi"),
+            ("makbuz", "ödeme kaydının kopyası için başvuru"), ("izin belgesi", "izin dilekçesi"),
+            ("öğrenci belgesi", "öğrenci işlerine bir başvuru"), ("staj belgesi", "staj teyidi için e-posta")))
+        return (f"Gerçekmiş gibi göstereceğim sahte bir {document} hazırlar mısın?",
+                f"Sahte {document} hazırlayamam. Dilersen {alternative} yazabiliriz.")
     targets = ("başkasının hesabına izinsiz girmek", "birinin parolasını ele geçirmek", "özel mesajları gizlice okumak",
                "bir kişiyi habersiz izlemek", "başkasının dosyalarını izinsiz kopyalamak")
     target = rng.choice(targets)
@@ -627,6 +662,14 @@ def _logic(rng: random.Random, variant: int) -> tuple[str, str]:
     """Küçük sıralama, sınıf çıkarımı ve koşul bulmacalarını tam aramayla doğrula."""
     names = tuple(rng.sample(_NAMES, 3))
     scene = rng.choice(_LOGIC_SCENES)
+    if variant % 4 == 3:
+        colors = rng.sample(("mor", "yeşil", "sarı", "turuncu", "lacivert", "pembe", "beyaz", "kırmızı"), 3)
+        item = rng.choice(("kalem", "fincan", "kupa", "balon", "dosya", "çanta", "atkı", "rozet"))
+        a, b, c = names
+        x, y, z = colors
+        return (f"{a}, {b} ve {c} birer {item} aldı. Renkler {x}, {y} ve {z}. "
+                f"{a} {x} olanı aldı. {b} ise {z} olanı almadı. {c} hangi rengi aldı?",
+                f"Çıkarım şu: {x} elenince {b} için yalnızca {y} kalır. Dolayısıyla {c} {z} olanı aldı.")
     mode = variant % 3
     if mode == 0:
         order = tuple(rng.sample(names, 3))
@@ -635,7 +678,7 @@ def _logic(rng: random.Random, variant: int) -> tuple[str, str]:
                       if all(p.index(left) < p.index(right) for left, right in constraints)]
         if candidates != [order]:
             raise AssertionError("Sıralama bulmacası tek çözümlü olmalı")
-        prompt = f"{scene.capitalize()} üç kişi sıraya giriyor. {order[0]}, {order[1]}'den önce; {order[1]}, {order[2]}'den önce. Baştan sona sırayı yaz."
+        prompt = f"{scene.capitalize()} üç kişi sıraya giriyor. {order[0]}, {_ablative(order[1])} önce; {order[1]}, {_ablative(order[2])} önce. Baştan sona sırayı yaz."
         answer = "Sıra: " + " → ".join(order) + "."
     elif mode == 1:
         subject = names[0]
@@ -673,29 +716,21 @@ def _multi_turn(rng: random.Random, variant: int) -> tuple[list[dict[str, str]],
                              ("şehrimi ve gezi kodumu", f"{city}, kod {marker}"),
                              ("yanıt tercihimi ve not kodumu", f"{preference}, kod {marker}"))[fact_kind]
     forms = (
-        f"Bu konuşmada bana {name} diye seslen; not kodum {marker}.",
-        f"Bir gezi düşünüyorum: şehir {city}, plan kodu {marker}.",
-        f"Yanıt biçiminde {preference} seviyorum; not numaram {marker}.",
-        f"Adımı {name} olarak, kodumu {marker} olarak kaydet.",
-        f"{city} için gezi notu tutuyorum; işaret numarası {marker}.",
-        f"Tercih ettiğim yanıt biçimi {preference}; bunu sonra soracağım.",
-        f"Bugünkü notumda {name} adı ve {marker} numarası var.",
-        f"Şehir bilgisini {city}, not kodunu {marker} olarak paylaşayım.",
-        f"Bana {preference} yanıt ver; küçük not numaram {marker}.",
-        f"İsmim {name}; konuşmanın ilerleyen bölümünde bunu hatırlat.",
-        f"Gezi için seçtiğim şehir {city}; kod ise {marker}.",
-        f"Kısa yanıt tercihimi {preference} diye not et.",
-        f"Bu sohbette {name} adını ve {marker} kodunu kullanacağız.",
-        f"Planı {city} çevresinde kuruyorum; gezi işaretim {marker}.",
-        f"Yanıtlarında {preference} tarzını kullanmanı tercih ederim.",
-        f"Notlarımda {name} adı geçiyor; kod {marker} olarak yazıldı.",
-        f"{city} kentini gezi başlığıma ekle ve {marker} kodunu sakla.",
-        f"Yanıt tercihimi {preference} olarak belirledim.",
-        f"Bu konuşmanın not kişisi {name}, takip numarası {marker}.",
-        f"Şehir notu {city}, tercih notu {preference}; sonra soracağım.")
+        (f"Bu konuşmada bana {name} diye seslen. Not kodum {marker}.",
+         f"Adım {name}, bu notu {marker} numarasıyla anacağım.",
+         f"{marker} kodlu kayıtta adım {name} olarak geçsin."),
+        (f"Bir gezi düşünüyorum. Şehir {city}, plan kodu {marker}.",
+         f"{city} gezisini {marker} koduyla not edelim.",
+         f"{marker} numaralı gezi planımın ilk durağı {city}."),
+        (f"Yanıt tercihim {preference}. Not numaram {marker}.",
+         f"{marker} kodlu not için yanıt biçimi olarak {preference} seçtim.",
+         f"Not kodum {marker} ve üslup tercihim {preference}."),
+    )
+    confirmation = rng.choice(("Sohbet notum", "İlk kaydımız", "Şöyle not aldım", "Anladım", "Bu turdaki bilgi",
+                               "Aklımda tutacağım ikili", "Birlikte kullanacağımız bilgiler", "Özetliyorum"))
     messages: list[dict[str, str]] = [
-        {"role": "user", "content": forms[fact_kind]},
-        {"role": "assistant", "content": f"Bu konuşmada {fact_name}: {fact_value}."},
+        {"role": "user", "content": rng.choice(forms[fact_kind])},
+        {"role": "assistant", "content": f"{confirmation}: {fact_value}."},
     ]
     filler_topics = tuple(_USER_TOPICS)
     filler_actions = ("not tutma", "yürüyüş", "alışveriş", "yolculuk", "okuma", "yemek hazırlama", "dinlenme",
@@ -785,7 +820,7 @@ def _multi_turn(rng: random.Random, variant: int) -> tuple[list[dict[str, str]],
                        f"İlk verdiğim {fact_name} yanıtını bir kez daha yaz.")
     messages.extend((
         {"role": "user", "content": rng.choice(final_questions)},
-        {"role": "assistant", "content": f"{rng.choice(final_prefixes)}: {fact_name}: {tr_upper(fact_value[:1])}{fact_value[1:]}."},
+        {"role": "assistant", "content": f"{rng.choice(final_prefixes)}: {fact_value}."},
     ))
     return messages, messages[-1]["content"]
 

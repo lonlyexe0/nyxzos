@@ -231,3 +231,30 @@ def test_training_augmentation_renames_identifiers_shuffles_instructions_and_che
     assert len({row["solution"] for row in augmented}) >= 2
     assert len({row["instruction"] for row in augmented}) >= 2
     assert all(verify_task(row, timeout=2)[0] for row in augmented)
+
+
+def test_parametric_results_require_successful_pyrun_and_literal_output(monkeypatch):
+    import pytest
+    from nyxzos.collect.code_tasks import _expected_generated_solution
+    from nyxzos.tools import pyrun
+
+    source = "def solve(x):\n    return x"
+    calls = []
+    response = {"ok": True, "tests_passed": True, "stdout": "('örnek', [2])\n", "stderr": ""}
+
+    def runner(code, tests):
+        calls.append((code, tests))
+        return response
+
+    monkeypatch.setattr(pyrun, "run_python", runner)
+    assert _expected_generated_solution(source, "a'b") == ("örnek", [2])
+    assert calls == [(source, """print(repr(solve("a'b")))""")]
+    response["stdout"] = "solve(1)"
+    with pytest.raises(ValueError):
+        _expected_generated_solution(source, 1)
+    response.update(ok=False, tests_passed=False, stdout="42", reddedildi=True)
+    with pytest.raises(RuntimeError):
+        _expected_generated_solution(source, 1)
+    with pytest.raises(ValueError):
+        _expected_generated_solution("import os", 1)
+    assert len(calls) == 3
