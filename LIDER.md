@@ -60,6 +60,7 @@
 - bilis tur 3 BİRLEŞTİ (batch_007 1.800, 3/3 metrik GEÇTİ) ama lider örneklemi: ret üslubu sızıntısı (baglam/cok-turlu 120/600) + yankı cevaplar → bilis tur 4 düzeltme + yeniden üretim. batch_007 düzelene kadar SFT paketine ALINMAZ.
 - guvenlik tur 4 BİRLEŞTİ: tur 1 kodu incelemesi 11 strict xfail (SEC-16..26; P1: 16,17,19,20,22,23). guvenlik tur 5 (18:56): SEC-19..25 + code_tasks perf + sft_pkg yeniden üretimi. mimari'ye SFT ölçümünden sonra: SEC-09,16,17,18,26.
 - 19:05 bilis tur 4 BİRLEŞTİ (v7.1, 18 dikiş düzeltildi, batch_007 temiz — lider örneklemi OK). bilis tur 5: otomatik dikiş dedektörü + kullanıcı turu künye listeleri. guvenlik tur 5'e ek: paketler v3_pilot/v3_nopilot (batch_007 dahil). mimari: tam pytest'te 7F+8E gördü → git merge main + commit istendi (19:03).
+- 19:35 mimari tur 2 BİRLEŞTİ (0f1472c) [ÖLÇÜLDÜ, M5]: LR 3e-5 400 adım; pilotsuz/pilotlu dialog_f1 0,050/0,059 (taban 0,044), döngü 0,28→~0, ama tr_ppl 69,6→118/117 (unutma kapısı review), cevaplar istemden bağımsız şablon tekrarı — ANLAMSIZ. Pilot farkı tek tohum n=5 → iddia yok. Öz-replay unutmayı önlemedi; gerçek FineWeb2 replay'li SFT Colab kuyruğunda (sahip). mimari tur 3: SEC-09/16/17/18/26 + istem duyarlılığı tanısı + ezber kalıbı→üretici eşlemesi + unutmaya karşı tasarım (koşmadan).
 - Kalan: SEC-09 (mimari, TcpTransport allow_remote); Codex 21:18 sonrası: 5 dal için geriye dönük `ekip incele`; veri: sft_gen v7 (batch_005 3 kategori).
 
 ## Döngü V5.1 SFT — Tur 2 (2026-12-26 17:10)
