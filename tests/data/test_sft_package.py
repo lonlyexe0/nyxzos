@@ -291,17 +291,36 @@ def test_cli_pilot_ablation_keeps_all_230_ids_and_identical_base(tmp_path):
         pilot = info["pilot"]
         count = 230 if mode == "with-pilot" else 0
         assert info["records"] == 20 + count
+        assert info["tokens"] > 0 and info["supervised_tokens"] > 0
         assert pilot["records"] == count and pilot["share"] == count / info["records"]
         assert pilot["ids"] == (sorted(expected) if count else [])
         assert pilot["owner_exception"] == (OWNER_EXCEPTION if count else None)
+        assert pilot["exception_id"] == ("2026-12-26" if count else None)
+        assert pilot["yazar_turu"] == ("model-taslak" if count else None)
         assert info["sft_audit"]["passed"]
         if count:
             assert info["approved_pilot_files"] == {"pilot_v1.jsonl": 30, "pilot_v2.jsonl": 200}
             assert sum(source["records"] for source in info["sources"]
                        if source["yazar_turu"] == "model-taslak") == 230
+            assert set(pilot["by_batch"]) == {"pilot_v1", "pilot_v2"}
+            v1 = pilot["by_batch"]["pilot_v1"]
+            v2 = pilot["by_batch"]["pilot_v2"]
+            assert v1["records"] == 30 and v2["records"] == 200
+            assert v1["tokens"] > 0 and v2["tokens"] > 0
+            assert v1["yazar_turu"] == "model-taslak" and v2["yazar_turu"] == "model-taslak"
+            assert pilot["tokens"] == v1["tokens"] + v2["tokens"]
+            assert pilot["token_share"] == pytest.approx(pilot["tokens"] / info["tokens"])
+            assert pilot["files"]["pilot_v1.jsonl"]["tokens"] == v1["tokens"]
+            assert pilot["files"]["pilot_v2.jsonl"]["tokens"] == v2["tokens"]
+        else:
+            assert pilot["tokens"] == 0 and pilot["token_share"] == 0.0 and pilot["by_batch"] == {}
 
     combined = packages["with-pilot"]
     assert [r for r in combined if r["id"] not in expected] == packages["no-pilot"]
+    info_with = json.loads((tmp_path / "with-pilot" / "package.json").read_text())
+    info_without = json.loads((tmp_path / "no-pilot" / "package.json").read_text())
+    assert info_with["tokens"] - info_without["tokens"] == info_with["pilot"]["tokens"]
+    assert info_with["supervised_tokens"] - info_without["supervised_tokens"] == info_with["pilot"]["supervised_tokens"]
     pilots = [r for r in combined if r["id"] in expected]
     assert len(pilots) == 230
     for row in pilots:
@@ -356,3 +375,54 @@ def test_pilot_exception_does_not_cover_other_provenance_or_leakage(tmp_path):
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
     with pytest.raises(ValueError, match="denetim"):
         build_sft_package([batch], DEFAULT_PILOT, tmp_path / "wrong-source")
+
+
+def test_local_v2_pilot_and_v2_nopilot_ablation_packages_are_valid_and_base_identical():
+    from nyxzos.colab.__main__ import _sft2_package_preflight
+
+    repo_root = Path(__file__).resolve().parents[2]
+    pkg_pilot = repo_root / "data" / "sft_pkg" / "v2_pilot"
+    pkg_nopilot = repo_root / "data" / "sft_pkg" / "v2_nopilot"
+    assert (pkg_pilot / "package.json").is_file()
+    assert (pkg_nopilot / "package.json").is_file()
+
+    m_pilot = json.loads((pkg_pilot / "package.json").read_text(encoding="utf-8"))
+    m_nopilot = json.loads((pkg_nopilot / "package.json").read_text(encoding="utf-8"))
+
+    # Her iki paket ≥3.000 konuşma, sızıntı=0, PII=0, yerel mutlak yol sızıntısı yok
+    for name, pkg_dir, m in (("v2_pilot", pkg_pilot, m_pilot), ("v2_nopilot", pkg_nopilot, m_nopilot)):
+        assert m["records"] >= 3000, f"{name} < 3000 kayıt"
+        assert m["pii_findings"] == 0
+        assert m["family_overlap_count"] == 0
+        assert m["sft_audit"]["passed"] is True
+        counts = m["sft_audit"]["counts"]
+        assert counts["pii"] == 0
+        assert counts["leakage_canonical"] + counts["leakage_13gram"] + counts["leakage_8gram_jaccard"] == 0
+        assert "/Users/" not in json.dumps(m, ensure_ascii=False)
+        gz_path = pkg_dir / m["file"]
+        assert hashlib.sha256(gz_path.read_bytes()).hexdigest() == m["sha256"]
+        pre = _sft2_package_preflight(pkg_dir)
+        assert pre["ready"] is True, f"{name} preflight başarısız: {pre}"
+
+    # Pilot payı manifestte ayrı alan (pilot_v1/v2 örnek + token sayısı, model-taslak, 2026-12-26)
+    p = m_pilot["pilot"]
+    assert p["enabled"] is True
+    assert p["records"] == 230
+    assert p["yazar_turu"] == "model-taslak"
+    assert p["exception_id"] == "2026-12-26"
+    assert p["owner_exception"] == "sahip istisnası 2026-12-26"
+    assert p["by_batch"]["pilot_v1"]["records"] == 30 and p["by_batch"]["pilot_v1"]["tokens"] > 0
+    assert p["by_batch"]["pilot_v2"]["records"] == 200 and p["by_batch"]["pilot_v2"]["tokens"] > 0
+    assert p["tokens"] == p["by_batch"]["pilot_v1"]["tokens"] + p["by_batch"]["pilot_v2"]["tokens"]
+    assert m_pilot["records"] - m_nopilot["records"] == 230
+    assert m_pilot["tokens"] - m_nopilot["tokens"] == p["tokens"]
+    assert m_nopilot["pilot"]["enabled"] is False and m_nopilot["pilot"]["records"] == 0
+
+    # Pilot dışı içerik birebir aynı
+    with gzip.open(pkg_pilot / m_pilot["file"], "rt", encoding="utf-8") as fh:
+        rows_pilot = [json.loads(ln) for ln in fh if ln.strip()]
+    with gzip.open(pkg_nopilot / m_nopilot["file"], "rt", encoding="utf-8") as fh:
+        rows_nopilot = [json.loads(ln) for ln in fh if ln.strip()]
+    pilot_ids = set(p["ids"])
+    assert [r for r in rows_pilot if r["id"] not in pilot_ids] == rows_nopilot
+    assert len([r for r in rows_pilot if r["id"] in pilot_ids]) == 230
