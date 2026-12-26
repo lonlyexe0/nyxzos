@@ -2412,6 +2412,224 @@ def format_tasks_finding(
     )
 
 
+def diagnose_categories(
+    records: Iterable[Mapping[str, Any]],
+    report: Mapping[str, Any] | None = None,
+    *,
+    categories: Sequence[str] | None = None,
+    config: DiversityConfig | None = None,
+    top_k: int = 5,
+) -> dict[str, Any]:
+    """Kalan (veya seçili) kategoriler için hangi metriğin neden kaldığını ve en baskın tekrar kaynaklarını çıkarır."""
+    if top_k < 1:
+        raise ValueError("top_k >= 1 olmalı")
+    data = _normalize_records(records)
+    cfg = config or DiversityConfig()
+    active_report = report if report is not None else analyze_sft_diversity(data, config=cfg, auto_detect_pilot=False)
+
+    by_cat_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for rec in data:
+        by_cat_rows[rec["category"]].append(rec)
+
+    cat_warnings: dict[str, dict[str, Any]] = {}
+    for warn in active_report.get("warnings", ()):
+        if warn.get("scope") == "category":
+            cat_warnings[str(warn["name"])] = warn
+
+    if categories is not None:
+        target_cats = [str(c) for c in categories if str(c) in by_cat_rows]
+    else:
+        target_cats = sorted(cat_warnings.keys())
+
+    entries: dict[str, dict[str, Any]] = {}
+    for cat in target_cats:
+        rows = by_cat_rows[cat]
+        metrics = active_report.get("by_category", {}).get(cat) or compute_group_metrics(rows, cfg)
+        warn = cat_warnings.get(cat)
+        reasons = warn["reasons"] if warn is not None else []
+
+        user_bigrams: Counter[str] = Counter()
+        asst_unigrams: Counter[str] = Counter()
+        asst_bigrams: Counter[str] = Counter()
+        total_user_bigrams = 0
+        total_asst_tokens = 0
+        total_asst_bigrams = 0
+
+        for rec in rows:
+            for msg in rec.get("messages", ()):
+                role = msg.get("role")
+                toks = tokenize_words(str(msg.get("content", "")))
+                if role == "user":
+                    if len(toks) >= 2:
+                        bgs = [f"{toks[i]} {toks[i + 1]}" for i in range(len(toks) - 1)]
+                        user_bigrams.update(bgs)
+                        total_user_bigrams += len(bgs)
+                elif role == "assistant":
+                    asst_unigrams.update(toks)
+                    total_asst_tokens += len(toks)
+                    if len(toks) >= 2:
+                        bgs = [f"{toks[i]} {toks[i + 1]}" for i in range(len(toks) - 1)]
+                        asst_bigrams.update(bgs)
+                        total_asst_bigrams += len(bgs)
+
+        top_user_bigrams = [
+            {
+                "bigram": bg,
+                "count": count,
+                "share": round(count / total_user_bigrams, 6) if total_user_bigrams else 0.0,
+                "record_rate": round(count / len(rows), 4) if rows else 0.0,
+            }
+            for bg, count in user_bigrams.most_common(top_k)
+        ]
+        top_asst_unigrams = [
+            {
+                "token": tok,
+                "count": count,
+                "share": round(count / total_asst_tokens, 6) if total_asst_tokens else 0.0,
+            }
+            for tok, count in asst_unigrams.most_common(top_k)
+        ]
+        top_asst_bigrams = [
+            {
+                "bigram": bg,
+                "count": count,
+                "share": round(count / total_asst_bigrams, 6) if total_asst_bigrams else 0.0,
+            }
+            for bg, count in asst_bigrams.most_common(top_k)
+        ]
+        top_openings = list(metrics["openings"]["top_openings"][:top_k])
+        top_asst_skels = list(metrics["template_skeletons"]["assistant"]["top_skeletons"][:top_k])
+        top_user_skels = list(metrics["template_skeletons"]["user"]["top_skeletons"][:top_k])
+
+        failed_metrics: list[dict[str, Any]] = []
+        action_hints: list[str] = []
+        for reason in reasons:
+            metric = str(reason["metric"])
+            val = float(reason["value"])
+            thr = float(reason["threshold"])
+            comp = str(reason["comparison"])
+            gap = round(val - thr, 6)
+            drivers: list[str] = []
+            if metric in {"assistant_distinct_1", "assistant_distinct_2", "assistant_distinct_3"}:
+                if top_asst_unigrams:
+                    toks_txt = ", ".join(f"'{x['token']}'({x['count']})" for x in top_asst_unigrams[:4])
+                    drivers.append(f"en sık asistan sözcükleri: {toks_txt}")
+                if top_asst_skels:
+                    sk = top_asst_skels[0]
+                    drivers.append(f"en sık asistan iskeleti: '{sk['skeleton']}' ({sk['share']:.1%})")
+                action_hints.append(
+                    f"{metric} +{abs(gap):.3f} artır: asistan şablon/sözcük havuzunu genişlet ve sabit kalıp sözcükleri azalt"
+                )
+            elif metric == "user_distinct_2":
+                if top_user_bigrams:
+                    bgs_txt = ", ".join(
+                        f"'{x['bigram']}'({x['count']}/{len(rows)})" for x in top_user_bigrams[:4]
+                    )
+                    drivers.append(f"en sık kullanıcı 2-gramları: {bgs_txt}")
+                if top_user_skels:
+                    sk = top_user_skels[0]
+                    drivers.append(f"en sık kullanıcı iskeleti: '{sk['skeleton']}' ({sk['share']:.1%})")
+                action_hints.append(
+                    f"user_distinct_2 +{abs(gap):.3f} artır: tekrar eden sabit kullanıcı kalıplarını çeşitlendir"
+                )
+            elif metric in {"top_opening_share", "cliche_opening_rate"}:
+                if top_openings:
+                    op_txt = ", ".join(
+                        f"'{x['opening']}'({x['count']}, {x['share']:.1%})" for x in top_openings[:3]
+                    )
+                    drivers.append(f"en sık açılışlar: {op_txt}")
+                if top_openings:
+                    action_hints.append(
+                        f"en sık açılış '{top_openings[0]['opening']}' payını {abs(gap) * 100:.1f} pp düşür (≤ {thr:.0%})"
+                    )
+            elif "skeleton" in metric:
+                if top_asst_skels:
+                    sk_txt = ", ".join(f"'{x['skeleton']}'({x['share']:.1%})" for x in top_asst_skels[:3])
+                    drivers.append(f"en sık iskeletler: {sk_txt}")
+                action_hints.append(f"{metric} değerini {abs(gap) * 100:.1f} pp düşür")
+            else:
+                drivers.append(reason["message"])
+                action_hints.append(f"{metric} eşiğini karşıla ({comp} {thr:.3f})")
+
+            failed_metrics.append({
+                "metric": metric,
+                "value": val,
+                "threshold": thr,
+                "comparison": comp,
+                "gap": gap,
+                "message": reason["message"],
+                "drivers": drivers,
+            })
+
+        nad = metrics["distinct"]["normalized_assistant"]
+        nud = metrics["distinct"]["normalized_user"]
+        entries[cat] = {
+            "category": cat,
+            "passed": len(failed_metrics) == 0,
+            "record_count": len(rows),
+            "normalized_sample_size": int(nad["effective_sample_size"]),
+            "seed": int(nad.get("seed", cfg.sample_seed)),
+            "metrics_snapshot": {
+                "norm_asst_d1": nad["distinct_1"],
+                "norm_asst_d2": nad["distinct_2"],
+                "norm_asst_d3": nad["distinct_3"],
+                "norm_user_d2": nud["distinct_2"],
+                "asst_mattr": metrics["lexical_diversity"]["assistant"]["mattr"],
+                "asst_mtld": metrics["lexical_diversity"]["assistant"]["mtld"],
+                "asst_skel_norm_repeat": metrics["template_skeletons"]["assistant"]["normalized_repeat_rate"],
+                "top_opening_share": metrics["openings"]["top1_share"],
+                "cliche_opening_rate": metrics["openings"]["cliche_rate"],
+            },
+            "failed_metrics": failed_metrics,
+            "top_drivers": {
+                "user_bigrams": top_user_bigrams,
+                "assistant_unigrams": top_asst_unigrams,
+                "assistant_bigrams": top_asst_bigrams,
+                "openings": top_openings,
+                "assistant_skeletons": top_asst_skels,
+                "user_skeletons": top_user_skels,
+            },
+            "action_hints": action_hints,
+        }
+
+    return {
+        "normalization_rule": active_report.get("normalization_rule", cfg.normalization_rule.to_dict()),
+        "failed_category_count": sum(1 for item in entries.values() if not item["passed"]),
+        "categories": entries,
+    }
+
+
+def format_category_diagnosis(diagnosis: Mapping[str, Any]) -> str:
+    """Kalan kategorilerin neden kaldığını kısa ve doğrudan aksiyon alınabilir metin olarak biçimler."""
+    rule = diagnosis.get("normalization_rule") or {}
+    cats = diagnosis.get("categories") or {}
+    header = (
+        f"Kategori Tanı Özeti (normalizasyon: N={rule.get('sample_size', DEFAULT_NORMALIZATION_RULE.sample_size)}, "
+        f"tekrar={rule.get('repeats', DEFAULT_NORMALIZATION_RULE.repeats)}, "
+        f"tohum={rule.get('seed', DEFAULT_NORMALIZATION_RULE.seed)})"
+    )
+    if not cats:
+        return f"{header}\nKalan kategori yok."
+    lines = [header]
+    for cat, item in cats.items():
+        badge = "GEÇTİ" if item["passed"] else "KALDI"
+        lines.append(f"\n[{badge}] {cat} (n={item['record_count']}, N={item['normalized_sample_size']})")
+        if not item["failed_metrics"]:
+            lines.append("  Tüm eşikler geçti.")
+            continue
+        for fm in item["failed_metrics"]:
+            need_sign = "+" if fm["comparison"] == "<" else "-"
+            lines.append(
+                f"  - {fm['metric']}: {fm['value']:.3f} ({fm['comparison']} {fm['threshold']:.3f}, "
+                f"gereken {need_sign}{abs(fm['gap']):.3f})"
+            )
+            for drv in fm["drivers"]:
+                lines.append(f"      neden: {drv}")
+        if item["action_hints"]:
+            lines.append("  hedef: " + " | ".join(item["action_hints"]))
+    return "\n".join(lines)
+
+
 def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -2491,6 +2709,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Verilirse TASKS.md İstekler biçiminde tek satırlık [bilis → veri] bulgu satırı da yazdırır.",
     )
+    parser.add_argument(
+        "--diagnose",
+        action="store_true",
+        help="Kalan kategoriler için hangi metriğin neden kaldığını gösteren kısa tanı çıktısı üret.",
+    )
+    parser.add_argument(
+        "--diagnose-categories",
+        nargs="+",
+        default=None,
+        help="Tanı çıktısını belirtilen kategorilerle sınırla (varsayılan: kalan kategoriler).",
+    )
     args = parser.parse_args(argv)
 
     config = load_diversity_config(args.config)
@@ -2525,11 +2754,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         "config": str(args.config) if args.config else None,
     }
 
+    diagnosis: dict[str, Any] | None = None
+    if args.diagnose or args.diagnose_categories:
+        diagnosis = diagnose_categories(
+            records,
+            report,
+            categories=args.diagnose_categories,
+            config=config,
+        )
+        report["diagnosis"] = diagnosis
+
     if args.out is not None:
         _write_json_atomic(args.out, report)
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
+    elif diagnosis is not None:
+        print(format_category_diagnosis(diagnosis))
+        if args.out is not None:
+            print(f"JSON: {args.out}")
     elif args.finding_label:
         print(format_tasks_finding(report, label=args.finding_label))
     else:

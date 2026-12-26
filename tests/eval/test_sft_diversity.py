@@ -23,8 +23,10 @@ from nyxzos.eval.sft_diversity import (
     compute_mattr,
     compute_mattr_ngrams,
     compute_mtld,
+    diagnose_categories,
     extract_opening,
     extract_sentence_skeletons,
+    format_category_diagnosis,
     format_summary,
     format_tasks_finding,
     load_diversity_config,
@@ -737,6 +739,68 @@ def test_single_normalization_rule_and_category_pass_fail_report(
     assert cli_report["normalization_rule"]["sample_size"] == 10
     assert cli_report["normalization_rule"]["seed"] == 123
     assert cli_report["category_status"]["gundelik"]["seed"] == 123
+
+
+def test_diagnose_categories_explains_failing_metrics_and_cli_diagnose(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rep = _repetitive_records(12, category="matematik-aciklama", producer="sablon_bot")
+    low_d = [
+        _make_record(
+            f"lowd-{i}",
+            "Bu sohbet içinde hatırla: yanıt tercihim kısa olsun, az önce söylediğim adım neydi?",
+            "Tamam, not aldım; bu sohbet için yanıt notu kaydedildi.",
+            category="baglam-hatirlama",
+            producer="sablon_bot",
+        )
+        for i in range(30)
+    ]
+    div = _diverse_records(category="gundelik", producer="pilot_insan", is_pilot=False)
+    rows = rep + low_d + div
+
+    report = analyze_sft_diversity(rows, auto_detect_pilot=False)
+    diag = diagnose_categories(rows, report)
+    assert diag["failed_category_count"] == 2
+    assert set(diag["categories"].keys()) == {"matematik-aciklama", "baglam-hatirlama"}
+
+    mat_entry = diag["categories"]["matematik-aciklama"]
+    assert mat_entry["passed"] is False
+    mat_failed = {fm["metric"] for fm in mat_entry["failed_metrics"]}
+    assert "assistant_skeleton_repeat_rate" in mat_failed
+    assert "top_opening_share" in mat_failed
+    assert mat_entry["top_drivers"]["openings"][0]["opening"] == "tabii"
+
+    ctx_entry = diag["categories"]["baglam-hatirlama"]
+    assert ctx_entry["passed"] is False
+    ctx_failed = {fm["metric"] for fm in ctx_entry["failed_metrics"]}
+    assert "assistant_distinct_1" in ctx_failed
+    assert "user_distinct_2" in ctx_failed
+    assert ctx_entry["top_drivers"]["user_bigrams"]
+    assert ctx_entry["top_drivers"]["assistant_unigrams"]
+    assert ctx_entry["action_hints"]
+
+    text = format_category_diagnosis(diag)
+    assert "Kategori Tanı Özeti" in text
+    assert "[KALDI] matematik-aciklama" in text
+    assert "[KALDI] baglam-hatirlama" in text
+    assert "neden:" in text
+    assert "hedef:" in text
+
+    data_file = _write_jsonl(tmp_path / "diag_mix.jsonl", rows)
+    rc = main(["--data", str(data_file), "--diagnose"])
+    assert rc == 0
+    cli_out = capsys.readouterr().out
+    assert "[KALDI] matematik-aciklama" in cli_out
+    assert "[KALDI] baglam-hatirlama" in cli_out
+    assert "gundelik" not in cli_out
+
+    # Seçili kategori (geçmiş olan) istendiğinde de tanı raporu döner.
+    rc2 = main(["--data", str(data_file), "--diagnose-categories", "gundelik", "--json"])
+    assert rc2 == 0
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed["diagnosis"]["categories"]["gundelik"]["passed"] is True
+
 
 
 
