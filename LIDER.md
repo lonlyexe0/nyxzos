@@ -50,6 +50,13 @@
 - 22.12 sabah: main 1136 test. Birleşenler: P1.3 SFT (mimari; tek şablon format_chat, taban koruma, pilot 30 model-taslak → insan onayı olmadan eğitime girmez), sft_mix + parquet çok kaynaklı karışım + eval_v5 ≥1000 (veri), eval/chain + araçlı/araçsız + Urania --seed/Wilson (egitim). V4 diyalog tabanı: EM %0, F1 0,022, döngü %8. Tur 5: mimari P2.1 zincir beyin; veri Mnemosyne v2; egitim yönetim paneli arka ucu. E22 (toplama+çıkarma ≤5 bsm) koşuyor.
 - Deneyler: E20b karışık işlem+Abacus/NoPE: 3 bsm toplama %96,2, çıkarma %92,2, bölme %76,2, çarpma %2,6. E18 olumsuz (6 bsm %14,8); E19 yalnız çarpma 2/3 bsm %17/%2,4; E20 karışık işlem + Abacus/NoPE/ters işlenen koşuyor.
 
+## 21:18 KUYRUĞU (Codex + Antigravity kota açılınca — hepsine birden gönder)
+- Önce lider: `ekip incele` veri, egitim (tur 1 commitleri a10e94a/574c8d2) ve mimari/bilis/guvenlik bugünkü dallar (guvenlik tur 4 elle inceledi; Codex ikinci göz).
+- veri (codex): lisanslı İNSAN yazımı küçük TR sohbet seti (≤5 MB, ör. OASST1 TR alt kümesi) — zaman aşımlı küçük indirme serbest; sft_sources yükleyicisiyle batch_human_001 (yazar_turu=insan, lisans manifesti, PII/sızıntı 0, SEC-23 kuralları). Büyükse kuyruğa yaz.
+- egitim (codex): Colab SFT 2. koşu tek komut zinciri: v3_pilot/v3_nopilot × gerçek FineWeb2 replay %20 (replay_pool), LR 3e-5 / 1e-4, mimari'nin unutma önlemi bayrağı (KL/LoRA, gelirse), ablasyon raporu (eval.sft_ablation) Drive'a; fixture kuru çalıştırma testi. Başlatma YOK, sahip başlatır.
+- bilis (antigravity): tur 5 kotada kaybolan iş — otomatik dikiş dedektörü (18 dikiş türü + kullanıcı turu künye listeleri), batch_004..007 + pilot oran tablosu, sft_lint uyarısı; mimari'nin ezber kalıbı→üretici eşlemesini girdi al.
+- guvenlik (antigravity): (1) mimari tur 2/3 (sft_ablation, SEC düzeltmeleri) + bilis v7.1 kod incelemesi; (2) test süresi: `pytest --durations=40` → en yavaş testler + öneri (slow işareti / küçültme); pyproject değişikliği istek olarak lidere.
+
 ## Döngü V5.1 SFT — Tur 3 (2026-12-26 18:10)
 - guvenlik tur 2 BİRLEŞTİ (dfee466): data/sft_pkg/v2_pilot 8.370 / v2_nopilot 8.140 konuşma, sızıntı=0, PII=0, pilot 230 kayıt (%2,75; token %1,11, istisna 2026-12-26), nb07 Colab defteri hazır (çalıştırılmadı), 10 xfail terfi; tests/security temiz. → SFT veri BİTTİ kriteri (≥3.000 + manifest + sızıntı 0) karşılandı.
 - guvenlik tur 3: UI SEC-05..08 (Codex kotası yüzünden UI işi ona).
@@ -61,6 +68,7 @@
 - guvenlik tur 4 BİRLEŞTİ: tur 1 kodu incelemesi 11 strict xfail (SEC-16..26; P1: 16,17,19,20,22,23). guvenlik tur 5 (18:56): SEC-19..25 + code_tasks perf + sft_pkg yeniden üretimi. mimari'ye SFT ölçümünden sonra: SEC-09,16,17,18,26.
 - 19:05 bilis tur 4 BİRLEŞTİ (v7.1, 18 dikiş düzeltildi, batch_007 temiz — lider örneklemi OK). bilis tur 5: otomatik dikiş dedektörü + kullanıcı turu künye listeleri. guvenlik tur 5'e ek: paketler v3_pilot/v3_nopilot (batch_007 dahil). mimari: tam pytest'te 7F+8E gördü → git merge main + commit istendi (19:03).
 - 19:35 mimari tur 2 BİRLEŞTİ (0f1472c) [ÖLÇÜLDÜ, M5]: LR 3e-5 400 adım; pilotsuz/pilotlu dialog_f1 0,050/0,059 (taban 0,044), döngü 0,28→~0, ama tr_ppl 69,6→118/117 (unutma kapısı review), cevaplar istemden bağımsız şablon tekrarı — ANLAMSIZ. Pilot farkı tek tohum n=5 → iddia yok. Öz-replay unutmayı önlemedi; gerçek FineWeb2 replay'li SFT Colab kuyruğunda (sahip). mimari tur 3: SEC-09/16/17/18/26 + istem duyarlılığı tanısı + ezber kalıbı→üretici eşlemesi + unutmaya karşı tasarım (koşmadan).
+- 20:00 guvenlik tur 5 (kotada kesildi) lider onardı+commit+BİRLEŞTİ: SEC-19..25 kapandı, v3_pilot 9.930 / v3_nopilot 9.700 (batch_007 dahil, sızıntı 0, PII 0). Codex+Antigravity 21:18'e kadar kotada.
 - Kalan: SEC-09 (mimari, TcpTransport allow_remote); Codex 21:18 sonrası: 5 dal için geriye dönük `ekip incele`; veri: sft_gen v7 (batch_005 3 kategori).
 
 ## Döngü V5.1 SFT — Tur 2 (2026-12-26 17:10)
