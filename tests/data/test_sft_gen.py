@@ -99,7 +99,7 @@ def test_producer_version_writes_new_batches_without_mutating_old_party(tmp_path
     manifest = write_batch(output, 20, seed=93)
     record_bytes = (output / "conversations.jsonl").read_bytes()
     manifest_bytes = (output / "batch.json").read_bytes()
-    assert manifest["producer_version"] == PRODUCER_VERSION == "sft-gen-v7"
+    assert manifest["producer_version"] == PRODUCER_VERSION == "sft-gen-v8"
     with pytest.raises(FileExistsError):
         write_batch(output, 20, seed=94)
     assert (output / "conversations.jsonl").read_bytes() == record_bytes
@@ -272,3 +272,46 @@ def test_v7_refusal_style_isolated_and_natural_recall_without_seams():
         if m_aksam:
             assert int(m_aksam.group(1)) >= 12, f"Akşam/saat çelişkisi: {text}"
 
+
+
+def test_v8_no_prompt_independent_filler_and_diverse_openings():
+    """v8 (mimari tur 4 kök nedeni): 2.000 örnekte istemde geçmeyen özel adla başlayan cevap < %2, en sık 4 kelimelik
+    asistan öneki < %5, '{ad}'in {şehir}'de {nesne} notu' dolgusu yok; üslup meta'da (paket korur)."""
+    import collections
+    import re
+
+    from nyxzos.data.sft_gen import PRODUCER_VERSION, generate_batch
+    from nyxzos.train.sft_diagnose import filler_share, words
+
+    rows, _ = generate_batch(2000, seed=808)
+    assert PRODUCER_VERSION == "sft-gen-v8"
+    lead_name = re.compile(r"^[\s\-–•]*(?:[A-ZÇĞİÖŞÜ][a-zçğıöşü]+:\s*)?([A-ZÇĞİÖŞÜ][a-zçğıöşü]+)'")
+    replies, bad, prefixes = [], 0, collections.Counter()
+    for row in rows:
+        assert row["meta"]["assistant_style"] == row["assistant_style"]
+        for i, m in enumerate(row["messages"]):
+            if m["role"] != "assistant":
+                continue
+            replies.append(m["content"])
+            prompt = " ".join(x["content"] for x in row["messages"][:i])
+            hit = lead_name.match(m["content"])
+            bad += bool(hit and hit.group(1) not in prompt)
+            prefixes[" ".join(words(m["content"])[:4])] += 1
+    assert bad / len(replies) < 0.02
+    assert prefixes.most_common(1)[0][1] / len(replies) < 0.05
+    assert filler_share(replies) == 0.0
+    assert not any("not kodumu" in r or "başlığını" in r and "bir örnektir" in r for r in replies)
+
+
+def test_v8_style_reply_keeps_core_first_and_genitive_harmony():
+    import random
+
+    from nyxzos.data.sft_gen import _example_context, style_v8_reply
+
+    rng = random.Random(0)
+    for style in ("kisa", "aciklamali", "maddeli", "samimi", "resmi"):
+        out = style_v8_reply("sonuç: 42 elma", style, "matematik-aciklama", rng)
+        assert out.lstrip("- ").startswith("Sonuç: 42 elma.")
+    assert style_v8_reply("Tamam.", "kisa", "gundelik", rng) == "Tamam."
+    ctx = {_example_context(random.Random(s)) for s in range(200)}
+    assert not any("'in " in c and c.split("'")[0][-1] in "aıou" for c in ctx)  # Serkan'ın / Bora'nın, 'in değil

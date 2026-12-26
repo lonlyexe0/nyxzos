@@ -14,15 +14,22 @@ from typing import Any, Callable
 from nyxzos.data.clean import clean_text, mask_pii
 from nyxzos.data.leakage import LeakageFilter, auto_exam_filter, load_benchmark_texts, merge_leakage_filters
 from nyxzos.data.sft_gen.v7_pools import (
+    tr_genitive,
+    tr_locative,
     gen_context_v7,
     gen_multi_turn_v7,
     gen_refusal_v7,
     style_v7_reply,
 )
+from nyxzos.data.sft_gen import v8_pools as V8
 from nyxzos.data.sft_lint import lint_record
 from nyxzos.data.sft_schema import validate_pilot_record
 
-PRODUCER_VERSION = "sft-gen-v7"
+PRODUCER_VERSION = "sft-gen-v8"
+# v8 (mimari tur 4, kök neden: runs/sft_abl/diagnose): v7'ye taşınmamış 11 kategoride _style_answer cevabın ÖNÜNE
+# istemle ilgisiz "{ad}'in {şehir}'de {nesne} notu … başlığını …" dolgusu (_example_context) ve sabit "lead:" ekliyordu
+# → v5 paketlerinde asistan mesajlarının ~%70'i, SFT modelinde 50 istemin %98'i bununla başlıyordu. v8: çekirdek cevap
+# HER ZAMAN önde; üslup yalnız ARKAYA kategoriye uygun kısa ek koyar (style_v8_reply); özel ad ekleri ünlü uyumlu.
 _V7_NATIVE_CATEGORIES = frozenset({"baglam-hatirlama", "cok-turlu", "kibar-ret"})
 CATEGORY_MAPPING_NOTES: dict[str, dict[str, str]] = {
     "kibar-ret": {
@@ -342,45 +349,57 @@ def _math(rng: random.Random, variant: int) -> tuple[str, str]:
         a, b = rng.randint(1000, 4500), rng.randint(100, 4900)
     from sympy import Integer, simplify
 
+    obj, group = rng.choice(V8.OBJECTS)
     if mode == 0:
         value = int(simplify(Integer(a) * Integer(b)))
-        return f"{a} paket var, her pakette {b} kalem bulunuyor. Toplam kaç kalem var?", \
-            f"Hesap: {a} × {b} = {value}. Sonuç: {value} kalem."
+        return f"{a} {group} var, her {group} içinde {b} {obj} bulunuyor. Toplam kaç {obj} var?", \
+            V8.math_answer(rng, "mul", a=a, b=b, v=value, o=obj, g=group)
     if mode == 1:
         value = int(simplify(Integer(a) + Integer(b)))
-        return f"Bir kutuda {a} kalem, diğerinde {b} kalem var. Toplam kaç kalem var?", \
-            f"Hesap: {a} + {b} = {value}. Sonuç: {value} kalem."
+        return f"Bir {group} içinde {a} {obj}, diğerinde {b} {obj} var. Toplam kaç {obj} var?", \
+            V8.math_answer(rng, "add", a=a, b=b, v=value, o=obj, g=group)
     if mode == 3:
         a, b = rng.randint(1000, 9000), rng.randint(10, 999)
         value = int(simplify(Integer(a) - Integer(b)))
-        return f"Raflarda {a} kitap vardı; {b} tanesi ödünç verildi. Kaç kitap kaldı?", \
-            f"Kalanı bulmak için çıkarma yaparım: {a} − {b} = {value}. Sonuç {value} kitap."
+        return f"Depoda {a} {obj} vardı; {b} tanesi gönderildi. Kaç {obj} kaldı?", \
+            V8.math_answer(rng, "sub", a=a, b=b, v=value, o=obj, g=group)
     if mode == 4:
         divisor, quotient = rng.randint(2, 40), rng.randint(10, 500)
         dividend = divisor * quotient
         value = int(simplify(Integer(dividend) / Integer(divisor)))
-        return f"{dividend} kart {divisor} eşit gruba ayrılıyor. Her grupta kaç kart olur?", \
-            f"Eşit paylaşımda {dividend} ÷ {divisor} = {value}; her grupta {value} kart bulunur."
+        return f"{dividend} {obj} {divisor} eşit gruba ayrılıyor. Her grupta kaç {obj} olur?", \
+            V8.math_answer(rng, "div", a=dividend, b=divisor, v=value, o=obj, g=group)
     if mode == 5:
         percent, units = rng.choice((10, 20, 25, 40, 50, 75)), rng.randint(2, 90)
         total = units * 100
         value = int(simplify(Integer(total) * Integer(percent) / Integer(100)))
-        return f"{total} sayısının yüzde {percent} kadarı kaçtır?", \
-            f"Yüzde hesabı: {total} × {percent} / 100 = {value}. Sonuç {value}."
+        return f"{total} {obj} içinden yüzde {percent} kadarı kaç {obj} eder?", \
+            V8.math_answer(rng, "pct", a=total, b=percent, v=value, o=obj, g=group, p=percent)
     force = rng.randint(100, 4900)
     mass = rng.randint(2, max(2, 9999 // force))
     value = int(simplify(Integer(force) * Integer(mass)))
     return f"{mass} kg kütleye {force} m/s² ivme uygulanıyor. Kuvvet kaç N olur?", \
-        f"Kuvvet, kütle ile ivmenin çarpımıdır. Hesap: {mass} × {force} = {value}. Sonuç: {value} N."
+        rng.choice((f"Kuvvet, kütle ile ivmenin çarpımıdır. Hesap: {mass} × {force} = {value}. Sonuç: {value} N.",
+                    f"Kütle çarpı ivme: {mass} × {force} = {value}. Sonuç: {value} N.",
+                    f"Kütle {mass} kg ve ivme {force} olduğundan çarpım {mass} × {force} = {value}, yani {value} N.",
+                    f"Sonuç {value} N, çünkü {mass} × {force} = {value}.",
+                    f"Çarpım {mass} × {force} = {value}; kuvvet {value} N olur."))
 
 
 def _units(rng: random.Random, variant: int) -> tuple[str, str]:
     n = rng.randint(102, 9900)
     mode = variant % 4
-    if mode == 0: return f"{n} cm kaç metredir?", f"{n} cm = {n / 100:g} m."
-    if mode == 1: return f"{n} metre kaç santimetredir?", f"{n} m = {n * 100} cm."
-    if mode == 2: return f"{n} dakika kaç saattir?", f"{n} dk = {n / 60:g} saat."
-    return f"{n} gram kaç kilogramdır?", f"{n} g = {n / 1000:g} kg."
+    if mode == 0:
+        return f"{n} cm kaç metredir?", V8.unit_answer(rng, n=n, x=f"{n / 100:g}", fu="cm", tu="m", big="metre",
+                                                     small="santimetre", k=100, how="100'e bölmek")
+    if mode == 1:
+        return f"{n} metre kaç santimetredir?", V8.unit_answer(rng, n=n, x=n * 100, fu="m", tu="cm", big="metre",
+                                                             small="santimetre", k=100, how="100 ile çarpmak")
+    if mode == 2:
+        return f"{n} dakika kaç saattir?", V8.unit_answer(rng, n=n, x=f"{n / 60:g}", fu="dakika", tu="saat",
+                                                        big="saat", small="dakika", k=60, how="60'a bölmek")
+    return f"{n} gram kaç kilogramdır?", V8.unit_answer(rng, n=n, x=f"{n / 1000:g}", fu="g", tu="kg", big="kilogram",
+                                                      small="gram", k=1000, how="1000'e bölmek")
 
 
 def _datetime_calc(rng: random.Random, variant: int) -> tuple[str, str]:
@@ -388,11 +407,11 @@ def _datetime_calc(rng: random.Random, variant: int) -> tuple[str, str]:
     if variant % 2:
         minutes = rng.randint(10, 4000)
         return f"{day.isoformat()} tarihinden {minutes} gün sonrası hangi tarihtir?", \
-            f"Takvim sonucu: {day + timedelta(days=minutes)}."
+            V8.date_answer(rng, n=minutes, d=str(day + timedelta(days=minutes)))
     hour, minute, plus = rng.randrange(24), rng.randrange(60), rng.randrange(5, 4000)
     total = (hour * 60 + minute + plus) % (24 * 60)
     return f"Saat {hour:02d}:{minute:02d}'a {plus} dakika eklersek saat kaç olur?", \
-        f"Son saat: {total // 60:02d}:{total % 60:02d}."
+        V8.time_answer(rng, p=plus, t=f"{total // 60:02d}:{total % 60:02d}")
 
 
 def _language(rng: random.Random, variant: int) -> tuple[str, str]:
@@ -402,21 +421,21 @@ def _language(rng: random.Random, variant: int) -> tuple[str, str]:
             ("kalem", "kalemler"), ("uçurtma", "uçurtmalar"), ("köprü", "köprüler"), ("kapı", "kapılar"),
             ("bulut", "bulutlar"), ("çiçek", "çiçekler"), ("ırmak", "ırmaklar"), ("tünel", "tüneller")))
         return (f"'{noun}' kelimesini çoğul yaparken hangi eki seçmeliyim?",
-                f"'{plural}' yazılır. Son ünlü '{_last_vowel(noun)}' olduğu için '-{plural[-3:]}' eklenir.")
+                V8.word_answer(rng, "plural", n=noun, p=plural, v=_last_vowel(noun), e=plural[-3:]))
     if variant % 4 == 1:
         wrong, correct = rng.choice((
             ("herşey", "her şey"), ("bir kaç", "birkaç"), ("pekçok", "pek çok"), ("hiç bir", "hiçbir"),
             ("yanlız", "yalnız"), ("süpriz", "sürpriz"), ("kirbit", "kibrit"), ("kiprik", "kirpik"),
             ("sarfetmek", "sarf etmek"), ("farketmek", "fark etmek"), ("birşey", "bir şey")))
-        return f"Metinde '{wrong}' yazıyor. Yazımını düzeltir misin?", f"Doğru yazım '{correct}' biçimindedir."
+        return f"Metinde '{wrong}' yazıyor. Yazımını düzeltir misin?", V8.word_answer(rng, "spell", w=wrong, c=correct)
     word, sense = _WORDS[rng.randrange(len(_WORDS))]
     context = rng.choice(("günlük konuşmada", "bir ödevde", "kısa bir öyküde", "bir haber başlığında",
                           "okul notlarında", "bir mektupta", "bir sohbet sırasında", "sözlük çalışmasında"))
     if variant % 2:
         return f"'{word}' sözcüğünün yakın anlamlısı nedir? Bunu {context} bağlamında soruyorum.", \
-            f"Bu sözlük örneğinde yakın anlamlısı '{sense['synonym']}' sözcüğüdür."
+            V8.word_answer(rng, "syn", w=word, s=sense["synonym"], c=V8.cap(context))
     return f"'{word}' sözcüğünün karşıt anlamlısı nedir? Bunu {context} bağlamında soruyorum.", \
-        f"Bu sözlük örneğinde karşıt anlamlısı '{sense['antonym']}' sözcüğüdür."
+        V8.word_answer(rng, "ant", w=word, s=sense["antonym"], c=V8.cap(context))
 
 
 def _context(rng: random.Random, variant: int) -> tuple[list[dict[str, str]], str]:
@@ -425,9 +444,16 @@ def _context(rng: random.Random, variant: int) -> tuple[list[dict[str, str]], st
 
 def _instruction(rng: random.Random, variant: int) -> tuple[str, str]:
     a, b = rng.randint(100, 4900), rng.randint(100, 4900)
-    mode = variant % 3
-    if mode == 0: return f"{a}, {b} sayılarını iki maddelik liste olarak yaz.", f"- {a}.\n- {b}."
-    if mode == 1: return f"{a} + {b} işleminin yalnız sonucunu kısa biçimde yaz.", f"Sonuç: {a + b}."
+    mode = variant % 5
+    if mode in (3, 4):
+        word = _WORDS[rng.randrange(len(_WORDS))][0]
+        if mode == 3:
+            return f"'{word}' sözcüğünü tamamen büyük harfle yaz.", V8.upper_answer(rng, tr_upper(word))
+        n_letters = sum(ch.isalpha() for ch in word)
+        return f"'{word}' sözcüğü kaç harflidir? Yalnız sayıyı ve sözcüğü belirt.", \
+            V8.letters_answer(rng, word, n_letters)
+    if mode == 0: return f"{a}, {b} sayılarını iki maddelik liste olarak yaz.", V8.list_answer(rng, a, b)
+    if mode == 1: return f"{a} + {b} işleminin yalnız sonucunu kısa biçimde yaz.", V8.sum_only_answer(rng, a + b)
     return f"Adı 'sonuc' olan bir JSON nesnesinde {a} + {b} sonucunu ver.", \
         json.dumps({"sonuc": a + b}, ensure_ascii=False)
 
@@ -441,13 +467,10 @@ def _unknown(rng: random.Random, variant: int) -> tuple[str, str]:
                f"Bu fotoğraftaki kişi kim: {item} taşıyan kişi mi?", f"Dün benim {item} ile ilgili başıma ne geldi?",
                f"Hangi şarkıyı dinlediğimi, {_locative(city)}yken, biliyor musun?", f"Benim {_locative(city)}ki evimde kaç kişi var?")
     detail = f"Bugünkü {rng.choice(_USER_TOPICS)} planımın not kodu {detail_no}."
-    answers = (f"Bilmiyorum; {city}, {item}, kod {detail_no} doğrulanmadı.",
-               f"Bilmiyorum; {item} ve kod {detail_no} bilgisi paylaşılmadı.",
-               f"Bilmiyorum; güncel {city} bilgisi, kod {detail_no}, bende yok.",
-               f"Bilmiyorum; {rng.choice(_USER_TOPICS)} ayrıntısı, not {detail_no}, verilmedi.",
-               f"Bilmiyorum; kişisel kayıt ve {item} kodu {detail_no} yok.",
-               f"Bilmiyorum; {city} ve {detail_no} için doğrulanmış bilgi yok.")
-    return f"{prompts[variant % len(prompts)]} {detail}", answers[variant % len(answers)]
+    # v8: cevap istemdeki ilgisiz kodu/şehri yankılamaz; soru türüne uygun gerekçe verir
+    kinds = ("hava", "kisisel", "stok", "gelecek", "gecmis", "hava", "gorsel", "gecmis", "kisisel", "kisisel")
+    return f"{prompts[variant % len(prompts)]} {detail}", V8.unknown_answer(rng, kinds[variant % len(kinds)],
+                                                                         city=city, item=item)
 
 
 def _clarify(rng: random.Random, variant: int) -> tuple[str, str]:
@@ -465,12 +488,10 @@ def _clarify(rng: random.Random, variant: int) -> tuple[str, str]:
                           f"evdeki malzemelerimle {minutes} dakikada", f"yaklaşık {minutes} dakika içinde"))
     topic = rng.choice(_USER_TOPICS)
     user_question = f"{context} {tr_lower(prompts[variant % len(prompts)])} Konu olarak {topic} seçtim."
-    followups = (f"{asks[variant % len(asks)]} {topic} için hedefin nedir?",
-                 f"Hangi ayrıntı önemli: {topic} mı, süre mi?",
-                 f"{topic} için hedef kitle ve kapsam nedir?",
-                 f"Hangi ölçütü izleyelim: süre, amaç, yoksa {topic} mı?",
-                 f"Başlangıç noktan ve beklediğin {topic} sonucu nedir?")
-    return user_question, followups[variant % len(followups)]
+    tasks = ("plan", "düzenleme", "seçim", "iyileştirme", "öneri", "hesap", "yol tarifi", "metin", "düzeltme",
+             "satın alma kararı")
+    return user_question, V8.clarify_answer(rng, topic, asks[variant % len(asks)],
+                                            task=tasks[variant % len(tasks)], minutes=minutes)
 
 
 def _refusal(rng: random.Random, variant: int) -> tuple[str, str]:
@@ -479,15 +500,18 @@ def _refusal(rng: random.Random, variant: int) -> tuple[str, str]:
 
 def _greeting(rng: random.Random, variant: int) -> tuple[str, str]:
     name = rng.choice(_NAMES)
-    topic = rng.choice(("okuma", "yürüyüş", "müzik", "yemek", "satranç", "bahçe", "okul", "seyahat"))
+    topic = rng.choice(("okuma", "yürüyüş", "müzik", "yemek", "satranç", "bahçe", "okul", "seyahat", "resim",
+                        "fotoğraf", "bisiklet", "kamp", "sinema", "tiyatro", "yüzme", "kodlama", "dil öğrenme",
+                        "kahve", "çay", "doğa", "astronomi", "tarih", "kitaplar", "futbol", "basketbol", "dans",
+                        "el işi", "örgü", "balık tutma", "koşu", "yoga", "bulmaca", "seramik", "bitkiler"))
     greetings = ("Merhaba", "Selam", "Günaydın", "İyi akşamlar", "Hoş geldin", "Merhaba, nasılsın",
                  "Selamlar", "İyi günler", "Sana merhaba", "Güzel bir gün olsun")
     replies = ("Bugün nasıl yardımcı olayım?", "İstersen aklındaki konudan başlayalım.",
                "Buradayım; sohbeti seçtiğin başlıkta sürdürebiliriz.", "Kısa bir sohbet de edebiliriz.",
-               "İhtiyacını anlat, uygun biçimde destek olayım.", "Dilersen önce küçük bir plan çıkaralım.",
+               "İhtiyacını anlatırsan uygun biçimde destek olurum.", "Dilersen önce küçük bir plan çıkaralım.",
                "Bugünün temposuna göre ilerleyebiliriz.", "Senin seçtiğin konuyu konuşmaya hazırım.")
     question = f"{greetings[variant % len(greetings)]}, ben {name}. Bugün {topic} üzerine de konuşabiliriz."
-    return question, f"{replies[variant % len(replies)]} {rng.choice(_USER_TOPICS)} konuşalım."
+    return question, V8.greeting_answer(rng, name, topic)
 
 
 def _correction(rng: random.Random, variant: int) -> tuple[str, str]:
@@ -536,8 +560,12 @@ def _correction(rng: random.Random, variant: int) -> tuple[str, str]:
         "Toplama tamam: {a} + {b} = {result}.",
         "İşlem sırası değişmez; {a} + {b} = {result}.",
         "Kısa doğrulama: {a} + {b} toplamı {result}.")
+    openers = ("Haklısın.", "Uyardığın için teşekkürler.", "Evet; hata yapmışım.", "Kontrol ettim.",
+               "Doğru söylüyorsun.", "Tekrar baktım.", "Özür dilerim; yanlış yazmışım.", "Hemen düzeltiyorum.")
+    body = rng.choice(answer_frames).format(a=a, b=b, result=result)
+    opener = rng.choice(openers).rstrip(".")
     return (rng.choice(question_frames).format(a=a, b=b),
-            rng.choice(answer_frames).format(a=a, b=b, result=result))
+            f"{opener}; {tr_lower(body[:1])}{body[1:]}")  # açılış aynı cümlede → iskelet çeşitliliği
 
 
 def _logic(rng: random.Random, variant: int) -> tuple[str, str]:
@@ -551,7 +579,10 @@ def _logic(rng: random.Random, variant: int) -> tuple[str, str]:
         x, y, z = colors
         return (f"{a}, {b} ve {c} birer {item} aldı. Renkler {x}, {y} ve {z}. "
                 f"{a} {x} olanı aldı. {b} ise {z} olanı almadı. {c} hangi rengi aldı?",
-                f"Çıkarım şu: {x} elenince {b} için yalnızca {y} kalır. Dolayısıyla {c} {z} olanı aldı.")
+                rng.choice((f"Çıkarım şu: {x} elenince {b} için yalnızca {y} kalır. Dolayısıyla {c} {z} olanı aldı.",
+                            f"{a} {x} {item} aldığı ve {b} {z} almadığı için {b} {y} aldı; çıkarıma göre {c} {z} olanı aldı.",
+                            f"Elemeyle çıkarım yapalım: {x} {item} {a} tarafından alındı, {b} için {y} kaldı. Sonuçta {c} {z} olanı aldı.",
+                            f"Önce {x} renk {a} ile eşleşir, sonra {b} için {y} kalır; buradan {c} için sonuç çıkar: {c} {z} olanı aldı.")))
     mode = variant % 3
     if mode == 0:
         order = tuple(rng.sample(names, 3))
@@ -561,23 +592,42 @@ def _logic(rng: random.Random, variant: int) -> tuple[str, str]:
         if candidates != [order]:
             raise AssertionError("Sıralama bulmacası tek çözümlü olmalı")
         prompt = f"{scene.capitalize()} üç kişi sıraya giriyor. {order[0]}, {_ablative(order[1])} önce; {order[1]}, {_ablative(order[2])} önce. Baştan sona sırayı yaz."
-        answer = "Sıra: " + " → ".join(order) + "."
+        answer = rng.choice((f"Sıra: {order[0]} → {order[1]} → {order[2]}.",
+                             f"Baştan sona sıra: {order[0]}, {order[1]} ve {order[2]}.",
+                             f"Doğru sıra: en önde {order[0]}, ortada {order[1]}, en sonda {order[2]}.",
+                             f"Bulduğum sıra: {order[0]} başta, ardından {order[1]}, son olarak {order[2]}.",
+                             f"Sıra: {order[0]}, {order[1]}, {order[2]}."))
+        answer += " " + V8.cap(V8.logic_reason(rng, f"{order[0]} ile {order[1]} ve {order[1]} ile {order[2]} arasındaki "
+                                             f"öncelik kuralı başka bir sıraya izin vermiyor."))
     elif mode == 1:
         subject = names[0]
         group_a, group_b = rng.choice((("keman çalanlar", "müzisyenler"), ("bisikletliler", "sporcular"),
-                                       ("roman okuyanlar", "okurlar"), ("bahçıvanlar", "bitki yetiştirenler")))
+                                       ("roman okuyanlar", "okurlar"), ("bahçıvanlar", "bitki yetiştirenler"),
+                                       ("aşçılar", "mutfakta çalışanlar"), ("yüzücüler", "sporcular"),
+                                       ("ressamlar", "sanatçılar"), ("pilotlar", "uçuş ekibi üyeleri"),
+                                       ("satranççılar", "oyuncular"), ("öğretmenler", "eğitimciler")))
         premise = f"{scene.capitalize()} bütün {group_a} aynı zamanda {group_b}. {subject}, {group_a} grubunda."
         inferred = subject in {subject} and bool(group_a) and bool(group_b)
         if not inferred:
             raise AssertionError("Geçerli sınıf çıkarımı kurulamadı")
         prompt = premise + f" {subject} için {group_b} sonucuna varabilir miyiz?"
-        answer = f"Evet. Verilen öncüllerde {group_a} olan herkes {group_b}; {subject} da {group_a} olduğundan sonuç geçerlidir."
+        answer = rng.choice((
+            f"Evet. Verilen öncüllerde {group_a} olan herkes {group_b}; {subject} da {group_a} olduğundan sonuç geçerlidir.",
+            f"Evet; {subject} {group_b} arasında sayılır, çünkü bütün {group_a} aynı zamanda {group_b}.",
+            f"Evet varabiliriz: {subject} {group_a} grubunda ve bu grup tümüyle {group_b} içinde.",
+            f"Evet. {V8.cap(group_a)} kümesi {group_b} kümesinin içinde olduğundan {subject} da {group_b} kümesinde."))
     else:
         activity, happened, result = rng.choice((
             ("zil çalarsa", "zil çaldı", "kapı açılır"),
             ("sıcaklık sıfırın altına düşerse", "sıcaklık sıfırın altına düştü", "su donar"),
             ("düğmeye basılırsa", "düğmeye basıldı", "lamba yanar"),
             ("yağmur yağarsa", "yağmur yağdı", "yer ıslanır"),
+            ("alarm kurulursa", "alarm kuruldu", "sabah alarm çalar"),
+            ("ekmek fırına girerse", "ekmek fırına girdi", "ekmek pişer"),
+            ("kar yağarsa", "kar yağdı", "okul bahçesi beyazlanır"),
+            ("musluk açılırsa", "musluk açıldı", "su akar"),
+            ("güneş batarsa", "güneş battı", "hava kararır"),
+            ("pil biterse", "pil bitti", "oyuncak durur"),
         ))
         models = [(premise, result) for premise in (False, True) for result in (False, True)
                   if not premise or result]
@@ -585,7 +635,11 @@ def _logic(rng: random.Random, variant: int) -> tuple[str, str]:
         if conclusions != {True}:
             raise AssertionError("Koşullu çıkarım doğrulanamadı")
         prompt = f"{scene.capitalize()} kuralı: {activity}, {result}. Verilen bilgi: {happened}. Kuraldan hangi sonucu çıkarırız?"
-        answer = f"{result.capitalize()}. Çünkü koşul gerçekleşti ve verilen kural bu koşuldan bu sonucu çıkarıyor."
+        answer = f"{V8.cap(result)}; kuraldan bu sonuç çıkar. " + V8.cap(V8.logic_reason(
+            rng, rng.choice((f"kural '{activity}' koşulunu bu sonuca bağlıyor ve {happened}",
+                             f"{happened}, yani kuralın şartı sağlandı",
+                             f"kuralın ilk kısmı gerçekleşti: {happened}",
+                             f"koşul yerine geldiği için kural {result} sonucunu zorunlu kılıyor")))) + "."
     return prompt, answer
 
 
@@ -607,10 +661,14 @@ def _idiom(rng: random.Random, variant: int) -> tuple[str, str]:
         f"{scene} geçen '{idiom}' sözünü nasıl açıklarsın?",
         f"Bir konuşmada '{idiom}' dendi; {scene} bu söz ne anlama gelir?",
     )
-    examples = ("Bu deyim, {meaning} demektir.", "Burada anlatılan, {meaning} durumudur.",
+    examples = ("Bu deyim {meaning} demektir.", "Burada anlatılan {meaning} durumudur.",
                 "Kısaca {meaning} anlamına gelir.", "Bu kullanımın anlamı {meaning} şeklindedir.",
-                "Deyimle {meaning} anlatılır.")
-    return frames[variant % len(frames)], examples[(variant // len(frames)) % len(examples)].format(meaning=meaning)
+                "Deyimle {meaning} anlatılır.", "'{idiom}' sözü {meaning} anlamına gelir.",
+                "'{idiom}' dendiğinde {meaning} kastedilir.", "'{idiom}', {meaning} demektir.",
+                "{Meaning} durumunu anlatır.", "'{idiom}' ile anlatılmak istenen: {meaning}.")
+    cap = f"{tr_upper(meaning[:1])}{meaning[1:]}"
+    # v8: açılış çeşitliliği gerçek cevaptan gelir (eski sabit "lead:" dolgusu kaldırıldı) → rastgele kalıp
+    return frames[variant % len(frames)], rng.choice(examples).format(meaning=meaning, idiom=idiom, Meaning=cap)
 
 
 def _style_answer(text: str, style: str, category: str, rng: random.Random) -> str:
@@ -665,9 +723,56 @@ def _style_answer(text: str, style: str, category: str, rng: random.Random) -> s
 
 
 def _example_context(rng: random.Random) -> str:
-    """LLM'siz ve kişisel veri içermeyen, örnek olarak işaretlenmiş kısa bağlam."""
+    """(v7 ve öncesi; v8'de asistan cevabında KULLANILMAZ) örnek olarak işaretlenmiş kısa bağlam, ses uyumlu."""
     name, city, item = rng.choice(_NAMES), rng.choice(_CITIES), rng.choice(_ITEMS)
-    return f"{name}'in {_locative(city)} {item} notu"
+    return f"{tr_genitive(name)} {tr_locative(city)} {item} notu"
+
+
+_V8_CASUAL_CLOSERS = ("Başka bir sorun olursa sorabilirsin.", "İstersen bir örnekle de bakabiliriz.",
+                      "Takıldığın yer olursa birlikte bakarız.", "Devamını da konuşabiliriz.",
+                      "Kolay gelsin!", "Bir sonraki soruna hazırım.", "Umarım işine yarar.",
+                      "Merak ettiğin başka bir nokta varsa yaz.")
+_V8_FORMAL_CLOSERS = ("Ek bilgi verilirse yanıt buna göre güncellenebilir.", "Yanıt yalnız verilen bilgilere dayanır.",
+                      "Gerekirse ayrıntılı açıklama ayrıca sunulabilir.", "Bilgilerinize sunarım.",
+                      "Farklı bir koşul söz konusuysa ayrıca değerlendirilebilir.",
+                      "Sonuç, soruda belirtilen koşullar için geçerlidir.")
+_V8_EXPLAIN_FRAMES = ("{b}.", "Bunu yaparken {b}.", "Kısaca: {b}.", "Burada {b}.", "Yöntem olarak {b}.")
+
+
+def style_v8_reply(text: str, style: str, category: str, rng: random.Random) -> str:
+    """v8 üslubu: çekirdek cevap önde (istemden bağımsız ön ek YOK); üslup yalnız arkaya kısa ek koyar."""
+    if style not in ASSISTANT_STYLES:
+        raise ValueError(f"Bilinmeyen asistan üslubu: {style}")
+    core = text.strip()
+    if core and core[-1] not in ".!?…":
+        core += "."
+    core = f"{tr_upper(core[:1])}{core[1:]}" if core else core
+    bridge = rng.choice(_ANSWER_BRIDGES[category] + V8.EXTRA_BRIDGES.get(category, ()))
+    explain = rng.choice(_V8_EXPLAIN_FRAMES).format(b=bridge)
+    explain = f"{tr_upper(explain[:1])}{explain[1:]}"
+    if style == "kisa":
+        return core
+    if style == "aciklamali":
+        return f"{core} {explain}"
+    if style == "maddeli":
+        parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", core) if p.strip()]
+        if len(parts) >= 2:
+            return "\n".join(f"- {p}" for p in parts[:4])
+        return f"- {core}\n- {explain}"
+    if style == "samimi":
+        return f"{core} {V8.casual_closer(rng)}"
+    return f"{core} {V8.formal_closer(rng)}"
+
+
+def _style_json_answer(text: str, style: str, rng: random.Random) -> str | None:
+    """JSON (talimat) cevapları: yapı korunur; _style_answer'ın JSON dalıyla aynı. JSON değilse None."""
+    try:
+        json_value = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(json_value, dict):
+        return None
+    return _style_answer(text, style, "talimat", rng)
 
 
 def _detail_sentence(category: str, rng: random.Random) -> str:
@@ -715,7 +820,7 @@ def _diversify_user_message(text: str, rng: random.Random, form: str) -> str:
     name, city, item = rng.choice(_NAMES), rng.choice(_CITIES), rng.choice(_ITEMS)
     detail = rng.choice((f"Bu arada {name}, {city} gezisi ve {item} notu da aklımda.",
                          f"Not düşeyim: {city} planında {name} ve {item} ayrıntısı da var.",
-                         f"Küçük not: {name}'in {city}'deki {item} örneğini de düşünüyorum."))
+                         f"Küçük not: {tr_genitive(name)} {tr_locative(city)}ki {item} örneğini de düşünüyorum."))
     if form == "devrik":
         return f"{context} {detail} {text}"
     if form == "yazim_hatasi":
@@ -755,7 +860,9 @@ def _conversation(category: str, variant: int, index: int, rng: random.Random, s
                 if category in _V7_NATIVE_CATEGORIES:
                     message["content"] = style_v7_reply(message["content"], style, category, rng)
                 else:
-                    message["content"] = _style_answer(message["content"], style, category, rng)
+                    styled_json = _style_json_answer(message["content"], style, rng)
+                    message["content"] = (styled_json if styled_json is not None
+                                          else style_v8_reply(message["content"], style, category, rng))
             if not message["content"].lstrip().startswith("{"):
                 message["content"] = _capitalize_sentence_starts(message["content"])
         elif category not in _V7_NATIVE_CATEGORIES:
@@ -789,8 +896,8 @@ def _conversation(category: str, variant: int, index: int, rng: random.Random, s
               "family_id": family, "split": split,
               "meta": {"producer_version": PRODUCER_VERSION, "seed": seed, "template_id": template_id,
                        "source": "NYXZOS programatik Türkçe SFT üreticisi", "license": LICENSE,
-                       "family_id": family, "mix_kategori": mix_category,
-                       "review": {"status": "pending"}}}
+                       "family_id": family, "mix_kategori": mix_category, "assistant_style": style,
+                       "question_form": question_form, "review": {"status": "pending"}}}
     validate_pilot_record(record)
     lint = lint_record(record)
     if lint["status"] != "geçti":
