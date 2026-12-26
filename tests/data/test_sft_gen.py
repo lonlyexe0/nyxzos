@@ -26,10 +26,13 @@ def test_sft_gen_builds_diverse_linted_5000_record_batch(tmp_path):
     assert all("\u0307" not in "".join(m["content"] for m in row["messages"]) for row in records)
     assert all(validate_pilot_record(row) is None and lint_record(row)["status"] == "geçti" for row in records)
     assert all(GSM8K_CANARY_GUID not in json.dumps(row, ensure_ascii=False) for row in records)
-    context = next(row for row in records if row["producer_category"] == "baglam-hatirlama")
-    assert len(context["messages"]) == 4
-    long_context = next(row for row in records if row["producer_category"] == "cok-turlu")
-    assert 3 <= len(long_context["messages"]) // 2 <= 5
+    context_rows = [row for row in records if row["producer_category"] == "baglam-hatirlama"]
+    assert context_rows and all(2 <= len(row["messages"]) // 2 <= 3 for row in context_rows)
+    assert {len(row["messages"]) // 2 for row in context_rows} == {2, 3}
+    long_context_rows = [row for row in records if row["producer_category"] == "cok-turlu"]
+    assert long_context_rows and all(3 <= len(row["messages"]) // 2 <= 5 for row in long_context_rows)
+    assert {len(row["messages"]) // 2 for row in long_context_rows} == {3, 4, 5}
+    long_context = long_context_rows[0]
     assert long_context["messages"][-1]["role"] == "assistant"
     assert long_context["messages"][-1]["content"].rsplit(": ", 1)[-1].rstrip(".") in \
         long_context["messages"][0]["content"] + long_context["messages"][1]["content"]
@@ -95,7 +98,7 @@ def test_producer_version_writes_new_batches_without_mutating_old_party(tmp_path
     manifest = write_batch(output, 20, seed=93)
     record_bytes = (output / "conversations.jsonl").read_bytes()
     manifest_bytes = (output / "batch.json").read_bytes()
-    assert manifest["producer_version"] == PRODUCER_VERSION == "sft-gen-v5.1"
+    assert manifest["producer_version"] == PRODUCER_VERSION == "sft-gen-v7"
     with pytest.raises(FileExistsError):
         write_batch(output, 20, seed=94)
     assert (output / "conversations.jsonl").read_bytes() == record_bytes
@@ -163,3 +166,25 @@ def test_v51_new_tasks_are_grounded_in_the_prompt():
             question, solution = _logic(rng, variant)
             colors = question.split("Renkler ")[1].split(".")[0].split(" ve ")
             assert solution.endswith(f"{colors[-1]} olanı aldı.")
+
+
+def test_v7_three_categories_avoid_legacy_boilerplate_and_have_turkish_harmony():
+    from nyxzos.data.sft_gen.v7_pools import tr_ablative, tr_dative, tr_genitive, tr_locative
+
+    assert tr_locative("Şırnak") == "Şırnak'ta" and tr_locative("Eskişehir") == "Eskişehir'de"
+    assert tr_ablative("Kars") == "Kars'tan" and tr_ablative("İzmir") == "İzmir'den"
+    assert tr_dative("Ankara") == "Ankara'ya" and tr_dative("İzmir") == "İzmir'e"
+    assert tr_genitive("Esra") == "Esra'nın" and tr_genitive("Mert") == "Mert'in"
+
+    quotas = {"baglam-hatirlama": 60, "cok-turlu": 60, "kibar-ret": 60}
+    rows, manifest = generate_batch(180, seed=711, category_quotas=quotas)
+    assert len(rows) == 180
+    assert manifest["lint_counts"] == {"geçti": 180, "uyarı": 0, "hata": 0}
+    all_text = "\n".join(m["content"] for r in rows for m in r["messages"]).casefold()
+    assert "bu sohbet içinde hatırla" not in all_text
+    assert "bu sohbette" not in all_text
+    assert "adımları anlatır mısın" not in all_text
+    assert "küçük not:" not in all_text
+    assert {len(r["messages"]) // 2 for r in rows if r["producer_category"] == "baglam-hatirlama"} == {2, 3}
+    assert {len(r["messages"]) // 2 for r in rows if r["producer_category"] == "cok-turlu"} == {3, 4, 5}
+
