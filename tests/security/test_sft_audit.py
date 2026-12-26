@@ -218,11 +218,19 @@ def test_leakage_catches_eval_v5_chain_routing_hephaistos_and_exam_dir(tmp_path:
     assert "mavi çözelti" not in json.dumps(report, ensure_ascii=False)
 
 
-def test_leakage_catches_hephaistos_and_world_suites(tmp_path: Path):
-    from nyxzos.collect.code_tasks import _family_specs, _make_task, split_tasks_v5
+def test_leakage_catches_hephaistos_and_world_suites(tmp_path: Path, monkeypatch):
+    from nyxzos.collect import code_tasks
 
-    raw_tasks = [_make_task(i, 21) for i in range(len(_family_specs()) * 8)]
-    _tr, _val, _tpl, fam, _comp, _names = split_tasks_v5(raw_tasks, include_composite=True)
+    count = len(code_tasks._family_specs()) * 8
+    raw_tasks = code_tasks._make_tasks(range(count), 21)
+    cached = {(idx, 21): task for idx, task in enumerate(raw_tasks)}
+    orig_make = code_tasks._make_task
+    monkeypatch.setattr(
+        code_tasks,
+        "_make_task",
+        lambda idx, seed: cached[(idx, seed)] if (idx, seed) in cached else orig_make(idx, seed),
+    )
+    _tr, _val, _tpl, fam, _comp, _names = code_tasks.split_tasks_v5(raw_tasks, include_composite=True)
     heph_instr = fam[0]["instruction"]
 
     data_file = _write_jsonl(

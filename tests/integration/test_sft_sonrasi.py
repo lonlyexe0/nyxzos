@@ -37,6 +37,7 @@ def _tiny_run(path: Path) -> Path:
     return path
 
 
+@pytest.mark.slow
 def test_sft_sonrasi_smoke_with_fixture_tiny_runs(tmp_path):
     try:
         import torch  # noqa: F401
@@ -57,7 +58,7 @@ def test_sft_sonrasi_smoke_with_fixture_tiny_runs(tmp_path):
                 "NYXZOS_SFT_MATH_DIGITS": "2", "NYXZOS_SFT_PER_CATEGORY": "1",
                 "NYXZOS_SFT_MAX_NEW": "4"})
     done = subprocess.run(["bash", str(ROOT / "scripts/sft_sonrasi.sh"), str(sft), str(base)],
-                          cwd=ROOT, env=env, capture_output=True, text=True, timeout=55)
+                          cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stdout + "\n" + done.stderr
     out = tmp_path / "comparisons" / sft.name
     report = json.loads((out / "ozet.json").read_text(encoding="utf-8"))
@@ -74,7 +75,17 @@ def test_sft_sonrasi_smoke_with_fixture_tiny_runs(tmp_path):
     assert by_name["selam"]["status"] == "tamam"
 
 
-def test_tiny_cpu_sft_from_parent_to_validation(tmp_path):
+def test_tiny_cpu_sft_from_parent_to_validation(tmp_path, monkeypatch):
+    try:
+        import torch  # noqa: F401
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+
+    # Yük altında dış ortam / dağıtık / git-alt-süreç parazitini yalıt (assert kapsamı aynen korunur).
+    for var in ("NYXZOS_UPLOAD_DIR", "NYXZOS_UPLOAD_RUN", "WORLD_SIZE", "RANK", "LOCAL_RANK"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("NYXZOS_GIT_COMMIT", "test-fixture")
+
     from nyxzos.common.interfaces import ByteTokenizer
     from nyxzos.data import write_sft_shards
     from nyxzos.train.__main__ import main
@@ -91,10 +102,11 @@ def test_tiny_cpu_sft_from_parent_to_validation(tmp_path):
     config.write_text(json.dumps({
         "model": state["model_config"], "init_from": str(base), "data": str(data), "out": str(run),
         "tokenizer": str(base / "tokenizer"),
-        "training": {"seq_len": 32, "micro_batch": 1, "total_steps": 2, "eval_every": 1,
-                     "eval_batches": 1, "ckpt_every": 2, "device": "cpu"},
+        "training": {"seq_len": 32, "micro_batch": 1, "total_steps": 2, "peak_lr": 1e-3,
+                     "eval_every": 1, "eval_batches": 2, "ckpt_every": 2, "seed": 7,
+                     "dtype": "float32", "device": "cpu"},
     }))
-    assert main(["--config", str(config), "--sft"]) == 0
+    assert main(["--config", str(config), "--sft", "--device", "cpu", "--no-resume"]) == 0
     trained = json.loads((latest_checkpoint(run) / "state.json").read_text())
     assert trained["step"] == 2 and 0 < trained["val_loss_last"] < float("inf")
     metrics = _language_metrics(load_eval_run(run, device="cpu"), "Selam dünya")

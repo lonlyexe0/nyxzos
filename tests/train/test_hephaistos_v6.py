@@ -159,9 +159,57 @@ def test_code_bpe_merges_from_code_only_keep_unseen_prompts_covered(tmp_path):
     assert all(len(new.encode(p)) == 1 for p in ("    ", "return", " in"))
 
 
-def test_ei_new_instance_pool_excludes_heldout_and_is_new(tasks):
+@pytest.fixture(scope="module")
+def _batched_ei_pool_cache():
+    """start_index=900 aralığını gerçek toplu pyrun (_eval_and_verify_batch_in_pyrun) ile bir kez üretip doğrular."""
+    from nyxzos.collect import code_tasks
+
+    indices = range(900, 1500)
+    seed = 21
+    drafts = [code_tasks._build_task_draft(idx, seed) for idx in indices]
+    batch_items = [
+        (str(d["solution"]), [d["parametric_arg"]], list(d["cases"]))  # type: ignore[arg-type]
+        for d in drafts
+    ]
+    results = code_tasks._eval_and_verify_batch_in_pyrun(batch_items, timeout=2.0, verify_cases=True)
+    by_idx = {}
+    verified = {}
+    for idx, draft, res in zip(indices, drafts, results):
+        eval_ok, eval_val = res["eval"][0]
+        task = code_tasks._finalize_task_draft(draft, parametric_ok=eval_ok, parametric_expected=eval_val)
+        by_idx[(idx, seed)] = task
+        test_issue = code_tasks._validate_source(task["tests"], solution=False)
+        ok = bool(res["verified"]) and test_issue is None
+        verified[(task["solution"], task["tests"])] = (ok, "ok" if ok else (test_issue or str(res.get("error", ""))))
+    return by_idx, verified
+
+
+def _patch_batched_code_tasks(monkeypatch, cache):
+    from nyxzos.collect import code_tasks
+
+    by_idx, verified = cache
+    orig_make = code_tasks._make_task
+    orig_verify = code_tasks.verify_task
+    monkeypatch.setattr(
+        code_tasks,
+        "_make_task",
+        lambda idx, seed: by_idx[(idx, seed)] if (idx, seed) in by_idx else orig_make(idx, seed),
+    )
+    monkeypatch.setattr(
+        code_tasks,
+        "verify_task",
+        lambda task, *, timeout=2.0: (
+            verified[(task["solution"], task["tests"])]
+            if isinstance(task, dict) and (task.get("solution"), task.get("tests")) in verified
+            else orig_verify(task, timeout=timeout)
+        ),
+    )
+
+
+def test_ei_new_instance_pool_excludes_heldout_and_is_new(tasks, monkeypatch, _batched_ei_pool_cache):
     """Yeni havuz: eğitim aileleri + eğitim kalıpları; sınama aileleri/kalıpları/değerleri/gizli assert satırları ve
     eğitimdeki (talimat, test) çiftleri YOK; her görev doğrulanmış."""
+    _patch_batched_code_tasks(monkeypatch, _batched_ei_pool_cache)
     train_t, held = tasks
     pool, st = R.ei_new_instance_pool(train_t, held, 40, start_index=900)
     assert len(pool) == st["havuz"] == 40 and st["tarandi"] >= 40
@@ -180,13 +228,14 @@ def test_ei_new_instance_pool_excludes_heldout_and_is_new(tasks):
     assert [t["tests"] for t in again] == [t["tests"] for t in pool]  # belirlenimci
 
 
-def test_ei_loop_new_pool_diversity_and_reporting(tasks, tmp_path, monkeypatch):
+def test_ei_loop_new_pool_diversity_and_reporting(tasks, tmp_path, monkeypatch, _batched_ei_pool_cache):
     import time
 
     from nyxzos.common.config import ModelConfig, to_dict
     from nyxzos.model import Transformer
     from nyxzos.train import save_checkpoint
 
+    _patch_batched_code_tasks(monkeypatch, _batched_ei_pool_cache)
     train_t, held = tasks
     texts = [R.code_prompt(t["instruction"]) + R.code_target(t) for t in train_t]
     tok = R.code_tokenizer("bpe", texts, 400, tmp_path / "tok")
