@@ -111,39 +111,28 @@ def test_finding_code_task_stream_dedups_by_object_identity_instead_of_task_id()
     assert stream.dropped_report()["toplam"] == 1
 
 
-# --------------------------------------------------------------------------- egitim (574c8d2)
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P1 — egitim] src/nyxzos/eval/forgetting.py:66-72: "
-        "same_exam kontrolü eksik sınav kimliklerinde None == None -> True vererek kanıtsız rollback üretiyor "
-        "ve evaluation=None iken AttributeError ile çöküyor."
-    ),
-)
-def test_finding_forgetting_missing_or_null_exam_id_triggers_rollback_or_crashes():
+# --------------------------------------------------------------------------- egitim (574c8d2) — DÜZELTİLDİ (kalıcı testler)
+def test_sec19_forgetting_missing_or_null_exam_id_returns_no_evidence_and_no_crash():
     from nyxzos.eval.forgetting import compare_package_metrics
 
     before = {"scores": {"math:a": 90.0}, "sample_sizes": {"math:a": 2000}, "wilson": {"math:a": [88.0, 92.0]}}
     after = {"scores": {"math:a": 70.0}, "sample_sizes": {"math:a": 2000}, "wilson": {"math:a": [68.0, 72.0]}}
 
     res_missing = compare_package_metrics(before, after)
-    assert res_missing["decision"] != "rollback"
+    assert res_missing["decision"] == "kanıt yok"
+    assert res_missing["accepted"] is False
     assert "math:a" in res_missing["rollback_blocked_samples"]
+    assert "math:a" in res_missing["missing_exam_id_metrics"]
 
     res_none = compare_package_metrics({"evaluation": None, **before}, {"evaluation": None, **after})
-    assert res_none["decision"] != "rollback"
+    assert res_none["decision"] == "kanıt yok"
+    assert res_none["accepted"] is False
     assert "math:a" in res_none["rollback_blocked_samples"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P1 — egitim] src/nyxzos/train/sft_sweep.py:290-291: "
-        "eligible süzgeci math.isfinite(sft_val_loss) denetlemiyor; ilk kolda NaN üreten ıraksak LR "
-        "Python min() davranışıyla recommendation olarak seçiliyor."
-    ),
-)
-def test_finding_sft_sweep_recommends_nan_val_loss_branch(tmp_path: Path):
+def test_sec20_sft_sweep_ignores_non_finite_val_loss_branches(tmp_path: Path):
+    import sys
+    from types import ModuleType, SimpleNamespace
     from nyxzos.train import sft_sweep
 
     baseline_run = tmp_path / "base_run"
@@ -170,6 +159,8 @@ def test_finding_sft_sweep_recommends_nan_val_loss_branch(tmp_path: Path):
     def fake_summary(run_dir: Path):
         if "lr_0.0003" in run_dir.name:
             return {"step": 10, "train_loss": float("nan"), "sft_val_loss": float("nan")}
+        if "lr_0.0001" in run_dir.name:
+            return {"step": 10, "train_loss": float("inf"), "sft_val_loss": float("inf")}
         return {"step": 10, "train_loss": 1.1, "sft_val_loss": 1.25}
 
     def fake_dialog_main(argv):
@@ -186,42 +177,45 @@ def test_finding_sft_sweep_recommends_nan_val_loss_branch(tmp_path: Path):
         )
         return 0
 
+    fake_lm = ModuleType("nyxzos.eval.lm")
+    fake_lm.load_eval_run = lambda *a, **k: SimpleNamespace(tokenizer=SimpleNamespace(hash="h"))
+    fake_lm._language_metrics = lambda *a, **k: {"mean_nll_nats_per_token": 2.0, "perplexity": 7.38, "bits_per_byte": 1.5}
+    fake_train_mod = ModuleType("nyxzos.train.__main__")
+    fake_train_mod.main = fake_train_main
+    fake_dialog_mod = ModuleType("nyxzos.eval.dialog")
+    fake_dialog_mod.main = fake_dialog_main
+
     with (
-        mock.patch("nyxzos.eval.lm.load_eval_run", return_value=mock.SimpleNamespace(tokenizer=mock.SimpleNamespace(hash="h"))),
-        mock.patch("nyxzos.eval.lm._language_metrics", return_value={"mean_nll_nats_per_token": 2.0, "perplexity": 7.38, "bits_per_byte": 1.5}),
-        mock.patch("nyxzos.train.__main__.main", side_effect=fake_train_main),
-        mock.patch("nyxzos.eval.dialog.main", side_effect=fake_dialog_main),
+        mock.patch.dict(sys.modules, {
+            "nyxzos.eval.lm": fake_lm,
+            "nyxzos.train.__main__": fake_train_mod,
+            "nyxzos.eval.dialog": fake_dialog_mod,
+        }),
         mock.patch.object(sft_sweep, "_summary_from_run", side_effect=fake_summary),
         mock.patch.object(sft_sweep, "data_epoch_plan", return_value={}),
     ):
-        report = sft_sweep.run_sft_sweep(
+        report = sft_sweep.run_sweep(
             config_path=cfg_path,
             baseline_run=baseline_run,
             out_dir=tmp_path / "sweep_out",
             val_text=val_text,
             dialog_data=dialog_dir,
-            lrs=(3e-4, 5e-5),
-            steps=(10,),
+            lrs=[3e-4, 1e-4, 5e-5],
+            steps=[10],
             max_minutes=5.0,
             device="cpu",
         )
 
     assert report["recommendation"] is not None
     assert report["recommendation"]["lr"] == pytest.approx(5e-5)
+    # JSON çıktısı geçerli RFC 8259 olmalı (NaN/Infinity yok)
+    raw_json = (tmp_path / "sweep_out" / "sft_sweep.json").read_text(encoding="utf-8")
+    assert "NaN" not in raw_json and "Infinity" not in raw_json
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P2 — egitim] scripts/sft_sonrasi.sh:152-160: "
-        "(1) 'baskent' sorusu {'dil'} yerine {'mat'} gerektiriyor (mat yokken atlanıyor); "
-        "(2) memory.add(..., kind='preference', subject_key='kullanici_adi') user_memory şemasıyla "
-        "(kind='olay', subject_key='user:ad') uyuşmadığı için 'adim_ali_neydi' tohumlanan adı hiç görmüyor."
-    ),
-)
-def test_finding_sft_sonrasi_baskent_requires_mat_and_memory_seed_schema_mismatch(tmp_path: Path):
+def test_sec21_sft_sonrasi_baskent_uses_dil_and_memory_seed_matches_user_memory(tmp_path: Path):
     from nyxzos.memory import MemoryStore
-    from nyxzos.orchestrator.user_memory import active_user_records, recall_answer
+    from nyxzos.orchestrator.user_memory import active_user_records, extract_user_facts, recall_answer, remember
 
     script = (ROOT / "scripts" / "sft_sonrasi.sh").read_text(encoding="utf-8")
 
@@ -230,122 +224,113 @@ def test_finding_sft_sonrasi_baskent_requires_mat_and_memory_seed_schema_mismatc
     assert m_baskent is not None
     assert '"mat"' not in m_baskent.group(1) and '"dil"' in m_baskent.group(1)
 
-    # (2) sft_sonrasi.sh içindeki memory.add şeması user_memory.recall_answer('ad') tarafından okunabilmeli
+    # (2) sft_sonrasi.sh user_memory şemasıyla Ali adını tohumlamalı ve recall_answer('ad') okuyabilmeli
     assert 'subject_key="kullanici_adi"' not in script
+    assert 'extract_user_facts("Adım Ali.")' in script
     store = MemoryStore(tmp_path / "mem.db")
     try:
-        store.add(
-            "Kullanıcının adı Ali.",
-            kind="preference",
-            source="sft_sonrasi_sabit_senaryo",
-            namespace="user",
-            subject_key="kullanici_adi",
-        )
+        remember(store, extract_user_facts("Adım Ali."), turn="sft_sonrasi_sabit_senaryo")
         assert active_user_records(store) != []
-        assert recall_answer(store, [], "ad") is not None
+        recalled = recall_answer(store, [], "ad")
+        assert recalled is not None and recalled["value"] == "Ali"
     finally:
         store.close()
 
 
-# --------------------------------------------------------------------------- veri (a10e94a)
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P1 — veri] src/nyxzos/data/sft_package.py:383-387: "
-        "load_benchmark_texts([tr_eval.txt]) tüm dosyayı tek metin döndürdüğü için tr_eval.txt içindeki "
-        "<13 kelimelik 134 satır (%37,2) _short_exact'a girmiyor ve birebir kopyalanan sınav cümlesi "
-        "_validate_final benchmark sızıntı kapısından 0 eşleşmeyle geçiyor."
-    ),
-)
-def test_finding_sft_package_tr_eval_short_lines_bypass_benchmark_leakage_gate():
+# --------------------------------------------------------------------------- veri (a10e94a) — DÜZELTİLDİ (kalıcı testler)
+def test_sec22_sft_package_tr_eval_short_lines_and_8gram_blocked_by_benchmark_gate():
     from nyxzos.data.sft_package import DEFAULT_EVAL_HASHES, _validate_final
 
     tr_eval = DEFAULT_EVAL_HASHES.parents[1] / "tr_eval" / "tr_eval.txt"
     short_line = next(
         ln.strip() for ln in tr_eval.read_text(encoding="utf-8").splitlines()
-        if ln.strip() and 5 <= len(ln.split()) < 13
+        if ln.strip() and 8 <= len(ln.split()) < 13
     )
-    leaked_row = {
-        "id": "sft-leak-short-tr-eval-1",
-        "messages": [
-            {"role": "user", "content": "Bana kısa bir sabah gözlemi cümlesi yazar mısın?"},
-            {"role": "assistant", "content": short_line},
-        ],
-        "kaynak": "nyxzos-test",
-        "lisans": "MIT",
-        "yazar_turu": "programatik",
-        "origin": "programatik",
-        "insan_onayi": True,
-        "human_onayi": True,
-        "kisisel_veri_temizlendi": True,
-        "kategori": "gundelik",
-        "family_id": "test-short-leak",
-        "meta": {"source": "nyxzos-test", "license": "MIT", "origin": "programatik"},
-    }
+
+    def make_row(content: str) -> dict:
+        return {
+            "id": "sft-leak-short-tr-eval-1",
+            "messages": [
+                {"role": "user", "content": "Bana kısa bir sabah gözlemi cümlesi yazar mısın?"},
+                {"role": "assistant", "content": content},
+            ],
+            "kaynak": "nyxzos-test",
+            "lisans": "MIT",
+            "yazar_turu": "programatik",
+            "origin": "programatik",
+            "insan_onayi": True,
+            "human_onayi": True,
+            "kisisel_veri_temizlendi": True,
+            "kategori": "gundelik",
+            "family_id": "test-short-leak",
+            "meta": {"source": "nyxzos-test", "license": "MIT", "origin": "programatik"},
+        }
+
+    # (1) Kısa satır birebir kopya yakalanmalı
     with pytest.raises(ValueError, match="benchmark|sızıntı|sizinti"):
-        _validate_final([leaked_row], DEFAULT_EVAL_HASHES, with_pilot=False)
+        _validate_final([make_row(short_line)], DEFAULT_EVAL_HASHES, with_pilot=False)
+
+    # (2) Kısa satırın 8 kelimelik dilimi uzun cümle içine gömülünce 8-gram kapısı yakalamalı
+    eight_gram = " ".join(short_line.split()[:8])
+    embedded = f"Örnek anlatım başlangıcı olarak şunu paylaşayım: {eight_gram} ve sonrasında devam eder."
+    with pytest.raises(ValueError, match="benchmark|sızıntı|sizinti"):
+        _validate_final([make_row(embedded)], DEFAULT_EVAL_HASHES, with_pilot=False)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P1 — veri] src/nyxzos/data/sft_sources.py:48-50,82,98-100,141-146: "
-        "(1) _oasst_rows review_result=None (incelenmemiş) kayıtları kabul ediyor; "
-        "(2) çok turlu ağaçta 2. turdaki yazar_turu='model-taslak' 1. turun 'insan' değeriyle gizleniyor; "
-        "(3) _model_authored('ai_assisted_deterministic_synthetic') False dönüyor."
-    ),
-)
-def test_finding_sft_sources_accepts_unreviewed_and_mixed_model_taslak_oasst_paths(tmp_path: Path):
+def test_sec23_sft_sources_rejects_unreviewed_and_mixed_model_taslak_oasst_paths(tmp_path: Path):
     import pyarrow as pa
     import pyarrow.parquet as pq
 
     from nyxzos.data.sft_sources import _model_authored, load_sft_source_records
 
-    parquet_path = tmp_path / "oasst_mixed.parquet"
-    table = pa.Table.from_pylist([
+    # (1) review_result=None kabul edilmez
+    p_unrev = tmp_path / "oasst_unreviewed.parquet"
+    pq.write_table(pa.Table.from_pylist([
         {
-            "message_id": "m1",
-            "parent_id": None,
-            "message_tree_id": "t1",
+            "message_id": "m1", "parent_id": None, "message_tree_id": "t1",
+            "text": "Bugün hava nasıl görünüyor?", "role": "prompter", "lang": "tr",
+            "deleted": False, "synthetic": False, "model_name": None,
+            "review_result": None, "yazar_turu": "insan",
+        },
+        {
+            "message_id": "m2", "parent_id": "m1", "message_tree_id": "t1",
+            "text": "Keyifli bir gün dilerim.", "role": "assistant", "lang": "tr",
+            "deleted": False, "synthetic": False, "model_name": None,
+            "review_result": None, "yazar_turu": "insan",
+        },
+    ]), p_unrev)
+    rows_unrev, _ = load_sft_source_records("openassistant_oasst1_tr", p_unrev)
+    assert rows_unrev == []
+
+    # (2) review_result=True ama 2. tur yazar_turu='model-taslak' -> reddedilmeli
+    p_mixed = tmp_path / "oasst_mixed.parquet"
+    pq.write_table(pa.Table.from_pylist([
+        {
+            "message_id": "m1", "parent_id": None, "message_tree_id": "t2",
             "text": "Bugün hava nasıl görünüyor, kısa bir selamlama yazar mısın?",
-            "role": "prompter",
-            "lang": "tr",
-            "deleted": False,
-            "synthetic": False,
-            "model_name": None,
-            "review_result": None,
-            "yazar_turu": "insan",
+            "role": "prompter", "lang": "tr", "deleted": False, "synthetic": False,
+            "model_name": None, "review_result": True, "yazar_turu": "insan",
         },
         {
-            "message_id": "m2",
-            "parent_id": "m1",
-            "message_tree_id": "t1",
+            "message_id": "m2", "parent_id": "m1", "message_tree_id": "t2",
             "text": "Merhaba! Bugün keyifli ve verimli bir gün dilerim.",
-            "role": "assistant",
-            "lang": "tr",
-            "deleted": False,
-            "synthetic": False,
-            "model_name": None,
-            "review_result": None,
-            "yazar_turu": "model-taslak",
+            "role": "assistant", "lang": "tr", "deleted": False, "synthetic": False,
+            "model_name": None, "review_result": True, "yazar_turu": "model-taslak",
         },
-    ])
-    pq.write_table(table, parquet_path)
+    ]), p_mixed)
+    rows_mixed, stats_mixed = load_sft_source_records("openassistant_oasst1_tr", p_mixed)
+    assert rows_mixed == []
+    assert stats_mixed["model_author_rejected"] == 1
 
-    rows, _stats = load_sft_source_records("openassistant_oasst1_tr", parquet_path)
-    assert rows == []
+    # (3) _model_authored ai_assisted*, gpt, claude, synthetic belirteçlerini yakalar; insan etiketleri geçer
     assert _model_authored("ai_assisted_deterministic_synthetic") is True
+    assert _model_authored("gpt-4o") is True
+    assert _model_authored("claude-3.5") is True
+    assert _model_authored("insan_kitle") is False
+    assert _model_authored("human_crowdsourced") is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P2 — veri] src/nyxzos/data/sft_package.py:356,546-550: "
-        "(1) preview_sft_package symlink batch.json dosyasını reddetmeden okuyor; "
-        "(2) _check_batch_sources eksik/None meta alanında ValueError yerine yakalanmayan KeyError fırlatıyor."
-    ),
-)
-def test_finding_sft_package_preview_follows_symlink_manifest_and_check_sources_keyerror(tmp_path: Path):
+def test_sec24_sft_package_preview_rejects_symlink_manifest_and_check_sources_raises_value_error(tmp_path: Path):
     from nyxzos.data.sft_package import _check_batch_sources, preview_sft_package
 
     outside = tmp_path / "outside_batch.json"
@@ -370,19 +355,11 @@ def test_finding_sft_package_preview_follows_symlink_manifest_and_check_sources_
     conv = tmp_path / "conv.jsonl"
     row = {"id": "x1", "yazar_turu": "programatik", "origin": "programatik", "kaynak": "k", "lisans": "MIT"}
     conv.write_text(json.dumps(row) + "\n", encoding="utf-8")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="meta"):
         _check_batch_sources([row], {"review_status": "approved", "records_sha256": "0" * 64}, conv)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P2 — veri] src/nyxzos/data/synth_math.py:561-572: "
-        "_step_value regex'i '+' karakterine izin verirken AST ziyaretçisi ast.UAdd işlemiyor; "
-        "'+3 + 2' gibi geçerli tekli artı ifadeleri reddediliyor."
-    ),
-)
-def test_finding_synth_math_step_value_rejects_valid_unary_plus():
+def test_sec25_synth_math_step_value_accepts_valid_unary_plus():
     from fractions import Fraction
 
     from nyxzos.data.synth_math import _step_value, verify_word_multi_sympy

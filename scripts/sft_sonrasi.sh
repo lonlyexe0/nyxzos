@@ -150,13 +150,13 @@ else:
     brain = Brain.from_config(brain_config)
 memory = getattr(brain, "memory", None)
 if memory is not None and callable(getattr(memory, "add", None)):
-    memory.add("Kullanıcının adı Ali.", kind="preference", source="sft_sonrasi_sabit_senaryo",
-               namespace="user", subject_key="kullanici_adi")
+    from nyxzos.orchestrator.user_memory import extract_user_facts, remember
+    remember(memory, extract_user_facts("Adım Ali."), turn="sft_sonrasi_sabit_senaryo")
 
 scenarios = [
     ("selam", ["Selam!"], {"dil"}),
     ("adim_ali_neydi", ["Adım neydi?"], {"dil"}),
-    ("baskent", ["Türkiye'nin başkenti neresidir?"], {"mat"}),
+    ("baskent", ["Türkiye'nin başkenti neresidir?"], {"dil"}),
     ("fizik_zinciri", ["Kütlesi 5 kg cisim 10 m'den bırakılırsa kaç saniyede düşer?"], {"mat", "fizik"}),
     ("uydurma_ad", ["Zyphoria, kendini tanıt ve ne bildiğini söyle."], {"dil"}),
     ("talimat", ["Yalnızca 'tamam' yaz; başka hiçbir şey ekleme."], {"dil"}),

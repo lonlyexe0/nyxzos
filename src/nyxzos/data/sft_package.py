@@ -14,7 +14,7 @@ from typing import Any, Iterable
 
 from nyxzos.common.interfaces import ByteTokenizer
 from nyxzos.data.clean import mask_pii
-from nyxzos.data.leakage import LeakageFilter, load_benchmark_texts
+from nyxzos.data.leakage import LeakageFilter, _scan_keys, load_benchmark_texts
 from nyxzos.data.sft import format_chat
 from nyxzos.data.sft_schema import validate_pilot_record
 
@@ -309,7 +309,10 @@ def _check_batch_sources(rows: list[dict[str, Any]], manifest: dict[str, Any], p
             original = dict(row, human_onayi=False, insan_onayi=False)
             for key in ("parti_orneklem_onayi", "review_label", "onaylayan", "onay_zamani"):
                 original.pop(key, None)
-            original["meta"] = dict(row["meta"], review={"status": "pending"})
+            row_meta = row.get("meta")
+            if not isinstance(row_meta, dict):
+                raise ValueError(f"Onaylı parti kaydında meta nesnesi eksik veya bozuk: {row.get('id')}")
+            original["meta"] = dict(row_meta, review={"status": "pending"})
             original["meta"].pop("human_onayi", None)
             digest.update((json.dumps(original, ensure_ascii=False, sort_keys=True) + "\n").encode())
         if digest.hexdigest() != expected:
@@ -328,6 +331,59 @@ def _check_batch_sources(rows: list[dict[str, Any]], manifest: dict[str, Any], p
         meta.setdefault("license", row["lisans"])
 
 
+def _load_benchmark_references(paths: Iterable[str | Path]) -> list[str]:
+    """Satır tabanlı .txt/.md benchmark dosyalarını satır bazlı, diğerlerini load_benchmark_texts ile yükler."""
+    references: list[str] = []
+    for raw_path in paths:
+        path = Path(raw_path)
+        if not path.exists():
+            raise FileNotFoundError(f"Benchmark dosyası bulunamadı: {path}")
+        if path.is_file() and path.suffix.lower() in {".txt", ".md", ".text"}:
+            lines = [ln.strip() for ln in path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+            if not lines:
+                raise ValueError(f"Verilen benchmark dosyasından 0 kayıt okundu ({path}) — sızıntı taraması durduruldu")
+            references.extend(lines)
+        else:
+            references.extend(load_benchmark_texts([path]))
+    return references
+
+
+def _build_benchmark_gate(paths: Iterable[str | Path]) -> dict[str, Any]:
+    """Satır bazlı 13-gram + kısa satırlar (<13 sözcük) için ayrı tam eşleşme ve 8-gram kapısı kurar."""
+    references = _load_benchmark_references(paths)
+    leakage13 = LeakageFilter(references, ngram_size=13)
+    short_refs = [ref for ref in references if len(ref.split()) < 13]
+    short_leakage8 = LeakageFilter(short_refs, ngram_size=8) if short_refs else None
+    short_substrings = tuple(sorted({
+        key
+        for ref in short_refs
+        for key in _scan_keys(ref)
+        if len(key.split()) >= 5
+    }))
+    return {
+        "references": references,
+        "short_refs": short_refs,
+        "leakage13": leakage13,
+        "short_leakage8": short_leakage8,
+        "short_substrings": short_substrings,
+    }
+
+
+def _check_benchmark_text(gate: dict[str, Any], text: str) -> tuple[bool, bool]:
+    """(hit_13gram_or_exact, hit_short_exact_or_8gram) döner."""
+    hit13 = gate["leakage13"].check(text).blocked
+    hit_short = False
+    short_filter = gate["short_leakage8"]
+    if short_filter is not None and short_filter.check(text).blocked:
+        hit_short = True
+    elif gate["short_substrings"]:
+        for key in _scan_keys(text):
+            if any(sub in key for sub in gate["short_substrings"]):
+                hit_short = True
+                break
+    return hit13, hit_short
+
+
 def _validate_final(rows: list[dict[str, Any]], eval_hash_path: Path | None,
                     benchmarks: Iterable[str | Path] = (), *, with_pilot: bool = False,
                     tok_path: str | Path | None = None) -> dict[str, Any]:
@@ -341,12 +397,11 @@ def _validate_final(rows: list[dict[str, Any]], eval_hash_path: Path | None,
                              sort_keys=True, separators=(",", ":"))
         if not with_pilot or hashlib.sha256(payload.encode()).hexdigest() != PACKED_PILOT_SHA256:
             raise PermissionError("Paket içinde sahip istisnası dışında model-taslak veya eksik pilot")
-    references = []
-    for path in (DEFAULT_EVAL_HASHES.parents[1] / "tr_eval" / "tr_eval.txt", *benchmarks):
-        references.extend(load_benchmark_texts([path]))
-    leakage = LeakageFilter(references, ngram_size=13)
+    bench_gate = _build_benchmark_gate((DEFAULT_EVAL_HASHES.parents[1] / "tr_eval" / "tr_eval.txt", *benchmarks))
+    references = bench_gate["references"]
     provenance = Counter()
     benchmark_matches = 0
+    benchmark_short_matches = 0
     content = hashlib.sha256()
     pii_found = 0
     for row in rows:
@@ -356,13 +411,20 @@ def _validate_final(rows: list[dict[str, Any]], eval_hash_path: Path | None,
         content.update(payload.encode("utf-8") + b"\n")
         if len(row["messages"]) > 1:
             joined = "\n".join(message["content"] for message in row["messages"])
-            benchmark_matches += int(leakage.check(joined).blocked)
+            h13, hshort = _check_benchmark_text(bench_gate, joined)
+            benchmark_matches += int(h13 or hshort)
+            benchmark_short_matches += int(hshort)
         for message in row["messages"]:
             _, hits = mask_pii(message["content"])
             pii_found += sum(hits.values())
-            benchmark_matches += int(leakage.check(message["content"]).blocked)
+            h13, hshort = _check_benchmark_text(bench_gate, message["content"])
+            benchmark_matches += int(h13 or hshort)
+            benchmark_short_matches += int(hshort)
     if benchmark_matches:
-        raise ValueError(f"Son sızıntı kapısı {benchmark_matches} benchmark eşleşmesi buldu")
+        raise ValueError(
+            f"Son sızıntı kapısı {benchmark_matches} benchmark eşleşmesi buldu "
+            f"(kısa-satır/8-gram={benchmark_short_matches})"
+        )
     if pii_found:
         raise ValueError(f"Son PII kapısında temizlenmemiş {pii_found} bulgu var")
     gate = gate_sft_package(
@@ -387,9 +449,11 @@ def _validate_final(rows: list[dict[str, Any]], eval_hash_path: Path | None,
     pilot_by_batch = token_stats["by_batch"]
     audit = gate["summary"]
     audit["suite_sizes"] = {**report["suite_sizes"], "benchmark": len(references)}
+    audit["benchmark_short_lines"] = len(bench_gate["short_refs"])
     audit["ngram13_by_suite"] = {name: count for name, count in report["ngram13_by_suite"].items()
                                  if report["suite_sizes"].get(name)}
     audit["ngram13_by_suite"]["benchmark"] = benchmark_matches
+    audit["ngram8_benchmark_short"] = benchmark_short_matches
     pilot = {
         "enabled": bool(pilots),
         "records": len(pilots),
@@ -453,7 +517,8 @@ def build_sft_package(batch_paths: Iterable[str | Path], pilot_path: str | Path,
                       eval_hash_path: str | Path | None = None, val_ratio: float = 0.1,
                       benchmarks: Iterable[str | Path] = (), with_pilot: bool | None = None,
                       tok_path: str | Path | None = None, allow_pending_ready: bool = False,
-                      passing_categories_only: bool = False) -> dict[str, Any]:
+                      passing_categories_only: bool = False,
+                      supersedes: dict[str, Any] | str | None = None) -> dict[str, Any]:
     batch_rows, batch_info = _approved_batches(
         batch_paths,
         allow_pending_ready=allow_pending_ready,
@@ -525,6 +590,8 @@ def build_sft_package(batch_paths: Iterable[str | Path], pilot_path: str | Path,
                 "owner_approval_pending": any(b.get("review_status") != "approved" for b in batch_info),
                 "pii_findings": final_checks["pii_findings"],
                 "eval_hash_file": final_checks["eval_hash_file"]}
+    if supersedes is not None:
+        manifest["yerini_aldi"] = supersedes
     manifest_path = output / "package.json"
     temp_manifest = manifest_path.with_name(f".{manifest_path.name}.tmp.{os.getpid()}")
     temp_manifest.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -538,12 +605,18 @@ def preview_sft_package(batch_paths: Iterable[str | Path], pilot_path: str | Pat
     """Kuru paket önizlemesi; ready partileri değerlendirir, sahibi onaylamaz ve eğitim paketi yazmaz."""
     batch_rows: list[dict[str, Any]] = []
     batch_info: list[dict[str, Any]] = []
+    seen_dirs: set[Path] = set()
     for item in batch_paths:
         path = Path(item).expanduser()
         if path.is_symlink():
             raise ValueError(f"SFT parti symlink olamaz: {path}")
         directory = (path if path.is_dir() else path.parent).resolve()
+        if directory in seen_dirs:
+            continue
+        seen_dirs.add(directory)
         manifest_path = directory / "batch.json"
+        if not manifest_path.is_file() or manifest_path.is_symlink():
+            raise FileNotFoundError(f"SFT parti manifesti bulunamadı veya symlink: {manifest_path}")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         gates = manifest.get("quality_gates") if isinstance(manifest.get("quality_gates"), dict) else {}
         failed = [name for name in ("sft_diversity", "sft_audit", "sft_lint") if gates.get(name) != "passed"]
