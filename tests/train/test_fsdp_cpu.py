@@ -98,7 +98,7 @@ def test_sharded_save_then_single_process_load_same_loss(trained):
     st = json.loads((gen / "state.json").read_text())
     assert st["sharded"]["world_size"] == 2 and st["sharded"]["strategy"] == "full"
     assert st["sharded"]["params"]["blocks.0.ffn.w1.weight"]["rank_lengths"] == [18, 18]
-    live = torch.load(snap / "save-4.pt")
+    live = torch.load(snap / "save-4.pt", weights_only=True)
     m = Transformer(ModelConfig(**CFG))
     opt = make_optimizer(m, _tc())
     load_checkpoint(gen, m, opt)  # tek süreç / tek GPU: parçalar bellekte birleştirilir
@@ -119,7 +119,7 @@ def test_consolidate_and_archive_roundtrip(trained, tmp_path):
 
     _, run, snap = trained
     gen = latest_checkpoint(run)
-    live = torch.load(snap / "save-4.pt")
+    live = torch.load(snap / "save-4.pt", weights_only=True)
     one = consolidate(gen, tmp_path / "birlesik")
     assert verify_generation(one) and not any("rank-" in p.name for p in one.iterdir())
     st = json.loads((one / "state.json").read_text())
@@ -148,7 +148,7 @@ def test_resume_same_world_and_reshard_to_single_process(trained, tmp_path):
     same = tmp_path / "ayni"
     shutil.copytree(run, same)
     snap = _spawn(tmp_path, same, stop_after=2, tag="ayni")  # aynı world_size: parça + veri imleci
-    assert torch.load(snap / "res.pt")["step"] == 6 and latest_checkpoint(same).name == "gen-00000006"
+    assert torch.load(snap / "res.pt", weights_only=True)["step"] == 6 and latest_checkpoint(same).name == "gen-00000006"
     one = tmp_path / "tek"
     shutil.copytree(run, one)
     ids = torch.randint(1, 64, (4000,), generator=torch.Generator().manual_seed(0)).tolist()
