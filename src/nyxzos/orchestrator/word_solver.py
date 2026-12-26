@@ -47,17 +47,17 @@ def _fmt(v: Fraction) -> str:
 
 
 class _Steps:
-    """Adım kaydı: her ifade SymPy ile hesaplanır, arith ile yeniden doğrulanır (uyuşmazlık → hata)."""
+    """Adım kaydı: her ifade güvenli ayrıştırıcıyla (safe_expr → SymPy, kod yürütme yok) hesaplanır, arith ile
+    yeniden doğrulanır (uyuşmazlık → hata)."""
 
     def __init__(self):
         self.rows: list[dict[str, str]] = []
 
     def __call__(self, label: str, expr: str) -> Fraction:
-        import sympy
-
         from nyxzos.orchestrator.arith import evaluate
+        from nyxzos.orchestrator.safe_expr import parse_safe
 
-        value = sympy.nsimplify(sympy.sympify(expr, rational=True))
+        value = parse_safe(expr, rational=True, allow_symbols=False)
         if not value.is_Rational:
             raise ValueError(f"rasyonel olmayan ara sonuç: {expr}")
         frac = Fraction(int(value.p), int(value.q))

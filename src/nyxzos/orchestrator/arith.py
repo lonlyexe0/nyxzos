@@ -3,7 +3,8 @@
 Gramer:  expr := term (('+'|'-') term)* ; term := factor (('*'|'/') factor)* ;
          factor := ('+'|'-') factor | power ; power := atom ('^' factor)? ; atom := sayı | '(' expr ')'
 Sayılar: 12, 12.5, 12,5 (ondalık virgül), × · x → *, ÷ : → /, − → -. Sonuç `Fraction`.
-Üs ≤ 64 ve ara değer büyüklüğü sınırlı (kötüye kullanım koruması).
+Kötüye kullanım koruması: ifade ≤ 512 karakter, parantez derinliği ≤ 32, üs ≤ 64, |değer| ≤ 10^30 (çıplak sayı
+dahil) ve pay/payda ≤ 256 bit (küçük kesirlerin büyük üsleri fmt()'yi kilitlemesin).
 """
 from __future__ import annotations
 
@@ -12,6 +13,9 @@ from fractions import Fraction
 
 _TOKEN = re.compile(r"\s*(\d+(?:[.,]\d+)?|[-+*/^()])")
 _MAX_ABS = Fraction(10) ** 30
+MAX_LEN = 512
+MAX_DEPTH = 32
+MAX_BITS = 256
 
 
 class ArithError(ValueError):
@@ -45,7 +49,7 @@ def _tokens(s: str) -> list[str]:
 
 class _Parser:
     def __init__(self, toks: list[str]):
-        self.t, self.i = toks, 0
+        self.t, self.i, self.depth = toks, 0, 0
 
     def peek(self):
         return self.t[self.i] if self.i < len(self.t) else None
@@ -78,18 +82,36 @@ class _Parser:
 
     def factor(self) -> Fraction:
         if self.peek() in ("+", "-"):
-            return self.factor() if self.take() == "+" else -self.factor()
+            op = self.take()
+            self._enter()
+            try:
+                v = self.factor()
+            finally:
+                self.depth -= 1
+            return v if op == "+" else -v
         return self.power()
+
+    def _enter(self) -> None:
+        self.depth += 1
+        if self.depth > MAX_DEPTH:
+            raise ArithError(f"iç içe derinlik > {MAX_DEPTH}")
 
     def power(self) -> Fraction:
         base = self.atom()
         if self.peek() == "^":
             self.take()
-            exp = self.factor()
+            self._enter()
+            try:
+                exp = self.factor()
+            finally:
+                self.depth -= 1
             if exp.denominator != 1 or abs(exp) > 64:
                 raise ArithError("üs tam sayı ve |üs| ≤ 64 olmalı")
             if base == 0 and exp < 0:
                 raise ArithError("sıfırın negatif üssü")
+            bits = max(base.numerator.bit_length(), base.denominator.bit_length(), 1)
+            if bits * abs(int(exp)) > 2 * MAX_BITS:  # hesaplamadan önce kaba üst sınır (dev üs tamsayısı yok)
+                raise ArithError("değer çok büyük")
             base = base ** int(exp)
             self._check(base)
         return base
@@ -99,23 +121,36 @@ class _Parser:
         if tok is None:
             raise ArithError("ifade eksik")
         if tok == "(":
-            v = self.expr()
+            self._enter()
+            try:
+                v = self.expr()
+            finally:
+                self.depth -= 1
             if self.take() != ")":
                 raise ArithError("kapanmayan parantez")
             return v
         if re.fullmatch(r"\d+(?:[.,]\d+)?", tok):
-            return Fraction(tok.replace(",", "."))
+            if len(tok) > 64:
+                raise ArithError("sayı çok uzun")
+            v = Fraction(tok.replace(",", "."))
+            self._check(v)
+            return v
         raise ArithError(f"beklenmeyen simge: {tok}")
 
     @staticmethod
     def _check(v: Fraction) -> None:
-        if abs(v) > _MAX_ABS:
+        if abs(v) > _MAX_ABS or max(v.numerator.bit_length(), v.denominator.bit_length()) > MAX_BITS:
             raise ArithError("değer çok büyük")
 
 
 def evaluate(expr: str) -> Fraction:
+    if not isinstance(expr, str) or len(expr) > MAX_LEN:
+        raise ArithError(f"ifade metin olmalı ve ≤ {MAX_LEN} karakter")
     p = _Parser(_tokens(normalize_expr(expr)))
-    v = p.expr()
+    try:
+        v = p.expr()
+    except RecursionError as e:  # derinlik sınırı bunu önler; yine de çökme sızmasın
+        raise ArithError("iç içe derinlik çok fazla") from e
     if p.peek() is not None:
         raise ArithError(f"fazla simge: {p.peek()}")
     return v

@@ -138,16 +138,11 @@ _FORMULA = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*)\s*=\s*([^\n;,]+)")
 
 
 def _parse(rhs: str, names: set[str]):
-    """SymPy ifadesi; örtük çarpım ("2h/g", "2 m g h") desteklenir, bilinen semboller harflere bölünmez."""
-    import sympy as sp
-    from sympy.parsing.sympy_parser import (
-        implicit_multiplication_application, parse_expr, standard_transformations,
-    )
+    """SymPy ifadesi; örtük çarpım ("2h/g", "2 m g h") desteklenir, bilinen semboller harflere bölünmez.
+    Güvenli ayrıştırıcı (safe_expr; kod yürütme yok, uzunluk/derinlik/üs sınırlı) — uzman çıktısı güvenilmezdir."""
+    from nyxzos.orchestrator.safe_expr import parse_safe
 
-    local = {n: sp.Symbol(n) for n in names | {"g", "E"}}
-    local.update(sqrt=sp.sqrt, sin=sp.sin, cos=sp.cos, tan=sp.tan, exp=sp.exp, log=sp.log, pi=sp.pi)
-    return parse_expr(rhs, local_dict=local,
-                      transformations=standard_transformations + (implicit_multiplication_application,))
+    return parse_safe(rhs, set(names) | {"g", "E"})
 
 
 def _clean_rhs(rhs: str) -> str:
@@ -172,14 +167,25 @@ def extract_formula(out: str, known: set[str]) -> tuple[str, str] | None:
     return None
 
 
+def _si_unit(spec: str, U):
+    """_SI metnini ('meter/second**2', 'kilogram*meter/second') birim nesnesine çevirir (sabit tablo; eval yok)."""
+    num, _, den = spec.partition("/")
+    out = 1
+    for part in num.split("*"):
+        out = out * getattr(U, part)
+    if den:
+        name, _, power = den.partition("**")
+        out = out / getattr(U, name) ** int(power or 1)
+    return out
+
+
 def tool_evaluate(rhs: str, quantities: list[Quantity], target: str | None, g: float) -> dict:
     """SymPy + birimler: ifadeyi SI birimli niceliklerle hesapla; hedef boyutla tutarlı mı denetle.
     {"ok", "value" (SI, float), "unit", "error", "missing", "dim_ok"}"""
     import sympy as sp
     from sympy.physics import units as U
 
-    si = {k: sp.sympify(v, locals={n: getattr(U, n) for n in ("kilogram", "meter", "second", "newton",
-                                                             "joule", "watt")}) for k, v in _SI.items()}
+    si = {k: _si_unit(v, U) for k, v in _SI.items()}
     syms = {q.symbol: q for q in quantities}
     try:
         expr = _parse(rhs, set(syms))
