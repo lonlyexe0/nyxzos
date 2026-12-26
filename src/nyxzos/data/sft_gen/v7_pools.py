@@ -94,6 +94,10 @@ def tr_genitive(proper: str) -> str:
     return f"{proper}'{buf}{_four_way(proper)}n"
 
 
+_MORNING_TIMES = ("08.30", "09.15", "10.00", "10.45", "11.30")
+_EVENING_TIMES = ("18.15", "19.00", "19.45", "20.30")
+
+
 def _day_part(clock: str) -> str:
     """Saatle tutarlı gün dilimi ('sabahı' / 'öğleden sonra' / 'akşamı')."""
     hour = int(clock.split(".", 1)[0])
@@ -102,6 +106,16 @@ def _day_part(clock: str) -> str:
     if hour < 18:
         return "öğleden sonra"
     return "akşamı"
+
+
+def _compat_clock(rng: random.Random, label: str, default_clock: str) -> str:
+    """Sabah/akşam/gece içeren etkinlik ve ulaşım adlarıyla uyumlu saat seçer."""
+    low = _tr_lower(label)
+    if "sabah" in low:
+        return rng.choice(_MORNING_TIMES)
+    if "akşam" in low or "gece" in low:
+        return rng.choice(_EVENING_TIMES)
+    return default_clock
 
 
 # ---------------------------------------------------------------------------
@@ -236,7 +250,7 @@ _TRAVEL_MODES = (
     ("bölgesel tren", "vagon 2", "istasyon peronu"),
     ("feribot", "üst güverte", "iskele terminali"),
     ("uçak", "kapı B7", "iç hatlar salonu"),
-    ("gece treni", "kompartıman 6", "ana gar girişi"),
+    ("gece treni", "kompartıman 6", "ana gar binası"),
 )
 
 _HOBBIES = (
@@ -483,6 +497,29 @@ _REFUSAL_EXPLANATORY_ADDONS = (
 )
 
 
+_PROPER_START_PRESERVE = frozenset(_PEOPLE) | frozenset(_CITIES) | frozenset({
+    "Türkiye", "Türkçe", "İngilizce", "Almanca", "Fransızca", "İspanyolca",
+    "İtalyanca", "Japonca", "Arapça", "Avrupa", "Anadolu", "Creative", "Markdown",
+})
+
+
+def _lower_clause_start(text: str) -> str:
+    """Ön ek sonrası tümce başını küçültür; özel ad ve kısaltmaların ('Ankara', 'TDK', 'SSD') harfini korur."""
+    if not text:
+        return text
+    first_token = text.split(None, 1)[0]
+    stripped = first_token.rstrip(".,!?;:()\"")
+    stem = stripped.split("'", 1)[0].split("’", 1)[0]
+    # Kısaltma (birden fazla büyük harf: TDK, SSD, QR, IP) veya kesme ekli özel ad ya da bilinen özel ad
+    if len(stem) >= 2 and any(ch.isupper() for ch in stem[1:]):
+        return text
+    if ("'" in stripped or "’" in stripped) and stem[:1].isupper():
+        return text
+    if stem in _PROPER_START_PRESERVE:
+        return text
+    return f"{_tr_lower(text[:1])}{text[1:]}"
+
+
 def _ensure_period(text: str) -> str:
     s = text.strip()
     if not s:
@@ -518,10 +555,10 @@ def style_v7_reply(text: str, style: str, category: str, rng: random.Random) -> 
             return f"- Güvenli sınır: {core}\n- Nedeni: {addon}"
         if style == "samimi":
             lead = rng.choice(_REFUSAL_CASUAL_LEADS)
-            return f"{lead}: {_tr_lower(core[:1])}{core[1:]}"
+            return f"{lead}: {_lower_clause_start(core)}"
         if style == "resmi":
             lead = rng.choice(_REFUSAL_FORMAL_LEADS)
-            return f"{lead}, {_tr_lower(core[:1])}{core[1:]}"
+            return f"{lead}, {_lower_clause_start(core)}"
         raise ValueError(f"Bilinmeyen asistan üslubu: {style}")
 
     # Plan / bağlam hatırlama / çok turlu kategorileri (ret kalıpları ASLA yok)
@@ -560,6 +597,8 @@ def gen_context_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, str
     if domain == 0:
         event = rng.choice(_EVENTS)
         venue = rng.choice(_VENUES)
+        clock = _compat_clock(rng, event, clock)
+        part = _day_part(clock)
         intro_forms = (
             f"{_cap_first(day)} günü saat {clock} civarında {person} ile {event} programına katılacağız, buluşma yerimiz {venue}.",
             f"Haftaya {day} {part} {venue} tarafında {person} ile buluşup {event} etkinliğine gideceğiz; saatimiz {clock}.",
@@ -589,6 +628,8 @@ def gen_context_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, str
     elif domain == 1:
         dep, dst = rng.sample(_CITIES, 2)
         mode, seat, terminal = rng.choice(_TRAVEL_MODES)
+        clock = _compat_clock(rng, mode, clock)
+        part = _day_part(clock)
         intro_forms = (
             f"Bu {day} {part} {dep} çıkışlı ve {dst} varışlı {mode} ile yola çıkacağım; kalkış {clock} ve yerim {seat} olacak.",
             f"Yolculuk biletim hazır: {dep} hareket ve {dst} varış yönünde {mode} seçtim; {day} günü {clock} saatinde {seat} yerindeyim.",
@@ -719,6 +760,8 @@ def gen_context_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, str
         )
     elif domain == 6:
         activity, target_amt, gear = rng.choice(_SPORT_ROUTINES)
+        clock = _compat_clock(rng, activity, clock)
+        part = _day_part(clock)
         intro_forms = (
             f"Yeni spor rutinim {activity}: her {day} saat {clock} civarında {target_amt} yapmayı hedefliyorum, yanıma {gear} alacağım.",
             f"Kendime düzenli bir hareket alışkanlığı koydum; {day} günleri {clock} saatinde {target_amt} boyunca {activity}, ekipmanım {gear}.",
@@ -934,7 +977,7 @@ def _kultur_mid_turns(event: str, venue: str, extra: str, day: str, clock: str, 
         (f"{_cap_first(event)} öncesinde kısa bir ön okuma yapmak faydalı olur mu?",
          f"Evet, {extra} başlığına on dakika göz atmak {event} sırasında ayrıntıları fark etmeni kolaylaştırır."),
         (f"{_cap_first(venue)} için bilet veya kayıt kontrolünü ne zaman yapayım?",
-         f"{_cap_first(day)} sabahı QR kodunu çevrimdışı kaydetmek {clock} girişinde beklemeni önler."),
+         f"Etkinlikten önce QR kodunu çevrimdışı kaydetmek {clock} girişinde beklemeni önler."),
         (f"{person} ile {event} sonrası değerlendirme sohbeti için ne not alayım?",
          f"En çok dikkatini çeken iki sahne ya da fikri kısa anahtar sözcüklerle yazmak {extra} konuşmasını zenginleştirir."),
         (f"{_cap_first(venue)} çevresinde ulaşımı nasıl planlamak rahat olur?",
@@ -1037,7 +1080,7 @@ def _uyku_mid_turns(plan: str, timing: str, aid: str, day: str, person: str) -> 
         (f"{_cap_first(day)} gecesi düzen bozulursa ertesi gün nasıl toparlarım?",
          f"Ertesi sabah aynı saatte kalkıp kısa güneş ışığı almak {plan} ritmini tek günde dengeye getirir."),
         (f"{person} ile ortak uyku saatini korumak için ne önerirsin?",
-         f"Akşam sohbetini {timing} öncesinde tamamlayıp odadaki ışığı kısmak ortak ritmi korumayı kolaylaştırır."),
+         f"Yatış saatini sabit tutup odadaki ışığı erkenden kısmak {timing} hedefine göre ortak ritmi korumayı kolaylaştırır."),
         (f"Oda ışığı ve ses düzeyi {plan} üzerinde ne kadar etkili?",
          f"Karanlık, serin ve sessiz bir ortam derin uyku evresini uzatıp sabah daha dinç uyanmanı sağlar."),
     ]
@@ -1155,9 +1198,11 @@ def gen_multi_turn_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, 
     if theme_idx == 0:
         dep, dst = rng.sample(_CITIES, 2)
         mode, seat, _ = rng.choice(_TRAVEL_MODES)
+        clock = _compat_clock(rng, mode, clock)
+        part = _day_part(clock)
         turn1_user = rng.choice((
-            f"{_cap_first(day)} {part} {person} ile {tr_ablative(dep)} {tr_dative(dst)} {mode} yolculuğumuz var; saat {clock}, yerimiz {seat}, sefer {code}.",
-            f"{person} ile {dep}–{dst} rotasında {mode} bileti aldık; gün {day}, kalkış {clock}, konum {seat}, sefer kodu {code}.",
+            f"{_cap_first(day)} {part} {person} ile {tr_ablative(dep)} {tr_dative(dst)} {mode} yolculuğumuz var; saat {clock} kalkışlı {code} numaralı seferde yerimiz {seat}.",
+            f"{person} ile {dep}–{dst} rotasında {mode} bileti aldık; {day} günü saat {clock} itibarıyla {seat} konumundayız ve sefer kodumuz {code}.",
             f"Yolculuk planımı paylaşayım: {person} ile {day} günü saat {clock} seferiyle {tr_ablative(dep)} {tr_dative(dst)} {mode} ile gideceğiz, yerimiz {seat} ve sefer {code}.",
         ))
         turn1_ack = rng.choice((
@@ -1199,8 +1244,8 @@ def gen_multi_turn_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, 
         subject, focus = rng.choice(_STUDY_TOPICS)
         pages = rng.randint(20, 80)
         turn1_user = rng.choice((
-            f"Bu hafta {subject} çalışıyorum; odak noktam {focus}, hedefim {pages} sayfa, {day} günü {person} ile tekrar edeceğiz.",
-            f"Sınav öncesi {subject} planı yaptım: alt başlık {focus}, {pages} sayfa hedef, son gün {day} ve çalışma arkadaşım {person}.",
+            f"Bu hafta {subject} çalışıyorum; odak noktam {focus}, hedefim {pages} sayfa ve {day} günü {person} ile tekrar edeceğiz.",
+            f"Sınav öncesi {subject} planı yaptım; {focus} üzerine {pages} sayfa çalışıp {day} günü {person} ile üstünden geçeceğim.",
             f"{person} ile {day} gününe kadar {subject} içinden {focus} bölümünü ({pages} sayfa) bitirmeyi planladık.",
         ))
         turn1_ack = rng.choice((
@@ -1220,8 +1265,8 @@ def gen_multi_turn_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, 
         proj, deliverable = rng.choice(_PROJECTS)
         turn1_user = rng.choice((
             f"Ekip görevimiz {proj}; hazırlayacağım belge {deliverable} (kod {code}), {person} ile {day} saat {clock} toplantımız var.",
-            f"{_cap_first(proj)} sürecinde {deliverable} benden soruluyor; takip numarası {code}, {person} ile {day} saat {clock} değerlendireceğiz.",
-            f"Bu haftaki dosyam {proj} için {deliverable}; ekip arkadaşım {person}, toplantı {day} {clock} ve kayıt {code}.",
+            f"{_cap_first(proj)} sürecinde {deliverable} benden soruluyor; {code} numaralı bu dosyayı {person} ile {day} saat {clock} değerlendireceğiz.",
+            f"Bu haftaki dosyam {proj} için {deliverable}; {person} ile {day} günü {clock} saatinde buluşup {code} numaralı kaydı kontrol edeceğiz.",
         ))
         turn1_ack = rng.choice((
             f"{_cap_first(proj)} kapsamında {deliverable} (kod {code}) hazırlanacak; {person} ile {day} saat {clock} toplantınız var.",
@@ -1238,10 +1283,12 @@ def gen_multi_turn_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, 
         mid_pool = _proje_mid_turns(proj, deliverable, day, clock, person, code)
     elif theme_idx == 4:
         activity, target_amt, gear = rng.choice(_SPORT_ROUTINES)
+        clock = _compat_clock(rng, activity, clock)
+        part = _day_part(clock)
         turn1_user = rng.choice((
             f"Yeni egzersiz planım şöyle: {day} günü saat {clock} civarında {person} ile {target_amt} {activity} yapacağız, yanıma {gear} alacağım.",
-            f"{person} ile {activity} rutinine başlıyoruz; hedefimiz {target_amt}, ekipmanım {gear}, buluşmamız {day} saat {clock}.",
-            f"Haftalık spor rutinimde {person} ile {activity} var: {target_amt} hedefledik, gün {day}, saat {clock}, kullanacağım araç {gear}.",
+            f"{person} ile {activity} rutinine başlıyoruz; {day} günü saat {clock} için {target_amt} hedefledik ve yanıma {gear} alacağım.",
+            f"Haftalık spor rutinimde {person} ile {activity} var; {day} günü saat {clock} civarında {target_amt} çalışacağız ve {gear} kullanacağım.",
         ))
         turn1_ack = rng.choice((
             f"{person} ile {day} günü saat {clock} için {target_amt} {activity} planını ve {gear} hazırlığını aklımda tutuyorum.",
@@ -1260,7 +1307,7 @@ def gen_multi_turn_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, 
         task, location, tool, tip = rng.choice(_HOME_TASKS)
         turn1_user = rng.choice((
             f"{_cap_first(day)} günü {location} bölümünde {task} yapacağız; {person} yardım edecek ve {tool} hazırladım.",
-            f"Ev planımda {task} var: çalışma alanı {location}, araç {tool}, gün {day}, yanımda {person} olacak.",
+            f"Ev planımda {location} içinde {task} var; {day} günü {person} ile birlikte {tool} kullanarak halledeceğiz.",
             f"Hafta sonu {location} için {task} planladım; {tool} hazır, {day} günü {person} ile başlıyoruz.",
         ))
         turn1_ack = rng.choice((
@@ -1298,9 +1345,11 @@ def gen_multi_turn_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, 
         mid_pool = _bahce_mid_turns(plant, pot, light, day, person)
     elif theme_idx == 7:
         event, venue, extra = rng.choice(_CULTURE_PLANS)
+        clock = _compat_clock(rng, event, clock)
+        part = _day_part(clock)
         turn1_user = rng.choice((
             f"{_cap_first(day)} günü saat {clock} civarında {person} ile {venue} adresindeki {event} etkinliğine gideceğiz; sonrasında {extra} var.",
-            f"Kültür programım hazır: {event}, yer {venue}, gün {day}, saat {clock}, yan başlık {extra}, eşlikçi {person}.",
+            f"Kültür programım hazır: {day} günü saat {clock} itibarıyla {person} ile {venue} konumunda {event} izleyip ardından {extra} bölümüne katılacağız.",
             f"{person} ile {venue} tarafında {event} bileti aldık; {day} saat {clock} başlayacak ve {extra} ile sürecek.",
         ))
         turn1_ack = rng.choice((
@@ -1319,8 +1368,8 @@ def gen_multi_turn_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, 
     elif theme_idx == 8:
         plan, budget, item = rng.choice(_BUDGET_PLANS)
         turn1_user = rng.choice((
-            f"{_cap_first(day)} günü {plan} yapacağım; üst sınırım {budget}, önceliğim {item}, {person} ile paylaşacağız.",
-            f"Bütçe planımı kurdum: {plan} için {budget} ayırdım, ana kalem {item}, gün {day}, eşlikçi {person}.",
+            f"{_cap_first(day)} günü {plan} yapacağım; üst sınırım {budget}, önceliğim {item} ve masrafı {person} ile paylaşacağız.",
+            f"Bütçe planımı kurdum: {day} günü {person} ile çıkacağımız {plan} için {budget} ayırdım, öncelikli kalemimiz de {item} olacak.",
             f"{person} ile {day} çıkacağımız {plan} için {budget} tavan belirledik; ilk sırada {item} var.",
         ))
         turn1_ack = rng.choice((
@@ -1340,7 +1389,7 @@ def gen_multi_turn_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, 
         task, target, detail = rng.choice(_TECH_TASKS)
         turn1_user = rng.choice((
             f"{_cap_first(day)} günü {target} üzerinde {task} yapacağım; {detail} kullanacağım, {person} de kontrol edecek.",
-            f"Bilgisayar bakım listemde {task} var: hedef {target}, düzen {detail}, planlanan gün {day}, yardımcı {person}.",
+            f"Bilgisayar bakım listemde {target} için {task} var; {day} günü {detail} yöntemini uygulayıp {person} ile denetleyeceğiz.",
             f"{person} ile {day} akşamı {target} için {task} adımına geçeceğiz; temel kuralımız {detail}.",
         ))
         turn1_ack = rng.choice((
@@ -1360,7 +1409,7 @@ def gen_multi_turn_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, 
         goal, practice, notebook = rng.choice(_LANG_GOALS)
         turn1_user = rng.choice((
             f"Bu ay {goal} üzerine odaklandım; yöntemim {practice}, kaydımı {notebook} içinde tutuyorum ve {day} günü {person} ile tekrar yapacağız.",
-            f"Dil öğrenme rutinim hazır: {goal}, günlük adım {practice}, araç {notebook}, eşlikçi {person}, kontrol günü {day}.",
+            f"Dil öğrenme rutinim hazır: {goal} için her gün {practice} yapıp {notebook} tutacağım, {day} günü de {person} ile kontrol edeceğiz.",
             f"{person} ile {day} akşamları {goal} çalışacağız; hafta içi {practice} yapıp {notebook} güncelleyeceğim.",
         ))
         turn1_ack = rng.choice((
@@ -1400,7 +1449,7 @@ def gen_multi_turn_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, 
         plan, timing, aid = rng.choice(_SLEEP_PLANS)
         turn1_user = rng.choice((
             f"Bu hafta {plan} başlatıyorum; hedefim {timing}, destek olarak {aid} seçtim ve {day} günü {person} ile değerlendireceğiz.",
-            f"Uyku düzeni hedefim: {plan} ({timing}), destek alışkanlığım {aid}, kontrol günümüz {day} ({person} ile).",
+            f"Uyku düzeni için {timing} hedefiyle {plan} başlatıyorum; bana {aid} eşlik edecek ve {day} günü {person} ile kontrol edeceğiz.",
             f"{person} önerisiyle {day} itibarıyla {plan} deniyorum; {timing} sınırında {aid} eşlik edecek.",
         ))
         turn1_ack = rng.choice((
@@ -1419,7 +1468,7 @@ def gen_multi_turn_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, 
     elif theme_idx == 13:
         study, pattern, tool = rng.choice(_MUSIC_PLANS)
         turn1_user = rng.choice((
-            f"{_cap_first(day)} provasına kadar {study} yapacağım; odak {pattern}, yöntem {tool}, eşlikçi {person}.",
+            f"{_cap_first(day)} provasına kadar {study} yapacağım; {pattern} üzerinde {tool} kullanarak {person} ile buluşmaya hazırlanıyorum.",
             f"Müzik programım net: {study} içinde {pattern} çalışıp {tool} kullanacağım, {day} günü {person} ile buluşuyoruz.",
             f"{person} ile {day} buluşması için {study} hazırlıyorum; {pattern} üzerine {tool} ile pratik yapacağım.",
         ))
@@ -1439,8 +1488,8 @@ def gen_multi_turn_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, 
     elif theme_idx == 14:
         care, tool, cadence = rng.choice(_PET_PLANS)
         turn1_user = rng.choice((
-            f"Evcil dostum için {care} düzenliyorum; gerekli malzeme {tool}, sıklık {cadence}, {day} günü {person} yardım edecek.",
-            f"Bakım çizelgem hazır: {care}, araç {tool}, plan {cadence}, başlangıç günü {day} ({person} ile).",
+            f"Evcil dostum için {care} düzenliyorum; {tool} ile {cadence} uygulayacağız ve {day} günü {person} yardım edecek.",
+            f"Bakım çizelgem hazır: {day} günü {person} ile başlayacağımız {care} için {tool} aldım ve {cadence} şeklinde ilerleyeceğiz.",
             f"{person} ile {day} günü {care} yapacağız; {tool} hazır ve düzenimiz {cadence} olacak.",
         ))
         turn1_ack = rng.choice((
@@ -1460,7 +1509,7 @@ def gen_multi_turn_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, 
         plan, food, prep = rng.choice(_NUTRITION_PLANS)
         turn1_user = rng.choice((
             f"Bu hafta {plan} başlatıyorum; önceliğim {food}, düzenimiz {prep} olacak ve {day} günü {person} ile paylaşacağız.",
-            f"Beslenme takvimim hazır: {plan}, temel seçenek {food}, destek {prep}, başlangıç {day} ({person} ile).",
+            f"Beslenme takvimim hazır: {day} günü {person} ile {plan} başlatıyoruz; temel seçimimiz {food}, destek yöntemimiz de {prep}.",
             f"{person} ile {day} günü {plan} için hazırlanıyoruz; {food} seçtik ve {prep} uygulayacağız.",
         ))
         turn1_ack = rng.choice((
@@ -1480,7 +1529,7 @@ def gen_multi_turn_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, 
         book, note_style, routine = rng.choice(_BOOK_PLANS)
         turn1_user = rng.choice((
             f"Bu ay {book} seçtim; {note_style} tutacağım, tempom {routine} olacak ve {day} günü {person} ile değerlendireceğiz.",
-            f"Okuma listem net: {book}, kayıt yöntemi {note_style}, düzen {routine}, buluşma {day} ({person} ile).",
+            f"Okuma listem net: {book} boyunca {routine} temposuyla {note_style} çıkaracağım ve {day} günü {person} ile konuşacağız.",
             f"{person} ile {day} günü {book} üzerine konuşacağız; {routine} temposuyla ilerleyip {note_style} çıkarıyorum.",
         ))
         turn1_ack = rng.choice((
@@ -1498,9 +1547,11 @@ def gen_multi_turn_v7(rng: random.Random, variant: int) -> tuple[list[dict[str, 
         mid_pool = _kitap_mid_turns(book, note_style, routine, day, person)
     else:
         shoot, spot, gear = rng.choice(_PHOTO_PLANS)
+        clock = _compat_clock(rng, shoot, clock)
+        part = _day_part(clock)
         turn1_user = rng.choice((
             f"{_cap_first(day)} günü {spot} bölgesinde {shoot} yapacağım; yanımda {gear} olacak ve {person} eşlik edecek.",
-            f"Fotoğraf gezim hazır: {shoot}, konum {spot}, ekipman {gear}, gün {day}, arkadaşım {person}.",
+            f"Fotoğraf gezim hazır: {day} günü {person} ile {spot} noktasında {gear} kullanarak {shoot} yapacağız.",
             f"{person} ile {day} {part} {spot} noktasında {shoot} planladık; çantada {gear} hazır.",
         ))
         turn1_ack = rng.choice((

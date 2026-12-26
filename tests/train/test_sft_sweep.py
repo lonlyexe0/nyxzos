@@ -143,3 +143,80 @@ sft: {replay_ratio: 0.1}
     with pytest.raises(ValueError, match="0.20"):
         run_sweep(config_path=config, baseline_run=tmp_path, out_dir=tmp_path / "out", lrs=[3e-5],
                   steps=[12], val_text=tmp_path / "val", dialog_data=tmp_path / "eval")
+
+
+def test_sweep_keys_branches_by_parent_and_package_and_rejects_mismatch_in_same_out(tmp_path, monkeypatch):
+    """P1(c): farklı ebeveyn veya farklı veri paketi aynı --out dizininde eski checkpoint'ten devam edemez."""
+    import nyxzos.eval.dialog as dialog
+
+    data_a = tmp_path / "data_a"
+    data_b = tmp_path / "data_b"
+    data_a.mkdir(); data_b.mkdir()
+    (data_a / "index.json").write_text(json.dumps({"approved_records": 100}), encoding="utf-8")
+    (data_b / "index.json").write_text(json.dumps({"approved_records": 200}), encoding="utf-8")
+    replay = tmp_path / "replay"; replay.mkdir()
+    val = tmp_path / "val.txt"; val.write_text("kucuk dogrulama", encoding="utf-8")
+
+    def _make_base(name: str, step: int) -> Path:
+        base = tmp_path / name
+        gen = base / f"gen-{step:06d}"
+        gen.mkdir(parents=True)
+        (base / "LATEST").write_text(f"gen-{step:06d}\n", encoding="utf-8")
+        (gen / "state.json").write_text(json.dumps({
+            "step": step,
+            "model_config": {"vocab_size": 265, "d_model": 16, "n_layers": 1, "n_heads": 2, "d_ff": 32, "max_seq_len": 32},
+        }), encoding="utf-8")
+        return base
+
+    base_a = _make_base("base_a", 1)
+    base_b = _make_base("base_b", 2)
+    config = tmp_path / "sft.yaml"
+    config.write_text(
+        f"model:\n  vocab_size: 265\n  d_model: 16\n  n_layers: 1\n  n_heads: 2\n  d_ff: 32\n  max_seq_len: 32\n"
+        f"training:\n  micro_batch: 2\n  grad_accum: 1\n  total_steps: 2\n  peak_lr: 0.00003\n"
+        f"data: {data_a}\nsft:\n  max_epochs: 1\n  replay_ratio: 0.20\n  replay_data: {replay}\n",
+        encoding="utf-8",
+    )
+
+    def fake_train(argv):
+        doc = __import__("yaml").safe_load(Path(argv[argv.index("--config") + 1]).read_text(encoding="utf-8"))
+        out = Path(doc["out"])
+        gen = out / "gen-000002"
+        gen.mkdir(parents=True, exist_ok=True)
+        (out / "LATEST").write_text("gen-000002\n", encoding="utf-8")
+        (gen / "state.json").write_text(json.dumps({"step": 2, "val_loss_last": 2.1, "train_loss": 1.9}), encoding="utf-8")
+        return 0
+
+    def fake_dialog(argv):
+        out = Path(argv[argv.index("--out") + 1])
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "dialog.json").write_text(json.dumps({
+            "overall": {"f1": 0.4, "loop_heuristic_ratio": 0.1, "repeated_answer_ratio": 0.1},
+            "abstain": {"dogru_reddetme": 0.5, "n_bilinmeyen": 2},
+            "cevap_turleri": {"genel": {"yalniz_model": {"n": 2, "em": 0.4, "f1": 0.4, "distinct_n": {"2": 0.7}}}},
+        }), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(dialog, "main", fake_dialog)
+    lm = ModuleType("nyxzos.eval.lm")
+    lm.load_eval_run = lambda *a, **k: object()
+    lm._language_metrics = lambda *a, **k: {"mean_nll_nats_per_token": 1.2, "perplexity": math.exp(1.2), "bits_per_byte": 1.0}
+    train_cli = ModuleType("nyxzos.train.__main__")
+    train_cli.main = fake_train
+    monkeypatch.setitem(sys.modules, "nyxzos.eval.lm", lm)
+    monkeypatch.setitem(sys.modules, "nyxzos.train.__main__", train_cli)
+
+    out_dir = tmp_path / "sweep_out"
+    rep = run_sweep(config_path=config, baseline_run=base_a, out_dir=out_dir, lrs=[3e-5], steps=[2],
+                    val_text=val, dialog_data=tmp_path / "eval", max_per_category=1)
+    assert rep["sweep_key"] and Path(rep["runs"][0]["run"]).name.startswith(f"p_{rep['sweep_key']}_lr_")
+
+    # Farklı ebeveyn ile aynı --out -> ValueError (eski checkpoint'ten sessizce devam yok)
+    with pytest.raises(ValueError, match="farklı ebeveyn"):
+        run_sweep(config_path=config, baseline_run=base_b, out_dir=out_dir, lrs=[3e-5], steps=[2],
+                  val_text=val, dialog_data=tmp_path / "eval", max_per_category=1)
+
+    # Aynı ebeveyn ama farklı veri paketi ile aynı --out -> ValueError
+    with pytest.raises(ValueError, match="farklı ebeveyn veya veri paketi"):
+        run_sweep(config_path=config, baseline_run=base_a, out_dir=out_dir, lrs=[3e-5], steps=[2],
+                  val_text=val, dialog_data=tmp_path / "eval", max_per_category=1, data_override=data_b)

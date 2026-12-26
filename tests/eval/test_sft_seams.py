@@ -7,12 +7,14 @@ from pathlib import Path
 import pytest
 
 from nyxzos.eval.sft_seams import (
+    DEFAULT_SEAM_WARNING_THRESHOLD,
     SEAM_RULES,
     analyze_sft_seams,
     detect_record_seams,
     format_seams_comparison_table,
     load_jsonl_records,
     main,
+    seam_threshold_report,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -207,3 +209,63 @@ def test_analyze_table_cli_and_repo_progression(tmp_path: Path, capsys: pytest.C
     assert b5["seam_rate"] > 0.80
     assert b8["seam_rate"] < 0.05
     assert pilot["seam_rate"] < 0.02
+
+
+def test_seam_threshold_report_warns_above_category_threshold_without_error() -> None:
+    clean_rows = [
+        _rec("baglam-hatirlama", [
+            {"role": "user", "content": f"Adım Ali, İzmir'de yaşıyorum ({i})."},
+            {"role": "assistant", "content": "Memnun oldum Ali, İzmir'de yaşadığını aklımda tutuyorum."},
+        ], rec_id=f"c-{i}")
+        for i in range(19)
+    ]
+    seamy_row = _rec("baglam-hatirlama", [
+        {"role": "user", "content": "Bu salı sabahı 19.00 saatinde buluşacağız."},
+        {"role": "assistant", "content": "Salı 19.00 buluşmanı aklımda tutuyorum."},
+    ], rec_id="s-1")
+    # 1/20 = 5.0% -> varsayılan > %5 eşiğinde temiz (kesin >)
+    at_boundary = seam_threshold_report([*clean_rows, seamy_row])
+    assert at_boundary["threshold"] == DEFAULT_SEAM_WARNING_THRESHOLD == 0.05
+    assert at_boundary["severity"] == "temiz"
+    assert at_boundary["warnings"] == []
+
+    # 2/20 = 10.0% -> varsayılan > %5 eşiğinde uyarı (hata değil), özel %15 eşiğinde temiz
+    above = seam_threshold_report([*clean_rows[:18], seamy_row, {**seamy_row, "id": "s-2"}])
+    assert above["severity"] == "uyarı"
+    assert above["flagged_categories"] == ["baglam-hatirlama"]
+    assert above["warnings"][0]["severity"] == "uyarı"
+    assert above["warnings"][0]["rate"] == pytest.approx(0.10)
+
+    relaxed = seam_threshold_report([*clean_rows[:18], seamy_row, {**seamy_row, "id": "s-2"}],
+                                    category_warning_threshold=0.15)
+    assert relaxed["severity"] == "temiz"
+    assert relaxed["warnings"] == []
+
+    with pytest.raises(ValueError):
+        seam_threshold_report([], category_warning_threshold=1.5)
+
+
+def test_v7_producer_2000_samples_seam_rate_below_one_percent() -> None:
+    import random
+
+    from nyxzos.data.sft_gen import generate_batch
+    from nyxzos.data.sft_gen import v7_pools as V7
+
+    # SEC-35: style_v7_reply özel ad ve kısaltmaların baş harfini korumalı.
+    for sample in ("Ankara konusunda yardımcı olamam.", "TDK yazımına göre bu belge sahte olur.", "SSD verisi paylaşılamaz."):
+        for style in ("samimi", "resmi"):
+            out = V7.style_v7_reply(sample, style, "kibar-ret", random.Random(0))
+            head_word = sample.split()[0]
+            assert head_word in out, f"{style} üslubunda '{head_word}' bozuldu: {out}"
+
+    rows, _ = generate_batch(
+        2000,
+        seed=707,
+        category_quotas={"baglam-hatirlama": 667, "cok-turlu": 667, "kibar-ret": 666},
+    )
+    report = seam_threshold_report(rows, category_warning_threshold=0.01)
+    assert report["seam_rate"] < 0.01, (
+        f"v7 üretici 2000 örnekte dikiş oranı %1 üstünde: {report['flagged_records']}/{report['total']} "
+        f"kurallar={report['rule_record_counts']}"
+    )
+    assert report["warnings"] == []

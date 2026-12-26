@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import csv
+import hashlib
 import io
 import json
 import math
@@ -107,6 +108,83 @@ def data_epoch_plan(config: dict[str, Any], *, steps: list[int]) -> dict[str, An
             "candidate_steps": steps, "note": "index train.total_tokens varsa token penceresiyle; yoksa kayıt/global batch yaklaşımı"}
 
 
+def _file_sha256(path: Path) -> str | None:
+    if path.is_file():
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    return None
+
+
+def _sweep_identity(*, baseline_run: Path, data_value: Any, replay_path: Path, replay_ratio: float) -> tuple[str, dict[str, Any]]:
+    """Ebeveyn checkpoint + SFT veri/paket karması; farklı ebeveyn/paket aynı --out'ta sessizce devam edemez."""
+    base_resolved = baseline_run.resolve()
+    latest_path = base_resolved / "LATEST"
+    parent_gen = latest_path.read_text(encoding="utf-8").strip() if latest_path.is_file() else None
+    parent_state_sha = _file_sha256(base_resolved / parent_gen / "state.json") if parent_gen else None
+    data_str = str(_expand_env(data_value)) if data_value is not None else ""
+    data_path = Path(data_str).expanduser().resolve() if data_str else None
+    data_manifest_sha = None
+    if data_path is not None:
+        if data_path.is_dir():
+            for name in ("package.json", "index.json", "batch.json"):
+                digest = _file_sha256(data_path / name)
+                if digest is not None:
+                    data_manifest_sha = f"{name}:{digest}"
+                    break
+        else:
+            data_manifest_sha = _file_sha256(data_path)
+    identity = {
+        "baseline_run": str(base_resolved),
+        "parent_generation": parent_gen,
+        "parent_state_sha256": parent_state_sha,
+        "data_path": str(data_path) if data_path is not None else None,
+        "data_manifest_sha256": data_manifest_sha,
+        "replay_path": str(replay_path.resolve()),
+        "replay_ratio": float(replay_ratio),
+    }
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+    return key, identity
+
+
+def _ensure_sweep_out_compatible(out_dir: Path, sweep_key: str, identity: dict[str, Any]) -> None:
+    identity_file = out_dir / "sweep_identity.json"
+    if identity_file.is_file():
+        existing = json.loads(identity_file.read_text(encoding="utf-8"))
+        if existing.get("sweep_key") != sweep_key:
+            raise ValueError(
+                f"Aynı --out dizininde farklı ebeveyn veya veri paketiyle tarama devam ettirilemez: "
+                f"mevcut={existing.get('sweep_key')} ({existing.get('identity', {}).get('baseline_run')}), "
+                f"yeni={sweep_key} ({identity.get('baseline_run')})"
+            )
+    else:
+        prev_report = out_dir / "sft_sweep.json"
+        if prev_report.is_file():
+            prev = json.loads(prev_report.read_text(encoding="utf-8"))
+            if prev.get("status") != "dry_run_plan":
+                prev_key = prev.get("sweep_key")
+                if prev_key is not None and prev_key != sweep_key:
+                    raise ValueError(
+                        f"Aynı --out dizininde farklı ebeveyn veya veri paketiyle tarama devam ettirilemez: "
+                        f"mevcut={prev_key}, yeni={sweep_key}"
+                    )
+                if prev_key is None:
+                    raise ValueError(
+                        "Aynı --out dizininde kimliksiz eski tarama çıktısı var; yeni ebeveyn/paket için ayrı --out seçin"
+                    )
+        existing_branches = [
+            p.name for p in out_dir.iterdir()
+            if p.is_dir() and (p.name.startswith("lr_") or p.name.startswith("p_"))
+        ] if out_dir.is_dir() else []
+        if existing_branches:
+            raise ValueError(
+                f"Aynı --out dizininde eşleşmeyen kol dizinleri var ({existing_branches[:3]}); "
+                "farklı ebeveyn/paket için ayrı --out dizini kullanın"
+            )
+    identity_file.write_text(
+        json.dumps({"sweep_key": sweep_key, "identity": identity}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
 def _summary_from_run(run: Path) -> dict[str, Any]:
     latest = run / "LATEST"
     generation = (run / latest.read_text(encoding="utf-8").strip()) if latest.is_file() else None
@@ -187,6 +265,13 @@ def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list
     if not val_text.is_file():
         raise FileNotFoundError(f"ön eğitim validation metni bulunamadı: {val_text}")
     out_dir.mkdir(parents=True, exist_ok=True)
+    sweep_key, sweep_identity = _sweep_identity(
+        baseline_run=baseline_run,
+        data_value=config.get("data"),
+        replay_path=replay_path,
+        replay_ratio=replay_ratio,
+    )
+    _ensure_sweep_out_compatible(out_dir, sweep_key, sweep_identity)
     deadline = time.monotonic() + max_minutes * 60.0
 
     # Tek taban NLL; her kolun NLL farkı unutma göstergesidir.
@@ -218,11 +303,24 @@ def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list
             if remaining <= 0.05:
                 incomplete = True
                 break
-            run_dir = out_dir / f"lr_{lr:g}_steps_{step_count}"
+            run_dir = out_dir / f"p_{sweep_key}_lr_{lr:g}_steps_{step_count}"
             if run_dir.exists() and not run_dir.is_dir():
                 raise NotADirectoryError(f"tarama kolu dizin olmalı: {run_dir}")
-            # Keep the deterministic branch path on retry. train_main resumes its latest
-            # verified checkpoint (or starts fresh if interruption occurred before one).
+            branch_meta = run_dir / "sweep_branch.json"
+            if branch_meta.is_file():
+                saved_meta = json.loads(branch_meta.read_text(encoding="utf-8"))
+                if saved_meta.get("sweep_key") != sweep_key:
+                    raise ValueError(
+                        f"Tarama kolu farklı ebeveyn/paket kimliği taşıyor: "
+                        f"{saved_meta.get('sweep_key')} != {sweep_key} ({run_dir})"
+                    )
+            run_dir.mkdir(parents=True, exist_ok=True)
+            branch_meta.write_text(
+                json.dumps({"sweep_key": sweep_key, "identity": sweep_identity}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            # Keep the deterministic parent+package keyed branch path on retry. train_main resumes
+            # its latest verified checkpoint (or starts fresh if interruption occurred before one).
             branch = dict(config)
             branch["model"] = dict(model_raw)
             branch["training"] = dict(config.get("training") or {})
@@ -309,7 +407,9 @@ def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list
         if row.get("status") == "complete" and _is_finite_number(row["train"]["sft_val_loss"])
     ]
     recommended = min(eligible, key=lambda row: row["train"]["sft_val_loss"]) if eligible else None
-    report = {"schema_version": 1, "baseline_run": str(baseline_run), "model_params": params,
+    report = {"schema_version": 1, "sweep_key": sweep_key, "sweep_identity": sweep_identity,
+              "baseline_run": str(baseline_run), "baseline_run_resolved": str(baseline_run.resolve()),
+              "model_params": params,
               "max_params": max_params, "val_text": str(val_text), "dialog_data": str(dialog_data),
               "colab_mode": colab_mode, "tr_eval": str(TR_EVAL),
               "budget_minutes": max_minutes, "budget_exhausted": incomplete,

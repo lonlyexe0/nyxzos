@@ -426,3 +426,37 @@ def test_local_v2_pilot_and_v2_nopilot_ablation_packages_are_valid_and_base_iden
     pilot_ids = set(p["ids"])
     assert [r for r in rows_pilot if r["id"] not in pilot_ids] == rows_nopilot
     assert len([r for r in rows_pilot if r["id"] in pilot_ids]) == 230
+
+
+def test_sft_package_reports_seam_warning_above_threshold_without_failing(tmp_path):
+    batch = _write_batch(tmp_path, approved=True, count=28)
+    path = batch / "conversations.jsonl"
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    # Bir kategorideki kayıtların > %5'ine kasıtlı dikiş ekle (ret dışı kategoride ret üslubu).
+    injected = 0
+    target_cat = None
+    for row in rows:
+        cat = str(row.get("producer_category") or row.get("kategori") or "")
+        if cat != "kibar-ret" and (target_cat is None or cat == target_cat):
+            target_cat = cat
+            row["messages"][-1]["content"] = (
+                "- Güvenli sınır: " + row["messages"][-1]["content"] + "\n- Nedeni: Örnek sızıntı."
+            )
+            injected += 1
+    assert target_cat is not None and injected >= 1
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+
+    # Varsayılan > %5 eşiğinde paket HATA VERMEDEN oluşur, ama sft_seams/seam_warnings uyarı döner.
+    manifest = build_sft_package(
+        [batch], tmp_path / "no-pilot", tmp_path / "pkg-warn", with_pilot=False, seam_warning_threshold=0.05
+    )
+    assert manifest["sft_seams"]["severity"] == "uyarı"
+    assert target_cat in manifest["sft_seams"]["flagged_categories"]
+    assert any(w["category"] == target_cat and w["severity"] == "uyarı" for w in manifest["seam_warnings"])
+
+    # Eşik %100'e yükseltildiğinde aynı paket uyarısız temiz raporlanır.
+    manifest_relaxed = build_sft_package(
+        [batch], tmp_path / "no-pilot", tmp_path / "pkg-relaxed", with_pilot=False, seam_warning_threshold=1.0
+    )
+    assert manifest_relaxed["sft_seams"]["severity"] == "temiz"
+    assert manifest_relaxed["seam_warnings"] == []

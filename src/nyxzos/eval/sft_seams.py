@@ -562,14 +562,72 @@ def format_seams_comparison_table(reports: Mapping[str, Mapping[str, Any]]) -> s
     return "\n".join(lines)
 
 
+DEFAULT_SEAM_WARNING_THRESHOLD = 0.05
+
+
+def seam_threshold_report(
+    records_or_report: Iterable[Mapping[str, Any]] | Mapping[str, Any],
+    *,
+    category_warning_threshold: float = DEFAULT_SEAM_WARNING_THRESHOLD,
+) -> dict[str, Any]:
+    """Kategori başına dikiş oranını eşikle (`> %5` varsayılan) karşılaştırıp uyarı raporu üretir.
+
+    Asla hata (`hata`) üretmez; eşiği aşan kategorileri `severity="uyarı"` olarak raporlar.
+    """
+    if isinstance(category_warning_threshold, bool) or not (0.0 <= float(category_warning_threshold) <= 1.0):
+        raise ValueError("category_warning_threshold 0.0 ile 1.0 arasında olmalı")
+    threshold = float(category_warning_threshold)
+    if isinstance(records_or_report, Mapping) and "by_category" in records_or_report and "total" in records_or_report:
+        report = dict(records_or_report)
+    else:
+        report = analyze_sft_seams(records_or_report)  # type: ignore[arg-type]
+
+    warnings: list[dict[str, Any]] = []
+    for cat, info in sorted(report.get("by_category", {}).items()):
+        rate = float(info.get("rate", 0.0))
+        if rate > threshold:
+            flagged = int(info.get("flagged", 0))
+            total = int(info.get("total", 0))
+            top_rules = dict(list((info.get("rules") or {}).items())[:5])
+            warnings.append({
+                "severity": "uyarı",
+                "category": cat,
+                "rate": rate,
+                "threshold": threshold,
+                "flagged": flagged,
+                "total": total,
+                "top_rules": top_rules,
+                "message": (
+                    f"Kategori '{cat}' dikiş oranı {100.0 * rate:.1f}% ({flagged}/{total}) "
+                    f"eşik üstünde (> {100.0 * threshold:.1f}%)"
+                ),
+            })
+    return {
+        "threshold": threshold,
+        "severity": "uyarı" if warnings else "temiz",
+        "warning_count": len(warnings),
+        "flagged_categories": [w["category"] for w in warnings],
+        "warnings": warnings,
+        "total": int(report.get("total", 0)),
+        "flagged_records": int(report.get("flagged_records", 0)),
+        "seam_rate": float(report.get("seam_rate", 0.0)),
+        "rule_record_counts": dict(report.get("rule_record_counts") or {}),
+        "by_category": dict(report.get("by_category") or {}),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m nyxzos.eval.sft_seams")
     parser.add_argument("--data", action="append", default=[], metavar="LABEL=PATH",
                         help="Analiz edilecek veri kümesi (LABEL=PATH veya yalnız PATH); yinelenebilir")
+    parser.add_argument("--warning-threshold", type=float, default=DEFAULT_SEAM_WARNING_THRESHOLD,
+                        help="Kategori başına dikiş uyarı eşiği (varsayılan 0.05 = %%5)")
     parser.add_argument("--json", type=Path, default=None, help="JSON rapor çıktı yolu")
     args = parser.parse_args(argv)
     if not args.data:
         parser.error("En az bir --data LABEL=PATH (veya PATH) verilmelidir")
+    if not (0.0 <= args.warning_threshold <= 1.0):
+        parser.error("--warning-threshold 0.0 ile 1.0 arasında olmalı")
 
     grouped: dict[str, list[Path]] = {}
     for spec in args.data:
@@ -580,13 +638,21 @@ def main(argv: list[str] | None = None) -> int:
             label, path_str = (p.parent.name if p.name == "conversations.jsonl" else p.stem), spec
         grouped.setdefault(label, []).append(Path(path_str))
 
-    reports = {label: analyze_sft_seams(load_jsonl_records(paths)) for label, paths in grouped.items()}
+    reports = {
+        label: seam_threshold_report(
+            analyze_sft_seams(load_jsonl_records(paths)),
+            category_warning_threshold=args.warning_threshold,
+        )
+        for label, paths in grouped.items()
+    }
     print(format_seams_comparison_table(reports))
     print()
     for label, rep in reports.items():
         top = ", ".join(f"{k}={v}" for k, v in list(rep["rule_record_counts"].items())[:8]) or "yok"
+        warn_cats = ", ".join(rep["flagged_categories"]) or "yok"
         print(f"- {label}: toplam={rep['total']}, dikişli={rep['flagged_records']} "
-              f"({100.0 * rep['seam_rate']:.2f}%) | baskın kurallar: {top}")
+              f"({100.0 * rep['seam_rate']:.2f}%), durum={rep['severity']} "
+              f"(>{100.0 * args.warning_threshold:.1f}%: {warn_cats}) | baskın kurallar: {top}")
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(reports, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

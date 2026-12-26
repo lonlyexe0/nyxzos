@@ -9,7 +9,7 @@ from nyxzos.train.learn import (
 
 RELAXED = {**TINY_POLICY, "accept": {"new_knowledge": {"required": False},
                                      "old_tasks": {"accept_max_drop": 100, "review_max_drop": 100, "max_ppl_ratio": 10,
-                                                   "max_repeat_increase_pp": 100},
+                                                   "max_repeat_increase_pp": 100, "small_sample_warning_n": 1},
                                      "max_false_refusal_increase_pp": 100}}
 
 
@@ -106,8 +106,9 @@ def _pkg(score, k, n, fr):
     from nyxzos.eval.suite import rate_with_wilson
 
     w = rate_with_wilson(k, n)["wilson_95_pct"]
-    return {"scores": {"math:add_d2": score}, "wilson": {"math:add_d2": [score - 0.25, score + 0.25]}, "val_ppl": 10.0,
-            "repeat_ratio": 0.0, "yeni_bilgi": {"oran_pct": 100.0 * k / n, "wilson_95_pct": w},
+    return {"scores": {"math:add_d2": score}, "wilson": {"math:add_d2": [score - 0.25, score + 0.25]},
+            "sample_sizes": {"math:add_d2": 1600}, "evaluation": {"math_evaluation_id": "fixed-math-learn"},
+            "val_ppl": 10.0, "repeat_ratio": 0.0, "yeni_bilgi": {"oran_pct": 100.0 * k / n, "wilson_95_pct": w},
             "dialog_v5": {"abstain": {"gereksiz_reddetme": fr}}}
 
 

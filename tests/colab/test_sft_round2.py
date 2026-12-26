@@ -67,7 +67,7 @@ def test_interruption_reuses_metrics_and_skips_finished_arms(tmp_path, monkeypat
     assert len(list(out.glob("*/ablation.txt"))) == 2
     with (out / "results.csv").open() as fh:
         rows = list(csv.DictReader(fh))
-    assert len(rows) == 4 and all(r["prompt_word_recall"] == "0.6" and r["decision"] == "accept" for r in rows)
+    assert len(rows) == 4 and all(r["prompt_word_recall"] == "0.6" and r["decision"] == "review" for r in rows)
     with pytest.raises(SystemExit):
         chain.main(args + ["--kl-to-base", "0.2"])
 

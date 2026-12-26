@@ -386,7 +386,9 @@ def _check_benchmark_text(gate: dict[str, Any], text: str) -> tuple[bool, bool]:
 
 def _validate_final(rows: list[dict[str, Any]], eval_hash_path: Path | None,
                     benchmarks: Iterable[str | Path] = (), *, with_pilot: bool = False,
-                    tok_path: str | Path | None = None) -> dict[str, Any]:
+                    tok_path: str | Path | None = None,
+                    seam_warning_threshold: float = 0.05) -> dict[str, Any]:
+    from nyxzos.eval.sft_seams import seam_threshold_report
     from nyxzos.security import gate_sft_package
 
     if not rows:
@@ -503,7 +505,8 @@ def _validate_final(rows: list[dict[str, Any]], eval_hash_path: Path | None,
             eval_hash_display = eval_hash_path.resolve().relative_to(repo_root).as_posix()
         except ValueError:
             eval_hash_display = str(eval_hash_path)
-    return {"pilot": pilot, "sft_audit": audit,
+    seams_report = seam_threshold_report(rows, category_warning_threshold=seam_warning_threshold)
+    return {"pilot": pilot, "sft_audit": audit, "sft_seams": seams_report,
             "tokens": total_tokens, "supervised_tokens": token_stats["total_supervised_tokens"],
             "token_unit": token_stats["token_unit"],
             "sources": [{"kaynak": source, "lisans": license_name, "yazar_turu": author, "records": count}
@@ -518,7 +521,8 @@ def build_sft_package(batch_paths: Iterable[str | Path], pilot_path: str | Path,
                       benchmarks: Iterable[str | Path] = (), with_pilot: bool | None = None,
                       tok_path: str | Path | None = None, allow_pending_ready: bool = False,
                       passing_categories_only: bool = False,
-                      supersedes: dict[str, Any] | str | None = None) -> dict[str, Any]:
+                      supersedes: dict[str, Any] | str | None = None,
+                      seam_warning_threshold: float = 0.05) -> dict[str, Any]:
     batch_rows, batch_info = _approved_batches(
         batch_paths,
         allow_pending_ready=allow_pending_ready,
@@ -559,7 +563,8 @@ def build_sft_package(batch_paths: Iterable[str | Path], pilot_path: str | Path,
         )
         rows = _read_jsonl(mixed_path)
         _add_pilots(rows, pilots, seed)
-        final_checks = _validate_final(rows, hashes, benchmarks, with_pilot=bool(pilots), tok_path=tok_path)
+        final_checks = _validate_final(rows, hashes, benchmarks, with_pilot=bool(pilots), tok_path=tok_path,
+                                       seam_warning_threshold=seam_warning_threshold)
         package_file = output / "sft_training.jsonl.gz"
         temp_file = package_file.with_name(f".{package_file.name}.tmp.{os.getpid()}")
         with temp_file.open("wb") as raw:
@@ -583,6 +588,8 @@ def build_sft_package(batch_paths: Iterable[str | Path], pilot_path: str | Path,
                 "split_counts": dict(sorted(split_counts.items())),
                 "source_license_counts": dict(sorted(source_licenses.items())),
                 "sources": final_checks["sources"], "sft_audit": final_checks["sft_audit"],
+                "sft_seams": final_checks["sft_seams"],
+                "seam_warnings": final_checks["sft_seams"]["warnings"],
                 "pilot": final_checks["pilot"],
                 "approved_batches": batch_info, "approved_pilot_files": pilot_info,
                 "oasst": oasst_report, "family_overlap_count": mix_report["family_overlap_count"],
@@ -601,7 +608,8 @@ def build_sft_package(batch_paths: Iterable[str | Path], pilot_path: str | Path,
 
 def preview_sft_package(batch_paths: Iterable[str | Path], pilot_path: str | Path, out_dir: str | Path, *,
                         seed: int = 42, eval_hash_path: str | Path | None = None,
-                        val_ratio: float = 0.1, benchmarks: Iterable[str | Path] = (), with_pilot: bool | None = None) -> dict[str, Any]:
+                        val_ratio: float = 0.1, benchmarks: Iterable[str | Path] = (), with_pilot: bool | None = None,
+                        seam_warning_threshold: float = 0.05) -> dict[str, Any]:
     """Kuru paket önizlemesi; ready partileri değerlendirir, sahibi onaylamaz ve eğitim paketi yazmaz."""
     batch_rows: list[dict[str, Any]] = []
     batch_info: list[dict[str, Any]] = []
@@ -659,7 +667,8 @@ def preview_sft_package(batch_paths: Iterable[str | Path], pilot_path: str | Pat
         )
         rows = _read_jsonl(mixed_path)
         _add_pilots(rows, pilots, seed)
-        final_checks = _validate_final(rows, hashes, benchmarks, with_pilot=bool(pilots))
+        final_checks = _validate_final(rows, hashes, benchmarks, with_pilot=bool(pilots),
+                                       seam_warning_threshold=seam_warning_threshold)
         packed_path = temp_root / "preview.jsonl.gz"
         with packed_path.open("wb") as raw:
             with gzip.GzipFile(fileobj=raw, mode="wb", filename="", mtime=0) as compressed:
@@ -679,6 +688,8 @@ def preview_sft_package(batch_paths: Iterable[str | Path], pilot_path: str | Pat
                "content_sha256": final_checks["content_sha256"], "category_counts": dict(sorted(categories.items())),
                "split_counts": dict(sorted(splits.items())), "source_license_counts": dict(sorted(sources.items())),
                "sources": final_checks["sources"], "sft_audit": final_checks["sft_audit"],
+               "sft_seams": final_checks["sft_seams"],
+               "seam_warnings": final_checks["sft_seams"]["warnings"],
                "pilot": final_checks["pilot"],
                "ready_batches": batch_info, "approved_pilot_files": pilot_info,
                "family_overlap_count": mix_report["family_overlap_count"],
@@ -714,6 +725,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Kapıları geçmiş pending partilerden yerel ön-paket üret (insan_onayi değiştirmez)")
     parser.add_argument("--passing-categories-only", action="store_true",
                         help="sft_audit/sft_lint geçmiş partilerde yalnız çeşitlilikten geçen kategorileri al")
+    parser.add_argument("--seam-warning-threshold", type=float, default=0.05,
+                        help="Kategori başına dikiş uyarı eşiği (varsayılan 0.05 = %%5; hata vermez)")
     parser.add_argument("--dry-run", action="store_true", help="Yalnız ready partilerle önizleme; paket yazmaz ve onay vermez")
     args = parser.parse_args(argv)
     try:
@@ -722,13 +735,15 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("--dry-run OASST1 yükleyemez; önce yerel onay akışına ekleyin")
             result = preview_sft_package(args.batches, args.pilot, args.out,
                                          seed=args.seed, val_ratio=args.val_ratio,
-                                         eval_hash_path=args.eval_hashes, benchmarks=args.benchmark, with_pilot=args.with_pilot)
+                                         eval_hash_path=args.eval_hashes, benchmarks=args.benchmark, with_pilot=args.with_pilot,
+                                         seam_warning_threshold=args.seam_warning_threshold)
         else:
             result = build_sft_package(args.batches, args.pilot, args.out, oasst_path=args.oasst,
                                        seed=args.seed, val_ratio=args.val_ratio, eval_hash_path=args.eval_hashes,
                                        benchmarks=args.benchmark, with_pilot=args.with_pilot,
                                        tok_path=args.tok, allow_pending_ready=args.allow_pending_ready,
-                                       passing_categories_only=args.passing_categories_only)
+                                       passing_categories_only=args.passing_categories_only,
+                                       seam_warning_threshold=args.seam_warning_threshold)
     except (FileNotFoundError, PermissionError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))

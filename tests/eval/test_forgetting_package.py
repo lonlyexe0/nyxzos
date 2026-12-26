@@ -66,18 +66,22 @@ def test_missing_or_null_exam_id_returns_no_evidence_instead_of_rollback():
 
 def test_forgetting_package_reports_gain_retention_ppl_repeat_and_wilson():
     before = {"scores": {"dialog:mantik": 80.0, "math:d2": 90.0},
-              "wilson": {"dialog:mantik": [75.0, 85.0], "math:d2": [85.0, 94.0]},
+              "wilson": {"dialog:mantik": [78.0, 82.0], "math:d2": [88.5, 91.5]},
+              "sample_sizes": {"dialog:mantik": 1600, "math:d2": 1600},
+              "evaluation": {"dialog_subset_id": "sub-1", "math_evaluation_id": "math-1"},
               "val_ppl": 10.0, "repeat_ratio": 0.10}
     after = {"scores": {"dialog:mantik": 84.0, "math:d2": 89.0},
-             "wilson": {"dialog:mantik": [79.0, 88.0], "math:d2": [84.0, 93.0]},
+             "wilson": {"dialog:mantik": [82.0, 86.0], "math:d2": [87.5, 90.5]},
+             "sample_sizes": {"dialog:mantik": 1600, "math:d2": 1600},
+             "evaluation": {"dialog_subset_id": "sub-1", "math_evaluation_id": "math-1"},
              "val_ppl": 10.2, "repeat_ratio": 0.105}
     report = compare_package_metrics(before, after, thresholds={"new_categories": ["mantik"]})
     assert report["new_knowledge_gain_pp"] == {"mantik": 4.0}
     assert report["old_knowledge_drop_pp"] == {"math:d2": 1.0}
-    assert report["wilson_comparison"]["math:d2"]["delta_conservative_pp"] == [-10.0, 8.0]
+    assert report["wilson_comparison"]["math:d2"]["delta_conservative_pp"] == [-4.0, 2.0]
     assert report["val_ppl"]["ratio"] == 1.02
     assert math.isclose(report["repetition"]["delta_pp"], 0.5)
-    assert report["decision"] == "accept"  # one-point drop remains within policy; overlapping CIs do not invent a rollback
+    assert report["decision"] == "accept"  # one-point drop remains within policy; same exam and N >= 1570
 
 
 def test_forgetting_rejects_missing_old_metric():
@@ -103,3 +107,106 @@ def test_separated_wilson_needs_same_exam_and_sufficient_equal_samples():
         assert report["rollback_blocked_samples"] == ["math:d3"]
     assert compare_package_metrics(package(100, [99, 100], 1570, "a"),
                                    package(0, [0, 1], 1570, "a"))["decision"] == "rollback"
+
+
+def test_exact_five_pp_drop_with_float_rounding_and_separated_wilson_stays_review():
+    """P1(a): N=1580, 1013->934 tam 5.0 yp düşüş (kayan nokta 5.00000000000001) + ayrık Wilson -> rollback değil review."""
+    from nyxzos.eval.suite import rate_with_wilson
+
+    n = 1580
+    old_pct = 100.0 * 1013 / n
+    new_pct = 100.0 * 934 / n
+    assert (old_pct - new_pct) > 5.0  # IEEE-754 kayan nokta gürültüsü (~5.00000000000001)
+    before = {
+        "scores": {"math:d2": old_pct},
+        "wilson": {"math:d2": rate_with_wilson(1013, n)["wilson_95_pct"]},
+        "sample_sizes": {"math:d2": n},
+        "evaluation": {"math_evaluation_id": "exam-exact-5"},
+    }
+    after = {
+        "scores": {"math:d2": new_pct},
+        "wilson": {"math:d2": rate_with_wilson(934, n)["wilson_95_pct"]},
+        "sample_sizes": {"math:d2": n},
+        "evaluation": {"math_evaluation_id": "exam-exact-5"},
+    }
+    report = compare_package_metrics(before, after)
+    assert report["decision"] == "review"
+    assert report["accepted"] is False
+    assert report["rollback_clear_decline_metrics"] == []
+
+
+def test_mismatched_exam_or_sample_size_or_small_sample_never_accepts():
+    """P1(b): farklı sınav (90/100 -> 1/1), uyumsuz N veya küçük örneklem asla 'accept' olmaz -> 'review'."""
+    # 1) Farklı sınav + farklı örneklem (90/100 -> 1/1 = 100%)
+    diff_exam = compare_package_metrics(
+        {"scores": {"math:d2": 90.0}, "sample_sizes": {"math:d2": 100}, "evaluation": {"math_evaluation_id": "exam-a"}},
+        {"scores": {"math:d2": 100.0}, "sample_sizes": {"math:d2": 1}, "evaluation": {"math_evaluation_id": "exam-b"}},
+    )
+    assert diff_exam["decision"] == "review"
+    assert diff_exam["accepted"] is False
+    assert "math:d2" in diff_exam["exam_mismatch_metrics"]
+    assert "math:d2" in diff_exam["size_mismatch_metrics"]
+
+    # 2) Büyük N'de dahi farklı sınav kimliği 'accept' olamaz
+    diff_exam_big = compare_package_metrics(
+        {"scores": {"math:d2": 90.0}, "sample_sizes": {"math:d2": 1600}, "evaluation": {"math_evaluation_id": "exam-a"}},
+        {"scores": {"math:d2": 92.0}, "sample_sizes": {"math:d2": 1600}, "evaluation": {"math_evaluation_id": "exam-b"}},
+    )
+    assert diff_exam_big["decision"] == "review"
+    assert diff_exam_big["accepted"] is False
+
+    # 3) Aynı sınav ama farklı N (1600 -> 1570) 'accept' olamaz
+    diff_n_big = compare_package_metrics(
+        {"scores": {"math:d2": 90.0}, "sample_sizes": {"math:d2": 1600}, "evaluation": {"math_evaluation_id": "exam-a"}},
+        {"scores": {"math:d2": 92.0}, "sample_sizes": {"math:d2": 1570}, "evaluation": {"math_evaluation_id": "exam-a"}},
+    )
+    assert diff_n_big["decision"] == "review"
+    assert diff_n_big["accepted"] is False
+
+    # 4) Aynı sınav ve eşit N, ama küçük örneklem (N=100 < 1570) asla 'accept' olamaz -> 'review'
+    small_same = compare_package_metrics(
+        {"scores": {"math:d2": 90.0}, "sample_sizes": {"math:d2": 100}, "evaluation": {"math_evaluation_id": "exam-a"}},
+        {"scores": {"math:d2": 92.0}, "sample_sizes": {"math:d2": 100}, "evaluation": {"math_evaluation_id": "exam-a"}},
+    )
+    assert small_same["decision"] == "review"
+    assert small_same["accepted"] is False
+    assert small_same["small_sample_metrics"] == [{"metric": "math:d2", "before_n": 100, "after_n": 100}]
+
+
+def test_forgetting_main_and_sft_sonrasi_resolve_relative_run_paths(tmp_path, monkeypatch):
+    """P1(d): eval.forgetting.main göreli --before/--after yollarıyla record_version'ı kırmadan yazar."""
+    from nyxzos.train import checkpoint
+
+    monkeypatch.chdir(tmp_path)
+    for name in ("base", "sft"):
+        gen = tmp_path / "runs" / name / "gen-00000001"
+        gen.mkdir(parents=True)
+        (gen / "COMPLETE").write_text("ok", encoding="utf-8")
+        (tmp_path / "runs" / name / "LATEST").write_text("gen-00000001\n", encoding="utf-8")
+    monkeypatch.setattr(checkpoint, "verify_generation", lambda p: (p / "COMPLETE").is_file())
+    monkeypatch.setattr("nyxzos.train.versions.verify_generation", lambda p: (p / "COMPLETE").is_file())
+
+    fake_pkg = {
+        "scores": {"math:d2": 90.0},
+        "wilson": {"math:d2": [88.5, 91.5]},
+        "sample_sizes": {"math:d2": 1600},
+        "evaluation": {"math_evaluation_id": "exam-rel"},
+        "val_ppl": 10.0,
+        "repeat_ratio": 0.1,
+    }
+    monkeypatch.setattr(_FORGETTING, "_evaluate_run_package", lambda *a, **k: fake_pkg)
+    val_txt = tmp_path / "val.txt"
+    val_txt.write_text("ornek metin", encoding="utf-8")
+    out_json = tmp_path / "out" / "forgetting.json"
+    rc = _FORGETTING.main([
+        "--before", "runs/base",
+        "--after", "runs/sft",
+        "--text", str(val_txt),
+        "--out", str(out_json),
+    ])
+    assert rc == 0
+    versions = (tmp_path / "runs" / "sft" / "versions.json").read_text(encoding="utf-8")
+    assert '"generation": "gen-00000001"' in versions
+    # scripts/sft_sonrasi.sh da göreli yolu çözerek record_version çağırır.
+    script_text = (Path(__file__).resolve().parents[2] / "scripts" / "sft_sonrasi.sh").read_text(encoding="utf-8")
+    assert "Path(run).resolve()" in script_text and "candidate.resolve()" in script_text
