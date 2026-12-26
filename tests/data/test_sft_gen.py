@@ -34,8 +34,9 @@ def test_sft_gen_builds_diverse_linted_5000_record_batch(tmp_path):
     assert {len(row["messages"]) // 2 for row in long_context_rows} == {3, 4, 5}
     long_context = long_context_rows[0]
     assert long_context["messages"][-1]["role"] == "assistant"
-    assert long_context["messages"][-1]["content"].rsplit(": ", 1)[-1].rstrip(".") in \
-        long_context["messages"][0]["content"] + long_context["messages"][1]["content"]
+    turn1_tokens = set(tr_lower(long_context["messages"][0]["content"]).split())
+    recall_tokens = [w.strip(".,!?;:()") for w in tr_lower(long_context["messages"][-1]["content"]).split()]
+    assert any(len(w) >= 3 and w in turn1_tokens for w in recall_tokens)
     logic_rows = [row for row in records if row["producer_category"] == "mantik"]
     assert logic_rows and all("çık" in row["messages"][-1]["content"].casefold()
                               or "sıra:" in row["messages"][-1]["content"].casefold()
@@ -158,10 +159,14 @@ def test_v51_new_tasks_are_grounded_in_the_prompt():
     assert "hazırlayamam" in _refusal(rng, 0)[1]
     for variant in range(20):
         messages, answer = _multi_turn(rng, variant)
-        assert answer.rsplit(": ", 1)[1].rstrip(".") in messages[1]["content"]
+        turn1_text = tr_lower(messages[0]["content"])
+        answer_words = [w.strip(".,!?;:()'") for w in tr_lower(answer).split()]
+        matched_words = [w for w in answer_words if (w.isdigit() or len(w) >= 3) and w in turn1_text]
+        assert len(set(matched_words)) >= 2
         if variant % 2:
             turns, reply = _context(rng, variant)
-            assert any(word in turns[0]["content"].split() for word in reply.rstrip(".").split())
+            assert any(word.strip(".,!?;:()") in tr_lower(turns[0]["content"])
+                       for word in tr_lower(reply).split() if len(word.strip(".,!?;:()")) >= 3)
         if variant % 4 == 3:
             question, solution = _logic(rng, variant)
             colors = question.split("Renkler ")[1].split(".")[0].split(" ve ")
@@ -187,4 +192,83 @@ def test_v7_three_categories_avoid_legacy_boilerplate_and_have_turkish_harmony()
     assert "küçük not:" not in all_text
     assert {len(r["messages"]) // 2 for r in rows if r["producer_category"] == "baglam-hatirlama"} == {2, 3}
     assert {len(r["messages"]) // 2 for r in rows if r["producer_category"] == "cok-turlu"} == {3, 4, 5}
+
+
+def test_v7_refusal_style_isolated_and_natural_recall_without_seams():
+    import re
+
+    quotas = {"baglam-hatirlama": 150, "cok-turlu": 150, "kibar-ret": 150}
+    rows, manifest = generate_batch(450, seed=719, category_quotas=quotas)
+
+    # 1) Ret üslubu ('Güvenli sınır' / 'Nedeni:') yalnız kibar-ret kategorisinde olabilir.
+    for row in rows:
+        cat = row["producer_category"]
+        asst_text = "\n".join(m["content"] for m in row["messages"] if m["role"] == "assistant")
+        low = tr_lower(asst_text)
+        if cat != "kibar-ret":
+            assert "güvenli sınır" not in low, f"{cat} içinde ret üslubu sızdı: {asst_text}"
+            assert "nedeni:" not in low, f"{cat} içinde 'Nedeni:' sızdı: {asst_text}"
+
+    # 2) Hatırlama cevapları yankı/virgüllü liste iskeleti içermez ve sorudaki her alanı taşır.
+    forbidden_skeletons = (
+        "verdiğin değer:",
+        "netleşti:",
+        "başlangıç verisi:",
+        "başta belirttiğin değer:",
+        "hatırlatma notu:",
+        "konu başlığın netleşti",
+    )
+    comma_paste_re = re.compile(r":\s*[^.:\n]+,\s*[^.:\n]+\.$")
+    stop_words = {
+        "ve", "ile", "bir", "bu", "da", "de", "için", "idi", "olarak", "günü", "saat",
+        "olacaktı", "planlanmıştı", "belirlenmişti", "geçiyordu", "seçmiştin", "almıştın",
+        "yapacaktın", "kullanacaktın", "hazırlamıştın", "paylaşacaktın", "tutacaktın",
+        "başlangıç", "günün", "gününüz", "hedefin", "planın", "konun", "yerin",
+    }
+    for row in rows:
+        cat = row["producer_category"]
+        if cat not in {"baglam-hatirlama", "cok-turlu"}:
+            continue
+        turn1 = tr_lower(row["messages"][0]["content"])
+        final_q = tr_lower(row["messages"][-2]["content"])
+        final_a = row["messages"][-1]["content"]
+        final_a_low = tr_lower(final_a)
+        for bad in forbidden_skeletons:
+            assert bad not in final_a_low, f"Yankı iskeleti kaldı ({bad}): {final_a}"
+        for msg in row["messages"]:
+            if msg["role"] == "assistant":
+                msg_low = tr_lower(msg["content"])
+                for bad in forbidden_skeletons:
+                    assert bad not in msg_low
+                assert not comma_paste_re.search(msg["content"].strip()), f"Virgüllü yapıştırma: {msg['content']}"
+        # İlk mesajda geçen içerik sözcükleri (sayılar dahil) hatırlama cevabında da doğrulanmalı.
+        ans_tokens = [w.strip(".,!?;:()'") for w in final_a_low.split()]
+        grounded = [w for w in ans_tokens if (w.isdigit() or len(w) >= 3) and w not in stop_words and w in turn1]
+        if cat == "cok-turlu" and " ve " in final_q:
+            # İki ayrı alan sorulduğunda her iki alanı temsil eden en az iki farklı içerik sözcüğü bulunmalı.
+            assert len(set(grounded)) >= 2, f"Çok turlu hatırlamada eksik alan: Q={final_q} A={final_a} T1={turn1}"
+        else:
+            assert len(grounded) >= 1, f"Hatırlama cevabı ilk turla örtüşmüyor: A={final_a} T1={turn1}"
+
+    # 3) kibar-ret kategori eşlemesi manifest içinde açıkça belgelenmeli.
+    mapping = manifest.get("category_mapping_notes", {})
+    assert "kibar-ret" in mapping
+    assert mapping["kibar-ret"]["kategori"] == "soru-cevap"
+    assert mapping["kibar-ret"]["mix_kategori"] == "belirsizlik"
+    assert mapping["kibar-ret"]["reason"]
+
+    # 4) Zaman çelişkisi, kısaltma bozulması ve çift ortaç / mastar-isim dikişleri olmamalı.
+    all_texts = [m["content"] for r in rows for m in r["messages"]]
+    for text in all_texts:
+        assert "Harici ssd" not in text and " ssd" not in text
+        assert "kararlaştırdığımız seçtiğim" not in text and "aktardığım seçtiğim" not in text
+        assert "okuması okuyup" not in text
+        assert "yapmamda" not in text
+        assert not re.search(r"m[ae]k\s+(mimarisi|yolunu|tekniği|taslağı|betiği|otomasyonuna)\b", text)
+        m_sabah = re.search(r"sabahı[^.?!]{0,80}\b(\d{2})\.\d{2}\b", text)
+        if m_sabah:
+            assert int(m_sabah.group(1)) < 12, f"Sabah/saat çelişkisi: {text}"
+        m_aksam = re.search(r"akşamı[^.?!]{0,80}\b(\d{2})\.\d{2}\b", text)
+        if m_aksam:
+            assert int(m_aksam.group(1)) >= 12, f"Akşam/saat çelişkisi: {text}"
 

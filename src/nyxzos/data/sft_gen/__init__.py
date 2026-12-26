@@ -24,6 +24,33 @@ from nyxzos.data.sft_schema import validate_pilot_record
 
 PRODUCER_VERSION = "sft-gen-v7"
 _V7_NATIVE_CATEGORIES = frozenset({"baglam-hatirlama", "cok-turlu", "kibar-ret"})
+CATEGORY_MAPPING_NOTES: dict[str, dict[str, str]] = {
+    "kibar-ret": {
+        "kategori": "soru-cevap",
+        "mix_kategori": "belirsizlik",
+        "reason": "Bilinçli şema eşlemesi: sft_schema.PILOT_CATEGORIES içinde 'kibar-ret' yok ve 'bilmiyorum' lint belirsizlik kuralları ret yanıtlarıyla çakışır; gerçek kategori 'producer_category=kibar-ret', karışım kovası 'mix_kategori=belirsizlik' olarak saklanır.",
+    },
+    "birim-donusumu": {
+        "kategori": "soru-cevap",
+        "mix_kategori": "soru-cevap",
+        "reason": "Şema uyumu için PILOT_CATEGORIES içindeki 'soru-cevap' kategorisine eşlenir.",
+    },
+    "tarih-saat": {
+        "kategori": "soru-cevap",
+        "mix_kategori": "soru-cevap",
+        "reason": "Şema uyumu için PILOT_CATEGORIES içindeki 'soru-cevap' kategorisine eşlenir.",
+    },
+    "dil-bilgisi": {
+        "kategori": "soru-cevap",
+        "mix_kategori": "soru-cevap",
+        "reason": "Şema uyumu için PILOT_CATEGORIES içindeki 'soru-cevap' kategorisine eşlenir.",
+    },
+    "bilmiyorum": {
+        "kategori": "bilmiyorum",
+        "mix_kategori": "belirsizlik",
+        "reason": "Eğitim karışımında belirsizlik/sınır kovasına (mix_kategori='belirsizlik') eşlenir.",
+    },
+}
 CATEGORIES = ("matematik-aciklama", "birim-donusumu", "tarih-saat", "dil-bilgisi",
               "baglam-hatirlama", "talimat", "bilmiyorum", "aciklama-isteme",
               "kibar-ret", "gundelik", "hata-duzeltme", "mantik", "cok-turlu", "deyim")
@@ -1040,9 +1067,14 @@ def generate_batch(n: int, *, seed: int = 42, eval_hash_files: tuple[str | Path,
     sample_ids = sorted(row["id"] for row in sample_rng.sample(records, min(sample_count, n)))
     lint_counts = {status: sum(row.get("lint", {}).get("status") == status for row in records)
                    for status in ("geçti", "uyarı", "hata")}
+    active_mapping_notes = {
+        cat: note for cat, note in CATEGORY_MAPPING_NOTES.items()
+        if counts.get(cat, 0) > 0
+    }
     manifest = {"schema_version": "nyxzos-sft-gen-batch/1", "producer_version": PRODUCER_VERSION,
                 "seed": seed, "requested": n, "generated": len(records), "source": "programatik",
                 "license": LICENSE, "category_quotas": quotas, "category_counts": counts,
+                "category_mapping_notes": active_mapping_notes,
                 "template_counts": PRODUCER_TEMPLATE_COUNTS,
                 "assistant_fragment_counts": {category: len(ANSWER_SENTENCE_FRAGMENTS[category])
                                               for category in CATEGORIES},
