@@ -95,7 +95,7 @@ def test_producer_version_writes_new_batches_without_mutating_old_party(tmp_path
     manifest = write_batch(output, 20, seed=93)
     record_bytes = (output / "conversations.jsonl").read_bytes()
     manifest_bytes = (output / "batch.json").read_bytes()
-    assert manifest["producer_version"] == PRODUCER_VERSION == "sft-gen-v5"
+    assert manifest["producer_version"] == PRODUCER_VERSION == "sft-gen-v5.1"
     with pytest.raises(FileExistsError):
         write_batch(output, 20, seed=94)
     assert (output / "conversations.jsonl").read_bytes() == record_bytes
@@ -143,3 +143,23 @@ def test_sft_gen_hash_registry_seeds_old_batches_without_mutating_them(tmp_path)
     assert len(registry.read_text().splitlines()) == len(hashes)
     assert "f" * 64 not in hashes
     assert (tmp_path / "batch_001" / "conversations.jsonl").read_bytes() == before
+
+
+def test_v51_new_tasks_are_grounded_in_the_prompt():
+    import random
+    from nyxzos.data.sft_gen import _context, _language, _logic, _multi_turn, _refusal
+
+    rng = random.Random(517)
+    assert "çoğul" in _language(rng, 0)[0]
+    assert "yazım" in _language(rng, 1)[1]
+    assert "hazırlayamam" in _refusal(rng, 0)[1]
+    for variant in range(20):
+        messages, answer = _multi_turn(rng, variant)
+        assert answer.rsplit(": ", 1)[1].rstrip(".") in messages[1]["content"]
+        if variant % 2:
+            turns, reply = _context(rng, variant)
+            assert any(word in turns[0]["content"].split() for word in reply.rstrip(".").split())
+        if variant % 4 == 3:
+            question, solution = _logic(rng, variant)
+            colors = question.split("Renkler ")[1].split(".")[0].split(" ve ")
+            assert solution.endswith(f"{colors[-1]} olanı aldı.")

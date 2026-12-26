@@ -19,6 +19,32 @@ INVENTORY = Path(__file__).with_name("sft_sources.yaml")
 _MODEL_MARKERS = {"model", "llm", "teacher", "synthetic_model", "model-taslak", "model_generated"}
 
 
+# Kaynak kartlarındaki mesaj sayıları. İnsan filtresi sonrası konuşma sayısı bilinmiyor.
+HUMAN_TR_QUEUE = {
+    "queue": "hızlı internet",
+    "download": False,
+    "filters": {"lang": "tr", "synthetic": False, "deleted": False, "model_name": None,
+                "review_result": True},
+    "deduplicate_by": "message_id",
+    "sources": {
+        "openassistant_oasst1_tr": {
+            "name": "OpenAssistant/oasst1",
+            "license": "Apache-2.0",
+            "url": "https://huggingface.co/datasets/OpenAssistant/oasst1",
+            "all_messages": 161443, "tr_messages": 454, "ready_messages": 88838,
+            "ready_tr_messages": None,
+        },
+        "openassistant_oasst2_tr": {
+            "name": "OpenAssistant/oasst2",
+            "license": "Apache-2.0",
+            "url": "https://huggingface.co/datasets/OpenAssistant/oasst2",
+            "all_messages": 208584, "tr_messages": 803, "ready_messages": 135174,
+            "ready_tr_messages": 37,
+        },
+    },
+}
+
+
 def _model_authored(value: Any) -> bool:
     tokens = set(re.findall(r"[a-z0-9]+", str(value or "").casefold().replace("ö", "o").replace("ğ", "g")))
     return bool(tokens & _MODEL_MARKERS) or "model" in tokens or "llm" in tokens

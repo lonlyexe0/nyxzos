@@ -14,7 +14,7 @@ sources:
     authoring: human_crowdsourced
     status: eligible_after_owner_materializes_local_file
     local_format: parquet_messages
-    size: "161443 messages across 35 languages in the paper; HF viewer export shows 84.4k rows; Turkish row count is not published"
+    size: "161443 messages, 454 Turkish across all trees; 88838 messages in ready trees across all languages"
     quality: "Human crowd-sourced prompt/reply trees with review metadata; Turkish is a small subset, quality varies; filter lang=tr, synthetic=false, deleted=false, PII and eval leakage."
     limitations: "Message-level rows must be rebuilt into user/assistant paths. Inspect license notices and provenance before any use."
   tquad_tr:

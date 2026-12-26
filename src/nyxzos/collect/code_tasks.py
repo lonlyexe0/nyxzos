@@ -1133,9 +1133,17 @@ def _expected_generated_solution(source: str, arg):
     issue = _validate_source(source, solution=True)
     if issue:
         raise ValueError(f"Üretilen çözüm güvenli şablon doğrulamasından geçmedi: {issue}")
-    namespace = {"__name__": "__main__", "__builtins__": _SAFE_BUILTINS | {"__build_class__": __build_class__}}
-    exec(compile(source, "<trusted-code-task-template>", "exec"), namespace, namespace)
-    return namespace["solve"](arg)
+    from nyxzos.tools.pyrun import run_python
+
+    result = run_python(source, f"print(repr(solve({arg!r})))")
+    if not result["ok"] or result["tests_passed"] is not True:
+        if result.get("reddedildi") or result.get("timed_out"):
+            raise RuntimeError(f"pyrun çalıştırılamadı: {result['stderr']}")
+        raise ValueError(f"Parametrik girdi çözülemedi: {result['stderr']}")
+    try:
+        return ast.literal_eval(str(result["stdout"]).strip())
+    except (SyntaxError, ValueError, RecursionError) as exc:
+        raise ValueError("Geçersiz pyrun sonucu") from exc
 
 
 def generate_tasks(n: int = 3000, seed: int = 21, *, timeout: float = 2.0) -> list[dict[str, str]]:

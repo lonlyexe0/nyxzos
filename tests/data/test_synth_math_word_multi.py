@@ -87,3 +87,17 @@ def test_word_multi_tr_cli_outputs_step_format_and_family_splits(tmp_path):
     for row in rows:
         family_splits.setdefault(row["family_id"], set()).add(row["split"])
     assert all(len(splits) == 1 for splits in family_splits.values())
+
+
+def test_word_multi_rejects_non_arithmetic_and_unbounded_values(tmp_path):
+    marker = tmp_path / "unexpected"
+    step = {"expression": "(7-8)/2", "result": "-1/2"}
+    problem = {"intermediate_steps": [step, step], "answer": "-1/2"}
+    assert verify_word_multi_sympy(problem)
+    for expression in (f"__import__('pathlib').Path({str(marker)!r}).touch() or -1/2",
+                       "-1/2**1", "1/0", "-1//2", "-0.5", "-1/2+" + "0" * 130, None):
+        problem["intermediate_steps"][0] = {**step, "expression": expression}
+        assert not verify_word_multi_sympy(problem)
+        assert not marker.exists()
+    problem["intermediate_steps"][0] = {**step, "result": "1e999999999"}
+    assert not verify_word_multi_sympy(problem)

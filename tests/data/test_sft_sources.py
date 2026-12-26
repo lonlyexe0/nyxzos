@@ -75,3 +75,14 @@ def test_oasst_loader_removes_near_duplicate_paths(tmp_path):
     pq.write_table(pa.Table.from_pylist(rows), path)
     loaded, report = load_sft_source_records("openassistant_oasst1_tr", path)
     assert len(loaded) == 1 and report["near_duplicates"] == 1
+
+
+def test_human_queue_is_metadata_only_and_requires_human_messages():
+    from nyxzos.data.sft_sources import HUMAN_TR_QUEUE
+
+    assert HUMAN_TR_QUEUE["download"] is False
+    assert HUMAN_TR_QUEUE["filters"]["synthetic"] is False
+    for source in HUMAN_TR_QUEUE["sources"].values():
+        assert source["url"].endswith(source["name"])
+        assert source["license"] == "Apache-2.0"
+        assert 0 < source["tr_messages"] < source["all_messages"]
