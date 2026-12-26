@@ -46,15 +46,53 @@ def test_kl_to_base_zero_at_init_positive_after_change_and_not_in_state_dict_or_
     x, y = _batch()
     m.train()
     ce = Transformer.forward(m, x, y)[1]
-    assert torch.allclose(m(x, y)[1], ce, atol=1e-6) and m.last_kl == pytest.approx(0.0, abs=1e-6)
+    assert torch.allclose(m(x, y)[1], ce, atol=1e-6)  # sarmalayıcı kaybı DEĞİŞTİRMEZ (normalleme loop'ta)
+    assert float(m._kl_sum) == pytest.approx(0.0, abs=1e-5) and m._kl_count == int((x != PAD_ID).sum())
     with torch.no_grad():
         for p in m.blocks[0].parameters():
             p.add_(0.5)
-    loss = m(x, y)[1]
-    assert m.last_kl > 0 and float(loss.detach()) > float(Transformer.forward(m, x, y)[1].detach())
+    m(x, y)
+    assert float(m._kl_sum.detach()) > 0 and m._kl_sum.requires_grad
     m.eval()
-    with torch.no_grad():  # değerlendirme kaybı saf CE
-        assert torch.allclose(m(x, y)[1], Transformer.forward(m, x, y)[1])
+    with torch.no_grad():  # değerlendirmede KL hesaplanmaz
+        m(x, y)
+    assert m._kl_sum is None
+
+
+def _kl_grads(splits):
+    """Aynı 4 satırlık batch'i farklı mikro-batch bölünmeleriyle accumulate_step'ten geçir → gradyan."""
+    from nyxzos.train.loop import accumulate_step
+
+    torch.manual_seed(1)
+    m = Transformer(CFG)
+    base = copy.deepcopy(m)
+    with torch.no_grad():
+        for p in m.blocks[0].parameters():
+            p.add_(0.3)
+    R.attach_kl_to_base(m, base, coef=0.7)
+    m.train()
+    g = torch.Generator().manual_seed(3)
+    x = torch.randint(9, 64, (4, 12), generator=g)
+    y = torch.randint(9, 64, (4, 12), generator=g)
+    y[0] = PAD_ID  # 0. satırın asistan hedefi yok → KL yine uygulanmalı
+    y[2, :6] = PAD_ID
+    batches, i = [], 0
+    for k in splits:
+        batches.append((x[i:i + k], y[i:i + k]))
+        i += k
+    m.zero_grad()
+    loss, n = accumulate_step(m, batches, "cpu", None)
+    return loss, n, [p.grad.clone() if p.grad is not None else None for p in m.parameters()], m.last_kl
+
+
+def test_kl_normalisation_independent_of_microbatch_split_and_applies_to_targetless_rows():
+    l1, n1, g1, k1 = _kl_grads([4])
+    l2, n2, g2, k2 = _kl_grads([1, 1, 1, 1])  # 0. mikro-batch hedefsiz
+    l3, n3, g3, k3 = _kl_grads([1, 3])
+    assert n1 == n2 == n3 and l1 == pytest.approx(l2, rel=1e-5) == pytest.approx(l3, rel=1e-5)
+    assert k1 == pytest.approx(k2, rel=1e-5) == pytest.approx(k3, rel=1e-5) and k1 > 0
+    for a, b, c in zip(g1, g2, g3):
+        assert torch.allclose(a, b, atol=1e-6) and torch.allclose(a, c, atol=1e-6)
 
 
 def test_train_with_kl_and_top_layers_records_options_and_resume_guard(tmp_path):

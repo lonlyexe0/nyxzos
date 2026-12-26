@@ -207,13 +207,15 @@ def _last_vowel(text: str) -> str:
 
 
 def _locative(name: str) -> str:
-    suffix = "de" if _last_vowel(name) in "eiöü" else "da"
-    return f"{name}'{suffix}"
+    """v8: ünlü uyumu + ünsüz benzeşmesi (Kilis'te, Ankara'da) — v7_pools.tr_locative."""
+    return tr_locative(name)
 
 
 def _ablative(name: str) -> str:
-    suffix = "den" if _last_vowel(name) in "eiöü" else "dan"
-    return f"{name}'{suffix}"
+    """v8: ünlü uyumu + ünsüz benzeşmesi (Kilis'ten, İzmir'den)."""
+    from nyxzos.data.sft_gen.v7_pools import tr_ablative
+
+    return tr_ablative(name)
 
 
 _OPENING_LEFT = ("ölçülü", "gündelik", "açık", "sakin", "dikkatli", "pratik", "temel", "yerinde",
@@ -280,11 +282,12 @@ ANSWER_SENTENCE_FRAGMENTS = {
     category: tuple(f"{lead}, {bridge}." for lead in leads for bridge in _ANSWER_BRIDGES[category])
     for category, leads in _ANSWER_LEADS.items()
 }
+# v8: "sokak" çıkarıldı — "sokak … <sayı>" sft_audit adres sezgisinde yanlış pozitif veriyordu (batch_009 ilk üretim)
 _USER_TOPICS = ("otobüs", "ödev", "çorba", "antrenman", "yağmur", "metro", "telefon", "dinlenme", "müze",
                 "alışveriş", "toplantı", "bahçe", "kitap", "kahvaltı", "bisiklet", "kütüphane", "müzik",
                 "takvim", "yürüyüş", "sınav", "pazar", "iş listesi", "sergi", "yemek", "tren", "uyku",
                 "kargo", "dostluk", "fotoğraf", "kamp", "sunum", "oyun", "tatil", "bilet", "masa",
-                "kafe", "servis", "spor", "film", "çalışma", "hava", "sokak", "alışkanlık", "kurs",
+                "kafe", "servis", "spor", "film", "çalışma", "hava", "park", "alışkanlık", "kurs",
                 "harita", "fatura", "plan", "not", "çanta", "çiçek")
 _USER_CONTEXTS = (
     "Bunu günlük hayatımdaki {topic} planıyla ilişkilendiriyorum.",
@@ -468,7 +471,8 @@ def _unknown(rng: random.Random, variant: int) -> tuple[str, str]:
                f"Hangi şarkıyı dinlediğimi, {_locative(city)}yken, biliyor musun?", f"Benim {_locative(city)}ki evimde kaç kişi var?")
     detail = f"Bugünkü {rng.choice(_USER_TOPICS)} planımın not kodu {detail_no}."
     # v8: cevap istemdeki ilgisiz kodu/şehri yankılamaz; soru türüne uygun gerekçe verir
-    kinds = ("hava", "kisisel", "stok", "gelecek", "gecmis", "hava", "gorsel", "gecmis", "kisisel", "kisisel")
+    kinds = V8.UNKNOWN_KINDS  # istem sırasıyla birebir (gerekçe soruyla eşleşir)
+    assert len(kinds) == len(prompts)
     return f"{prompts[variant % len(prompts)]} {detail}", V8.unknown_answer(rng, kinds[variant % len(kinds)],
                                                                          city=city, item=item)
 
@@ -841,8 +845,15 @@ PRODUCER_TEMPLATE_COUNTS = {category: len(TEMPLATE_FORMS) for category in _PRODU
 assert all(len(TEMPLATE_FORMS) >= 20 for _ in _PRODUCERS)
 
 
+# Biçimi kullanıcı tarafından sınırlanan kategoriler ("yalnız sonucu yaz", "iki maddelik liste", "JSON", "büyük harfle"):
+# üslup eki talimatı bozar (Codex P2: "4855. Kısaca: Çıktıyı belirtilen yapıda tutuyorum.") → her zaman "kisa".
+FORMAT_STRICT_CATEGORIES = frozenset({"talimat"})
+
+
 def _conversation(category: str, variant: int, index: int, rng: random.Random, seed: int, *,
                   style: str = "kisa", question_form: str = "duz") -> dict[str, Any]:
+    if category in FORMAT_STRICT_CATEGORIES:
+        style = "kisa"
     result = _PRODUCERS[category](rng, variant)
     if category in {"baglam-hatirlama", "cok-turlu"}:
         messages, answer = result

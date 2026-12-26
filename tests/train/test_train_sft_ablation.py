@@ -47,3 +47,40 @@ def test_self_replay_prepare_and_arm(tiny_base, tmp_path, monkeypatch):
     assert state["meta"]["sft_pretraining_replay"]["ratio"] == 0.2
     replies = A.sample_replies(tmp_path / "arm", device="cpu", prompts=("Merhaba",), max_new=8)
     assert len(replies) == 1 and isinstance(replies[0]["reply"], str)
+
+
+def _jsonl(path, n, word="artı"):
+    convs = [{"messages": [{"role": "user", "content": f"Soru {i}: {i} {word} {i} kaç?"},
+                           {"role": "assistant", "content": f"Cevap: {2 * i}."}]} for i in range(n)]
+    path.write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in convs), encoding="utf-8")
+    return path
+
+
+def test_shard_cache_keyed_by_content_and_arm_by_config(tiny_base, tmp_path):
+    """Codex P1: aynı adlı farklı paket eski shard'ı kullanamaz; aynı kol adı + farklı ayar sessiz resume yapamaz."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    a = _jsonl(tmp_path / "a" / "pkg.jsonl", 30)
+    b = _jsonl(tmp_path / "b" / "pkg.jsonl", 30, word="ve")
+    da, db = A.data_cache_dir(tmp_path / "out", a), A.data_cache_dir(tmp_path / "out", b)
+    assert da != db and da.name.startswith("data_pkg.jsonl_")  # aynı ad, farklı içerik → farklı önbellek
+    shard = A.prepare_data(a, tiny_base, da)
+    assert A.prepare_data(a, tiny_base, da) == shard  # aynı içerik → yeniden kullanım
+    with pytest.raises(ValueError, match="başka kaynaktan"):
+        A.prepare_data(b, tiny_base, da)  # eski anahtarla (ad aynı) farklı içerik → hata
+    small = {"seq_len": 64, "micro_batch": 2, "grad_accum": 1, "warmup_steps": 1}
+    A.train_arm(tiny_base, shard, tmp_path / "arm", lr=1e-3, steps=2, replay=None, device="cpu", training=small)
+    with pytest.raises(ValueError, match="başka ayarla"):
+        A.train_arm(tiny_base, shard, tmp_path / "arm", lr=5e-4, steps=2, replay=None, device="cpu", training=small)
+    cfg = json.loads((tmp_path / "arm" / "ablation_config.json").read_text())
+    assert cfg["data_sha256"] == A.source_digest(shard) and cfg["training"]["peak_lr"] == 1e-3
+
+
+def test_compare_requires_same_exam():
+    base = {"per_category": 5, "heldout_n": 100, "math_kinds": ["add"], "math_digits": [2], "suite_subset_id": "x",
+            "math_evaluation_id": "m", "dialog_fixture_sha256": {"a": "1"}, "dialog_count": 50}
+    A.check_same_exam(base, dict(base), "kol")
+    with pytest.raises(ValueError, match="farklı sınav"):
+        A.check_same_exam(base, {**base, "heldout_n": 1570}, "kol")
+    with pytest.raises(ValueError, match="farklı sınav"):
+        A.check_same_exam(base, {**base, "suite_subset_id": "y"}, "kol")
