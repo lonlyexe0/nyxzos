@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import csv
 import io
 import json
 import math
@@ -20,6 +21,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+TR_EVAL = Path(__file__).resolve().parents[3] / "tests/fixtures/tr_eval/tr_eval.txt"
 
 
 def conservative_two_rate_n(*, delta: float = 0.05, p: float = 0.5,
@@ -171,6 +174,16 @@ def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list
         config["data"] = str(data_override)
     if tokenizer_override is not None:
         config["tokenizer"] = str(tokenizer_override)
+    sft_settings = config.get("sft") or {}
+    replay_ratio = float(sft_settings.get("replay_ratio", 0))
+    if replay_ratio != 0.20:
+        raise ValueError("V5.1 taramasında sft.replay_ratio 0.20 olmalı")
+    replay_value = _expand_env(sft_settings.get("replay_data"))
+    if not replay_value:
+        raise ValueError("sft.replay_data / NYXZOS_SFT_REPLAY_DATA gerekli")
+    replay_path = Path(replay_value).expanduser()
+    if not replay_path.is_dir():
+        raise FileNotFoundError(f"SFT replay Parquet dizini bulunamadı: {replay_path}")
     if not val_text.is_file():
         raise FileNotFoundError(f"ön eğitim validation metni bulunamadı: {val_text}")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -190,7 +203,9 @@ def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list
 
         sweep_tok = load_tokenizer(requested_tok)
         ensure_same_tokenizer(str(getattr(baseline_loaded.tokenizer, "hash", "")), str(sweep_tok.hash))
-    baseline_nll = _language_metrics(baseline_loaded, val_text.read_text(encoding="utf-8"))["mean_nll_nats_per_token"]
+    validation_text = val_text.read_text(encoding="utf-8")
+    tr_text = TR_EVAL.read_text(encoding="utf-8")
+    baseline_nll = _language_metrics(baseline_loaded, validation_text)["mean_nll_nats_per_token"]
     del baseline_loaded
     from nyxzos.eval.dialog import main as dialog_main
     from nyxzos.train.__main__ import main as train_main
@@ -222,17 +237,7 @@ def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list
                 branch_config = Path(fh.name)
             try:
                 train_argv = ["--config", str(branch_config), "--sft", "--steps", str(step_count), "--device", device]
-                sft_settings = config.get("sft") or {}
-                replay_ratio = float(sft_settings.get("replay_ratio", 0.0))
-                if replay_ratio > 0:
-                    replay_value = _expand_env(sft_settings.get("replay_data"))
-                    if not replay_value:
-                        raise ValueError("SFT replay oranı pozitif; sft.replay_data / NYXZOS_SFT_REPLAY_DATA gerekli")
-                    replay_path = Path(replay_value)
-                    if not replay_path.exists():
-                        raise FileNotFoundError(f"SFT replay Parquet dizini bulunamadı: {replay_path}")
-                    train_argv.extend(["--sft-replay-data", str(replay_path),
-                                       "--sft-replay-ratio", str(replay_ratio)])
+                train_argv.extend(["--sft-replay-data", str(replay_path), "--sft-replay-ratio", str(replay_ratio)])
                 with contextlib.redirect_stdout(io.StringIO()):
                     train_rc = train_main(train_argv)
                 if train_rc != 0:
@@ -248,7 +253,10 @@ def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list
                 incomplete = True
                 break
             after_loaded = load_eval_run(run_dir, device=device)
-            after_nll = _language_metrics(after_loaded, val_text.read_text(encoding="utf-8"))["mean_nll_nats_per_token"]
+            language = _language_metrics(after_loaded, validation_text)
+            after_nll = language["mean_nll_nats_per_token"]
+            if validation_text != tr_text:
+                language = _language_metrics(after_loaded, tr_text)
             del after_loaded
             dialog_dir = run_dir / "dialog_eval"
             with contextlib.redirect_stdout(io.StringIO()):
@@ -258,9 +266,14 @@ def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list
                 raise RuntimeError(f"dialog değerlendirmesi başarısız: {run_dir}")
             dialog = json.loads((dialog_dir / "dialog.json").read_text(encoding="utf-8"))
             overall = dialog.get("cevap_turleri", {}).get("genel", {}).get("yalniz_model") or {}
+            metrics = dialog["overall"]
             rows.append({"lr": lr, "steps": step_count, "run": str(run_dir), "train": {
                 "sft_val_loss": training["sft_val_loss"], "train_loss": training["train_loss"],
                 "step": training["step"]}, "status": "complete" if completed else "early_stopped",
+                "tr_eval_ppl": language["perplexity"], "tr_eval_bpb": language["bits_per_byte"],
+                "dialog_f1": metrics["f1"], "abstain_accuracy": dialog["abstain"]["dogru_reddetme"],
+                "abstain_n": dialog["abstain"]["n_bilinmeyen"],
+                "repeat_ratio": metrics["repeated_answer_ratio"], "loop_ratio": metrics["loop_heuristic_ratio"],
                 "pretraining_val": {"baseline_nll": baseline_nll,
                 "after_nll": after_nll, "delta_nll": after_nll - baseline_nll}, "dialog_template": {
                 "only_model_n": overall.get("n"), "em": overall.get("em"), "f1": overall.get("f1"),
@@ -269,18 +282,45 @@ def run_sweep(*, config_path: Path, baseline_run: Path, out_dir: Path, lrs: list
         if incomplete:
             break
 
-    eligible = [row for row in rows if row.get("status") == "complete" and
-                isinstance(row["train"]["sft_val_loss"], (int, float))]
+    columns = ("lr", "steps", "actual_steps", "status", "replay_ratio", "sft_val_loss",
+               "tr_eval_ppl", "tr_eval_bpb", "dialog_f1", "abstain_accuracy", "abstain_n",
+               "repeat_ratio", "loop_ratio")
+    with (out_dir / "sft_sweep.csv").open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=columns, extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            row["replay_ratio"] = replay_ratio
+            writer.writerow(dict(row, actual_steps=row["train"]["step"], sft_val_loss=row["train"]["sft_val_loss"]))
+
+    def _is_finite_number(value: Any) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+    def _json_clean(value: Any) -> Any:
+        if isinstance(value, float) and not math.isfinite(value):
+            return None
+        if isinstance(value, dict):
+            return {k: _json_clean(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [_json_clean(v) for v in value]
+        return value
+
+    eligible = [
+        row for row in rows
+        if row.get("status") == "complete" and _is_finite_number(row["train"]["sft_val_loss"])
+    ]
     recommended = min(eligible, key=lambda row: row["train"]["sft_val_loss"]) if eligible else None
     report = {"schema_version": 1, "baseline_run": str(baseline_run), "model_params": params,
               "max_params": max_params, "val_text": str(val_text), "dialog_data": str(dialog_data),
-              "colab_mode": colab_mode,
+              "colab_mode": colab_mode, "tr_eval": str(TR_EVAL),
               "budget_minutes": max_minutes, "budget_exhausted": incomplete,
               "data_epoch_plan": data_epoch_plan(config, steps=steps), "runs": rows,
               "recommendation": (None if recommended is None else {"lr": recommended["lr"],
                   "steps": recommended["steps"], "selection": "en düşük SFT val_loss; dialog-only metrics yanında incelenmeli",
                   "caution": "küçük tarama sonucu tek başına Colab ölçeğinde kalite garantisi değildir"})}
-    (out_dir / "sft_sweep.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (out_dir / "sft_sweep.json").write_text(
+        json.dumps(_json_clean(report), ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
     return report
 
 
@@ -290,8 +330,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", type=Path, default=Path("configs/kalliope_v5_sft.yaml"))
     parser.add_argument("--baseline", type=Path, default=None, help="küçük ön-eğitim run; config init_from kullanılabilir")
     parser.add_argument("--out", type=Path, default=Path("runs/sft_sweep"))
-    parser.add_argument("--lrs", default="1e-5,3e-5,1e-4")
-    parser.add_argument("--steps", default=None, help="kol başına adım; Mac varsayılanı 50,200,500, Colab 200")
+    parser.add_argument("--lrs", default="3e-5,1e-4,3e-4")
+    parser.add_argument("--steps", default=None, help="kol başına adım; Mac varsayılanı 12,50,150,300, Colab 200")
     parser.add_argument("--val-text", type=Path, default=None)
     parser.add_argument("--dialog-data", type=Path, default=Path("tests/fixtures/eval_v5"))
     parser.add_argument("--max-per-category", type=int, default=5)
@@ -302,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         lrs = _csv_numbers(args.lrs, cast=float, label="--lrs")
-        steps = _csv_numbers(args.steps or ("200" if args.colab else "50,200,500"), cast=int, label="--steps")
+        steps = _csv_numbers(args.steps or ("200" if args.colab else "12,50,150,300"), cast=int, label="--steps")
         if any(not math.isfinite(lr) or lr <= 0 for lr in lrs) or any(step < 1 for step in steps):
             raise ValueError("LR ve adım değerleri pozitif olmalı")
         max_minutes = args.max_minutes if args.max_minutes is not None else (45.0 if args.colab else 28.0)
@@ -318,7 +358,7 @@ def main(argv: list[str] | None = None) -> int:
         val_text_env = os.environ.get("NYXZOS_PRETRAIN_VAL_TEXT")
         val_text = args.val_text or (Path(val_text_env) if val_text_env else None)
         if val_text is None:
-            raise ValueError("--val-text veya NYXZOS_PRETRAIN_VAL_TEXT gerekli")
+            val_text = TR_EVAL
         data_override = None
         tokenizer_override = None
         max_params = args.max_params if args.max_params is not None else (120_000_000 if args.colab else 20_000_000)

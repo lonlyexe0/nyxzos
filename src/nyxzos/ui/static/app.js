@@ -73,8 +73,8 @@
     const allowedTags = new Set(["span", "button", "input", "label", "div", "details", "summary", "pre"]);
     const allowedAttrs = new Set([
       "type", "class", "data-action", "data-id", "title", "aria-label", "aria-expanded",
-      "aria-pressed", "placeholder", "value", "style", "id", "for", "disabled",
-      "data-rating", "data-feedback-note", "data-code",
+      "aria-pressed", "placeholder", "value", "id", "for", "disabled",
+      "data-rating", "data-feedback-note", "data-code", "data-width-ch", "maxlength",
     ]);
     const decode = (value) => String(value)
       .replace(/&amp;/g, "&")
@@ -105,6 +105,11 @@
         const name = attr[1].toLowerCase();
         if (!allowedAttrs.has(name)) continue;
         const value = decode(attr[2] !== undefined ? attr[2] : (attr[3] || ""));
+        if (name === "data-width-ch") {
+          const ch = parseInt(value, 10);
+          if (Number.isFinite(ch) && ch > 0 && ch <= 200) node.style.width = ch + "ch";
+          continue;
+        }
         node.setAttribute(name, value);
       }
       stack[stack.length - 1].appendChild(node);
@@ -714,7 +719,12 @@
 
   function createHttpApi() {
     async function jsonFetch(url, opts) {
-      const res = await fetch(url, opts);
+      const reqOpts = opts ? Object.assign({}, opts) : {};
+      const method = String(reqOpts.method || "GET").toUpperCase();
+      if (method !== "GET" && method !== "HEAD") {
+        reqOpts.headers = Object.assign({ "X-Nyxzos-Requested-With": "1" }, reqOpts.headers || {});
+      }
+      const res = await fetch(url, reqOpts);
       if (!res.ok) {
         const body = await res.text().catch(() => "");
         let detail = "";
@@ -778,6 +788,7 @@
           method: "POST",
           headers: {
             "Content-Type": "application/json",
+            "X-Nyxzos-Requested-With": "1",
             Accept: "text/event-stream",
           },
           body: JSON.stringify({ content: content }),
@@ -1054,7 +1065,8 @@
     }
     lines.push(F("+" + "=".repeat(L) + "+" + "=".repeat(R) + "+"));
 
-    headEl.innerHTML = lines.join("\n");
+    headEl.replaceChildren();
+    appendSafeMarkup(headEl, lines.join("\n"));
   }
 
   function renderPanelRow(contentHtml, plainLen, W) {
@@ -1399,7 +1411,7 @@
         const warning = "Kalici silme icin KULLANICI HAFIZASINI SIL yazin:";
         const wipeInput = '<label class="sr-only" for="memory-wipe-text">Kalıcı silme onay metni</label>' +
           '<input id="memory-wipe-text" class="ascii-input panel-search" type="text" aria-label="Kalici silme onay metni" value="' +
-          esc(appState.memoryWipeText) + '" style="width:' + Math.max(12, Math.min(inner - 3, 32)) + 'ch">';
+          esc(appState.memoryWipeText) + '" data-width-ch="' + Math.max(12, Math.min(inner - 3, 32)) + '">';
         rows.push(renderPanelRow('<span class="err">' + esc(warning) + "</span>", visLen(warning), W));
         rows.push(renderPanelRow(wipeInput, Math.min(inner, 32), W));
         const finalButtons = B("[ Vazgec ]", "memory:wipe-cancel") + " " + B("[ Kalici sil ]", "memory:wipe-final");
@@ -1410,13 +1422,13 @@
       const searchWidth = Math.max(8, Math.min(32, inner - visLen(searchLabel) - 12));
       const searchHtml = F(searchLabel) + '<label class="sr-only" for="memory-query">Bellekte ara</label>' +
         '<input id="memory-query" class="ascii-input panel-search" type="search" value="' + esc(appState.memoryQuery) +
-        '" placeholder="metin" style="width:' + searchWidth + 'ch"> ' + B("[ Bul ]", "memory:search");
+        '" placeholder="metin" data-width-ch="' + searchWidth + '"> ' + B("[ Bul ]", "memory:search");
       rows.push(renderPanelRow(searchHtml, visLen(searchLabel) + searchWidth + 1 + 7, W));
       const kindLabel = "tur: ";
       const kindWidth = Math.max(8, Math.min(18, inner - 34));
       const filterHtml = F(kindLabel) + '<label class="sr-only" for="memory-kind">Bellek türü filtresi</label>' +
         '<input id="memory-kind" class="ascii-input panel-search" type="text" value="' + esc(appState.memoryKind) +
-        '" placeholder="hepsi" style="width:' + kindWidth + 'ch"> ' +
+        '" placeholder="hepsi" data-width-ch="' + kindWidth + '"> ' +
         B("[ ns: " + appState.memoryNamespace + " ]", "memory:namespace", ' aria-label="Bellek alanını değiştir"') +
         " " + B("[ Filtrele ]", "memory:search");
       rows.push(renderPanelRow(filterHtml, visLen(kindLabel) + kindWidth + 1 + 14 + 1 + 12, W));
@@ -1450,11 +1462,11 @@
           if (appState.memoryEditId === id) {
             const editText = '<label class="sr-only" for="memory-edit-text">Bellek metnini düzelt</label>' +
               '<input id="memory-edit-text" class="ascii-input panel-search" type="text" aria-label="Bellek metnini düzelt" value="' +
-              esc(appState.memoryEditText) + '" style="width:' + Math.max(12, Math.min(inner - 3, 42)) + 'ch">';
+              esc(appState.memoryEditText) + '" data-width-ch="' + Math.max(12, Math.min(inner - 3, 42)) + '">';
             rows.push(renderPanelRow(editText, Math.min(inner, visLen(appState.memoryEditText)), W));
             const confidenceInput = '<label class="sr-only" for="memory-edit-confidence">Güven puanı</label>' +
               '<input id="memory-edit-confidence" class="ascii-input panel-search" type="text" aria-label="Guven puani" value="' +
-              esc(appState.memoryEditConfidence) + '" style="width:6ch">';
+              esc(appState.memoryEditConfidence) + '" data-width-ch="6" disabled>';
             const statusButton = B("[ durum: " + appState.memoryEditStatus + " ]", "memory:status", ' data-id="' + esc(id) + '"');
             rows.push(renderPanelRow(confidenceInput + " " + statusButton + " " + B("[ Kaydet ]", "memory:save", ' data-id="' + esc(id) + '"'),
               Math.min(inner, 6 + 1 + visLen("[ durum: " + appState.memoryEditStatus + " ]") + 1 + 11), W));
@@ -1713,7 +1725,7 @@
           if (selected.mode === "pair") showAnswer("CEVAP B", sample.answer_b);
           const field = (id, label, value) => {
             const row = label + ' <input id="' + id + '" class="ascii-input panel-search" type="number" ' +
-              'aria-label="' + label + ' puanı 1–5" value="' + esc(value || "") + '" style="width:5ch">';
+              'aria-label="' + label + ' puanı 1–5" value="' + esc(value || "") + '" data-width-ch="5">';
             rows.push(renderPanelRow(F(label) + row.slice(label.length), visLen(label) + 7, W));
           };
           field("human-score-fluency-a", "Akicilik A", appState.humanEvalDraft.fluency_a);
@@ -1950,11 +1962,11 @@
       const aliasLabel = "Takma ad: ";
       rows.push(renderPanelRow(F(aliasLabel) + '<label class="sr-only" for="donation-alias">Yazar takma adi</label>' +
         '<input id="donation-alias" class="ascii-input panel-search" type="text" aria-label="Yazar takma adi" value="' +
-        esc(appState.donationAlias) + '" placeholder="takma ad" style="width:24ch">', visLen(aliasLabel) + 24, W));
+        esc(appState.donationAlias) + '" placeholder="takma ad" data-width-ch="24">', visLen(aliasLabel) + 24, W));
       const topicLabel = "Konu: ";
       rows.push(renderPanelRow(F(topicLabel) + '<label class="sr-only" for="donation-topic">Bagis konusu</label>' +
         '<input id="donation-topic" class="ascii-input panel-search" type="text" aria-label="Bagis konusu" value="' +
-        esc(appState.donationTopic) + '" placeholder="konu" style="width:32ch">', visLen(topicLabel) + 32, W));
+        esc(appState.donationTopic) + '" placeholder="konu" data-width-ch="32">', visLen(topicLabel) + 32, W));
       const consentLabel = appState.donationConsent ? "[x] onayliyorum" : "[ ] onayliyorum";
       rows.push(renderPanelRow(B(consentLabel, "donation:consent", ' aria-pressed="' + String(appState.donationConsent) + '"'),
         visLen(consentLabel), W));
@@ -2001,7 +2013,7 @@
     rows.push([
       '<label class="sr-only" for="chat-filter">Sohbet ara ve filtrele</label>' +
       '<input id="chat-filter" class="ascii-input" type="search" aria-label="Sohbet ara ve filtrele" ' +
-      'placeholder="ara..." value="' + esc(appState.chatFilter) + '" style="width:' + filterW + 'ch">',
+      'placeholder="ara..." value="' + esc(appState.chatFilter) + '" data-width-ch="' + filterW + '">',
       filterW,
     ]);
 
@@ -2025,9 +2037,9 @@
         const html =
           '&gt; <input id="rename-inp" class="ascii-input inline-rename" type="text" ' +
           'aria-label="Sohbet basligini yeniden adlandir" ' +
-          'style="width:' +
+          'data-width-ch="' +
           inpW +
-          'ch" value="' +
+          '" value="' +
           esc(appState.renameDraft) +
           '">';
         rows.push([html, 2 + inpW]);
@@ -2199,7 +2211,7 @@
             '<label class="sr-only" for="feedback-note-' + esc(m.id) + '">Istege bagli kisa geri bildirim notu</label>' +
             '<input id="feedback-note-' + esc(m.id) + '" class="ascii-input" type="text" data-feedback-note="' +
             esc(m.id) + '" aria-label="Istege bagli geri bildirim notu" maxlength="500" value="' + esc(note) +
-            '" placeholder="istege bagli not" style="width:20ch">';
+            '" placeholder="istege bagli not" data-width-ch="20">';
         const feedbackWidth = visLen(feedbackText.replace(/<[^>]*>/g, ""));
         rows.push([" " + feedbackText, Math.min(innerBw + 1, feedbackWidth + 1)]);
         const queued = appState.research.queued[m.id];
@@ -2247,7 +2259,8 @@
       }
     }
 
-    midSepEl.innerHTML = F("+" + "-".repeat(L) + "+" + "-".repeat(R) + "+");
+    midSepEl.replaceChildren();
+    appendSafeMarkup(midSepEl, F("+" + "-".repeat(L) + "+" + "-".repeat(R) + "+"));
   }
 
   function renderInputRow() {
@@ -2327,7 +2340,8 @@
     flushRow();
 
     const border = F("+" + "=".repeat(W - 2) + "+");
-    footEl.innerHTML = border + "\n" + rowLines.join("\n") + "\n" + border;
+    footEl.replaceChildren();
+    appendSafeMarkup(footEl, border + "\n" + rowLines.join("\n") + "\n" + border);
   }
 
   function renderAll() {
@@ -3111,13 +3125,11 @@
       renderPanel();
     } else if (action === "memory:save" && id) {
       const textInput = document.getElementById("memory-edit-text");
-      const confidenceInput = document.getElementById("memory-edit-confidence");
-      const confidence = Number(confidenceInput ? confidenceInput.value : appState.memoryEditConfidence);
       try {
-        if (!textInput || !textInput.value.trim() || !Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
-          throw new Error("Metin ve 0..1 aralığında güven puanı gerekli.");
+        if (!textInput || !textInput.value.trim()) {
+          throw new Error("Bellek metni boş olamaz.");
         }
-        await api.patchMemory(id, { text: textInput.value, confidence, verification_status: appState.memoryEditStatus });
+        await api.patchMemory(id, { text: textInput.value });
         appState.memoryEditId = null;
         await refreshMemory();
       } catch (err) {

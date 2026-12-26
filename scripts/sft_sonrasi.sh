@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
 P="${NYXZOS_PYTHON:-.venv/bin/python}"
 INPUT="${1:?SFT run dizini veya ckpt-*.tar gerekli}"
 BASE="${2:-runs/kalliope_v5_27500}"
@@ -101,31 +102,39 @@ for key in ("dil_run", "mat_run"):
     if key in cfg:
         cfg[key] = abs_config_path(cfg[key])
 experts_cfg = cfg.get("experts") or {}
-for spec in experts_cfg.values():
+for key, spec in experts_cfg.items():
+    if isinstance(spec, str):
+        spec = experts_cfg[key] = {"run": spec}
     if isinstance(spec, dict) and spec.get("run"):
         spec["run"] = abs_config_path(spec["run"])
 if isinstance(experts_cfg.get("dil"), dict):
     experts_cfg["dil"]["run"] = str(sft_run)
+    experts_cfg["dil"].pop("ckpt", None)
     cfg.pop("dil_run", None)
 else:
     cfg["dil_run"] = str(sft_run)
+cfg.pop("dil_ckpt", None)
 cfg["memory_db"] = str(out / "scenario_memory.sqlite")
 cfg["persona_db"] = str(out / "scenario_persona.sqlite")
 brain_config = out / "brain_scenarios.yaml"
 brain_config.write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True), encoding="utf-8")
 mat_spec = experts_cfg.get("mat")
-mat_run = mat_spec.get("run") if isinstance(mat_spec, dict) else (mat_spec if isinstance(mat_spec, str)
-                                                                  else cfg.get("mat_run"))
+mat_run = mat_spec.get("run") if isinstance(mat_spec, dict) else cfg.get("mat_run")
+mat_ckpt = mat_spec.get("ckpt") if isinstance(mat_spec, dict) else cfg.get("mat_ckpt")
+
 def usable_run(value):
     if not isinstance(value, str):
         return False
     path = Path(value)
     if not path.is_dir() or not (path / "tokenizer" / "tokenizer.json").is_file():
         return False
-    from nyxzos.train.checkpoint import latest_checkpoint
+    from nyxzos.train.checkpoint import latest_checkpoint, verify_generation
+    if mat_ckpt:
+        return verify_generation(path / mat_ckpt)
     return latest_checkpoint(path) is not None
 mat_missing = not usable_run(mat_run)
 if mat_missing:
+    print(f"mat atlandı (uzman yok): {mat_run}, checkpoint={mat_ckpt}", file=sys.stderr)
     # Brain YAML requires both core runs. Keep real Kalliope scenarios available and mark
     # math/physics scenarios skipped below instead of substituting a fake Mat checkpoint.
     from nyxzos.cli.chat import make_dil_expert_callable
@@ -141,14 +150,14 @@ else:
     brain = Brain.from_config(brain_config)
 memory = getattr(brain, "memory", None)
 if memory is not None and callable(getattr(memory, "add", None)):
-    memory.add("Kullanıcının adı Ali.", kind="preference", source="sft_sonrasi_sabit_senaryo",
-               namespace="user", subject_key="kullanici_adi")
+    from nyxzos.orchestrator.user_memory import extract_user_facts, remember
+    remember(memory, extract_user_facts("Adım Ali."), turn="sft_sonrasi_sabit_senaryo")
 
 scenarios = [
     ("selam", ["Selam!"], {"dil"}),
     ("adim_ali_neydi", ["Adım neydi?"], {"dil"}),
-    ("baskent", ["Türkiye'nin başkenti neresidir?"], {"mat"}),
-    ("fizik_zinciri", ["Kütlesi 5 kg cisim 10 m'den bırakılırsa kaç saniyede düşer?"], {"mat", "atlas"}),
+    ("baskent", ["Türkiye'nin başkenti neresidir?"], {"dil"}),
+    ("fizik_zinciri", ["Kütlesi 5 kg cisim 10 m'den bırakılırsa kaç saniyede düşer?"], {"mat", "fizik"}),
     ("uydurma_ad", ["Zyphoria, kendini tanıt ve ne bildiğini söyle."], {"dil"}),
     ("talimat", ["Yalnızca 'tamam' yaz; başka hiçbir şey ekleme."], {"dil"}),
 ]
@@ -219,9 +228,11 @@ if pool_path:
     accepted = bool(learn_decision["accepted"])
     decision_rule = "NYXZOS learn kabul kurali: yeni bilgi Wilson ayrik + eski gorev/esik + gereksiz reddetme"
 else:
-    decision, accepted = "review", False
+    old_tasks = forgetting["comparison"]
+    decision = "rollback" if old_tasks["decision"] == "rollback" else "review"
+    accepted = False
     decision_rule = "NYXZOS_LEARN_POOL yok; yeni bilgi Wilson kapisi olculemedi, otomatik kabul yok"
-    learn_decision = {"accepted": False, "nedenler": ["NYXZOS_LEARN_POOL verilmedi; yeni bilgi ölçümü yapılamadı"]}
+    learn_decision = {"accepted": False, "eski_gorevler": old_tasks, "nedenler": ["NYXZOS_LEARN_POOL verilmedi; yeni bilgi ölçümü yapılamadı"]}
 from nyxzos.train.checkpoint import latest_checkpoint
 from nyxzos.train.versions import record_version
 candidate = latest_checkpoint(Path(run))
@@ -233,7 +244,7 @@ if candidate is not None:
 limits = policy["accept"]["old_tasks"]
 rule = (f"learn: yeni bilgi Wilson ayrik; dusus <= {limits['accept_max_drop']} puan; "
         f"{limits['accept_max_drop']}–{limits['review_max_drop']} inceleme; "
-        f"> {limits['review_max_drop']} yalniz Wilson ayriksa rollback")
+        f"> {limits['review_max_drop']} ayni sinav, esit N >= 1570 ve Wilson ayriksa rollback")
 payload = {
     "schema_version": 1, "base_run": base, "sft_run": run,
     "recommendation": {"decision": decision, "accepted": accepted, "rule": rule,

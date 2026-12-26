@@ -46,7 +46,8 @@ def test_sft_sonrasi_smoke_with_fixture_tiny_runs(tmp_path):
     base = _tiny_run(tmp_path / "base")
     sft = _tiny_run(tmp_path / "sft")
     brain_cfg = tmp_path / "brain.yaml"
-    brain_cfg.write_text(json.dumps({"dil_run": str(base), "mat_run": str(tmp_path / "missing-mat"), "tool_mode": "aracsiz",
+    brain_cfg.write_text(json.dumps({"experts": {"dil": "base", "mat": "runs/exp_pc_s2/bpe"},
+                                     "tool_mode": "aracsiz",
                                      "generation": {"max_new_tokens": 4, "temperature": 0.0}}),
                          encoding="utf-8")
     env = os.environ.copy()
@@ -64,6 +65,37 @@ def test_sft_sonrasi_smoke_with_fixture_tiny_runs(tmp_path):
     assert report["forgetting"]["val_ppl"]["ratio"] == pytest.approx(1.0)
     assert len(report["brain_scenarios"]) == 6
     by_name = {item["scenario"]: item for item in report["brain_scenarios"]}
-    assert by_name["baskent"]["status"] == "atlandı (uzman yok)"
+    assert "mat atlandı (uzman yok)" in done.stderr
+    assert by_name["baskent"]["status"] == "tamam"
+    assert by_name["adim_ali_neydi"]["status"] == "tamam"
+    assert "Ali" in by_name["adim_ali_neydi"]["turns"][0]["answer"]
+    assert by_name["fizik_zinciri"]["missing_experts"] == ["fizik", "mat"]
     assert by_name["fizik_zinciri"]["status"] == "atlandı (uzman yok)"
     assert by_name["selam"]["status"] == "tamam"
+
+
+def test_tiny_cpu_sft_from_parent_to_validation(tmp_path):
+    from nyxzos.common.interfaces import ByteTokenizer
+    from nyxzos.data import write_sft_shards
+    from nyxzos.train.__main__ import main
+    from nyxzos.train import latest_checkpoint
+    from nyxzos.eval.lm import load_eval_run, _language_metrics
+
+    base = _tiny_run(tmp_path / "base")
+    data, run = tmp_path / "shards", tmp_path / "sft"
+    for split, answer in [("train", "Selam"), ("val", "Merhaba")]:
+        turns = [{"role": "user", "content": "Merhaba"}, {"role": "assistant", "content": answer}]
+        write_sft_shards([turns] * 8, ByteTokenizer(), data, split=split, shard_tokens=1024)
+    config = tmp_path / "tiny.yaml"
+    state = json.loads((latest_checkpoint(base) / "state.json").read_text())
+    config.write_text(json.dumps({
+        "model": state["model_config"], "init_from": str(base), "data": str(data), "out": str(run),
+        "tokenizer": str(base / "tokenizer"),
+        "training": {"seq_len": 32, "micro_batch": 1, "total_steps": 2, "eval_every": 1,
+                     "eval_batches": 1, "ckpt_every": 2, "device": "cpu"},
+    }))
+    assert main(["--config", str(config), "--sft"]) == 0
+    trained = json.loads((latest_checkpoint(run) / "state.json").read_text())
+    assert trained["step"] == 2 and 0 < trained["val_loss_last"] < float("inf")
+    metrics = _language_metrics(load_eval_run(run, device="cpu"), "Selam dünya")
+    assert 0 < metrics["bits_per_byte"] < float("inf")

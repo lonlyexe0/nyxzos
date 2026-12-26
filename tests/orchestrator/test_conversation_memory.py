@@ -178,3 +178,15 @@ def test_stream_passes_history():
     b = Brain({"dil": dil})
     list(b.answer_stream("Devam et lütfen", history=[("A", "B")]))
     assert dil.messages[-1][:2] == [{"role": "user", "content": "A"}, {"role": "assistant", "content": "B"}]
+
+
+def test_new_numeric_statement_stays_active_despite_store_conflict_rules(mem):
+    """MemoryStore.add sayısal değer farkını çelişki sayar; kullanıcının YENİ beyanı yine de etkin kalmalı."""
+    from nyxzos.orchestrator.user_memory import active_user_records, remember
+
+    remember(mem, extract_user_facts("20 yaşındayım."))
+    remember(mem, extract_user_facts("Aslında 30 yaşındayım."))
+    by_val = {r["meta"]["value"]: r for r in _user_recs(mem)}
+    assert by_val["20"]["verification_status"] == "celiskili"
+    assert by_val["30"]["verification_status"] == "dogrulanmadi"
+    assert [r["meta"]["value"] for r in active_user_records(mem)] == ["30"]

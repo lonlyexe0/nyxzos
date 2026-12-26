@@ -8,6 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+MIN_ROLLBACK_N = 1570  # 5 yüzde puan, alfa=.05, güç=.80, p=.5
 ACCEPT_MAX_DROP = 1.0   # ≤ 1 yüzde puan → accept
 REVIEW_MAX_DROP = 5.0   # 1 < düşüş ≤ 5 yüzde puan → review; > 5 → rollback
 _THRESHOLD_TOL = Decimal("1e-9")
@@ -21,7 +22,7 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
               # Conservative independent two-rate normal approximation: p=.5,
               # delta=.05, alpha=.05, power=.80 gives n=1570 per checkpoint.
               # Paired comparisons may use fewer only after discordance is estimated.
-              "small_sample_warning_n": 1570,
+              "small_sample_warning_n": MIN_ROLLBACK_N,
               "sample_size_power": {"method": "independent_two_proportions_normal_approximation",
                                     "delta_pp": 5, "alpha": 0.05, "power": 0.80,
                                     "assumed_rate": 0.5, "n_per_checkpoint": 1570}}
@@ -59,13 +60,39 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
                 clear_declines[key] = float(old_ci[0]) - float(new_ci[1])
     ci_worst_drop = max((max(0.0, -value["delta_conservative_pp"][0]) for value in intervals.values()), default=0.0)
     point_rollback_keys = {key for key, drop in decision["drops"].items() if drop > limits["review_max_drop"]}
-    rollback_keys = sorted(point_rollback_keys & set(clear_declines))
-    rollback_blocked = bool(point_rollback_keys) and not rollback_keys
+    separated = point_rollback_keys.intersection(clear_declines)
+    rollback_blocked = bool(point_rollback_keys) and not separated
+    before_eval = before.get("evaluation") if isinstance(before.get("evaluation"), dict) else {}
+    after_eval = after.get("evaluation") if isinstance(after.get("evaluation"), dict) else {}
+    before_sizes = before.get("sample_sizes") if isinstance(before.get("sample_sizes"), dict) else {}
+    after_sizes = after.get("sample_sizes") if isinstance(after.get("sample_sizes"), dict) else {}
+    blocked_samples = []
+    missing_exam_ids = []
+    for key in sorted(separated):
+        n = before_sizes.get(key)
+        m = after_sizes.get(key)
+        exam = "math_evaluation_id" if key.startswith("math:") else "dialog_subset_id"
+        b_exam = before_eval.get(exam)
+        a_exam = after_eval.get(exam)
+        has_exam_ids = (
+            isinstance(b_exam, str) and bool(b_exam.strip())
+            and isinstance(a_exam, str) and bool(a_exam.strip())
+        )
+        same_exam = has_exam_ids and b_exam == a_exam
+        if not has_exam_ids:
+            missing_exam_ids.append(key)
+        if type(n) is not int or type(m) is not int or n != m or n < MIN_ROLLBACK_N or not same_exam:
+            blocked_samples.append(key)
+    rollback_keys = sorted(separated.difference(blocked_samples))
     if rollback_keys:
         decision["decision"] = "rollback"
     elif point_rollback_keys:
-        # Point estimates alone (especially a one-item change in a small set) do not trigger rollback.
-        decision["decision"] = "review"
+        if separated and missing_exam_ids and set(missing_exam_ids) == set(separated):
+            # Sabit sınav kimliği eksik/boşsa aynı sınav kanıtı yoktur; otomatik rollback yerine 'kanıt yok'.
+            decision["decision"] = "kanıt yok"
+        else:
+            # Point estimates alone (especially a one-item change in a small set) do not trigger rollback.
+            decision["decision"] = "review"
     old_ppl, new_ppl = before.get("val_ppl"), after.get("val_ppl")
     ppl_ratio = (new_ppl / old_ppl) if isinstance(old_ppl, (int, float)) and old_ppl > 0 and isinstance(new_ppl, (int, float)) else None
     old_repeat = before.get("repeat_ratio")
@@ -85,9 +112,14 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
     quality_ok = (ppl_ratio is None or ppl_ratio <= limits["max_ppl_ratio"])
     repeat_ok = (repeat_delta_pp is None or repeat_delta_pp <= limits["max_repeat_increase_pp"])
     accepted = decision["decision"] == "accept" and quality_ok and repeat_ok and not negative_transfer
-    final = "accept" if accepted else ("rollback" if decision["decision"] == "rollback" else "review")
-    sample_sizes_before = before.get("sample_sizes", {})
-    sample_sizes_after = after.get("sample_sizes", {})
+    if accepted:
+        final = "accept"
+    elif decision["decision"] in {"rollback", "kanıt yok"}:
+        final = decision["decision"]
+    else:
+        final = "review"
+    sample_sizes_before = before_sizes
+    sample_sizes_after = after_sizes
     small_sample_metrics = []
     uncertain_metrics = []
     for key in old_scores:
@@ -100,12 +132,18 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
             uncertain_metrics.append(key)
     warnings = ([f"küçük örneklem: {len(small_sample_metrics)} metrikte N < {warning_n} veya N bilinmiyor"]
                 if small_sample_metrics else [])
+    if missing_exam_ids:
+        warnings.append(f"kanıt yok: sabit sınav kimliği eksik veya boş; otomatik rollback engellendi: {missing_exam_ids}")
+    if blocked_samples:
+        warnings.append(f"rollback için aynı sınav ve eşit N ≥ {MIN_ROLLBACK_N} gerekli: {blocked_samples}")
     if rollback_blocked:
         warnings.append("belirsiz/inceleme: Wilson aralıkları ayrık ve düşüş yönünde değil; otomatik rollback yok")
     elif uncertain_metrics:
         warnings.append("belirsiz/inceleme: Wilson aralıkları düşüşü ayırt etmiyor: " + ", ".join(uncertain_metrics))
     return {"decision": final, "accepted": accepted, "score_decision": decision,
             "wilson_comparison": intervals, "wilson_conservative_worst_drop_pp": ci_worst_drop,
+            "rollback_blocked_samples": blocked_samples, "missing_exam_id_metrics": missing_exam_ids,
+            "min_rollback_n": MIN_ROLLBACK_N,
             "rollback_clear_decline_metrics": rollback_keys, "rollback_blocked_by_wilson_overlap": rollback_blocked,
             "uncertain_metrics": uncertain_metrics, "small_sample_metrics": small_sample_metrics, "warnings": warnings,
             "new_knowledge_gain_pp": new_gain,
@@ -118,7 +156,7 @@ def compare_package_metrics(before: dict[str, Any], after: dict[str, Any], *,
 
 
 def _evaluate_run_package(run: str | Path, *, data_dir: Path, text_path: Path,
-                          per_category: int = 5, heldout_n: int = 20,
+                          per_category: int = 5, heldout_n: int = MIN_ROLLBACK_N,
                           heldout_kinds: tuple[str, ...] = ("add", "sub", "mul", "div", "mixed"),
                           heldout_digits: tuple[int, ...] = (2, 3, 4), device: str = "auto") -> dict[str, Any]:
     from nyxzos.cli.common import load_run
@@ -187,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
                    if key in config}
     heldout_kinds = tuple(eval_config.get("math_kinds", ("add", "sub", "mul", "div", "mixed")))
     heldout_digits = tuple(int(d) for d in eval_config.get("math_digits", (2, 3, 4)))
-    heldout_n = int(eval_config.get("heldout_n", 20))
+    heldout_n = int(eval_config.get("heldout_n", MIN_ROLLBACK_N))
     per_category = int(eval_config.get("per_category", 5))
     if heldout_n < 1 or per_category < 1:
         parser.error("heldout_n ve per_category en az 1 olmalı")

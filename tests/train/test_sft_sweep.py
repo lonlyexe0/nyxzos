@@ -1,4 +1,5 @@
 """SFT sweep plan/schema checks; no model training is started by these tests."""
+import csv
 import json
 import importlib.util
 import math
@@ -57,6 +58,10 @@ def test_sweep_uses_template_dialog_and_reports_pretraining_forgetting(tmp_path,
     data.mkdir()
     (data / "index.json").write_text(json.dumps({"approved_records": 3000}), encoding="utf-8")
     config.write_text("""model:\n  vocab_size: 265\n  d_model: 32\n  n_layers: 1\n  n_heads: 2\n  d_ff: 64\n  max_seq_len: 64\ntraining:\n  micro_batch: 2\n  grad_accum: 2\n  total_steps: 10\n  peak_lr: 0.00003\ndata: PLACEHOLDER\nsft:\n  max_epochs: 3\n""".replace("PLACEHOLDER", str(data)), encoding="utf-8")
+    replay = tmp_path / "replay"
+    replay.mkdir()
+    with config.open("a") as fh:
+        fh.write(f"  replay_ratio: 0.20\n  replay_data: {replay}\n")
     baseline = tmp_path / "base"
     baseline.mkdir()
     base_gen = baseline / "gen-000001"
@@ -68,6 +73,8 @@ def test_sweep_uses_template_dialog_and_reports_pretraining_forgetting(tmp_path,
     val.write_text("kucuk dogrulama", encoding="utf-8")
 
     def fake_train(argv):
+        assert argv[argv.index("--sft-replay-ratio") + 1] == "0.2"
+        assert argv[argv.index("--sft-replay-data") + 1] == str(replay)
         run = Path(argv[argv.index("--config") + 1])
         doc = __import__("yaml").safe_load(run.read_text(encoding="utf-8"))
         assert doc["model"]["d_model"] == 32  # ebeveyn mimarisi config modelinden üstün
@@ -83,15 +90,24 @@ def test_sweep_uses_template_dialog_and_reports_pretraining_forgetting(tmp_path,
         assert "--max-per-cat" in argv
         out = Path(argv[argv.index("--out") + 1])
         out.mkdir(parents=True, exist_ok=True)
-        (out / "dialog.json").write_text(json.dumps({"cevap_turleri": {"genel": {"yalniz_model": {
+        (out / "dialog.json").write_text(json.dumps({
+            "overall": {"f1": 0.45, "loop_heuristic_ratio": 0.2, "repeated_answer_ratio": 0.1},
+            "abstain": {"dogru_reddetme": 0.75, "n_bilinmeyen": 4},
+            "cevap_turleri": {"genel": {"yalniz_model": {
             "n": 5, "em": 0.4, "f1": 0.5, "distinct_n": {"2": 0.7}}}}}), encoding="utf-8")
         return 0
 
     monkeypatch.setattr(dialog, "main", fake_dialog)
     lm = ModuleType("nyxzos.eval.lm")
     lm.load_eval_run = lambda *a, **k: object()
-    calls = iter([1.0, 1.25])
-    lm._language_metrics = lambda *a, **k: {"mean_nll_nats_per_token": next(calls)}
+    calls = iter([1.0, 1.25, 1.5])
+    def fake_metrics(loaded, text):
+        nll = next(calls)
+        if nll == 1.5:
+            assert text == _SWEEP.TR_EVAL.read_text(encoding="utf-8")
+        return {"mean_nll_nats_per_token": nll, "perplexity": math.exp(nll), "bits_per_byte": 1.2}
+
+    lm._language_metrics = fake_metrics
     train_cli = ModuleType("nyxzos.train.__main__")
     train_cli.main = fake_train
     monkeypatch.setitem(sys.modules, "nyxzos.eval.lm", lm)
@@ -101,9 +117,14 @@ def test_sweep_uses_template_dialog_and_reports_pretraining_forgetting(tmp_path,
     row = report["runs"][0]
     assert row["pretraining_val"]["delta_nll"] == pytest.approx(0.25)
     assert row["dialog_template"]["em"] == 0.4
+    with (tmp_path / "out" / "sft_sweep.csv").open() as fh:
+        record, = csv.DictReader(fh)
+    assert [float(record[k]) for k in ("sft_val_loss", "tr_eval_ppl", "tr_eval_bpb", "dialog_f1",
+                                       "abstain_accuracy", "repeat_ratio", "loop_ratio")] == [
+        2.5, math.exp(1.5), 1.2, 0.45, 0.75, 0.1, 0.2]
     assert report["recommendation"]["steps"] == 2
     assert json.loads((tmp_path / "out" / "sft_sweep.json").read_text(encoding="utf-8"))["runs"][0]["lr"] == 3e-5
-    calls = iter([1.0, 1.25])
+    calls = iter([1.0, 1.25, 1.5])
     resumed = run_sweep(config_path=config, baseline_run=baseline, out_dir=tmp_path / "out", lrs=[3e-5],
                         steps=[2], val_text=val, dialog_data=tmp_path / "eval", max_per_category=1)
     assert resumed["recommendation"]["steps"] == 2  # existing branch checkpoint is resumed/re-evaluated
@@ -112,3 +133,13 @@ def test_sweep_uses_template_dialog_and_reports_pretraining_forgetting(tmp_path,
 def test_power_analysis_conservative_sample_size_for_five_pp():
     n = _SWEEP.conservative_two_rate_n(delta=0.05, p=0.5, alpha=0.05, power=0.80)
     assert n == 1570
+
+
+def test_sweep_rejects_replay_drift_before_loading_model(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text("""model: {vocab_size: 265, d_model: 8, n_layers: 1, n_heads: 2, d_ff: 16}
+sft: {replay_ratio: 0.1}
+""")
+    with pytest.raises(ValueError, match="0.20"):
+        run_sweep(config_path=config, baseline_run=tmp_path, out_dir=tmp_path / "out", lrs=[3e-5],
+                  steps=[12], val_text=tmp_path / "val", dialog_data=tmp_path / "eval")
