@@ -66,8 +66,12 @@ def test_shard_cache_keyed_by_content_and_arm_by_config(tiny_base, tmp_path):
     assert da != db and da.name.startswith("data_pkg.jsonl_")  # aynı ad, farklı içerik → farklı önbellek
     shard = A.prepare_data(a, tiny_base, da)
     assert A.prepare_data(a, tiny_base, da) == shard  # aynı içerik → yeniden kullanım
-    with pytest.raises(ValueError, match="başka kaynaktan"):
-        A.prepare_data(b, tiny_base, da)  # eski anahtarla (ad aynı) farklı içerik → hata
+    idx_a = A.source_digest(shard)
+    rebuilt = A.prepare_data(b, tiny_base, da)  # aynı dizine farklı içerik → eski shard DÖNMEZ, yeniden kurulur
+    assert json.loads((da / "source.json").read_text())["sha256"] == A.source_digest(b)
+    assert A.source_digest(rebuilt) != idx_a
+    shard = A.prepare_data(a, tiny_base, da)
+    assert A.source_digest(shard) == idx_a
     small = {"seq_len": 64, "micro_batch": 2, "grad_accum": 1, "warmup_steps": 1}
     A.train_arm(tiny_base, shard, tmp_path / "arm", lr=1e-3, steps=2, replay=None, device="cpu", training=small)
     with pytest.raises(ValueError, match="başka ayarla"):

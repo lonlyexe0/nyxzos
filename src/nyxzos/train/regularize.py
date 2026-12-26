@@ -58,8 +58,10 @@ def kl_to_base(logits: torch.Tensor, base_logits: torch.Tensor, idx: torch.Tenso
 def attach_kl_to_base(model: torch.nn.Module, base: torch.nn.Module, coef: float) -> None:
     """model.forward'u sarar: eğitimde KL toplamını/sayısını saklar (model._kl_sum/_kl_count); kaybı DEĞİŞTİRMEZ.
     Katsayı model.kl_to_base_coef; normalleme train.loop.accumulate_step'te. `base` donuk, eval modunda (modül değil)."""
-    if not coef > 0:
-        raise ValueError("kl_to_base katsayısı > 0 olmalı")
+    import math
+
+    if not (isinstance(coef, (int, float)) and math.isfinite(coef) and coef > 0):
+        raise ValueError(f"kl_to_base katsayısı sonlu ve > 0 olmalı: {coef!r}")
     base.eval()
     for p in base.parameters():
         p.requires_grad_(False)

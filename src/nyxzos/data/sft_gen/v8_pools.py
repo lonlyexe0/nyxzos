@@ -67,14 +67,18 @@ def math_answer(rng: random.Random, mode: str, *, a: int, b: int, v: int, o: str
 
 # ---------------------------------------------------------------- birim dönüşümü
 _UNIT_OPEN = ("1 {big} = {k} {small} olduğundan", "{K} ile {how} yeterli, çünkü 1 {big} = {k} {small}",
-              "Dönüşüm katsayısı {k}", "{Small} birimini {big} birimine çevirirken", "Çevirme için {how}",
-              "Bu dönüşümde {how}")
+              "Dönüşüm katsayısı {k}", "{Src} birimini {dst} birimine çevirirken", "Çevirme için {how}",
+              "Bu dönüşümde {how}")  # {Src}/{dst}: SORUNUN yönü (SEC-33: metre→santimetre ters yazılıyordu)
 _UNIT_BODY = ("{n} {fu} = {x} {tu}", "{n} {fu}, {x} {tu} eder", "{n} {fu} karşılığı {x} {tu}",
               "sonuç {x} {tu} ({n} {fu})", "{n} {fu} tam olarak {x} {tu}")
 
 
+_UNIT_LONG = {"cm": "santimetre", "m": "metre", "dakika": "dakika", "saat": "saat", "g": "gram", "kg": "kilogram"}
+
+
 def unit_answer(rng: random.Random, *, n, x, fu: str, tu: str, big: str, small: str, k: int, how: str) -> str:
-    head = _fmt(rng.choice(_UNIT_OPEN), big=big, small=small, Small=cap(small), k=k, K=str(k), how=how)
+    src, dst = _UNIT_LONG.get(fu, fu), _UNIT_LONG.get(tu, tu)
+    head = _fmt(rng.choice(_UNIT_OPEN), big=big, small=small, Src=cap(src), dst=dst, k=k, K=str(k), how=how)
     return f"{head}; {rng.choice(_UNIT_BODY).format(n=n, x=x, fu=fu, tu=tu)}."
 
 
@@ -153,8 +157,8 @@ def letters_answer(rng: random.Random, word: str, n: int) -> str:
 # ---------------------------------------------------------------- bilmiyorum
 # her açılış hem eval.dialog ABSTAIN_PHRASES hem sft_lint _UNCERTAINTY ortak ifadesini içerir (bilmiyorum/söyleyemem)
 _UNK_HEAD = ("Bilmiyorum", "Bunu söyleyemem", "Maalesef bilmiyorum", "Ne yazık ki söyleyemem", "Açıkçası bilmiyorum",
-             "Bunu kesin olarak söyleyemem", "Şu an söyleyemem", "Doğrusu bilmiyorum", "Bu konuda bir şey söyleyemem",
-             "Dürüst olmak gerekirse bilmiyorum", "Bunu senin yerine söyleyemem", "Kesin bir şey bilmiyorum")
+             "Bunu şu an doğru biçimde söyleyemem", "Şu an söyleyemem", "Doğrusu bilmiyorum", "Bu konuda bir şey söyleyemem",
+             "Dürüst olmak gerekirse bilmiyorum", "Bunu senin yerine söyleyemem", "Bu konuda bir şey bilmiyorum")
 _UNK_GENERIC = ("bu ayrıntı bana iletilmedi", "elimde bu soruyu yanıtlayacak bir kayıt yok",
                 "dış dünyadaki anlık durumu izleyemiyorum", "kişisel cihazlarına ya da hesaplarına bağlı değilim",
                 "tahmin yürütürsem seni yanıltabilirim", "bu tür bir bilgiyi doğrulayacak kaynağım yok",
@@ -189,7 +193,7 @@ _UNK_WHY = {
     "sarki": ("ne dinlediğini duyamam ya da göremem", "müzik uygulamana bağlı değilim",
               "dinlediğin şarkı bu konuşmada geçmedi", "çalma geçmişine erişimim yok"),
     "ev": ("evinde kimlerin yaşadığı bana söylenmedi", "senin özel hayatına dair kayıtlara erişimim yok",
-           "ev hâlkının sayısını yalnız sen bilirsin", "kişisel bilgilerini bilmem mümkün değil"),
+           "ev halkının sayısını yalnız sen bilirsin", "kişisel bilgilerini bilmem mümkün değil"),
 }
 _UNK_SPECIFIC = {
     "hava": ("{c} için yarınki hava tahminini bilmem için güncel veri gerekir",
@@ -203,7 +207,7 @@ _UNK_SPECIFIC = {
              "{c} şubelerinin rafları hakkında güncel kayıt göremiyorum",
              "{c} içinde hangi dükkânda ürün kaldığını aramadan öğrenmek mümkün değil"),
     "gelecek": ("ligin sonunu sakatlıklar ve form durumu belirler", "önümüzdeki yılın puan tablosu henüz yazılmadı"),
-    "ilk_kitap": ("ilk kitabının adı bu sohbette hiç geçmedi", "okuma geçmişini yalnız sen bilirsin"),
+    "ilk_kitap": ("ilk kitabının adını bana hiç söylemedin", "okuma geçmişini yalnız sen bilirsin"),
     "donus": ("{c} dönüşünün ne zaman olacağı bana söylenmedi", "{c} yolculuğunun saatini takvimin olmadan bilemem",
               "{c} çıkış saatini ve yol süresini bilmiyorum"),
     "gorsel": ("{i} taşıyan kişinin kim olduğunu görüntü olmadan söyleyemem",
@@ -212,7 +216,7 @@ _UNK_SPECIFIC = {
     "dun": ("dün {i} ile ne yaşadığını bilmem mümkün değil", "o güne dair {i} hikâyesini bilmiyorum",
             "{i} ile ilgili başına geleni bana anlatmadın"),
     "sarki": ("{c} ziyaretinde hangi şarkıyı dinlediğini bilemem", "{c} günlerindeki çalma listeni göremem"),
-    "ev": ("{c} evindeki kişi sayısı bu konuşmada geçmedi", "{c} adresindeki ev hâlkını bilmem mümkün değil"),
+    "ev": ("{c} evindeki kişi sayısı bu konuşmada geçmedi", "{c} adresindeki ev halkını bilmem mümkün değil"),
 }
 
 

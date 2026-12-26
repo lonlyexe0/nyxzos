@@ -74,7 +74,14 @@ def self_replay(base: Path, out: Path, *, n: int = 256, length: int = 512, batch
     texts: list[str] = []
     t0 = time.perf_counter()
     special = {i for i in range(9)}  # özel kimlikler 0–8 (ASSUMPTIONS): metne girmez
+    if n < 1:
+        raise ValueError("self_replay n ≥ 1 olmalı")
+    attempts, max_attempts = 0, 10 * max(1, -(-n // max(1, batch)))  # kısa/EOS çıktılarda sonsuz döngü yok
     while len(texts) < n:
+        attempts += 1
+        if attempts > max_attempts:
+            raise RuntimeError(f"self_replay: {max_attempts} denemede yalnız {len(texts)}/{n} yeterli örnek üretildi "
+                               "(model çok kısa/boş çıktı veriyor)")
         b = min(batch, n - len(texts))
         idx = torch.full((b, 1), BOS_ID, dtype=torch.long, device=dev)
         cache, done = KVCache(), torch.zeros(b, dtype=torch.bool)
@@ -98,11 +105,13 @@ def self_replay(base: Path, out: Path, *, n: int = 256, length: int = 512, batch
             if len(text) >= 20:
                 texts.append(text)
     random.Random(seed).shuffle(texts)
-    n_val = max(1, round(val_frac * len(texts)))
+    # train hiçbir zaman boş kalmaz: n=1 → val boş (0 satır), train 1 satır (SEC-30)
+    n_val = min(max(1, round(val_frac * len(texts))), len(texts) - 1) if len(texts) >= 2 else 0
     for split, part in (("val", texts[:n_val]), ("train", texts[n_val:])):
         (out / split).mkdir(parents=True, exist_ok=True)
         table = pa.table({"text": part, "document_id": [f"selfreplay-{split}-{i}" for i in range(len(part))],
-                          "source": ["self_replay_27500"] * len(part)})
+                          "source": ["self_replay_27500"] * len(part)},
+                         schema=pa.schema([("text", pa.string()), ("document_id", pa.string()), ("source", pa.string())]))
         pq.write_table(table, out / split / "part-00000.parquet")
     rep = {"replay_kind": "self_generated", "base": str(base), "n": len(texts), "n_val": n_val,
            "chars": sum(map(len, texts)), "tokens": sum(len(tok.encode(t)) for t in texts), "length": length,
@@ -138,21 +147,21 @@ def data_cache_dir(root: Path, data: Path) -> Path:
 
 def prepare_data(data: Path, base: Path, out: Path, *, seed: int = 42, val_ratio: float = 0.05) -> Path:
     """Paket / JSONL → SFT shard (taban tokenizer'ı); zaten shard ise olduğu gibi. `out` içine kaynak karması
-    (source.json) yazılır; mevcut önbellek farklı kaynaktan üretilmişse ValueError (sessiz yeniden kullanım yok)."""
+    (source.json) yazılır; mevcut önbellek farklı kaynaktan üretilmişse (ya da karma kaydı yoksa) türetilmiş shard
+    SİLİNİP doğru kaynaktan YENİDEN kurulur — eski shard asla sessizce döndürülmez (Codex P1 / SEC-29)."""
     if (data / "index.json").is_file():
         return data
     digest = source_digest(data)
     stamp = out / "source.json"
     shard = out / "shard"
-    if stamp.is_file():
-        prev = json.loads(stamp.read_text(encoding="utf-8"))
-        if prev.get("sha256") != digest:
-            raise ValueError(f"shard önbelleği {out} başka kaynaktan ({prev.get('source')}, {prev.get('sha256', '')[:12]}) "
-                             f"üretilmiş; istenen {data} ({digest[:12]}). Farklı --out kullanın.")
-        if (shard / "index.json").is_file():
-            return shard
-    elif out.exists() and any(out.iterdir()):
-        raise ValueError(f"shard önbelleği {out} kaynak karması (source.json) taşımıyor; doğrulanamaz")
+    prev = json.loads(stamp.read_text(encoding="utf-8")) if stamp.is_file() else None
+    if prev is not None and prev.get("sha256") == digest and (shard / "index.json").is_file():
+        return shard  # aynı içerik → önbellek geçerli
+    if shard.exists():  # farklı kaynak / karma kaydı yok → türetilmiş önbelleği at, yeniden kur
+        import shutil
+
+        shutil.rmtree(shard)
+    (out / "input.jsonl").unlink(missing_ok=True)
     out.mkdir(parents=True, exist_ok=True)
     stamp.write_text(json.dumps({"source": str(data.resolve()), "sha256": digest}, ensure_ascii=False) + "\n",
                      encoding="utf-8")

@@ -802,8 +802,8 @@ def _question_variant(text: str, form: str) -> str:
     text = text.strip()
     if form == "duz":
         return text
-    if form == "devrik":
-        return re.sub(r"[?!…]+$", "", text).rstrip() + ", sence?"
+    if form == "devrik":  # sondaki . ? ! … tümü atılır ('soruyorum., sence?' olmaz — SEC-34)
+        return re.sub(r"[.?!…]+$", "", text).rstrip() + ", sence?"
     if form == "unlem":
         return re.sub(r"[?!…]+$", "!", text)
     if form == "yazim_hatasi":

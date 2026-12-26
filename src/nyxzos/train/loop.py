@@ -539,9 +539,14 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         fsdp_wrap(model, strategy=fsdp, mixed_bf16=train_cfg.dtype == "bfloat16" and device.startswith("cuda"),
                   device_type="cuda" if device.startswith("cuda") else "cpu")
     reg_opts = {"trainable_top_layers": trainable_top_layers, "kl_to_base": float(kl_to_base or 0.0)}
+    if not math.isfinite(reg_opts["kl_to_base"]) or reg_opts["kl_to_base"] < 0:
+        raise ValueError(f"kl_to_base sonlu ve ≥ 0 olmalı: {kl_to_base!r}")
+    reg_defaults = {"trainable_top_layers": None, "kl_to_base": 0.0}
     for k, v in reg_opts.items():
-        if ckpt is not None and k in saved_opts and saved_opts[k] != v:
-            raise ValueError(f"devam: {k}={v!r} checkpoint'teki {saved_opts[k]!r} ile uyuşmuyor (yeni out_dir kullanın)")
+        # kayıt yoksa (özellik öncesi ya da kapalı koşu) varsayılan kabul edilir: devamda sessiz AÇMA/değiştirme yok
+        if ckpt is not None and saved_opts.get(k, reg_defaults[k]) != v:
+            raise ValueError(f"devam: {k}={v!r} checkpoint'teki {saved_opts.get(k, reg_defaults[k])!r} ile uyuşmuyor "
+                             "(yeni out_dir kullanın)")
     if trainable_top_layers is not None or reg_opts["kl_to_base"] > 0:
         if fsdp is not None or distributed:
             raise NotImplementedError("trainable_top_layers / kl_to_base yalnız tek süreçte destekleniyor")
@@ -737,9 +742,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                               "gradient_checkpointing": train_cfg.gradient_checkpointing,
                               "torch_compile": train_cfg.torch_compile,
                               "position_coupling": position_info,
-                              **({k: v for k, v in reg_opts.items()}
-                                 if (reg_opts["trainable_top_layers"] is not None or reg_opts["kl_to_base"] > 0)
-                                 else {})},
+                              **reg_opts},
             "stability": stab,
             "params": model_param_counts(model),
         }

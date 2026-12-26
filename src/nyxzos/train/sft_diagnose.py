@@ -37,15 +37,23 @@ _SENT_START = re.compile(r"(?:^|[.!?:\n\-–•]\s*)$")
 _HARMONY = str.maketrans({"a": "A", "e": "A", "ı": "I", "i": "I", "u": "I", "ü": "I", "t": "d"})
 
 
+_TR_LOWER = str.maketrans({"İ": "i", "I": "ı"})
+
+
+def tr_lower(text: str) -> str:
+    """Türkçe küçük harf: İ → i, I → ı (str.lower 'İ'yi 'i̇' yapar; SEC-31)."""
+    return text.translate(_TR_LOWER).lower()
+
+
 def _fold_suffix(tail: str) -> str:
     """Ek ünlü/ünsüz uyumunu katla (de/da/te/ta → dA, in/ın/nin → In): aynı şablon eki tek iskelet olur."""
-    return tail.lower().translate(_HARMONY).lstrip("ny") or tail.lower()
+    return tr_lower(tail).translate(_HARMONY).lstrip("ny") or tr_lower(tail)
 
 
 def words(text: str, skeleton: bool = False) -> list[str]:
     """Küçük harf kelimeler. skeleton=True: özel ad (kesme ekli büyük harfli kelime her yerde, eksiz büyük harfli
     kelime cümle ortasında) → '<ad>' (+ ek korunur: Serkan'in → <ad>'in), sayılar → '<n>' — şablon iskeleti."""
-    text = text or ""
+    text = (text or "").replace("’", "'").replace("‘", "'")  # tipografik kesme → düz (SEC-31)
     out = []
     for m in _WORD.finditer(text):
         w = m.group(0)
@@ -56,7 +64,7 @@ def words(text: str, skeleton: bool = False) -> list[str]:
             head, sep, tail = w.partition("'")
             out.append("<ad>" + (sep + _fold_suffix(tail) if sep else ""))
         else:
-            out.append(w.lower())
+            out.append(tr_lower(w))
     return out
 
 

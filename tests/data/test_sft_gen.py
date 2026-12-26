@@ -360,3 +360,19 @@ def test_v8_proper_noun_suffixes_follow_consonant_assimilation():
 
     assert (_locative("Kilis"), _ablative("Kilis")) == ("Kilis'te", "Kilis'ten")
     assert (_locative("Ankara"), _ablative("İzmir")) == ("Ankara'da", "İzmir'den")
+
+
+def test_v8_unknown_answers_free_of_seam_patterns():
+    """bilis sft_seams (batch_009): 'bu sohbette' eski kalıp kalıntısı ve 'kesin … zira kesin' tekrarı olmamalı."""
+    import random
+
+    from nyxzos.data.sft_gen import _unknown
+    from nyxzos.data.sft_gen import v8_pools as V8
+
+    for variant in range(len(V8.UNKNOWN_KINDS)):
+        for seed in range(80):
+            _, ans = _unknown(random.Random(seed), variant)
+            assert "bu sohbette" not in ans
+            head, _, rest = ans.partition(";")
+            if "kesin" in head.lower():  # 'kesin olarak söyleyemem; zira kesin…' önek yığılması
+                assert "kesin" not in rest.lower(), ans
