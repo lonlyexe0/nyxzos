@@ -70,6 +70,7 @@
 - 19:35 mimari tur 2 BİRLEŞTİ (0f1472c) [ÖLÇÜLDÜ, M5]: LR 3e-5 400 adım; pilotsuz/pilotlu dialog_f1 0,050/0,059 (taban 0,044), döngü 0,28→~0, ama tr_ppl 69,6→118/117 (unutma kapısı review), cevaplar istemden bağımsız şablon tekrarı — ANLAMSIZ. Pilot farkı tek tohum n=5 → iddia yok. Öz-replay unutmayı önlemedi; gerçek FineWeb2 replay'li SFT Colab kuyruğunda (sahip). mimari tur 3: SEC-09/16/17/18/26 + istem duyarlılığı tanısı + ezber kalıbı→üretici eşlemesi + unutmaya karşı tasarım (koşmadan).
 - 20:00 guvenlik tur 5 (kotada kesildi) lider onardı+commit+BİRLEŞTİ: SEC-19..25 kapandı, v3_pilot 9.930 / v3_nopilot 9.700 (batch_007 dahil, sızıntı 0, PII 0). Codex+Antigravity 21:18'e kadar kotada.
 - 20:20 mimari tur 3 BİRLEŞTİ (aa79890): SEC-09/16/17/18/26 kapandı → TÜM SEC-01..26 kapalı (çakışma lider çözdü). TANI: pilotsuz SFT cevaplarının %98'i istemden bağımsız dolgu; KÖK NEDEN sft_gen _style_answer/_example_context — paket asistan mesajlarının %69'unun önüne '{ad}'in {şehir}'de {nesne} notu' ekleniyor (veri hatası). Unutma için kl_to_base / trainable_top_layers bayrakları (koşulmadı). mimari tur 4: sft-gen-v8 dolgusuz + batch_008 + v4 paketleri + tek kol Mac KL 0,2 koşusu.
+- Not: tests/integration/test_sft_sonrasi.py::test_tiny_cpu_sft_from_parent_to_validation yük altında 1 kez düştü, tek başına geçiyor (kararsız — guvenlik test süresi incelemesine ekle).
 - Kalan: (mimari, TcpTransport allow_remote); Codex 21:18 sonrası: 5 dal için geriye dönük `ekip incele`; veri: sft_gen v7 (batch_005 3 kategori).
 
 ## Döngü V5.1 SFT — Tur 2 (2026-12-26 17:10)
