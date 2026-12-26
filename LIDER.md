@@ -54,7 +54,7 @@
 - Tur 1 birleşti: mimari (P2 + 2 kırık test kök neden: user_memory önce-işaretle sırası + safe_expr RCE/DoS), bilis (N=200 kuralı; batch_005 11/14, batch_006 14/14 GEÇTİ; units ReDoS; eval.dialog şablon testi), guvenlik (005/006 audit, pilot istisnası, son kapı, xfail durum testi), veri+egitim (Codex 21:18'e kadar KOTA DOLU; yarım iş testleri geçti, lider commit etti). `ekip incele` de Codex → kota açılınca 5 dal için geriye dönük incele.
 - Sahip 16:50: pilot DAHİL (istisna + manifest payı + ablasyon) → guvenlik/veri'ye iletildi.
 - Tur 2 gönderilen: guvenlik (sft_package pilot payı + --with/--no-pilot, gerçek yerel paket v2_pilot/v2_nopilot ≥3.000, Colab sft2 defteri); bilis (ablasyon karşılaştırma aracı, eval-set örtüşme 0 testi, batch_005 3 kategori tanısı); mimari (Mac MPS SFT ablasyonu kalliope_v5_27500, ≤30 dk, [ÖLÇÜLDÜ] tablo). veri/egitim: kota bekliyor (21:18).
-- Tam pytest arka planda (birleşme sonrası).
+- Birleşme sonrası main tam pytest: 7 hata, hepsi tests/security (veri/egitim düzeltmeleri strict xfail→XPASS + sft_package sözleşmesi) → guvenlik tur 2 içinde. mimari LR taraması (3 LR × 100 adım, ~22 dk, 17:31).
 
 ## Döngü V5.1 SFT — Tur 1 (2026-12-26 16:40)
 - mimari 07a3a3f incelendi (Codex: 3 P2, curriculum raporlama) + tests/train geçti → main'e birleşti (94c3f3e). P2'ler mimari'ye gönderildi.
