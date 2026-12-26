@@ -78,6 +78,7 @@
 - 21:55 guvenlik tur 6 BİRLEŞTİ: SEC-27..35 (9 strict xfail; mimari 27-34, bilis 35) + test süresi: tam pytest 12m25s, en yavaş 3 test %46 (_make_task tekil döngü). mimari'ye SEC-27..34 iletildi. Lider: pyproject 'slow' işareti. guvenlik tur 7: test hızlandırma (hedef <7 dk, kapsam azaltma yok).
 - 22:00 bilis tur 6 BİRLEŞTİ: eval.dialog sınır alt kümeleri (bilmiyorum n=50, yersiz_ret n=50, Wilson GA) + eval/sft_seams.py (16 kural) → dikiş oranı batch_004 %45, 005 %98, 006 %89, 007 %7,8, 008 %2,7, pilot %0. KARAR: batch_005/006 (v3 paketleri) eğitimde KULLANILMASIN; v4/v5 (007+008+) kullanılır. bilis tur 7: SEC-35 + v7_pools dikişleri; mimari'ye ek uyumsuzluğu (ünsüz sertleşmesi) eklendi.
 - SIRADAKİ (guvenlik): notebooks/07_kalliope_sft.ipynb v2 (dikişli 005/006) gösteriyor → kullanımdan kaldır/defter 12'ye yönlendir. egitim: sft_round2 v5 paketleri gelince ROLES v5'e.
+- 22:05 Codex 02:19'a kadar KAPALI (egitim tur 3 mesajı limitte düştü; veri'de yarım sft_package.py değişikliği commit edilmeden duruyor — guvenlik yeniden yapıyor, veri dalındaki yarım değişiklik birleştirilmeyecek). egitim P1'leri → bilis, veri P1'leri → guvenlik. guvenlik tur 7 (test 6m14s) BİRLEŞTİ.
 - Kalan: (mimari, TcpTransport allow_remote); Codex 21:18 sonrası: 5 dal için geriye dönük `ekip incele`; veri: sft_gen v7 (batch_005 3 kategori).
 
 ## Döngü V5.1 SFT — Tur 2 (2026-12-26 17:10)
