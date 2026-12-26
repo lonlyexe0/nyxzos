@@ -50,6 +50,12 @@
 - 22.12 sabah: main 1136 test. Birleşenler: P1.3 SFT (mimari; tek şablon format_chat, taban koruma, pilot 30 model-taslak → insan onayı olmadan eğitime girmez), sft_mix + parquet çok kaynaklı karışım + eval_v5 ≥1000 (veri), eval/chain + araçlı/araçsız + Urania --seed/Wilson (egitim). V4 diyalog tabanı: EM %0, F1 0,022, döngü %8. Tur 5: mimari P2.1 zincir beyin; veri Mnemosyne v2; egitim yönetim paneli arka ucu. E22 (toplama+çıkarma ≤5 bsm) koşuyor.
 - Deneyler: E20b karışık işlem+Abacus/NoPE: 3 bsm toplama %96,2, çıkarma %92,2, bölme %76,2, çarpma %2,6. E18 olumsuz (6 bsm %14,8); E19 yalnız çarpma 2/3 bsm %17/%2,4; E20 karışık işlem + Abacus/NoPE/ters işlenen koşuyor.
 
+## Döngü V5.1 SFT — Tur 2 (2026-12-26 17:10)
+- Tur 1 birleşti: mimari (P2 + 2 kırık test kök neden: user_memory önce-işaretle sırası + safe_expr RCE/DoS), bilis (N=200 kuralı; batch_005 11/14, batch_006 14/14 GEÇTİ; units ReDoS; eval.dialog şablon testi), guvenlik (005/006 audit, pilot istisnası, son kapı, xfail durum testi), veri+egitim (Codex 21:18'e kadar KOTA DOLU; yarım iş testleri geçti, lider commit etti). `ekip incele` de Codex → kota açılınca 5 dal için geriye dönük incele.
+- Sahip 16:50: pilot DAHİL (istisna + manifest payı + ablasyon) → guvenlik/veri'ye iletildi.
+- Tur 2 gönderilen: guvenlik (sft_package pilot payı + --with/--no-pilot, gerçek yerel paket v2_pilot/v2_nopilot ≥3.000, Colab sft2 defteri); bilis (ablasyon karşılaştırma aracı, eval-set örtüşme 0 testi, batch_005 3 kategori tanısı); mimari (Mac MPS SFT ablasyonu kalliope_v5_27500, ≤30 dk, [ÖLÇÜLDÜ] tablo). veri/egitim: kota bekliyor (21:18).
+- Tam pytest arka planda (birleşme sonrası).
+
 ## Döngü V5.1 SFT — Tur 1 (2026-12-26 16:40)
 - mimari 07a3a3f incelendi (Codex: 3 P2, curriculum raporlama) + tests/train geçti → main'e birleşti (94c3f3e). P2'ler mimari'ye gönderildi.
 - main tam pytest: 2 kırık (önceden de kırık, 5e4e1dc'de doğrulandı): test_conversation_memory::test_new_statement_marks_old_conflicting, test_kalliope27_fixes::test_recall_from_conversation_memory_and_history → mimari.
