@@ -78,12 +78,23 @@ def test_seed_comparison_rejects_mixed_evaluation_ids(tmp_path):
     assert "evaluation_id" in report["urania"]["reason"]
 
 
-def test_compare_runs_adds_family_transfer_and_primitive_subset_scores(tmp_path):
+def test_compare_runs_adds_family_transfer_and_primitive_subset_scores(tmp_path, monkeypatch):
+    from nyxzos.collect import code_tasks
+
     run = tmp_path / "E38a"
     _write_heph(run)
     summary_path = run / "ozet.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
-    tasks = [_make_task(index, 21) for index in range(3000)]
+    # 3000 görevi tekil _make_task yerine toplu pyrun (_make_tasks) ile bir kez üretip
+    # compare_runs içindeki aynı (index, 21) çağrılarını birebir aynı doğrulanmış kayıtla besle.
+    tasks = code_tasks._make_tasks(range(3000), 21)
+    cached = {(index, 21): task for index, task in enumerate(tasks)}
+    orig_make_task = code_tasks._make_task
+    monkeypatch.setattr(
+        code_tasks,
+        "_make_task",
+        lambda index, seed: cached[(index, seed)] if (index, seed) in cached else orig_make_task(index, seed),
+    )
     train, _, _, family_heldout, _ = split_tasks_v5(tasks)
     summary["train"] = {"family_ids": sorted({task["family_id"] for task in train})}
     summary_path.write_text(json.dumps(summary), encoding="utf-8")
