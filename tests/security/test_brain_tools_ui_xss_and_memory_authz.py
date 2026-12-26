@@ -179,10 +179,6 @@ def test_units_parser_valid_and_short_invalid_units_fast():
     assert parse_physical_unit("m/s/s") is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P2 ReDoS]: eval/units.py parse_physical_unit len>48 kontrolünü _normalize_unit_expr SONRASINDA yapıyor; re.sub(r'\\s*/\\s*', ...) O(N²) geri izleme üretiyor",
-)
 def test_finding_units_parser_resists_quadratic_whitespace_redos():
     # 20.000 boşluklu girdi erken uzunluk sınırı veya doğrusal normalleştirme ile < 50 ms'de reddedilmeli
     payload = "m" + (" " * 20_000) + "s"
