@@ -289,6 +289,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-resume", action="store_true")
     ap.add_argument("--fresh", action="store_true",
                     help="çıktı dizininde önceki koşu izi var ama geçerli checkpoint yokken BİLEREK sıfırdan başla")
+    ap.add_argument("--trainable-top-layers", type=int, default=None, metavar="N",
+                    help="SFT unutma düzenlileştirmesi: yalnız en üst N blok + son norm eğitilir (train.regularize)")
+    ap.add_argument("--kl-to-base", type=float, default=0.0, metavar="L",
+                    help="SFT unutma düzenlileştirmesi: kayba L·KL(taban‖model) ekle (taban = --init-from)")
     ap.add_argument("--divergence", choices=("raise", "rollback"), default="raise",
                     help="art arda sonlu olmayan adım / val sıçramasında: dur (raise) veya son sağlam nesle dön")
     ap.add_argument("--rand-pos-offset", type=int, default=None, metavar="K",
@@ -636,7 +640,8 @@ def main(argv: list[str] | None = None) -> int:
                         run_meta=run_meta, on_checkpoint=uploader.on_checkpoint if uploader else None,
                         setup_metrics=setup_metrics, fresh=args.fresh, divergence=args.divergence,
                         fsdp=args.fsdp, reshard=args.fsdp_reshard,
-                        growth_trial_hook=eval_suite_hook)
+                        growth_trial_hook=eval_suite_hook,
+                        trainable_top_layers=args.trainable_top_layers, kl_to_base=args.kl_to_base)
     finally:
         upload_ok = True
         if uploader is not None:

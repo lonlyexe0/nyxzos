@@ -109,8 +109,9 @@ def remember(store, facts: list[UserFact], *, turn: str | None = None) -> list[d
                               "supersedes": conflicts})
         for r in same:
             store.update_record(r["id"], verification_status="celiskili", confidence=min(r["confidence"], 0.2))
-        if same:  # yeni beyan eskiyi geçersiz kılar: store sayısal/olumsuzluk kuralıyla işaretlediyse geri al
-            store.update_record(rid, verification_status="dogrulanmadi", confidence=USER_CONFIDENCE)
+        # Yeni beyan her zaman etkin kalır: store, eski (etkin ya da zaten 'celiskili', ör. etkin kayıt silinmişse)
+        # kayıtlarla durum/sayı/olumsuzluk farkını çelişki sayıp yeni kaydı işaretlemiş olabilir → geri al.
+        store.update_record(rid, verification_status="dogrulanmadi", confidence=USER_CONFIDENCE)
         done.append({"id": rid, "subject": f.subject, "action": "kaydedildi", "conflicts": conflicts})
     return done
 

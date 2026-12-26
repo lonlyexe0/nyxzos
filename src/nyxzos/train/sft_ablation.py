@@ -141,7 +141,8 @@ def prepare_data(data: Path, base: Path, out: Path, *, seed: int = 42, val_ratio
 
 # ------------------------------------------------------------------ eğitim kolu
 def train_arm(base: Path, shard: Path, run: Path, *, lr: float, steps: int, replay: Path | None,
-              replay_ratio: float = 0.20, device: str = "mps", training: dict | None = None) -> dict:
+              replay_ratio: float = 0.20, device: str = "mps", training: dict | None = None,
+              trainable_top_layers: int | None = None, kl_to_base: float = 0.0) -> dict:
     from nyxzos.train.__main__ import main as train_main
 
     base, shard, run = base.resolve(), shard.resolve(), run.resolve()
@@ -156,6 +157,10 @@ def train_arm(base: Path, shard: Path, run: Path, *, lr: float, steps: int, repl
     argv = ["--config", str(cfg_path), "--sft", "--steps", str(steps), "--device", device]
     if replay is not None and replay_ratio > 0:
         argv += ["--sft-replay-data", str(replay), "--sft-replay-ratio", str(replay_ratio)]
+    if trainable_top_layers is not None:
+        argv += ["--trainable-top-layers", str(trainable_top_layers)]
+    if kl_to_base > 0:
+        argv += ["--kl-to-base", str(kl_to_base)]
     t0 = time.perf_counter()
     rc = train_main(argv)
     if rc not in (0, None):
@@ -164,7 +169,8 @@ def train_arm(base: Path, shard: Path, run: Path, *, lr: float, steps: int, repl
     vals = [r["val_loss"] for r in log if "val_loss" in r]
     losses = [r["loss"] for r in log if "loss" in r]
     rep = {"run": str(run), "lr": lr, "steps": steps, "replay": str(replay) if replay else None,
-           "replay_ratio": replay_ratio if replay else 0.0, "training": tr, "seconds": time.perf_counter() - t0,
+           "replay_ratio": replay_ratio if replay else 0.0, "training": tr,
+           "trainable_top_layers": trainable_top_layers, "kl_to_base": kl_to_base, "seconds": time.perf_counter() - t0,
            "sft_val_loss_first": vals[0] if vals else None, "sft_val_loss_last": vals[-1] if vals else None,
            "train_loss_last": losses[-1] if losses else None}
     (run / "ablation_train.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
@@ -290,6 +296,9 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--replay", type=Path, default=None)
         p.add_argument("--device", default="mps")
         p.add_argument("--no-eval", action="store_true")
+        p.add_argument("--replay-ratio", type=float, default=0.20)
+        p.add_argument("--trainable-top-layers", type=int, default=None)
+        p.add_argument("--kl-to-base", type=float, default=0.0)
     p = sub.add_parser("eval")
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
@@ -304,7 +313,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(self_replay(a.base, a.out, n=a.n, length=a.length, device=a.device), ensure_ascii=False))
     elif a.cmd in ("speed", "arm"):
         shard = prepare_data(a.data, a.base, a.out / f"data_{a.data.name}")
-        rep = train_arm(a.base, shard, a.out / a.name, lr=a.lr, steps=a.steps, replay=a.replay, device=a.device)
+        rep = train_arm(a.base, shard, a.out / a.name, lr=a.lr, steps=a.steps, replay=a.replay, device=a.device,
+                        replay_ratio=a.replay_ratio, trainable_top_layers=a.trainable_top_layers,
+                        kl_to_base=a.kl_to_base)
         if a.cmd == "speed":
             log = [json.loads(x) for x in (a.out / a.name / "log.jsonl").read_text(encoding="utf-8").splitlines()]
             st = [r["step_time_ms"] for r in log if "step_time_ms" in r]

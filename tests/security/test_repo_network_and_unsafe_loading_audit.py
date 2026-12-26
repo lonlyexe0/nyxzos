@@ -161,10 +161,6 @@ def test_runtime_network_inventory_is_bounded_and_pandora_ui_default_safe():
         assert pkg not in pyproject_text
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BULGU [P2 Açık Uzak Ağ Bayrağı Eksik]: world/protocol.py TcpTransport(host=...) allow_remote=False varsayılan koruması olmadan 127.0.0.1 dışı hosta bağlanmayı deniyor",
-)
 def test_finding_tcp_transport_requires_explicit_opt_in_for_non_loopback_hosts():
     conftest = _get_conftest_module()
     # TcpTransport uzak bir adrese açık `allow_remote=True` olmadan ValueError/PermissionError ile engel koymalı;

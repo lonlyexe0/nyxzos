@@ -2089,19 +2089,24 @@ class CodeTaskStream(CurriculumProblemStream):
         self.B, self.T, self.seed = batch_size, seq_len, seed
         self.n = 0
 
+    @staticmethod
+    def task_key(t: dict):
+        """Tekilleştirme anahtarı: görev kimliği (t['id']); yoksa nesne kimliği (kopyalar ayrı sayılır)."""
+        return ("id", t["id"]) if t.get("id") is not None else ("obj", id(t))
+
     def trained_tasks(self) -> list[dict]:
-        """Herhangi bir aşamada eğitime GİREN görevler (kimliğe göre tekil; aşamalar alt küme olabilir)."""
+        """Herhangi bir aşamada eğitime GİREN görevler (görev kimliğine göre tekil; aşamalar alt küme olabilir)."""
         seen, out = set(), []
         for st in self.kept_tasks:
             for t in st:
-                if id(t) not in seen:
-                    seen.add(id(t))
+                if self.task_key(t) not in seen:
+                    seen.add(self.task_key(t))
                     out.append(t)
         return out
 
     def dropped_report(self) -> dict:
         """Uzunluk süzgecinde atılanlar: tekil toplam (aşamalar çakışsa da bir kez) + aşama başına ayrı."""
-        uniq = {id(t) for st in self.dropped_tasks for t in st}
+        uniq = {self.task_key(t) for st in self.dropped_tasks for t in st}
         return {"toplam": len(uniq), "asama": list(self.dropped)}
 
 

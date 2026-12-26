@@ -22,14 +22,6 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 # --------------------------------------------------------------------------- mimari (12eb462)
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P1 — mimari] src/nyxzos/orchestrator/safe_expr.py:175-189: "
-        "power() sayısal üs dalında iç içe üs kulesini (base.has(Pow)) ve float taşmasını engellemiyor; "
-        "'((((h+1)**64)**64)**64)' -> (h+1)**262144 üretip chain.tool_evaluate'i kilitliyor."
-    ),
-)
 def test_finding_safe_expr_numeric_power_tower_bypasses_exponent_and_float_bounds():
     from nyxzos.orchestrator.safe_expr import SafeExprError, parse_safe
 
@@ -39,14 +31,6 @@ def test_finding_safe_expr_numeric_power_tower_bypasses_exponent_and_float_bound
         parse_safe("((10.0)**64)**64", allow_symbols=False)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P1 — mimari] src/nyxzos/orchestrator/safe_expr.py:196-202: "
-        "atom() '.' içeren sayı sabitlerinde len(val) > 80 ve self.check() (MAX_BITS=256, |v|<=10^30) "
-        "kontrollerini atlayarak 1001-bit Rational üretiyor."
-    ),
-)
 def test_finding_safe_expr_decimal_literal_bypasses_length_and_bit_limits():
     from nyxzos.orchestrator.safe_expr import SafeExprError, parse_safe
 
@@ -56,14 +40,6 @@ def test_finding_safe_expr_decimal_literal_bypasses_length_and_bit_limits():
         parse_safe("9" * 200 + ".5", rational=True, allow_symbols=False)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P2 — mimari] src/nyxzos/orchestrator/user_memory.py:93-112: "
-        "remember() yeni beyanı yalnız `if same:` (etkin kayıt varsa) dogrulanmadi'ya geri alıyor; "
-        "etkin kayıt silinip yalnız eski 'celiskili' kayıt kalınca sonraki yeni beyan da kalıcı 'celiskili' olur."
-    ),
-)
 def test_finding_user_memory_remember_poisons_new_fact_after_deleting_active_record(tmp_path: Path):
     from nyxzos.memory.store import MemoryStore
     from nyxzos.orchestrator.user_memory import active_user_records, extract_user_facts, recall_answer, remember
@@ -85,14 +61,6 @@ def test_finding_user_memory_remember_poisons_new_fact_after_deleting_active_rec
         store.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P2 — mimari] src/nyxzos/train/recipes.py:2093-2106: "
-        "CodeTaskStream.trained_tasks() ve dropped_report() görev kimliği (t['id']) yerine "
-        "Python nesne adresi id(t) ile tekilleştiriyor; aşamalar arasında kopyalanan aynı görev iki kez sayılıyor."
-    ),
-)
 def test_finding_code_task_stream_dedups_by_object_identity_instead_of_task_id():
     from nyxzos.common.interfaces import ByteTokenizer
     from nyxzos.train.recipes import CodeTaskStream

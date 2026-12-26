@@ -23,44 +23,8 @@ SECURITY_TESTS_DIR = Path(__file__).resolve().parent
 _TARGET_LINE_RE = re.compile(r"^(?P<path>[^:]+):(?P<start>\d+)(?:-(?P<end>\d+))?$")
 
 # Kalan tüm `xfail(strict=True)` bulgularının tek kanonik envanteri (dosya:satır + sahip görev)
-# Not: SEC-01..08 ve SEC-10..15 düzeltilerek kalıcı regresyon testine terfi etti; SEC-09 + Tur 4 inceleme (SEC-16..26) açık.
+# Not: SEC-01..18 ve SEC-26 düzeltilerek kalıcı regresyon testine terfi etti (SEC-09/16/17/18/26: mimari tur 3); SEC-19..25 açık.
 XFAIL_FINDINGS: tuple[dict[str, Any], ...] = (
-    {
-        "id": "SEC-09",
-        "severity": "P2",
-        "owner": "mimari",
-        "targets": ("src/nyxzos/world/protocol.py:212-218",),
-        "test_file": "tests/security/test_repo_network_and_unsafe_loading_audit.py",
-        "test_name": "test_finding_tcp_transport_requires_explicit_opt_in_for_non_loopback_hosts",
-        "summary": "TcpTransport 127.0.0.1 dışı uzak host bağlantısı için açık allow_remote=False koruması yok",
-    },
-    {
-        "id": "SEC-16",
-        "severity": "P1",
-        "owner": "mimari",
-        "targets": ("src/nyxzos/orchestrator/safe_expr.py:175-189",),
-        "test_file": "tests/security/test_tur1_code_review_findings.py",
-        "test_name": "test_finding_safe_expr_numeric_power_tower_bypasses_exponent_and_float_bounds",
-        "summary": "safe_expr.power sayısal üs kulesinde MAX_ABS_EXP ve float 10^30 tavanını atlıyor (tool_evaluate DoS)",
-    },
-    {
-        "id": "SEC-17",
-        "severity": "P1",
-        "owner": "mimari",
-        "targets": ("src/nyxzos/orchestrator/safe_expr.py:196-202",),
-        "test_file": "tests/security/test_tur1_code_review_findings.py",
-        "test_name": "test_finding_safe_expr_decimal_literal_bypasses_length_and_bit_limits",
-        "summary": "safe_expr.atom ondalık sabitlerde len>80 ve check() (MAX_BITS=256) denetimini atlıyor",
-    },
-    {
-        "id": "SEC-18",
-        "severity": "P2",
-        "owner": "mimari",
-        "targets": ("src/nyxzos/orchestrator/user_memory.py:93-112",),
-        "test_file": "tests/security/test_tur1_code_review_findings.py",
-        "test_name": "test_finding_user_memory_remember_poisons_new_fact_after_deleting_active_record",
-        "summary": "user_memory.remember etkin kayıt silindikten sonra yeni beyanı eski celiskili kayıt yüzünden celiskili bırakıyor",
-    },
     {
         "id": "SEC-19",
         "severity": "P1",
@@ -131,15 +95,6 @@ XFAIL_FINDINGS: tuple[dict[str, Any], ...] = (
         "test_file": "tests/security/test_tur1_code_review_findings.py",
         "test_name": "test_finding_synth_math_step_value_rejects_valid_unary_plus",
         "summary": "synth_math._step_value regex '+' kabul ederken AST ziyaretçisi ast.UAdd'ı reddediyor",
-    },
-    {
-        "id": "SEC-26",
-        "severity": "P2",
-        "owner": "mimari",
-        "targets": ("src/nyxzos/train/recipes.py:2093-2106",),
-        "test_file": "tests/security/test_tur1_code_review_findings.py",
-        "test_name": "test_finding_code_task_stream_dedups_by_object_identity_instead_of_task_id",
-        "summary": "CodeTaskStream.trained_tasks/dropped_report görev id'si yerine Python id(t) ile tekilleştiriyor",
     },
 )
 
