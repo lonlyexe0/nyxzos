@@ -21,15 +21,6 @@ import pytest
 
 
 # --------------------------------------------------------------------------- mimari: regularize / loop
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P1 — mimari] src/nyxzos/train/regularize.py:55-66, src/nyxzos/train/loop.py:303-339: "
-        "accumulate_step birleşik loss=(ce + coef*kl) değerini asistan hedef sayısı (n/total_n) ile ağırlıklandırıyor; "
-        "KL ise PAD olmayan tüm girdi konumları üzerinden ortalandığı için grad_accum>1 tek büyük batch'le uyuşmuyor "
-        "(max_grad_diff≈0.25) ve 0 asistan tokenlı mikro-batch'te KL tamamen atlanıyor."
-    ),
-)
 def test_finding_kl_to_base_grad_accum_diverges_from_single_batch():
     import torch
     from nyxzos.common.config import ModelConfig
@@ -68,14 +59,6 @@ def test_finding_kl_to_base_grad_accum_diverges_from_single_batch():
     assert max_grad_diff < 1e-4, f"grad_accum KL sapması çok büyük: {max_grad_diff:.6f}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P1 — mimari] src/nyxzos/train/regularize.py:48-50, src/nyxzos/train/loop.py:514-518,713-715: "
-        "(1) attach_kl_to_base coef=inf değerini kabul edip ilk adımda NaN kayıp üretiyor; "
-        "(2) loop.py train_options'a kl_to_base=0.0 yazmadığı için devamda (resume) 0.0 -> 0.2 değişikliği sessizce kabul ediliyor."
-    ),
-)
 def test_finding_kl_to_base_accepts_inf_coef_and_allows_silent_enable_on_resume(tmp_path: Path):
     import torch
     from nyxzos.common.config import ModelConfig, TrainConfig
@@ -101,14 +84,6 @@ def test_finding_kl_to_base_accepts_inf_coef_and_allows_silent_enable_on_resume(
 
 
 # --------------------------------------------------------------------------- mimari: sft_ablation
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P1 — mimari] src/nyxzos/train/sft_ablation.py:113-128: "
-        "prepare_data aynı out dizininde farklı veriyle çağrıldığında eski out/shard önbelleğini "
-        "parmak izi doğrulamadan sessizce geri döndürüyor."
-    ),
-)
 def test_finding_sft_ablation_prepare_data_returns_stale_shard_cache(tmp_path: Path):
     from nyxzos.common.interfaces import ByteTokenizer
     from nyxzos.train.sft_ablation import prepare_data
@@ -135,14 +110,6 @@ def test_finding_sft_ablation_prepare_data_returns_stale_shard_cache(tmp_path: P
     assert idx2["total_tokens"] != idx1["total_tokens"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P2 — mimari] src/nyxzos/train/sft_ablation.py:72-101: "
-        "self_replay n=1 verildiğinde n_val=max(1, round(val_frac*1))=1 yüzünden boş (0 satırlı) train Parquet yazıyor "
-        "ve kısa/EOS çıktılarda while döngüsünde üst-deneme sınırı bulunmuyor."
-    ),
-)
 def test_finding_sft_ablation_self_replay_n1_writes_empty_train_split(tmp_path: Path):
     import pyarrow.parquet as pq
     import torch
@@ -172,14 +139,6 @@ def test_finding_sft_ablation_self_replay_n1_writes_empty_train_split(tmp_path: 
 
 
 # --------------------------------------------------------------------------- mimari: sft_diagnose
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P2 — mimari] src/nyxzos/train/sft_diagnose.py:24,35,41-52,110-115: "
-        "w.lower() Türkçe 'İ' harfini 'i\\u0307' yaptığından prompt_word_recall 'İstanbul'da' eşleşmesini kaçırıyor "
-        "(0.333 yerine 0.667 olmalı) ve _WORD tipografik kesme '’' işaretini tanımıyor."
-    ),
-)
 def test_finding_sft_diagnose_turkish_i_recall_and_typographic_apostrophe():
     from nyxzos.train import sft_diagnose as D
 
@@ -190,14 +149,6 @@ def test_finding_sft_diagnose_turkish_i_recall_and_typographic_apostrophe():
 
 
 # --------------------------------------------------------------------------- mimari: sft_gen v8 & v8_pools
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P1 — mimari] src/nyxzos/data/sft_gen/__init__.py:415-429: "
-        "_unknown() içinde prompts[5] ('... saat kaçta eve döneceğim?') için kinds[5] 'gecmis' yerine 'hava' "
-        "yazılmış; batch_008'de 31 kayıt eve dönüş saati sorusuna hava durumu/meteoroloji gerekçesi veriyor."
-    ),
-)
 def test_finding_sft_gen_v8_unknown_return_home_question_answered_with_weather():
     from nyxzos.data.sft_gen import _unknown
 
@@ -211,14 +162,6 @@ def test_finding_sft_gen_v8_unknown_return_home_question_answered_with_weather()
     assert bad == [], f"eve dönüş saati sorusuna hava durumu cevabı verildi ({len(bad)}/60): {bad[0]}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P1 — mimari] src/nyxzos/data/sft_gen/v8_pools.py:54-64: "
-        "_UNIT_OPEN[3] sabit '{Small} birimini {big} birimine çevirirken' kullandığından metre -> santimetre "
-        "(mode=1) sorusunda ters dönüşüm yönü ('Santimetre birimini metre birimine çevirirken') üretiyor."
-    ),
-)
 def test_finding_sft_gen_v8_units_metre_to_cm_prints_reversed_direction():
     from nyxzos.data.sft_gen import _units
 
@@ -231,14 +174,6 @@ def test_finding_sft_gen_v8_units_metre_to_cm_prints_reversed_direction():
     assert bad == [], f"metre->cm sorusunda ters yön açıklaması ({len(bad)}/100): {bad[0]}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BULGU [P2 — mimari] src/nyxzos/data/sft_gen/__init__.py:797-801: "
-        "_question_variant(form='devrik') yalnız [?!…]+$ sildiği için nokta ('.') ile biten sorularda "
-        "'soruyorum., sence?' biçiminde bozuk noktalama üretiyor (batch_008'de 476 kayıt)."
-    ),
-)
 def test_finding_sft_gen_v8_question_variant_devrik_creates_period_comma():
     from nyxzos.data.sft_gen import _question_variant
 

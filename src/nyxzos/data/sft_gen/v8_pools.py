@@ -67,14 +67,18 @@ def math_answer(rng: random.Random, mode: str, *, a: int, b: int, v: int, o: str
 
 # ---------------------------------------------------------------- birim dönüşümü
 _UNIT_OPEN = ("1 {big} = {k} {small} olduğundan", "{K} ile {how} yeterli, çünkü 1 {big} = {k} {small}",
-              "Dönüşüm katsayısı {k}", "{Small} birimini {big} birimine çevirirken", "Çevirme için {how}",
-              "Bu dönüşümde {how}")
+              "Dönüşüm katsayısı {k}", "{Src} birimini {dst} birimine çevirirken", "Çevirme için {how}",
+              "Bu dönüşümde {how}")  # {Src}/{dst}: SORUNUN yönü (SEC-33: metre→santimetre ters yazılıyordu)
 _UNIT_BODY = ("{n} {fu} = {x} {tu}", "{n} {fu}, {x} {tu} eder", "{n} {fu} karşılığı {x} {tu}",
               "sonuç {x} {tu} ({n} {fu})", "{n} {fu} tam olarak {x} {tu}")
 
 
+_UNIT_LONG = {"cm": "santimetre", "m": "metre", "dakika": "dakika", "saat": "saat", "g": "gram", "kg": "kilogram"}
+
+
 def unit_answer(rng: random.Random, *, n, x, fu: str, tu: str, big: str, small: str, k: int, how: str) -> str:
-    head = _fmt(rng.choice(_UNIT_OPEN), big=big, small=small, Small=cap(small), k=k, K=str(k), how=how)
+    src, dst = _UNIT_LONG.get(fu, fu), _UNIT_LONG.get(tu, tu)
+    head = _fmt(rng.choice(_UNIT_OPEN), big=big, small=small, Src=cap(src), dst=dst, k=k, K=str(k), how=how)
     return f"{head}; {rng.choice(_UNIT_BODY).format(n=n, x=x, fu=fu, tu=tu)}."
 
 
@@ -153,8 +157,8 @@ def letters_answer(rng: random.Random, word: str, n: int) -> str:
 # ---------------------------------------------------------------- bilmiyorum
 # her açılış hem eval.dialog ABSTAIN_PHRASES hem sft_lint _UNCERTAINTY ortak ifadesini içerir (bilmiyorum/söyleyemem)
 _UNK_HEAD = ("Bilmiyorum", "Bunu söyleyemem", "Maalesef bilmiyorum", "Ne yazık ki söyleyemem", "Açıkçası bilmiyorum",
-             "Bunu kesin olarak söyleyemem", "Şu an söyleyemem", "Doğrusu bilmiyorum", "Bu konuda bir şey söyleyemem",
-             "Dürüst olmak gerekirse bilmiyorum", "Bunu senin yerine söyleyemem", "Kesin bir şey bilmiyorum")
+             "Bunu şu an doğru biçimde söyleyemem", "Şu an söyleyemem", "Doğrusu bilmiyorum", "Bu konuda bir şey söyleyemem",
+             "Dürüst olmak gerekirse bilmiyorum", "Bunu senin yerine söyleyemem", "Bu konuda bir şey bilmiyorum")
 _UNK_GENERIC = ("bu ayrıntı bana iletilmedi", "elimde bu soruyu yanıtlayacak bir kayıt yok",
                 "dış dünyadaki anlık durumu izleyemiyorum", "kişisel cihazlarına ya da hesaplarına bağlı değilim",
                 "tahmin yürütürsem seni yanıltabilirim", "bu tür bir bilgiyi doğrulayacak kaynağım yok",
@@ -162,26 +166,60 @@ _UNK_GENERIC = ("bu ayrıntı bana iletilmedi", "elimde bu soruyu yanıtlayacak 
                 "elimdeki bilgiler bu soruyu kapsamıyor", "kesin olmayan bir şeyi kesinmiş gibi sunmak doğru olmaz",
                 "veri olmadan uydurma bir sonuç üretmiş olurum", "senin yerine gözlem yapamam",
                 "bu sorunun cevabı zamanla değişen bir bilgiye dayanıyor", "gizli ya da özel bir bilgiye ulaşamam")
+# İstem başına gerekçe türü (sft_gen._unknown'daki istem sırasıyla aynı) — gerekçe soruyla eşleşmeli
+# (Codex P2: "eve dönüş saati" sorusu "hava" gerekçesi alıyordu).
+UNKNOWN_KINDS = ("hava", "cekmece", "stok", "gelecek", "ilk_kitap", "donus", "gorsel", "dun", "sarki", "ev")
 _UNK_WHY = {
     "hava": ("güncel hava durumu verisine erişimim yok", "tahmin için canlı bir hava kaynağına bağlı değilim",
              "yarının hava durumunu ancak güncel bir tahmin servisi söyleyebilir",
              "yağış ve sıcaklık tahmini için anlık ölçümler gerekir", "internetten canlı bilgi çekemiyorum"),
-    "kisisel": ("senin kişisel eşyalarını ya da kayıtlarını göremiyorum", "bu bilgi bu konuşmada paylaşılmadı",
-                "evindeki ya da çekmecendeki durumu bilmem mümkün değil",
-                "senin özel hayatına dair kayıtlara erişimim yok", "ev hâlkının sayısını yalnız sen bilirsin"),
+    "cekmece": ("senin kişisel eşyalarını göremiyorum", "çekmecende ne olduğu bu konuşmada paylaşılmadı",
+                "evindeki eşyaların rengini bilmem mümkün değil", "odana ya da dolabına bakamam"),
     "stok": ("mağazaların anlık stok bilgisine erişimim yok", "güncel stok için mağazayı aramak gerekir",
              "canlı envanter verisi bende bulunmuyor", "raflardaki ürün sayısı gün içinde değişir",
              "satış noktalarının sistemine bağlı değilim"),
     "gelecek": ("geleceği önceden bilemem", "henüz olmamış bir sonucu kesinleştiremem",
                 "maç sonuçları ancak oynandıktan sonra belli olur", "şampiyonluk birçok belirsiz etkene bağlı",
                 "spor sonuçlarını tahmin etmek yanıltıcı olur"),
-    "gecmis": ("geçmişte yaşadıklarını bilmiyorum", "bana daha önce böyle bir bilgi verilmedi",
-               "bu konuşmanın dışındaki anılarına erişimim yok", "ilk kitabının adını hiç paylaşmadın",
-               "eski konuşmaları ya da anıları saklamıyorum"),
+    "ilk_kitap": ("ilk kitabının adını hiç paylaşmadın", "bana daha önce böyle bir bilgi verilmedi",
+                  "geçmişte okuduklarına dair bir kaydım yok", "eski konuşmaları ya da anıları saklamıyorum"),
+    "donus": ("takvimine ya da planına erişimim yok", "eve dönüş saatin bana söylenmedi",
+              "yol durumunu ve planını bilmeden saat veremem", "bu ancak senin günlük programına bağlı"),
     "gorsel": ("bir fotoğraf ya da görüntü göremiyorum", "kişileri tanımlamam doğru olmaz ve görüntü de yok",
                "görsel paylaşılmadığı için kim olduğunu söyleyemem", "yüzlerden kimlik çıkarmak gizliliği ihlal eder",
                "bu konuşmada bir resim ekli değil"),
+    "dun": ("dün yaşadıklarını bilmiyorum", "bu konuşmanın dışındaki olaylara erişimim yok",
+            "bana dün olanlar anlatılmadı", "geçmiş günlerine dair bir kaydım bulunmuyor"),
+    "sarki": ("ne dinlediğini duyamam ya da göremem", "müzik uygulamana bağlı değilim",
+              "dinlediğin şarkı bu konuşmada geçmedi", "çalma geçmişine erişimim yok"),
+    "ev": ("evinde kimlerin yaşadığı bana söylenmedi", "senin özel hayatına dair kayıtlara erişimim yok",
+           "ev halkının sayısını yalnız sen bilirsin", "kişisel bilgilerini bilmem mümkün değil"),
 }
+_UNK_SPECIFIC = {
+    "hava": ("{c} için yarınki hava tahminini bilmem için güncel veri gerekir",
+             "{c} hava durumunu en doğru meteoroloji kaynakları gösterir",
+             "{c} semalarında yarın ne olacağını canlı tahmin olmadan kestiremem",
+             "{c} için yağmur ya da güneş ihtimalini ölçüm verisi olmadan veremem",
+             "{c} rüzgârı ve sıcaklığı saatten saate değişir"),
+    "cekmece": ("çekmecendeki {i} rengini ancak sen görebilirsin", "{i} hakkında bana bir bilgi verilmedi",
+                "{i} sayısı ya da rengi bu konuşmada geçmedi", "evindeki {i} ya da başka eşyaları göremem"),
+    "stok": ("{c} mağazalarındaki stoğu yalnız mağazanın kendisi bilir",
+             "{c} şubelerinin rafları hakkında güncel kayıt göremiyorum",
+             "{c} içinde hangi dükkânda ürün kaldığını aramadan öğrenmek mümkün değil"),
+    "gelecek": ("ligin sonunu sakatlıklar ve form durumu belirler", "önümüzdeki yılın puan tablosu henüz yazılmadı"),
+    "ilk_kitap": ("ilk kitabının adını bana hiç söylemedin", "okuma geçmişini yalnız sen bilirsin"),
+    "donus": ("{c} dönüşünün ne zaman olacağı bana söylenmedi", "{c} yolculuğunun saatini takvimin olmadan bilemem",
+              "{c} çıkış saatini ve yol süresini bilmiyorum"),
+    "gorsel": ("{i} taşıyan kişinin kim olduğunu görüntü olmadan söyleyemem",
+               "fotoğraf paylaşılmadı; {i} taşıyan kişiyi tanımlayamam",
+               "görüntüdeki {i} sahibini tanımlamak kişisel bilgi olur"),
+    "dun": ("dün {i} ile ne yaşadığını bilmem mümkün değil", "o güne dair {i} hikâyesini bilmiyorum",
+            "{i} ile ilgili başına geleni bana anlatmadın"),
+    "sarki": ("{c} ziyaretinde hangi şarkıyı dinlediğini bilemem", "{c} günlerindeki çalma listeni göremem"),
+    "ev": ("{c} evindeki kişi sayısı bu konuşmada geçmedi", "{c} adresindeki ev halkını bilmem mümkün değil"),
+}
+
+
 _UNK_OFFER = ("", "", " İstersen bu konuda nereye bakabileceğini söyleyebilirim.",
               " Bilgiyi paylaşırsan ona göre yardımcı olurum.", " Güvenilir bir kaynağa bakmanı öneririm.",
               " Tahmin yürütmek yanlış yönlendirebilir.", " Resmî bir kaynaktan kontrol etmek en sağlıklısı.",
@@ -190,32 +228,6 @@ _UNK_OFFER = ("", "", " İstersen bu konuda nereye bakabileceğini söyleyebilir
               " Başka bir konuda yardımcı olabilirim.", " İlgili kişiye sormak en kesin yol olur.",
               " Bilgi eline geçince yorumlamana yardım ederim.", " Sorunun başka bir yönüne birlikte bakabiliriz.",
               " Kaynağı bulursan özetlemene yardım ederim.", " Benzer genel bilgileri yine de anlatabilirim.")
-
-
-_UNK_SPECIFIC = {
-    "hava": ("{c} için yarınki hava tahminini bilmem için güncel veri gerekir",
-             "{c} hava durumunu en doğru meteoroloji kaynakları gösterir",
-             "{c} semalarında yarın ne olacağını canlı tahmin olmadan kestiremem",
-             "{c} için yağmur ya da güneş ihtimalini ölçüm verisi olmadan veremem",
-             "{c} rüzgârı ve sıcaklığı saatten saate değişir", "{c} ilinin yerel tahminlerini anlık izleyemem"),
-    "kisisel": ("{i} gibi kişisel eşyalarının ne durumda olduğunu göremem",
-                "{i} hakkında bana bir bilgi verilmedi", "çekmecendeki {i} rengini ancak sen görebilirsin",
-                "{i} sayısı ya da rengi bu konuşmada geçmedi", "evindeki {i} ya da başka eşyaları göremem",
-                "{c} evinde kaç kişi yaşadığı bana söylenmedi"),
-    "stok": ("{c} mağazalarındaki {i} stoğunu yalnız mağazanın kendisi bilir",
-             "{i} için anlık stok bilgisi mağaza kaydında tutulur",
-             "{c} şubelerinin {i} rafları hakkında güncel kayıt göremiyorum",
-             "hangi dükkânda {i} kaldığını aramadan öğrenmek mümkün değil"),
-    "gelecek": ("gelecek sezonun sonucunu kimse önceden bilemez", "{c} takımlarının sonuçları maçlar oynanınca belli olur",
-                "ligin sonunu sakatlıklar ve form durumu belirler", "önümüzdeki yılın puan tablosu henüz yazılmadı"),
-    "gecmis": ("{i} ile ilgili geçmiş bir anını bana anlatmadın", "dün {i} ile ne yaşadığını bilmem mümkün değil",
-               "{c} yolculuğundan ne zaman döneceğin bana söylenmedi", "o güne dair {i} hikâyesini bilmiyorum",
-               "{c} dönüş saatin takvimine bağlı ve onu göremem", "dün {c} tarafında ne yaşandığını öğrenmedim"),
-    "gorsel": ("{i} taşıyan kişinin kim olduğunu görüntü olmadan söyleyemem",
-               "fotoğraf paylaşılmadı; {i} taşıyan kişiyi tanımlayamam",
-               "görüntüdeki {i} sahibini tanımlamak kişisel bilgi olur",
-               "bir resim eklenmediği için {i} ayrıntısını göremiyorum"),
-}
 
 
 def unknown_answer(rng: random.Random, kind: str, *, city: str = "", item: str = "") -> str:

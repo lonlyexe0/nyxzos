@@ -45,7 +45,8 @@ def test_sft_gen_builds_diverse_linted_5000_record_batch(tmp_path):
     for category in CATEGORIES:
         subset = [row for row in records if row["producer_category"] == category]
         styles = {row["assistant_style"] for row in subset}
-        assert styles == {"kisa", "aciklamali", "maddeli", "samimi", "resmi"}
+        # biçimi sınırlı talimatlarda üslup eki yok (v8 tur 5): yalnız "kisa"
+        assert styles == ({"kisa"} if category == "talimat" else {"kisa", "aciklamali", "maddeli", "samimi", "resmi"})
         assert abs(sum(row["question_form"] == "yazim_hatasi" for row in subset) / len(subset) - 0.05) < 0.002
         openings = {}
         for row in subset:
@@ -315,3 +316,63 @@ def test_v8_style_reply_keeps_core_first_and_genitive_harmony():
     assert style_v8_reply("Tamam.", "kisa", "gundelik", rng) == "Tamam."
     ctx = {_example_context(random.Random(s)) for s in range(200)}
     assert not any("'in " in c and c.split("'")[0][-1] in "aıou" for c in ctx)  # Serkan'ın / Bora'nın, 'in değil
+
+
+def test_v8_unknown_reason_matches_question_kind():
+    """Gerekçe soruyla eşleşmeli: eve dönüş saati sorusu hava/stok gerekçesi almaz (batch_008:2608 hatası)."""
+    import random
+
+    from nyxzos.data.sft_gen import _unknown
+    from nyxzos.data.sft_gen import v8_pools as V8
+
+    assert len(V8.UNKNOWN_KINDS) == 10
+    wrong = {"donus": ("hava", "stok", "mağaza", "fotoğraf"), "sarki": ("hava", "stok", "çekmece"),
+             "ev": ("hava", "stok", "fotoğraf"), "hava": ("mağaza", "fotoğraf", "çekmece", "dönüş")}
+    for variant, kind in enumerate(V8.UNKNOWN_KINDS):
+        for seed in range(60):
+            prompt, answer = _unknown(random.Random(seed), variant)
+            low = answer.lower()
+            assert not any(w in low for w in wrong.get(kind, ())), (kind, prompt, answer)
+    _, ans = _unknown(random.Random(1), 5)
+    assert "eve döneceğim" in _unknown(random.Random(1), 5)[0]
+
+
+def test_v8_format_strict_instructions_get_no_style_addon():
+    """'Yalnız sonucu yaz' / liste / büyük harf / JSON talimatlarına üslup eki eklenmez (batch_008:2147 hatası)."""
+    import re
+
+    from nyxzos.data.sft_gen import generate_batch
+
+    rows, _ = generate_batch(1400, seed=77)
+    tal = [r for r in rows if r["producer_category"] == "talimat"]
+    assert tal and {r["assistant_style"] for r in tal} == {"kisa"}
+    addon = re.compile(r"Kısaca:|Bunu yaparken|Yöntem olarak|İstersen|Dilersen|takdirde|güncellenebilir|"
+                       r"istenen biçimin|belirtilen yapıda")
+    for r in tal:
+        reply = r["messages"][-1]["content"]
+        assert not addon.search(reply), reply
+        if "yalnız sonucunu" in r["messages"][0]["content"]:
+            assert re.fullmatch(r"(?:Sonuç: |Cevap: |Yalnız sonuç: |Toplam |İşlemin sonucu )?\d+\.?", reply), reply
+
+
+def test_v8_proper_noun_suffixes_follow_consonant_assimilation():
+    from nyxzos.data.sft_gen import _ablative, _locative
+
+    assert (_locative("Kilis"), _ablative("Kilis")) == ("Kilis'te", "Kilis'ten")
+    assert (_locative("Ankara"), _ablative("İzmir")) == ("Ankara'da", "İzmir'den")
+
+
+def test_v8_unknown_answers_free_of_seam_patterns():
+    """bilis sft_seams (batch_009): 'bu sohbette' eski kalıp kalıntısı ve 'kesin … zira kesin' tekrarı olmamalı."""
+    import random
+
+    from nyxzos.data.sft_gen import _unknown
+    from nyxzos.data.sft_gen import v8_pools as V8
+
+    for variant in range(len(V8.UNKNOWN_KINDS)):
+        for seed in range(80):
+            _, ans = _unknown(random.Random(seed), variant)
+            assert "bu sohbette" not in ans
+            head, _, rest = ans.partition(";")
+            if "kesin" in head.lower():  # 'kesin olarak söyleyemem; zira kesin…' önek yığılması
+                assert "kesin" not in rest.lower(), ans

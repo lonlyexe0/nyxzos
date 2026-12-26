@@ -315,8 +315,33 @@ def accumulate_step(model, batches, device: str, autocast, pos_kwargs: list[dict
         global_n = int(count_tensor.item())
     if global_n == 0:
         return None, 0
+    # KL-to-base (train.regularize): λ · Σ KL / (PAD olmayan girdi sayısı) — asistan hedef sayısından ve mikro-batch
+    # bölünmesinden bağımsız; hedefsiz mikro-batch'te de uygulanır. Yalnız tek süreçte (regularize dağıtıkta kapalı).
+    kl_coef = float(getattr(model, "kl_to_base_coef", 0.0) or 0.0)
+    in_counts = [int((x != PAD_ID).sum()) for x, _ in batches] if kl_coef > 0 else []
+    total_in = sum(in_counts)
+    kl_total = 0.0
     loss_total = 0.0
     for i, ((x, y), n) in enumerate(zip(batches, counts)):
+        if kl_coef > 0 and not distributed:
+            kw = pos_kwargs[i] if pos_kwargs else {}
+            if n == 0 and in_counts[i] == 0:
+                continue
+            with autocast or nullcontext():
+                if n == 0:
+                    model(x.to(device), **kw)
+                    loss = None
+                else:
+                    _, loss = model(x.to(device), y.to(device), **kw)
+            term = (loss * (n / total_n)) if loss is not None else 0.0
+            kl_sum = getattr(model, "_kl_sum", None)
+            if kl_sum is not None and total_in > 0:
+                term = term + kl_coef * kl_sum / total_in
+                kl_total += float(kl_sum.detach())
+            term.backward()
+            if loss is not None:
+                loss_total += float(loss.detach()) * n
+            continue
         if n == 0 and not distributed:
             continue
         kw = pos_kwargs[i] if pos_kwargs else {}
@@ -335,6 +360,8 @@ def accumulate_step(model, batches, device: str, autocast, pos_kwargs: list[dict
                     _, loss = model(x.to(device), y.to(device), **kw)
             (loss * (n * world / global_n if distributed else n / total_n)).backward()
         loss_total += float(loss.detach()) * n
+    if kl_coef > 0:
+        model.last_kl = kl_total / total_in if total_in else None  # nat/token (günlük için)
     if distributed:
         value = torch.tensor(loss_total, dtype=torch.float64, device=device)
         torch.distributed.all_reduce(value, op=torch.distributed.ReduceOp.SUM)
@@ -512,9 +539,14 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
         fsdp_wrap(model, strategy=fsdp, mixed_bf16=train_cfg.dtype == "bfloat16" and device.startswith("cuda"),
                   device_type="cuda" if device.startswith("cuda") else "cpu")
     reg_opts = {"trainable_top_layers": trainable_top_layers, "kl_to_base": float(kl_to_base or 0.0)}
+    if not math.isfinite(reg_opts["kl_to_base"]) or reg_opts["kl_to_base"] < 0:
+        raise ValueError(f"kl_to_base sonlu ve ≥ 0 olmalı: {kl_to_base!r}")
+    reg_defaults = {"trainable_top_layers": None, "kl_to_base": 0.0}
     for k, v in reg_opts.items():
-        if ckpt is not None and k in saved_opts and saved_opts[k] != v:
-            raise ValueError(f"devam: {k}={v!r} checkpoint'teki {saved_opts[k]!r} ile uyuşmuyor (yeni out_dir kullanın)")
+        # kayıt yoksa (özellik öncesi ya da kapalı koşu) varsayılan kabul edilir: devamda sessiz AÇMA/değiştirme yok
+        if ckpt is not None and saved_opts.get(k, reg_defaults[k]) != v:
+            raise ValueError(f"devam: {k}={v!r} checkpoint'teki {saved_opts.get(k, reg_defaults[k])!r} ile uyuşmuyor "
+                             "(yeni out_dir kullanın)")
     if trainable_top_layers is not None or reg_opts["kl_to_base"] > 0:
         if fsdp is not None or distributed:
             raise NotImplementedError("trainable_top_layers / kl_to_base yalnız tek süreçte destekleniyor")
@@ -710,9 +742,7 @@ def train(model_cfg: ModelConfig, train_cfg: TrainConfig, stream, out_dir, val_s
                               "gradient_checkpointing": train_cfg.gradient_checkpointing,
                               "torch_compile": train_cfg.torch_compile,
                               "position_coupling": position_info,
-                              **({k: v for k, v in reg_opts.items()}
-                                 if (reg_opts["trainable_top_layers"] is not None or reg_opts["kl_to_base"] > 0)
-                                 else {})},
+                              **reg_opts},
             "stability": stab,
             "params": model_param_counts(model),
         }

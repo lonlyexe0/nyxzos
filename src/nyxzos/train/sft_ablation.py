@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import gzip
+import hashlib
 import io
 import json
 import math
@@ -73,7 +74,14 @@ def self_replay(base: Path, out: Path, *, n: int = 256, length: int = 512, batch
     texts: list[str] = []
     t0 = time.perf_counter()
     special = {i for i in range(9)}  # özel kimlikler 0–8 (ASSUMPTIONS): metne girmez
+    if n < 1:
+        raise ValueError("self_replay n ≥ 1 olmalı")
+    attempts, max_attempts = 0, 10 * max(1, -(-n // max(1, batch)))  # kısa/EOS çıktılarda sonsuz döngü yok
     while len(texts) < n:
+        attempts += 1
+        if attempts > max_attempts:
+            raise RuntimeError(f"self_replay: {max_attempts} denemede yalnız {len(texts)}/{n} yeterli örnek üretildi "
+                               "(model çok kısa/boş çıktı veriyor)")
         b = min(batch, n - len(texts))
         idx = torch.full((b, 1), BOS_ID, dtype=torch.long, device=dev)
         cache, done = KVCache(), torch.zeros(b, dtype=torch.bool)
@@ -97,11 +105,13 @@ def self_replay(base: Path, out: Path, *, n: int = 256, length: int = 512, batch
             if len(text) >= 20:
                 texts.append(text)
     random.Random(seed).shuffle(texts)
-    n_val = max(1, round(val_frac * len(texts)))
+    # train hiçbir zaman boş kalmaz: n=1 → val boş (0 satır), train 1 satır (SEC-30)
+    n_val = min(max(1, round(val_frac * len(texts))), len(texts) - 1) if len(texts) >= 2 else 0
     for split, part in (("val", texts[:n_val]), ("train", texts[n_val:])):
         (out / split).mkdir(parents=True, exist_ok=True)
         table = pa.table({"text": part, "document_id": [f"selfreplay-{split}-{i}" for i in range(len(part))],
-                          "source": ["self_replay_27500"] * len(part)})
+                          "source": ["self_replay_27500"] * len(part)},
+                         schema=pa.schema([("text", pa.string()), ("document_id", pa.string()), ("source", pa.string())]))
         pq.write_table(table, out / split / "part-00000.parquet")
     rep = {"replay_kind": "self_generated", "base": str(base), "n": len(texts), "n_val": n_val,
            "chars": sum(map(len, texts)), "tokens": sum(len(tok.encode(t)) for t in texts), "length": length,
@@ -111,22 +121,56 @@ def self_replay(base: Path, out: Path, *, n: int = 256, length: int = 512, batch
 
 
 # ------------------------------------------------------------------ veri hazırlığı
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def source_digest(data: Path) -> str:
+    """Veri kaynağının içerik karması: paket → sft_training.jsonl.gz, JSONL → dosya, shard → index.json."""
+    if (data / "index.json").is_file():
+        return _sha256_file(data / "index.json")
+    if data.is_dir() and (data / "sft_training.jsonl.gz").is_file():
+        return _sha256_file(data / "sft_training.jsonl.gz")
+    if data.is_file():
+        return _sha256_file(data)
+    raise FileNotFoundError(f"SFT verisi bulunamadı (paket/JSONL/shard): {data}")
+
+
+def data_cache_dir(root: Path, data: Path) -> Path:
+    """Shard önbelleği ad + İÇERİK karmasıyla anahtarlanır (aynı adlı farklı paket eski shard'ı kullanamaz)."""
+    return root / f"data_{data.name}_{source_digest(data)[:12]}"
+
+
 def prepare_data(data: Path, base: Path, out: Path, *, seed: int = 42, val_ratio: float = 0.05) -> Path:
-    """Paket / JSONL → SFT shard (taban tokenizer'ı); zaten shard ise olduğu gibi."""
+    """Paket / JSONL → SFT shard (taban tokenizer'ı); zaten shard ise olduğu gibi. `out` içine kaynak karması
+    (source.json) yazılır; mevcut önbellek farklı kaynaktan üretilmişse (ya da karma kaydı yoksa) türetilmiş shard
+    SİLİNİP doğru kaynaktan YENİDEN kurulur — eski shard asla sessizce döndürülmez (Codex P1 / SEC-29)."""
     if (data / "index.json").is_file():
         return data
-    if data.is_dir() and (data / "sft_training.jsonl.gz").is_file():
+    digest = source_digest(data)
+    stamp = out / "source.json"
+    shard = out / "shard"
+    prev = json.loads(stamp.read_text(encoding="utf-8")) if stamp.is_file() else None
+    if prev is not None and prev.get("sha256") == digest and (shard / "index.json").is_file():
+        return shard  # aynı içerik → önbellek geçerli
+    if shard.exists():  # farklı kaynak / karma kaydı yok → türetilmiş önbelleği at, yeniden kur
+        import shutil
+
+        shutil.rmtree(shard)
+    (out / "input.jsonl").unlink(missing_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(json.dumps({"source": str(data.resolve()), "sha256": digest}, ensure_ascii=False) + "\n",
+                     encoding="utf-8")
+    if data.is_dir():
         jsonl = out / "input.jsonl"
-        out.mkdir(parents=True, exist_ok=True)
         with gzip.open(data / "sft_training.jsonl.gz", "rt", encoding="utf-8") as src:
             jsonl.write_text(src.read(), encoding="utf-8")
-    elif data.is_file():
-        jsonl = data
     else:
-        raise FileNotFoundError(f"SFT verisi bulunamadı (paket/JSONL/shard): {data}")
-    shard = out / "shard"
-    if (shard / "index.json").is_file():
-        return shard
+        jsonl = data
     from nyxzos.data.prepare_sft import main as prepare_main
 
     argv = ["--input", str(jsonl), "--tok", str(base / "tokenizer"), "--out", str(shard),
@@ -151,7 +195,24 @@ def train_arm(base: Path, shard: Path, run: Path, *, lr: float, steps: int, repl
           "eval_every": steps, "ckpt_every": steps}
     cfg = {"model": _base_model_config(base), "training": tr, "data_kind": "sft", "init_from": str(base),
            "data": str(shard), "out": str(run)}
+    # Kol kimliği = ayar karması (veri içeriği + tüm hiperparametreler). Aynı ad + farklı ayar → hata (eski
+    # checkpoint'ten sessiz resume ile eski kayıpların yeni ayar diye raporlanması engellenir).
+    identity = {"base": str(base), "data_sha256": source_digest(shard), "training": tr, "replay": str(replay) if replay else None,
+                "replay_sha256": _sha256_file(next(iter(sorted(replay.rglob("*.parquet"))))) if replay else None,
+                "replay_ratio": replay_ratio if replay else 0.0, "trainable_top_layers": trainable_top_layers,
+                "kl_to_base": float(kl_to_base)}
+    config_hash = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    id_path = run / "ablation_config.json"
+    if id_path.is_file():
+        prev = json.loads(id_path.read_text(encoding="utf-8"))
+        if prev.get("config_hash") != config_hash:
+            raise ValueError(f"kol {run.name} başka ayarla eğitilmiş (önceki {prev.get('config_hash', '')[:12]} ≠ "
+                             f"{config_hash[:12]}); farklı --name kullanın")
+    elif run.exists() and any(run.iterdir()):
+        raise ValueError(f"kol dizini {run} dolu ama ayar kaydı (ablation_config.json) yok; doğrulanamaz")
     run.mkdir(parents=True, exist_ok=True)
+    id_path.write_text(json.dumps({"config_hash": config_hash, **identity}, ensure_ascii=False, indent=1) + "\n",
+                       encoding="utf-8")
     cfg_path = run.parent / f"{run.name}.yaml"
     cfg_path.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
     argv = ["--config", str(cfg_path), "--sft", "--steps", str(steps), "--device", device]
@@ -170,7 +231,8 @@ def train_arm(base: Path, shard: Path, run: Path, *, lr: float, steps: int, repl
     losses = [r["loss"] for r in log if "loss" in r]
     rep = {"run": str(run), "lr": lr, "steps": steps, "replay": str(replay) if replay else None,
            "replay_ratio": replay_ratio if replay else 0.0, "training": tr,
-           "trainable_top_layers": trainable_top_layers, "kl_to_base": kl_to_base, "seconds": time.perf_counter() - t0,
+           "trainable_top_layers": trainable_top_layers, "kl_to_base": kl_to_base, "config_hash": config_hash,
+           "data_sha256": identity["data_sha256"], "seconds": time.perf_counter() - t0,
            "sft_val_loss_first": vals[0] if vals else None, "sft_val_loss_last": vals[-1] if vals else None,
            "train_loss_last": losses[-1] if losses else None}
     (run / "ablation_train.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
@@ -178,12 +240,14 @@ def train_arm(base: Path, shard: Path, run: Path, *, lr: float, steps: int, repl
 
 
 # ------------------------------------------------------------------ değerlendirme
-def sample_replies(run: Path, device: str = "auto", prompts=SAMPLE_PROMPTS, max_new: int = 96) -> list[dict]:
+def sample_replies(run: Path, device: str = "auto", prompts=SAMPLE_PROMPTS, max_new: int = 96,
+                   chat: bool | None = None) -> list[dict]:
+    """chat None → run'ın kendi modu (taban düz metin, SFT sohbet şablonu); True/False → zorla (biçim eşitliği)."""
     from nyxzos.cli.chat import make_dil_expert_callable
     from nyxzos.cli.common import load_run
 
     loaded = load_run(run, device=device)
-    call = make_dil_expert_callable(loaded, max_new_tokens=max_new, temperature=0.0, top_k=None, seed=0)
+    call = make_dil_expert_callable(loaded, max_new_tokens=max_new, temperature=0.0, top_k=None, seed=0, sft=chat)
     out = []
     for p in prompts:
         out.append({"prompt": p, "reply": str(call(p, messages=[{"role": "user", "content": p}])),
@@ -191,9 +255,25 @@ def sample_replies(run: Path, device: str = "auto", prompts=SAMPLE_PROMPTS, max_
     return out
 
 
+@contextlib.contextmanager
+def _forced_chat_mode(chat: bool | None):
+    """eval.dialog run'ın modunu cli.chat.chat_mode'dan okur; chat verilirse o mod zorlanır (taban → sohbet şablonu)."""
+    if chat is None:
+        yield
+        return
+    from unittest import mock
+
+    import nyxzos.cli.chat as cli_chat
+
+    forced = {"sft": bool(chat), "kaynak": "zorla", "parent": None}
+    with mock.patch.object(cli_chat, "chat_mode", lambda state: dict(forced)):
+        yield
+
+
 def evaluate_run(run: Path, out: Path, *, device: str = "auto", per_category: int = 5, heldout_n: int = 100,
-                 math_kinds=("add", "sub", "mul"), math_digits=(2, 3)) -> dict:
-    """Sabit paket (forgetting ile aynı) + eval.dialog (bilmiyorum/döngü) + tr_eval bpb + 5 örnek cevap."""
+                 math_kinds=("add", "sub", "mul"), math_digits=(2, 3), chat: bool | None = None) -> dict:
+    """Sabit paket (forgetting ile aynı; suite her zaman sohbet şablonu) + eval.dialog (bilmiyorum/döngü) + tr_eval
+    bpb + 5 örnek cevap. chat: eval.dialog ve örneklerde biçimi zorla (taban için True → SFT ile aynı biçim)."""
     from nyxzos.cli.common import load_run
     from nyxzos.eval.dialog import main as dialog_main
     from nyxzos.eval.forgetting import _evaluate_run_package
@@ -206,15 +286,19 @@ def evaluate_run(run: Path, out: Path, *, device: str = "auto", per_category: in
                                     heldout_digits=tuple(math_digits), device=device)
     t_pkg = time.perf_counter()
     language = _language_metrics(load_run(run, device=device), TR_EVAL.read_text(encoding="utf-8"))
-    with contextlib.redirect_stdout(io.StringIO()):
+    with contextlib.redirect_stdout(io.StringIO()), _forced_chat_mode(chat):
         rc = dialog_main(["--run", str(run), "--out", str(out / "dialog"), "--data", str(EVAL_DATA),
                           "--max-per-cat", str(per_category), "--device", device])
     if rc not in (0, None):
         raise RuntimeError(f"eval.dialog başarısız: {run}")
     dialog = json.loads((out / "dialog" / "dialog.json").read_text(encoding="utf-8"))
     t_dlg = time.perf_counter()
-    samples = sample_replies(run, device=device)
-    rep = {"run": str(run), "package": package,
+    samples = sample_replies(run, device=device, chat=chat)
+    from nyxzos.cli.chat import chat_mode
+
+    own_mode = chat_mode(json.loads((run / (run / "LATEST").read_text(encoding="utf-8").strip() / "state.json")
+                                    .read_text(encoding="utf-8")))["sft"]
+    rep = {"run": str(run), "package": package, "format": "sohbet" if (own_mode if chat is None else chat) else "duz",
            "summary": {"suite_f1": package["dialog"].get("f1"), "suite_em": package["dialog"].get("em"),
                        "suite_repeat": package.get("repeat_ratio"),
                        "dialog_f1": dialog["overall"].get("f1"),
@@ -226,19 +310,39 @@ def evaluate_run(run: Path, out: Path, *, device: str = "auto", per_category: in
            "samples": samples,
            "seconds": {"package": t_pkg - t0, "dialog": t_dlg - t_pkg, "samples": time.perf_counter() - t_dlg},
            "eval_config": {"per_category": per_category, "heldout_n": heldout_n, "math_kinds": list(math_kinds),
-                           "math_digits": list(math_digits)}}
+                           "math_digits": list(math_digits), "dialog_fixture_sha256": dialog.get("fixture_sha256"),
+                           "dialog_count": dialog.get("count"),
+                           "suite_subset_id": package.get("evaluation", {}).get("dialog_subset_id"),
+                           "math_evaluation_id": package.get("evaluation", {}).get("math_evaluation_id")}}
     (out / "ablation_eval.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     return rep
 
 
-def compare(root: Path, base_eval: Path, arms: list[str]) -> dict:
-    """Taban ↔ kollar: özet tablo + unutma kapısı (taban 'before', kol 'after')."""
+_EVAL_ID_KEYS = ("per_category", "heldout_n", "math_kinds", "math_digits", "suite_subset_id", "math_evaluation_id",
+                 "dialog_fixture_sha256", "dialog_count")
+
+
+def check_same_exam(base_cfg: dict, arm_cfg: dict, name: str) -> None:
+    """Taban ve kol aynı sınavla ölçülmeli (N, alt küme kimliği, matematik sınavı) — değilse ValueError."""
+    diff = {k: (base_cfg.get(k), arm_cfg.get(k)) for k in _EVAL_ID_KEYS if base_cfg.get(k) != arm_cfg.get(k)}
+    if diff:
+        raise ValueError(f"{name}: taban ile farklı sınav/örneklem → karşılaştırılamaz: {diff}")
+
+
+def compare(root: Path, base_eval: Path, arms: list[str], *, base_chat_eval: Path | None = None) -> dict:
+    """Taban ↔ kollar: özet tablo + unutma kapısı (taban 'before', kol 'after'). base_chat_eval: tabanın sohbet
+    şablonuyla ölçümü (ayrı satır; eval.dialog/örnek biçimi kollarla aynı)."""
     from nyxzos.eval.forgetting import compare_package_metrics
 
     base = json.loads(base_eval.read_text(encoding="utf-8"))
-    rows = [{"kol": "taban_27500", **base["summary"], "gate": None}]
+    rows = [{"kol": f"taban_27500 ({base.get('format', 'duz')})", **base["summary"], "gate": None}]
+    if base_chat_eval is not None:
+        bc = json.loads(base_chat_eval.read_text(encoding="utf-8"))
+        check_same_exam(base.get("eval_config", {}), bc.get("eval_config", {}), "taban (sohbet)")
+        rows.append({"kol": f"taban_27500 ({bc.get('format', 'sohbet')})", **bc["summary"], "gate": None})
     for name in arms:
         ev = json.loads((root / name / "eval" / "ablation_eval.json").read_text(encoding="utf-8"))
+        check_same_exam(base.get("eval_config", {}), ev.get("eval_config", {}), name)
         tr_path = root / name / "ablation_train.json"
         tr = json.loads(tr_path.read_text(encoding="utf-8")) if tr_path.is_file() else {}
         gate = compare_package_metrics(base["package"], ev["package"])
@@ -304,15 +408,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--device", default="auto")
     p.add_argument("--heldout-n", type=int, default=100)
+    p.add_argument("--chat", choices=("auto", "on", "off"), default="auto",
+                   help="eval.dialog/örnek biçimi: auto=run'ın kendi modu; on=sohbet şablonu (taban için biçim eşitliği)")
     p = sub.add_parser("compare")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--base-eval", type=Path, required=True)
+    p.add_argument("--base-chat-eval", type=Path, default=None)
     p.add_argument("--arms", nargs="+", required=True)
     a = ap.parse_args(argv)
     if a.cmd == "replay":
         print(json.dumps(self_replay(a.base, a.out, n=a.n, length=a.length, device=a.device), ensure_ascii=False))
     elif a.cmd in ("speed", "arm"):
-        shard = prepare_data(a.data, a.base, a.out / f"data_{a.data.name}")
+        shard = prepare_data(a.data, a.base, data_cache_dir(a.out, a.data))
         rep = train_arm(a.base, shard, a.out / a.name, lr=a.lr, steps=a.steps, replay=a.replay, device=a.device,
                         replay_ratio=a.replay_ratio, trainable_top_layers=a.trainable_top_layers,
                         kl_to_base=a.kl_to_base)
@@ -324,10 +431,11 @@ def main(argv: list[str] | None = None) -> int:
             rep["eval"] = evaluate_run(a.out / a.name, a.out / a.name / "eval", device=a.device)["summary"]
         print(json.dumps(rep, ensure_ascii=False, default=str))
     elif a.cmd == "eval":
-        print(json.dumps(evaluate_run(a.run, a.out, device=a.device, heldout_n=a.heldout_n)["summary"],
+        chat = {"auto": None, "on": True, "off": False}[a.chat]
+        print(json.dumps(evaluate_run(a.run, a.out, device=a.device, heldout_n=a.heldout_n, chat=chat)["summary"],
                          ensure_ascii=False))
     elif a.cmd == "compare":
-        print(compare(a.out, a.base_eval, a.arms)["table_md"])
+        print(compare(a.out, a.base_eval, a.arms, base_chat_eval=a.base_chat_eval)["table_md"])
     return 0
 
 
