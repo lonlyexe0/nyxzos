@@ -58,6 +58,7 @@
 - bilis tur 2 BİRLEŞTİ (eval/sft_ablation, eval_v5↔SFT örtüşme 0 testi, --diagnose). bilis tur 3: sft_gen v7 + batch_007 (3 kategori).
 - guvenlik tur 3 BİRLEŞTİ (860521f): SEC-05..08 UI kapandı; lider test_kalliope_bind explicit=True. guvenlik tur 4: veri/egitim/mimari tur 1 commitlerinin inceleme yerine geçen güvenlik/doğruluk incelemesi (Codex kotası yok).
 - bilis tur 3 BİRLEŞTİ (batch_007 1.800, 3/3 metrik GEÇTİ) ama lider örneklemi: ret üslubu sızıntısı (baglam/cok-turlu 120/600) + yankı cevaplar → bilis tur 4 düzeltme + yeniden üretim. batch_007 düzelene kadar SFT paketine ALINMAZ.
+- guvenlik tur 4 BİRLEŞTİ: tur 1 kodu incelemesi 11 strict xfail (SEC-16..26; P1: 16,17,19,20,22,23). guvenlik tur 5 (18:56): SEC-19..25 + code_tasks perf + sft_pkg yeniden üretimi. mimari'ye SFT ölçümünden sonra: SEC-09,16,17,18,26.
 - Kalan: SEC-09 (mimari, TcpTransport allow_remote); Codex 21:18 sonrası: 5 dal için geriye dönük `ekip incele`; veri: sft_gen v7 (batch_005 3 kategori).
 
 ## Döngü V5.1 SFT — Tur 2 (2026-12-26 17:10)
