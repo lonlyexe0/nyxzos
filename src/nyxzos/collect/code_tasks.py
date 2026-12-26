@@ -778,7 +778,7 @@ def validate_task_plan(task: dict) -> bool:
     return all(_PRIMITIVE_LABELS[skill] in plan for skill in skills if skill in _PRIMITIVE_LABELS)
 
 
-def _make_task(index: int, seed: int) -> dict[str, str]:
+def _build_task_draft(index: int, seed: int) -> dict[str, object]:
     rng = random.Random(seed * 1_000_003 + index * 97)
     specs = _family_specs()
     family, tr, en, solution = specs[index % len(specs)]
@@ -901,15 +901,35 @@ def _make_task(index: int, seed: int) -> dict[str, str]:
     explanation = _EXPLANATIONS[language][(variant_index // 2) % len(_EXPLANATIONS[language])]
     instruction = f"{instruction} {explanation}"
     solution = _vary_solution(family, solution, variant_index, language)
-    # Each family receives changing hidden input values, including families whose original
-    # hand-written examples were fixed. Expected output comes from the trusted template and
-    # the resulting complete test block is then executed in pyrun by generate_tasks().
     parametric_arg = _mutate_value(cases[0][0], variant_index)
-    try:
-        parametric_expected = _expected_generated_solution(solution, parametric_arg)
-    except (ArithmeticError, IndexError, KeyError, TypeError, ValueError, RecursionError):
-        parametric_arg, parametric_expected = cases[0]
-    cases.append((parametric_arg, parametric_expected))
+    return {
+        "family": family,
+        "instruction": instruction,
+        "solution": solution,
+        "cases": cases,
+        "parametric_arg": parametric_arg,
+        "variant_index": variant_index,
+        "language": language,
+        "template_index": template_index,
+        "seed": seed,
+    }
+
+
+def _finalize_task_draft(draft: dict[str, object], *, parametric_ok: bool,
+                         parametric_expected: object) -> dict[str, str]:
+    family = str(draft["family"])
+    instruction = str(draft["instruction"])
+    solution = str(draft["solution"])
+    cases = list(draft["cases"])  # type: ignore[arg-type]
+    parametric_arg = draft["parametric_arg"]
+    variant_index = int(draft["variant_index"])  # type: ignore[arg-type]
+    language = str(draft["language"])
+    template_index = int(draft["template_index"])  # type: ignore[arg-type]
+    seed = int(draft["seed"])  # type: ignore[arg-type]
+    if parametric_ok:
+        cases.append((parametric_arg, parametric_expected))
+    else:
+        cases.append(cases[0])
     tests = _case_tests(cases)
     family_split = _family_split_map(seed)[family]
     template_id = f"{family}:{language}:{template_index}"
@@ -939,6 +959,37 @@ def _make_task(index: int, seed: int) -> dict[str, str]:
             "plan": _make_plan(primitive_skills), "composite": composite,
             "composite_holdout": family in _COMPOSITE_HELDOUT if composite else False,
             "composition_id": "+".join(primitive_skills) if composite else None}
+
+
+def _make_task(index: int, seed: int) -> dict[str, str]:
+    draft = _build_task_draft(index, seed)
+    # Each family receives changing hidden input values, including families whose original
+    # hand-written examples were fixed. Expected output comes from the trusted template and
+    # the resulting complete test block is then executed in pyrun by generate_tasks().
+    try:
+        parametric_expected = _expected_generated_solution(str(draft["solution"]), draft["parametric_arg"])
+        parametric_ok = True
+    except (ArithmeticError, IndexError, KeyError, TypeError, ValueError, RecursionError):
+        parametric_expected = None
+        parametric_ok = False
+    return _finalize_task_draft(draft, parametric_ok=parametric_ok, parametric_expected=parametric_expected)
+
+
+def _make_tasks(indices, seed: int, *, timeout: float = 2.0) -> list[dict[str, str]]:
+    """Build many task indices with batched pyrun subprocess evaluation (timeout preserved)."""
+    drafts = [_build_task_draft(index, seed) for index in indices]
+    if not drafts:
+        return []
+    batch_items = [
+        (str(draft["solution"]), [draft["parametric_arg"]], list(draft["cases"]))  # type: ignore[arg-type]
+        for draft in drafts
+    ]
+    results = _eval_and_verify_batch_in_pyrun(batch_items, timeout=timeout, verify_cases=False)
+    tasks: list[dict[str, str]] = []
+    for draft, res in zip(drafts, results):
+        eval_ok, eval_val = res["eval"][0]
+        tasks.append(_finalize_task_draft(draft, parametric_ok=eval_ok, parametric_expected=eval_val))
+    return tasks
 
 
 _PRIMITIVE_TASKS = {
@@ -977,6 +1028,7 @@ def generate_primitive_tasks(per_primitive: int = 20, seed: int = 21, *, timeout
         raise ValueError("her ilkel beceri için en az 20 görev gerekir")
     rng = random.Random(seed)
     tasks = []
+    drafts = []
     for skill, (solution, description) in sorted(_PRIMITIVE_TASKS.items()):
         for variant in range(per_primitive):
             values = [rng.randint(-30, 60) for _ in range(6)]
@@ -1011,26 +1063,38 @@ def generate_primitive_tasks(per_primitive: int = 20, seed: int = 21, *, timeout
                 alternatives = [0, 1 + variant % 5]
             else:
                 alternatives = [0, -variant - 1]
-            cases = [(arg, expected)]
-            cases.extend((other, _expected_generated_solution(solution, other)) for other in alternatives)
-            tests = _case_tests(cases)
-            language = "tr" if variant % 2 == 0 else "en"
-            instruction = (description if language == "tr" else f"Implement this operation: {description}")
-            task = {
-                "instruction": instruction, "solution": solution, "tests": tests,
-                "family_id": f"primitive_{skill}", "split": "train", "family_split": "train",
-                "origin": "programatik", "primitive_skills": [skill], "primitive_degree": 1,
-                "composition_id": skill, "composite": False, "composite_holdout": False,
-                "variant_index": str(variant), "variant_id": f"primitive_{skill}:{variant}",
-                "instruction_language": language, "instruction_template_id": f"primitive_{skill}:{language}:{variant % 4}",
-                "plan": _make_plan([skill]),
-            }
-            ok, reason = verify_task(task, timeout=timeout)
-            if not ok:
-                raise RuntimeError(f"ilkel görev sandbox doğrulaması başarısız ({skill}/{variant}): {reason}")
-            if not validate_task_plan(task):
-                raise RuntimeError(f"ilkel görev planı AST ile uyuşmuyor ({skill}/{variant})")
-            tasks.append(task)
+            drafts.append((skill, variant, solution, description, arg, expected, alternatives))
+
+    batch_items = [
+        (solution, alternatives, [(arg, expected)])
+        for _, _, solution, _, arg, expected, alternatives in drafts
+    ]
+    batch_results = _eval_and_verify_batch_in_pyrun(batch_items, timeout=timeout, verify_cases=True)
+    for (skill, variant, solution, description, arg, expected, alternatives), res in zip(drafts, batch_results):
+        cases = [(arg, expected)]
+        for other, (ok_eval, val_eval) in zip(alternatives, res["eval"]):
+            if not ok_eval:
+                raise RuntimeError(f"ilkel görev parametrik çözümü başarısız ({skill}/{variant}): {val_eval}")
+            cases.append((other, val_eval))
+        tests = _case_tests(cases)
+        test_issue = _validate_source(tests, solution=False)
+        if test_issue or not res["verified"]:
+            reason = test_issue or str(res.get("error") or "batch verify failed")
+            raise RuntimeError(f"ilkel görev sandbox doğrulaması başarısız ({skill}/{variant}): {reason}")
+        language = "tr" if variant % 2 == 0 else "en"
+        instruction = (description if language == "tr" else f"Implement this operation: {description}")
+        task = {
+            "instruction": instruction, "solution": solution, "tests": tests,
+            "family_id": f"primitive_{skill}", "split": "train", "family_split": "train",
+            "origin": "programatik", "primitive_skills": [skill], "primitive_degree": 1,
+            "composition_id": skill, "composite": False, "composite_holdout": False,
+            "variant_index": str(variant), "variant_id": f"primitive_{skill}:{variant}",
+            "instruction_language": language, "instruction_template_id": f"primitive_{skill}:{language}:{variant % 4}",
+            "plan": _make_plan([skill]),
+        }
+        if not validate_task_plan(task):
+            raise RuntimeError(f"ilkel görev planı AST ile uyuşmuyor ({skill}/{variant})")
+        tasks.append(task)
     from nyxzos.data.leakage import filter_generated_records
     filtered = filter_generated_records(tasks, lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True))
     if len(filtered) != len(tasks):
@@ -1128,6 +1192,109 @@ def _mutate_value(value, variant_index: int):
     return value
 
 
+_PYRUN_BATCH_CHUNK = 256
+_PYRUN_BATCH_MARKER = "__NYXZOS_PYRUN_BATCH__:"
+
+
+def _run_pyrun_batch_chunk(
+    chunk: list[tuple[str, list[object], list[tuple[object, object]]]],
+    *,
+    timeout: float,
+    verify_cases: bool,
+) -> list[dict[str, object]] | None:
+    """Execute a validated chunk of tasks inside a single isolated pyrun subprocess."""
+    for source, _, _ in chunk:
+        issue = _validate_source(source, solution=True)
+        if issue:
+            raise ValueError(f"Üretilen çözüm güvenli şablon doğrulamasından geçmedi: {issue}")
+
+    from nyxzos.tools.pyrun import run_python
+
+    payload_repr = repr(chunk)
+    driver = (
+        f"_ITEMS = {payload_repr}\n"
+        f"_VERIFY = {bool(verify_cases)!r}\n"
+        "_OUT = []\n"
+        "for _src, _eval_args, _base_cases in _ITEMS:\n"
+        "    _ns = {}\n"
+        "    try:\n"
+        "        exec(compile(_src, '<batch-task>', 'exec'), _ns, _ns)\n"
+        "        _solve = _ns['solve']\n"
+        "    except Exception as _exc:\n"
+        "        _OUT.append({'eval': [(False, repr(_exc)) for _ in _eval_args], 'verified': False, 'error': repr(_exc)})\n"
+        "        continue\n"
+        "    _eval_out = []\n"
+        "    for _arg in _eval_args:\n"
+        "        try:\n"
+        "            _eval_out.append((True, _solve(_arg)))\n"
+        "        except (ArithmeticError, IndexError, KeyError, TypeError, ValueError, RecursionError) as _exc:\n"
+        "            _eval_out.append((False, repr(_exc)))\n"
+        "    _verified = True\n"
+        "    _err = ''\n"
+        "    if _VERIFY:\n"
+        "        try:\n"
+        "            for _carg, _cexp in _base_cases:\n"
+        "                assert _solve(_carg) == _cexp\n"
+        "            for _arg, (_ok, _val) in zip(_eval_args, _eval_out):\n"
+        "                if _ok:\n"
+        "                    assert _solve(_arg) == _val\n"
+        "        except Exception as _exc:\n"
+        "            _verified = False\n"
+        "            _err = repr(_exc)\n"
+        "    _OUT.append({'eval': _eval_out, 'verified': _verified, 'error': _err})\n"
+        f"print({_PYRUN_BATCH_MARKER!r} + repr(_OUT))\n"
+    )
+    batch_timeout = max(float(timeout), min(30.0, float(timeout) * 4.0))
+    result = run_python(driver, "", timeout=batch_timeout, max_output=2_000_000)
+    if not result["ok"] or result["tests_passed"] is not True:
+        return None
+    stdout = str(result["stdout"])
+    marker_lines = [ln for ln in stdout.splitlines() if ln.startswith(_PYRUN_BATCH_MARKER)]
+    if not marker_lines:
+        return None
+    try:
+        parsed = ast.literal_eval(marker_lines[-1][len(_PYRUN_BATCH_MARKER):])
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    if not isinstance(parsed, list) or len(parsed) != len(chunk):
+        return None
+    return parsed
+
+
+def _eval_and_verify_batch_in_pyrun(
+    items: list[tuple[str, list[object], list[tuple[object, object]]]],
+    *,
+    timeout: float = 2.0,
+    verify_cases: bool = True,
+) -> list[dict[str, object]]:
+    """Evaluate and optionally verify items in batched pyrun chunks, falling back per-item on failure/timeout."""
+    out: list[dict[str, object]] = []
+    for start in range(0, len(items), _PYRUN_BATCH_CHUNK):
+        chunk = items[start:start + _PYRUN_BATCH_CHUNK]
+        parsed = _run_pyrun_batch_chunk(chunk, timeout=timeout, verify_cases=verify_cases)
+        if parsed is not None:
+            out.extend(parsed)
+            continue
+        # Chunk timed out or failed: isolate each item in its own pyrun subprocess with exact caller timeout.
+        for source, eval_args, base_cases in chunk:
+            eval_out: list[tuple[bool, object]] = []
+            for arg in eval_args:
+                try:
+                    val = _expected_generated_solution(source, arg)
+                    eval_out.append((True, val))
+                except (ArithmeticError, IndexError, KeyError, TypeError, ValueError, RecursionError, RuntimeError) as exc:
+                    eval_out.append((False, str(exc)))
+            verified = True
+            err = ""
+            if verify_cases:
+                all_cases = list(base_cases) + [
+                    (arg, val) for arg, (ok_ev, val) in zip(eval_args, eval_out) if ok_ev
+                ]
+                verified, err = verify_task({"solution": source, "tests": _case_tests(all_cases)}, timeout=timeout)
+            out.append({"eval": eval_out, "verified": verified, "error": err})
+    return out
+
+
 def _expected_generated_solution(source: str, arg):
     """Evaluate only a generator-owned, allow-list-validated template for a new parametric case."""
     issue = _validate_source(source, solution=True)
@@ -1187,12 +1354,27 @@ def generate_tasks(n: int = 3000, seed: int = 21, *, timeout: float = 2.0) -> li
     candidate = 0
     max_candidates = len(candidate_order) if candidate_order is not None else max(n * 3, n)
     while len(tasks) < n and candidate < max_candidates:
-        task_index = candidate_order[candidate] if candidate_order is not None else candidate
-        task = _make_task(task_index, seed)
-        valid, _ = verify_task(task, timeout=timeout)
-        if valid:
-            tasks.append(task)
-        candidate += 1
+        remaining = n - len(tasks)
+        chunk_len = min(remaining, _PYRUN_BATCH_CHUNK, max_candidates - candidate)
+        chunk_indices = [
+            candidate_order[candidate + offset] if candidate_order is not None else (candidate + offset)
+            for offset in range(chunk_len)
+        ]
+        candidate += chunk_len
+        drafts = [_build_task_draft(task_index, seed) for task_index in chunk_indices]
+        batch_items = [
+            (str(draft["solution"]), [draft["parametric_arg"]], list(draft["cases"]))  # type: ignore[arg-type]
+            for draft in drafts
+        ]
+        results = _eval_and_verify_batch_in_pyrun(batch_items, timeout=timeout, verify_cases=True)
+        for draft, res in zip(drafts, results):
+            if len(tasks) >= n:
+                break
+            eval_ok, eval_val = res["eval"][0]
+            task = _finalize_task_draft(draft, parametric_ok=eval_ok, parametric_expected=eval_val)
+            test_issue = _validate_source(task["tests"], solution=False)
+            if res["verified"] and test_issue is None:
+                tasks.append(task)
     if len(tasks) != n:
         raise RuntimeError(f"{n} doğrulanmış görev üretilemedi; yalnız {len(tasks)} görev geçti")
     from nyxzos.data.leakage import filter_generated_records

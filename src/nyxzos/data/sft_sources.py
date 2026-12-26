@@ -16,7 +16,12 @@ from nyxzos.data.sft_lint import lint_record
 from nyxzos.data.sft_schema import validate_pilot_record
 
 INVENTORY = Path(__file__).with_name("sft_sources.yaml")
-_MODEL_MARKERS = {"model", "llm", "teacher", "synthetic_model", "model-taslak", "model_generated"}
+_MODEL_MARKERS = {
+    "model", "llm", "teacher", "synthetic", "synthetic_model", "model-taslak", "model_generated",
+    "ai", "assisted", "gpt", "chatgpt", "openai", "claude", "anthropic", "gemini",
+    "deepseek", "mistral", "llama", "qwen", "distill", "distilled", "translated", "machine", "taslak",
+}
+_HUMAN_AUTHORS = {"insan", "insan_kitle", "human", "human_crowdsourced"}
 
 
 # Kaynak kartlarındaki mesaj sayıları. İnsan filtresi sonrası konuşma sayısı bilinmiyor.
@@ -46,8 +51,13 @@ HUMAN_TR_QUEUE = {
 
 
 def _model_authored(value: Any) -> bool:
-    tokens = set(re.findall(r"[a-z0-9]+", str(value or "").casefold().replace("ö", "o").replace("ğ", "g")))
-    return bool(tokens & _MODEL_MARKERS) or "model" in tokens or "llm" in tokens
+    raw = str(value or "").casefold().replace("ö", "o").replace("ğ", "g")
+    if not raw.strip():
+        return False
+    tokens = set(re.findall(r"[a-z0-9]+", raw))
+    if tokens & _MODEL_MARKERS:
+        return True
+    return any(tok.startswith(("gpt", "claude", "gemini", "llama", "qwen", "ai")) and tok != "aile" for tok in tokens)
 
 
 def source_inventory(path: str | Path = INVENTORY) -> dict[str, Any]:
@@ -94,7 +104,7 @@ def _oasst_rows(path: Path) -> Iterable[dict[str, Any]]:
             if (row.get("lang") != "tr" or row.get("deleted") is not False or row.get("synthetic") is not False
                     or row.get("model_name") not in (None, "")):
                 continue
-            if row.get("review_result") is False:
+            if row.get("review_result") is not True:
                 continue
             if row.get("role") not in {"prompter", "assistant"}:
                 continue
@@ -117,8 +127,24 @@ def _oasst_rows(path: Path) -> Iterable[dict[str, Any]]:
                 messages = [{"role": "user" if item.get("role") == "prompter" else "assistant",
                              "content": str(item.get("text") or "")} for item in path_rows]
                 if len(messages) >= 2 and len(messages) % 2 == 0:
-                    authoring = next((item.get("yazar_turu") for item in path_rows
-                                      if item.get("yazar_turu") is not None), "insan_kitle")
+                    path_authors = [
+                        str(item.get("yazar_turu")).strip().casefold()
+                        for item in path_rows
+                        if item.get("yazar_turu") is not None
+                    ]
+                    bad_author = next(
+                        (a for a in path_authors if _model_authored(a) or a not in _HUMAN_AUTHORS),
+                        None,
+                    )
+                    if bad_author is None and any(
+                        _model_authored(item.get("origin"))
+                        or _model_authored(item.get("authoring"))
+                        or item.get("model_name") not in (None, "")
+                        or item.get("synthetic") is True
+                        for item in path_rows
+                    ):
+                        bad_author = "model-taslak"
+                    authoring = bad_author if bad_author is not None else (path_authors[0] if path_authors else "insan_kitle")
                     yield {"id": tree_id + ":" + str(path_rows[-1]["message_id"]), "messages": messages,
                            "family_id": tree_id, "tree_id": tree_id, "yazar_turu": authoring}
                 continue
@@ -163,10 +189,12 @@ def load_sft_source_records(source_id: str, local_path: str | Path, *, limit: in
         author_value = raw.get("yazar_turu", "insan")
         author = str(author_value).strip().casefold()
         declared_license = str(raw.get("lisans", raw.get("license", license_name))).strip()
-        if (_model_authored(author) or raw.get("synthetic") is True or _model_authored(raw.get("origin"))
+        if (_model_authored(author) or raw.get("synthetic") is True
+                or str(raw.get("synthetic", "")).strip().casefold() == "true"
+                or raw.get("model_name") not in (None, "")
+                or _model_authored(raw.get("origin"))
                 or _model_authored(raw.get("authoring"))
-                or (raw.get("yazar_turu") is not None and author not in {
-                    "insan", "insan_kitle", "human", "human_crowdsourced"})
+                or (raw.get("yazar_turu") is not None and author not in _HUMAN_AUTHORS)
                 or declared_license.casefold() != license_name.casefold()):
             stats["model_author_rejected"] += 1
             continue

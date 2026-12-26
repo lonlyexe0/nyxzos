@@ -565,8 +565,9 @@ def _step_value(expression: str) -> Fraction:
     def visit(node: ast.expr) -> Fraction:
         if isinstance(node, ast.Constant) and type(node.value) is int:
             return Fraction(node.value)
-        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
-            return -visit(node.operand)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            val = visit(node.operand)
+            return -val if isinstance(node.op, ast.USub) else val
         if isinstance(node, ast.BinOp) and type(node.op) in operations:
             return operations[type(node.op)](visit(node.left), visit(node.right))
         raise ValueError("Desteklenmeyen işlem")
