@@ -126,3 +126,19 @@ def test_nb07_documents_sft_mix_parent_25k_budget_resume_and_results():
         "role_imitation_rate",
     ):
         assert marker in source, f"07_kalliope_sft.ipynb eksik işaretçi: {marker}"
+
+
+def test_nb07_is_marked_deprecated_and_redirects_to_nb12_sft_round2():
+    nb = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
+    md_text = "\n".join("".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "markdown")
+    code_cells = ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
+    first_code = code_cells[0]
+    assert "KULLANIMDAN KALDIRILDI" in md_text
+    assert "notebooks/12_sft_round2.ipynb" in md_text
+    assert "sft_round2" in md_text and "v4" in md_text and "v5" in md_text
+    assert "sft_seams" in md_text and "batch_005" in md_text and "batch_006" in md_text
+    assert (ROOT / "notebooks" / "12_sft_round2.ipynb").is_file()
+    assert "ALLOW_DEPRECATED_NB07 = False" in first_code
+    assert "notebooks/12_sft_round2.ipynb" in first_code
+    assert "v4/v5" in first_code
+    assert "raise RuntimeError" in first_code

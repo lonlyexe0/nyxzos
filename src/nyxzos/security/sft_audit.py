@@ -9,6 +9,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -1914,6 +1915,60 @@ def format_category_sample_report(
     return "\n".join(lines)
 
 
+DEFAULT_SEAM_WARN_THRESHOLD = 0.05
+
+
+def audit_seams(
+    records: Sequence[dict[str, Any]],
+    *,
+    seam_warn_threshold: float = DEFAULT_SEAM_WARN_THRESHOLD,
+) -> dict[str, Any]:
+    """`eval.sft_seams` ile dikiş oranını ölçer; kategori oranı eşiği aşarsa UYARI üretir (hata değil)."""
+    if (
+        isinstance(seam_warn_threshold, bool)
+        or not isinstance(seam_warn_threshold, (int, float))
+        or not math.isfinite(float(seam_warn_threshold))
+        or not 0.0 <= float(seam_warn_threshold) <= 1.0
+    ):
+        raise ValueError(f"seam_warn_threshold [0, 1] aralığında sonlu bir sayı olmalı: {seam_warn_threshold!r}")
+    threshold = float(seam_warn_threshold)
+    from nyxzos.eval.sft_seams import analyze_sft_seams
+
+    raw = analyze_sft_seams(records)
+    warnings: list[dict[str, Any]] = []
+    flagged_categories: list[str] = []
+    for cat, info in sorted(raw.get("by_category", {}).items()):
+        rate = float(info.get("rate", 0.0))
+        if rate > threshold:
+            flagged_categories.append(cat)
+            top_rules = list((info.get("rules") or {}).items())[:3]
+            warnings.append({
+                "level": "warning",
+                "category": cat,
+                "rate": rate,
+                "threshold": threshold,
+                "flagged": int(info.get("flagged", 0)),
+                "total": int(info.get("total", 0)),
+                "top_rules": dict(top_rules),
+                "message": (
+                    f"sft_seams uyarısı: '{cat}' kategorisinde dikiş oranı "
+                    f"%{100.0 * rate:.1f} ({info.get('flagged', 0)}/{info.get('total', 0)}) "
+                    f"> eşik %{100.0 * threshold:.1f}"
+                ),
+            })
+    return {
+        "warning_only": True,
+        "threshold": threshold,
+        "total": int(raw.get("total", 0)),
+        "flagged_records": int(raw.get("flagged_records", 0)),
+        "seam_rate": float(raw.get("seam_rate", 0.0)),
+        "flagged_categories": flagged_categories,
+        "warnings": warnings,
+        "by_category": raw.get("by_category", {}),
+        "rule_record_counts": raw.get("rule_record_counts", {}),
+    }
+
+
 def audit_records(
     records: Sequence[dict[str, Any]],
     *,
@@ -1931,8 +1986,9 @@ def audit_records(
     sample_seed: int = 42,
     category_field: str = "auto",
     allow_owner_pilot_exception: bool = True,
+    seam_warn_threshold: float = DEFAULT_SEAM_WARN_THRESHOLD,
 ) -> dict[str, Any]:
-    """Bellekteki SFT kayıtları üzerinde 4 boyutlu tam denetim çalıştırır."""
+    """Bellekteki SFT kayıtları üzerinde 4 boyutlu tam denetim (+ uyarı amaçlı sft_seams) çalıştırır."""
     pii = audit_pii(records, sample_limit=sample_limit)
     leakage = audit_leakage_sft(
         records,
@@ -1952,6 +2008,7 @@ def audit_records(
         allow_owner_pilot_exception=allow_owner_pilot_exception,
     )
     content = audit_content_safety(records, sample_limit=sample_limit)
+    seams = audit_seams(records, seam_warn_threshold=seam_warn_threshold)
 
     file_counts: Counter[str] = Counter(str(r.get("_audit_file", "<bellek>")) for r in records)
     passed = (
@@ -1971,6 +2028,7 @@ def audit_records(
         "leakage": leakage,
         "provenance": provenance,
         "content_safety": content,
+        "seams": seams,
         "passed": passed,
     }
     if sample_per_category > 0:
@@ -1999,8 +2057,9 @@ def audit_sft_paths(
     sample_seed: int = 42,
     category_field: str = "auto",
     allow_owner_pilot_exception: bool = True,
+    seam_warn_threshold: float = DEFAULT_SEAM_WARN_THRESHOLD,
 ) -> dict[str, Any]:
-    """Verilen dosya/dizinlerdeki tüm SFT verilerini 4 boyutta denetler."""
+    """Verilen dosya/dizinlerdeki tüm SFT verilerini 4 boyutta (+ uyarı amaçlı sft_seams) denetler."""
     records, jsonl_paths, parse_errors, batch_manifests = load_sft_records(paths)
     return audit_records(
         records,
@@ -2018,6 +2077,7 @@ def audit_sft_paths(
         sample_seed=sample_seed,
         category_field=category_field,
         allow_owner_pilot_exception=allow_owner_pilot_exception,
+        seam_warn_threshold=seam_warn_threshold,
     )
 
 
@@ -2090,12 +2150,14 @@ def gate_sft_package(
     repo_root: Path = REPO_ROOT,
     batch_manifests: Sequence[str | Path] = (),
     allow_owner_pilot_exception: bool = True,
+    seam_warn_threshold: float = DEFAULT_SEAM_WARN_THRESHOLD,
 ) -> dict[str, Any]:
     """`sft-package` son kapı sözleşmesi: bellek içi son satırlar veya paket/parti dizinini denetler.
 
     Başarısız olursa (varsayılan `raise_on_fail=True`) `SftAuditGateError` (ValueError alt sınıfı)
     fırlatır; başarılı olursa `{"passed": True, "summary": {...}, "report": {...}}` döndürür.
     `summary` doğrudan `package.json["sft_audit"]` içine gömülecek kompakt JSON sözlüğüdür.
+    `sft_seams` kategori oranı `seam_warn_threshold` (varsayılan %5) üstündeyse uyarı üretir, kapıyı düşürmez.
     """
     extra_hashes: tuple[str | Path, ...] = (eval_hash_path,) if eval_hash_path is not None else ()
     manifest_paths_to_check: list[Path] = [Path(m).expanduser() for m in batch_manifests]
@@ -2114,6 +2176,7 @@ def gate_sft_package(
             sample_limit=sample_limit,
             extra_hash_files=extra_hashes,
             allow_owner_pilot_exception=allow_owner_pilot_exception,
+            seam_warn_threshold=seam_warn_threshold,
         )
     else:
         normalized_rows: list[dict[str, Any]] = []
@@ -2134,6 +2197,7 @@ def gate_sft_package(
             sample_limit=sample_limit,
             extra_hash_files=extra_hashes,
             allow_owner_pilot_exception=allow_owner_pilot_exception,
+            seam_warn_threshold=seam_warn_threshold,
         )
 
     readiness_issues = _check_manifest_readiness(manifest_paths_to_check)
@@ -2152,6 +2216,7 @@ def gate_sft_package(
     leak_ids = list(dict.fromkeys(leak_ids))[:sample_limit]
     readiness_ids = list(dict.fromkeys(item["id"] for item in readiness_issues))[:sample_limit]
 
+    seams = report.get("seams") or {}
     owner_exc = prov.get("owner_exceptions", {})
     pilot_share = prov.get("pilot_share", {"records": 0, "total_records": int(report["total_records"]), "ratio": 0.0, "by_batch": {}})
     gate_passed = bool(report["passed"]) and len(readiness_issues) == 0
@@ -2160,6 +2225,13 @@ def gate_sft_package(
         "passed": gate_passed,
         "total_records": int(report["total_records"]),
         "exam_dir_loaded": bool(leak["exam_dir_loaded"]),
+        "seam_rate": float(seams.get("seam_rate", 0.0)),
+        "seam_warn_threshold": float(seams.get("threshold", seam_warn_threshold)),
+        "seam_warnings": list(seams.get("warnings", [])),
+        "seam_by_category": {
+            cat: float(info.get("rate", 0.0))
+            for cat, info in sorted((seams.get("by_category") or {}).items())
+        },
         "counts": {
             "parse_errors": len(report["parse_errors"]),
             "batch_not_ready": len(readiness_issues),
@@ -2288,6 +2360,26 @@ def format_report_table(report: dict[str, Any], *, max_ids: int = 5) -> str:
         if cnt:
             lines.append(f"   - içerik:{kind:<18} {'BULGU':<8} {cnt:>8}  {_ids_str(cont['sample_ids_by_kind'][kind])}")
 
+    seams = report.get("seams")
+    if isinstance(seams, dict):
+        seam_warnings = list(seams.get("warnings") or [])
+        seam_rate = float(seams.get("seam_rate", 0.0))
+        seam_thr = float(seams.get("threshold", DEFAULT_SEAM_WARN_THRESHOLD))
+        seam_status = "UYARI" if seam_warnings else "TEMİZ"
+        lines.append(
+            f"{'5) Dikiş (sft_seams, uyarı)':<30} {seam_status:<8} {len(seam_warnings):>8}  "
+            f"seam_rate=%{100.0 * seam_rate:.2f}, eşik=%{100.0 * seam_thr:.1f} (yalnız uyarı)"
+        )
+        for warn in seam_warnings:
+            cat = str(warn.get("category", "?"))
+            cat_rate = 100.0 * float(warn.get("rate", 0.0))
+            flagged = int(warn.get("flagged", 0))
+            total = int(warn.get("total", 0))
+            lines.append(
+                f"   - dikiş:{cat:<19} {'UYARI':<8} {flagged:>8}  "
+                f"%{cat_rate:.1f} ({flagged}/{total}) > %{100.0 * seam_thr:.1f}"
+            )
+
     lines.append("")
     lines.append(f"GENEL SONUÇ: {'TEMİZ (çıkış=0)' if report['passed'] else 'BULGU VAR (çıkış=1)'}")
     return "\n".join(lines)
@@ -2331,10 +2423,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="pilot_v1/v2 için 2026-12-26 sahip istisnasını devre dışı bırak (sıkı pilotsuz ablasyon kipi)",
     )
+    parser.add_argument(
+        "--seam-warn-threshold",
+        type=float,
+        default=DEFAULT_SEAM_WARN_THRESHOLD,
+        help="sft_seams kategori uyarı eşiği (varsayılan: 0.05 = %%5; yalnız uyarı, hata değil)",
+    )
     args = parser.parse_args(argv)
 
     if not 0.0 < args.jaccard_threshold <= 1.0:
         parser.error("--jaccard-threshold (0, 1] aralığında olmalı")
+    if not 0.0 <= args.seam_warn_threshold <= 1.0:
+        parser.error("--seam-warn-threshold [0, 1] aralığında olmalı")
     if args.sample_ids < 1:
         parser.error("--sample-ids pozitif olmalı")
     if args.sample_per_category < 0:
@@ -2356,6 +2456,7 @@ def main(argv: list[str] | None = None) -> int:
             sample_seed=args.sample_seed,
             category_field=args.category_field,
             allow_owner_pilot_exception=not args.no_owner_pilot_exception,
+            seam_warn_threshold=args.seam_warn_threshold,
         )
     except (FileNotFoundError, ValueError) as exc:
         print(f"Hata: {exc}", file=sys.stderr)
