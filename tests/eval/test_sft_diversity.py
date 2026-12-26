@@ -8,9 +8,14 @@ from pathlib import Path
 import pytest
 
 from nyxzos.eval.sft_diversity import (
+    DEFAULT_NORMALIZATION_RULE,
+    DEFAULT_NORMALIZED_SAMPLE_REPEATS,
+    DEFAULT_NORMALIZED_SAMPLE_SIZE,
+    DEFAULT_SAMPLE_SEED,
     DEFAULT_TOPIC_POOL,
     STYLE_LABELS,
     DiversityConfig,
+    NormalizationRule,
     analyze_sft_diversity,
     classify_reply_style,
     compile_topic_pool,
@@ -678,5 +683,60 @@ def test_fixed_n_normalized_distinct_and_reference_calibration(tmp_path: Path, c
     assert out_obj["reference_calibration"]["applied_to_warnings"] is True
     assert out_obj["reference_calibration"]["oasst_included"] is True
     assert out_obj["config"]["distinct_sample_size"] == 12
+
+
+def test_single_normalization_rule_and_category_pass_fail_report(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Varsayılan tek ortak normalizasyon kuralı: kategori başına N=200, sabit tohum=42.
+    assert DEFAULT_NORMALIZATION_RULE.sample_size == 200
+    assert DEFAULT_NORMALIZATION_RULE.repeats == 5
+    assert DEFAULT_NORMALIZATION_RULE.seed == 42
+    assert DEFAULT_NORMALIZED_SAMPLE_SIZE == DEFAULT_NORMALIZATION_RULE.sample_size
+    assert DEFAULT_NORMALIZED_SAMPLE_REPEATS == DEFAULT_NORMALIZATION_RULE.repeats
+    assert DEFAULT_SAMPLE_SEED == DEFAULT_NORMALIZATION_RULE.seed
+
+    cfg = DiversityConfig()
+    assert cfg.normalization_rule == DEFAULT_NORMALIZATION_RULE
+    assert cfg.distinct_sample_size == DEFAULT_NORMALIZATION_RULE.sample_size
+    assert cfg.distinct_sample_repeats == DEFAULT_NORMALIZATION_RULE.repeats
+    assert cfg.sample_seed == DEFAULT_NORMALIZATION_RULE.seed
+
+    # Aynı tohumda belirlenimci, farklı tohumda farklı alt örneklem indeksleri.
+    rule_a = NormalizationRule(sample_size=10, repeats=3, seed=7)
+    rule_b = NormalizationRule(sample_size=10, repeats=3, seed=7)
+    rule_c = NormalizationRule(sample_size=10, repeats=3, seed=99)
+    assert rule_a.subsample_indices(30) == rule_b.subsample_indices(30)
+    assert rule_a.subsample_indices(30) != rule_c.subsample_indices(30)
+    assert rule_a.subsample_indices(6) == ([0, 1, 2, 3, 4, 5],)
+    assert rule_a.subsample_indices(0) == ()
+
+    rep = _repetitive_records(12, category="matematik-aciklama", producer="sablon_bot")
+    div = _diverse_records(category="gundelik", producer="pilot_insan", is_pilot=False)
+    report = analyze_sft_diversity(rep + div, auto_detect_pilot=False)
+
+    assert report["normalization_rule"] == DEFAULT_NORMALIZATION_RULE.to_dict()
+    assert report["overall"]["distinct"]["normalized_assistant"]["seed"] == DEFAULT_NORMALIZATION_RULE.seed
+    assert report["category_status"]["gundelik"]["passed"] is True
+    assert report["category_status"]["gundelik"]["warning_count"] == 0
+    assert report["category_status"]["matematik-aciklama"]["passed"] is False
+    assert report["category_status"]["matematik-aciklama"]["warning_count"] > 0
+    assert report["category_status"]["matematik-aciklama"]["sample_size"] == 200
+    assert report["category_status"]["matematik-aciklama"]["seed"] == 42
+
+    summary = format_summary(report)
+    assert "normalizasyon: N=200, tekrar=5, tohum=42" in summary
+    assert "[GEÇTİ] gundelik" in summary
+    assert "[KALDI] matematik-aciklama" in summary
+
+    data_file = _write_jsonl(tmp_path / "mix.jsonl", rep + div)
+    rc = main(["--data", str(data_file), "--sample-size", "10", "--sample-seed", "123", "--json"])
+    assert rc == 0
+    cli_report = json.loads(capsys.readouterr().out)
+    assert cli_report["normalization_rule"]["sample_size"] == 10
+    assert cli_report["normalization_rule"]["seed"] == 123
+    assert cli_report["category_status"]["gundelik"]["seed"] == 123
+
 
 

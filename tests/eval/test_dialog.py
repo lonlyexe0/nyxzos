@@ -135,6 +135,119 @@ def test_sft_run_uses_chat_wrapper_and_forwards_fixed_seed(monkeypatch, tmp_path
     assert calls["wrapper"] == "chat" and calls["seed"] == 456 and calls["reseed_each_call"] is True
 
 
+def test_dialog_eval_sft_run_end_to_end_uses_format_chat_template_and_stops_on_role_token(monkeypatch, tmp_path):
+    """Gerçek _make_brain + make_dil_expert_callable + Brain + evaluate akışı: SFT run'ında modele giden
+    istem data.sft.format_chat(..., add_generation_prompt=True) şablonudur ve rol tokenında durur;
+    taban (ön eğitim) run'da sohbet şablonu kullanılmaz."""
+    import dataclasses
+    import torch
+
+    import nyxzos.cli.common as common_module
+    import nyxzos.model as nyx_model
+    from nyxzos.common.config import ModelConfig, to_dict
+    from nyxzos.common.interfaces import ASSISTANT_ID, BOS_ID, END_TURN_ID, USER_ID, ByteTokenizer
+    from nyxzos.data.sft import format_chat
+    from nyxzos.eval.dialog import _make_brain
+    from nyxzos.model import Transformer
+    from nyxzos.train import save_checkpoint
+
+    tok = ByteTokenizer()
+    cfg = ModelConfig(vocab_size=tok.vocab_size, d_model=16, n_layers=1, n_heads=2, d_ff=32, max_seq_len=256)
+
+    def _save_run(name: str, data_kind: str) -> Path:
+        root = tmp_path / name
+        tok.save(root / "tokenizer")
+        state = {"step": 1, "model_config": to_dict(cfg), "tokenizer_hash": tok.hash, "meta": {"data_kind": data_kind}}
+        save_checkpoint(root, Transformer(cfg), None, state)
+        return root
+
+    sft_dir = _save_run("sft_run", "sft")
+    base_dir = _save_run("base_run", "parquet")
+
+    class _ScriptedModel(torch.nn.Module):
+        def __init__(self, script_ids: list[int]):
+            super().__init__()
+            self.cfg = cfg
+            self.script = list(script_ids)
+            self.seen_prompts: list[list[int]] = []
+            self.prompt_len: int | None = None
+            self.calls = 0
+
+        def forward(self, idx, targets=None, **kw):
+            if self.prompt_len is None or idx.size(1) <= self.prompt_len:
+                self.prompt_len = idx.size(1)
+                self.seen_prompts.append(idx[0].tolist())
+            self.calls += 1
+            step = idx.size(1) - self.prompt_len
+            logits = torch.zeros(idx.size(0), idx.size(1), cfg.vocab_size)
+            logits[:, -1, self.script[min(step, len(self.script) - 1)]] = 50.0
+            return logits, None
+
+    # 1) SFT run: gerçek load_run -> gerçek chat_mode -> gerçek make_dil_expert_callable -> gerçek Brain -> evaluate
+    sft_stream_prompts: list[list[int]] = []
+    orig_stream = nyx_model.generate_stream
+
+    def _spy_stream(model, idx, *args, **kwargs):
+        sft_stream_prompts.append(idx[0].tolist())
+        return orig_stream(model, idx, *args, **kwargs)
+
+    monkeypatch.setattr(nyx_model, "generate_stream", _spy_stream)
+
+    orig_load = common_module.load_run
+    script_ids = tok.encode("Kısa yanıt.") + [USER_ID] + tok.encode("Sahte kullanıcı") + [END_TURN_ID]
+    sft_scripted = _ScriptedModel(script_ids)
+
+    def _load_with_scripted(path, device="auto", **kw):
+        loaded = orig_load(path, device=device, **kw)
+        if Path(path) == sft_dir:
+            return dataclasses.replace(loaded, model=sft_scripted)
+        return loaded
+
+    monkeypatch.setattr(common_module, "load_run", _load_with_scripted)
+
+    sft_brain = _make_brain(sft_dir, device="cpu", seed=123)
+    assert sft_brain.dil_mode["sft"] is True
+    assert sft_brain.experts["dil"].chat_mode["sft"] is True
+
+    rows = [
+        {
+            "id": "sft-tpl-1",
+            "category": "gunluk_sohbet",
+            "prompt": "Bugün hava nasıl sence?",
+            "answer": "Güzel görünüyor.",
+            "source": "el-yazımı",
+        }
+    ]
+    report = evaluate(sft_brain, rows)
+    assert report["count"] == 1
+    assert sft_stream_prompts, "SFT modeli generate_stream üzerinden çağrılmadı"
+    want_prompt = format_chat([{"role": "user", "content": rows[0]["prompt"]}], tok, add_generation_prompt=True)[0]
+    assert sft_stream_prompts[0] == want_prompt
+    assert sft_stream_prompts[0][0] == BOS_ID
+    assert USER_ID in sft_stream_prompts[0] and END_TURN_ID in sft_stream_prompts[0]
+    assert sft_stream_prompts[0][-1] == ASSISTANT_ID
+    # Rol taklidi (<user>) geldiğinde üretim hemen kesildi ve temiz cevap döndü.
+    assert report["results"][0]["answer"] == "Kısa yanıt."
+    assert report["overall"]["role_confusion_ratio"] == 0.0
+    assert sft_scripted.calls == len(tok.encode("Kısa yanıt.")) + 1
+
+    # 2) Taban (non-SFT) run: make_expert_callable kullanılır, sohbet rol tokenları eklenmez.
+    base_gen_prompts: list[list[int]] = []
+    orig_gen = nyx_model.generate
+
+    def _spy_gen(model, idx, *args, **kwargs):
+        base_gen_prompts.append(idx[0].tolist())
+        return orig_gen(model, idx, *args, **kwargs)
+
+    monkeypatch.setattr(nyx_model, "generate", _spy_gen)
+    base_brain = _make_brain(base_dir, device="cpu", seed=123)
+    assert base_brain.dil_mode["sft"] is False
+    base_brain.answer(rows[0]["prompt"], max_new=4)
+    assert base_gen_prompts
+    assert base_gen_prompts[0] == [BOS_ID] + tok.encode(rows[0]["prompt"])
+    assert USER_ID not in base_gen_prompts[0] and ASSISTANT_ID not in base_gen_prompts[0]
+
+
 def test_programmatic_turkish_suffix_examples_cover_harmony_and_softening():
     items = [row for row in load_dialog_items(FIXTURES) if row["source"] == "programatik" and
              row["category"] == "dil_bilgisi"]

@@ -148,3 +148,40 @@ def test_synth_physics_generated_problems_100_percent_verified():
         res = verify(text, prob["answer"], unit=prob["unit"])
         assert res["ok"] is True, f"Başarısız fizik kaydı: {prob} -> {res}"
         assert res["unit_ok"] is True, f"Birim uyumsuzluğu: {prob} -> {res}"
+
+
+def test_parse_physical_unit_length_limit_and_whitespace_normalization():
+    import time
+
+    from nyxzos.eval.units import MAX_UNIT_RAW_LEN, _normalize_unit_expr
+
+    assert MAX_UNIT_RAW_LEN == 256
+    # Boşluk sıkıştırma + / ve * çevresi normalizasyonu
+    for expr, expected_raw in (
+        (" m / s ", "m/s"),
+        ("m /s", "m/s"),
+        ("m/ s", "m/s"),
+        ("kg   *   m   /   s^2", "kg*m/s^2"),
+        ("kg *m/s", "kg*m/s"),
+        ("kg* m/s", "kg*m/s"),
+    ):
+        parsed = parse_physical_unit(expr)
+        assert parsed is not None, expr
+        assert parsed.raw == expected_raw
+
+    # Ham uzunluk <= 256 (sıkıştırılmış ifade <= 48) kabul edilir; > 256 normalize edilmeden None döner.
+    ok_256 = (" " * (MAX_UNIT_RAW_LEN - 3)) + "m/s"
+    assert len(ok_256) == 256
+    assert parse_physical_unit(ok_256) is not None
+
+    too_long_257 = (" " * (MAX_UNIT_RAW_LEN - 2)) + "m/s"
+    assert len(too_long_257) == 257
+    assert parse_physical_unit(too_long_257) is None
+
+    # Doğrudan _normalize_unit_expr çağrısı da O(N) doğrusal kalmalı.
+    t0 = time.perf_counter()
+    normed = _normalize_unit_expr("m" + (" " * 20_000) + "s")
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert normed == "m s"
+    assert elapsed_ms < 50.0, f"_normalize_unit_expr yavaşladı: {elapsed_ms:.1f} ms"
+
