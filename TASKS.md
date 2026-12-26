@@ -3,6 +3,7 @@
 | Görev | Ajan | Branch | Durum | Not |
 |---|---|---|---|---|
 | Tur 46: Hephaistos E41 tarifi (code-bpe + code-plan; plan düzyazısı birleşime girmez) + ilkel beceri müfredatı (--curriculum primitives) + aile/bileşik-ayrık bilinen↔yeni bileşim kırılımı + veri etiketli plan–kod tutarlılığı | claude | mimari | bitti | train/recipes.py |
+| Tur 2 (V5.1): Mac (MPS) SFT ablasyon koşucusu (train/sft_ablation.py: öz-replay, paket→shard, kol, değerlendirme, örnekler, tablo) + taban/pilotsuz/pilotlu ölçümü [ÖLÇÜLDÜ, M5] | claude | mimari | bitti | train/sft_ablation.py, tests/train/test_train_sft_ablation.py |
 | Tur 1 (V5.1): recipes müfredat düzeltmeleri (bileşim kırılımı süzgeçten geçenle, uzun_atilan aşama başına/tekil, her aşamaya ≥1 adım) + hafıza çelişki kırmızıları (kök neden: store.add durum-farkı kuralı × remember sırası) + Brain araç yolları güvenli ayrıştırıcı (safe_expr; chain/word_solver eval'siz, arith sınırları) | claude | mimari | bitti | train/recipes.py, orchestrator/{safe_expr,chain,word_solver,arith,user_memory}.py |
 | P0.2 V4 içe aktarıcı (import-run) + arayüzde gerçek model bilgisi → P0.3 streaming doğrudan devam | codex | veri | çalışıyor | importer/, data/, ui/__main__.py, defter 03–06 |
 | P0.1 Colab yamalarını pakete taşı, run meta, train/resume/evaluate/chat komutları, ince defter 10 | codex | egitim | bitti | train/ (loop), colab/, configs/kalliope_v5.yaml; torch testleri lider ortamında çalıştırmalı |
