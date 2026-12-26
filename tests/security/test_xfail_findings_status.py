@@ -23,7 +23,7 @@ SECURITY_TESTS_DIR = Path(__file__).resolve().parent
 _TARGET_LINE_RE = re.compile(r"^(?P<path>[^:]+):(?P<start>\d+)(?:-(?P<end>\d+))?$")
 
 # Kalan tüm `xfail(strict=True)` bulgularının tek kanonik envanteri (dosya:satır + sahip görev)
-# Not: SEC-01..08 ve SEC-10..15 düzeltilerek kalıcı regresyon testine terfi etti; yalnız SEC-09 açık.
+# Not: SEC-01..08 ve SEC-10..15 düzeltilerek kalıcı regresyon testine terfi etti; SEC-09 + Tur 4 inceleme (SEC-16..26) açık.
 XFAIL_FINDINGS: tuple[dict[str, Any], ...] = (
     {
         "id": "SEC-09",
@@ -33,6 +33,113 @@ XFAIL_FINDINGS: tuple[dict[str, Any], ...] = (
         "test_file": "tests/security/test_repo_network_and_unsafe_loading_audit.py",
         "test_name": "test_finding_tcp_transport_requires_explicit_opt_in_for_non_loopback_hosts",
         "summary": "TcpTransport 127.0.0.1 dışı uzak host bağlantısı için açık allow_remote=False koruması yok",
+    },
+    {
+        "id": "SEC-16",
+        "severity": "P1",
+        "owner": "mimari",
+        "targets": ("src/nyxzos/orchestrator/safe_expr.py:175-189",),
+        "test_file": "tests/security/test_tur1_code_review_findings.py",
+        "test_name": "test_finding_safe_expr_numeric_power_tower_bypasses_exponent_and_float_bounds",
+        "summary": "safe_expr.power sayısal üs kulesinde MAX_ABS_EXP ve float 10^30 tavanını atlıyor (tool_evaluate DoS)",
+    },
+    {
+        "id": "SEC-17",
+        "severity": "P1",
+        "owner": "mimari",
+        "targets": ("src/nyxzos/orchestrator/safe_expr.py:196-202",),
+        "test_file": "tests/security/test_tur1_code_review_findings.py",
+        "test_name": "test_finding_safe_expr_decimal_literal_bypasses_length_and_bit_limits",
+        "summary": "safe_expr.atom ondalık sabitlerde len>80 ve check() (MAX_BITS=256) denetimini atlıyor",
+    },
+    {
+        "id": "SEC-18",
+        "severity": "P2",
+        "owner": "mimari",
+        "targets": ("src/nyxzos/orchestrator/user_memory.py:93-112",),
+        "test_file": "tests/security/test_tur1_code_review_findings.py",
+        "test_name": "test_finding_user_memory_remember_poisons_new_fact_after_deleting_active_record",
+        "summary": "user_memory.remember etkin kayıt silindikten sonra yeni beyanı eski celiskili kayıt yüzünden celiskili bırakıyor",
+    },
+    {
+        "id": "SEC-19",
+        "severity": "P1",
+        "owner": "egitim",
+        "targets": ("src/nyxzos/eval/forgetting.py:66-72",),
+        "test_file": "tests/security/test_tur1_code_review_findings.py",
+        "test_name": "test_finding_forgetting_missing_or_null_exam_id_triggers_rollback_or_crashes",
+        "summary": "forgetting.compare_package_metrics eksik sınav kimliğinde None==None ile rollback veriyor, evaluation=None ile çöküyor",
+    },
+    {
+        "id": "SEC-20",
+        "severity": "P1",
+        "owner": "egitim",
+        "targets": ("src/nyxzos/train/sft_sweep.py:290-291",),
+        "test_file": "tests/security/test_tur1_code_review_findings.py",
+        "test_name": "test_finding_sft_sweep_recommends_nan_val_loss_branch",
+        "summary": "sft_sweep.run_sft_sweep sonlu olmayan (NaN) sft_val_loss kolunu recommendation olarak seçiyor",
+    },
+    {
+        "id": "SEC-21",
+        "severity": "P2",
+        "owner": "egitim",
+        "targets": ("scripts/sft_sonrasi.sh:152-160",),
+        "test_file": "tests/security/test_tur1_code_review_findings.py",
+        "test_name": "test_finding_sft_sonrasi_baskent_requires_mat_and_memory_seed_schema_mismatch",
+        "summary": "sft_sonrasi.sh baskent sorusunda mat istiyor ve Ali hafıza tohumu user_memory şemasıyla uyuşmuyor",
+    },
+    {
+        "id": "SEC-22",
+        "severity": "P1",
+        "owner": "veri",
+        "targets": ("src/nyxzos/data/sft_package.py:383-387",),
+        "test_file": "tests/security/test_tur1_code_review_findings.py",
+        "test_name": "test_finding_sft_package_tr_eval_short_lines_bypass_benchmark_leakage_gate",
+        "summary": "sft_package._validate_final tr_eval.txt içindeki <13 kelimelik 134 satırı benchmark sızıntısında kaçırıyor",
+    },
+    {
+        "id": "SEC-23",
+        "severity": "P1",
+        "owner": "veri",
+        "targets": (
+            "src/nyxzos/data/sft_sources.py:48-50",
+            "src/nyxzos/data/sft_sources.py:82",
+            "src/nyxzos/data/sft_sources.py:98-100",
+            "src/nyxzos/data/sft_sources.py:141-146",
+        ),
+        "test_file": "tests/security/test_tur1_code_review_findings.py",
+        "test_name": "test_finding_sft_sources_accepts_unreviewed_and_mixed_model_taslak_oasst_paths",
+        "summary": "sft_sources incelenmemiş (review_result=None) ve 2. turda model-taslak içeren OASST yolunu kabul ediyor",
+    },
+    {
+        "id": "SEC-24",
+        "severity": "P2",
+        "owner": "veri",
+        "targets": (
+            "src/nyxzos/data/sft_package.py:356",
+            "src/nyxzos/data/sft_package.py:546-550",
+        ),
+        "test_file": "tests/security/test_tur1_code_review_findings.py",
+        "test_name": "test_finding_sft_package_preview_follows_symlink_manifest_and_check_sources_keyerror",
+        "summary": "preview_sft_package symlink batch.json takip ediyor; _check_batch_sources eksik meta'da KeyError veriyor",
+    },
+    {
+        "id": "SEC-25",
+        "severity": "P2",
+        "owner": "veri",
+        "targets": ("src/nyxzos/data/synth_math.py:561-572",),
+        "test_file": "tests/security/test_tur1_code_review_findings.py",
+        "test_name": "test_finding_synth_math_step_value_rejects_valid_unary_plus",
+        "summary": "synth_math._step_value regex '+' kabul ederken AST ziyaretçisi ast.UAdd'ı reddediyor",
+    },
+    {
+        "id": "SEC-26",
+        "severity": "P2",
+        "owner": "mimari",
+        "targets": ("src/nyxzos/train/recipes.py:2093-2106",),
+        "test_file": "tests/security/test_tur1_code_review_findings.py",
+        "test_name": "test_finding_code_task_stream_dedups_by_object_identity_instead_of_task_id",
+        "summary": "CodeTaskStream.trained_tasks/dropped_report görev id'si yerine Python id(t) ile tekilleştiriyor",
     },
 )
 
