@@ -1,5 +1,5 @@
 """Ayrık sohbet değerlendirme seti (`tests/fixtures/eval_v5`) ile SFT eğitim paketleri
-(`data/sft_gen/batch_005`, `batch_006`, `data/sft_pilot`) arasında n-gram örtüşmesi 0 doğrulaması."""
+(`data/sft_gen/batch_005`, `batch_006`, `batch_007`, `data/sft_pilot`) arasında n-gram örtüşmesi 0 doğrulaması."""
 from __future__ import annotations
 
 import hashlib
@@ -18,6 +18,7 @@ EVAL_V5_DIR = ROOT / "tests" / "fixtures" / "eval_v5"
 SFT_PACKAGES: tuple[tuple[str, Path], ...] = (
     ("batch_005", ROOT / "data" / "sft_gen" / "batch_005" / "conversations.jsonl"),
     ("batch_006", ROOT / "data" / "sft_gen" / "batch_006" / "conversations.jsonl"),
+    ("batch_007", ROOT / "data" / "sft_gen" / "batch_007" / "conversations.jsonl"),
     ("pilot_v1", ROOT / "data" / "sft_pilot" / "pilot_v1.jsonl"),
     ("pilot_v2", ROOT / "data" / "sft_pilot" / "pilot_v2.jsonl"),
 )
