@@ -426,3 +426,45 @@ def test_local_v2_pilot_and_v2_nopilot_ablation_packages_are_valid_and_base_iden
     pilot_ids = set(p["ids"])
     assert [r for r in rows_pilot if r["id"] not in pilot_ids] == rows_nopilot
     assert len([r for r in rows_pilot if r["id"] in pilot_ids]) == 230
+
+
+def test_sft_package_manifest_reports_seam_rate_and_warns_without_failing(tmp_path):
+    batch = _write_batch(tmp_path / "batches", approved=True, count=20, batch_id="batch_seams")
+    conv_path = batch / "conversations.jsonl"
+    rows = [json.loads(line) for line in conv_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    # gundelik kategorisindeki 10 kayıttan 2'sine dikiş ekle (%20 > %5 varsayılan eşik; toplam seam_rate = 2/20 = 0.10)
+    for idx in (0, 1):
+        rows[idx]["messages"][1]["content"] = (
+            f"Serkan'in Ankara'de kalem notu. Bu, gundelik için yanıt {idx}."
+        )
+    conv_path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+
+    empty_pilot = tmp_path / "empty_pilot.jsonl"
+    empty_pilot.write_text("", encoding="utf-8")
+
+    # 1) Varsayılan eşik (%5): paketleme BAŞARILI olur (uyarı, hata değil), manifestte seam_rate ve seam_warnings yer alır
+    out_default = tmp_path / "pkg_default"
+    manifest = build_sft_package([batch], empty_pilot, out_default, val_ratio=0.2)
+    assert manifest["seam_rate"] == pytest.approx(0.10)
+    assert manifest["sft_audit"]["seam_rate"] == pytest.approx(0.10)
+    assert manifest["sft_audit"]["seam_warn_threshold"] == pytest.approx(0.05)
+    assert [w["category"] for w in manifest["seam_warnings"]] == ["gundelik"]
+    assert manifest["seam_warnings"][0]["rate"] == pytest.approx(0.20)
+    saved = json.loads((out_default / "package.json").read_text(encoding="utf-8"))
+    assert saved["seam_rate"] == pytest.approx(0.10)
+    assert [w["category"] for w in saved["seam_warnings"]] == ["gundelik"]
+
+    # 2) Özel eşik (%25): seam_rate aynı kalır, uyarı listesi boş olur
+    out_high = tmp_path / "pkg_high"
+    manifest_high = build_sft_package(
+        [batch], empty_pilot, out_high, val_ratio=0.2, seam_warn_threshold=0.25
+    )
+    assert manifest_high["seam_rate"] == pytest.approx(0.10)
+    assert manifest_high["sft_audit"]["seam_warn_threshold"] == pytest.approx(0.25)
+    assert manifest_high["seam_warnings"] == []
+
+    # 3) Önizleme (preview) manifestinde de seam_rate ve seam_warnings bulunur
+    preview = preview_sft_package([batch], empty_pilot, tmp_path / "pkg_preview", val_ratio=0.2)
+    assert preview["seam_rate"] == pytest.approx(0.10)
+    assert [w["category"] for w in preview["seam_warnings"]] == ["gundelik"]
+

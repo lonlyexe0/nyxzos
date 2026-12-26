@@ -1025,3 +1025,87 @@ def test_gate_sft_package_supports_pilot_exception_ablation_and_rejects_other_mo
     assert "pilot-001" in exc_spoof.value.gate_result["summary"]["sample_ids"]["provenance"]
 
 
+def test_sft_audit_and_gate_emit_seam_warning_above_threshold_without_blocking(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    from nyxzos.security import DEFAULT_SEAM_WARN_THRESHOLD, audit_seams
+
+    assert DEFAULT_SEAM_WARN_THRESHOLD == pytest.approx(0.05)
+
+    rows: list[dict[str, Any]] = []
+    # gundelik: 1/10 dikişli (%10 > %5 varsayılan eşik)
+    for idx in range(10):
+        asst = (
+            "Serkan'in Ankara'de kalem notu. Akşam için kısa bir yürüyüş planlayabilirsin."
+            if idx == 0
+            else f"Akşam için {idx + 10} dakikalık sakin bir yürüyüş planlayabilirsin."
+        )
+        rows.append(
+            _make_record(
+                f"gundelik-seam-{idx}",
+                user=f"Bugün sakin bir öneri {idx} verir misin?",
+                assistant=asst,
+                kategori="gundelik",
+                producer_category="gundelik",
+            )
+        )
+    # mantik: 0/10 dikişli (%0)
+    for idx in range(10):
+        rows.append(
+            _make_record(
+                f"mantik-clean-{idx}",
+                user=f"A {idx} noktasından B noktasına giderse hangi sonuç çıkar?",
+                assistant=f"Verilen sıralamaya göre B noktası {idx} sonrasında gelir.",
+                kategori="mantik",
+                producer_category="mantik",
+            )
+        )
+
+    seam_res = audit_seams(rows)
+    assert seam_res["seam_rate"] == pytest.approx(0.05)
+    assert seam_res["threshold"] == pytest.approx(0.05)
+    assert len(seam_res["warnings"]) == 1
+    assert seam_res["warnings"][0]["category"] == "gundelik"
+    assert seam_res["warnings"][0]["rate"] == pytest.approx(0.10)
+
+    # gate_sft_package: kategori dikiş oranı eşiği aşsa da UYARI verir, HATA vermez (passed=True)
+    gate_default = gate_sft_package(rows, include_hephaistos=False)
+    assert gate_default["passed"] is True
+    assert gate_default["summary"]["seam_rate"] == pytest.approx(0.05)
+    assert gate_default["summary"]["seam_warn_threshold"] == pytest.approx(0.05)
+    assert [w["category"] for w in gate_default["summary"]["seam_warnings"]] == ["gundelik"]
+    assert gate_default["summary"]["seam_by_category"]["gundelik"] == pytest.approx(0.10)
+    assert gate_default["summary"]["seam_by_category"]["mantik"] == pytest.approx(0.0)
+
+    # Eşik parametreyle yükseltilince (%20) uyarı kalkar
+    gate_high = gate_sft_package(rows, include_hephaistos=False, seam_warn_threshold=0.20)
+    assert gate_high["passed"] is True
+    assert gate_high["summary"]["seam_rate"] == pytest.approx(0.05)
+    assert gate_high["summary"]["seam_warnings"] == []
+
+    # Tablo ve CLI: uyarı gösterilir ama çıkış kodu 0 kalır
+    data_file = _write_jsonl(tmp_path / "seams.jsonl", rows)
+    out_json = tmp_path / "seams_report.json"
+    code = main(
+        [
+            "--data",
+            str(data_file),
+            "--no-hephaistos",
+            "--seam-warn-threshold",
+            "0.05",
+            "--json",
+            str(out_json),
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "UYARI" in out
+    assert "dikiş:gundelik" in out
+    assert "TEMİZ (çıkış=0)" in out
+    written = json.loads(out_json.read_text(encoding="utf-8"))
+    assert written["passed"] is True
+    assert written["seams"]["seam_rate"] == pytest.approx(0.05)
+    assert [w["category"] for w in written["seams"]["warnings"]] == ["gundelik"]
+
+
+

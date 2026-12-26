@@ -23,7 +23,7 @@ SECURITY_TESTS_DIR = Path(__file__).resolve().parent
 _TARGET_LINE_RE = re.compile(r"^(?P<path>[^:]+):(?P<start>\d+)(?:-(?P<end>\d+))?$")
 
 # Kalan tüm `xfail(strict=True)` bulgularının tek kanonik envanteri (dosya:satır + sahip görev)
-# Not: SEC-01..26 düzeltilerek kalıcı regresyon testine terfi etti; Tur 6 incelemesi (SEC-27..35) açık.
+# Not: SEC-01..26 düzeltilerek kalıcı regresyon testine terfi etti; Tur 6 (SEC-27..35) ve Tur 8 (SEC-36..41) açık.
 XFAIL_FINDINGS: tuple[dict[str, Any], ...] = (
     {
         "id": "SEC-27",
@@ -121,6 +121,80 @@ XFAIL_FINDINGS: tuple[dict[str, Any], ...] = (
         "test_file": "tests/security/test_tur6_code_review_findings.py",
         "test_name": "test_finding_v7_pools_terminal_duplication_time_contradiction_and_proper_noun_lowering",
         "summary": "v7_pools 'ana gar girişi girişinden' tekrarı, gece treni/sabah yürüyüşü saat çelişkisi (27 kayıt) ve özel ad küçükleştirme",
+    },
+    {
+        "id": "SEC-36",
+        "severity": "P2",
+        "owner": "bilis",
+        "targets": (
+            "src/nyxzos/eval/dialog.py:82-98",
+            "src/nyxzos/eval/dialog.py:144-169",
+        ),
+        "test_file": "tests/security/test_tur8_turkish_case_audit.py",
+        "test_name": "test_finding_eval_dialog_turkish_casefold_corrupts_em_f1_abstain_and_refusal",
+        "summary": "eval/dialog._words() .casefold() Türkçe İ->i+U+0307 ve I->i bozup EM/F1, is_abstain ve is_refusal'ı düşürüyor",
+    },
+    {
+        "id": "SEC-37",
+        "severity": "P2",
+        "owner": "mimari",
+        "targets": (
+            "src/nyxzos/orchestrator/user_memory.py:72-84",
+            "src/nyxzos/orchestrator/user_memory.py:141-146",
+            "src/nyxzos/orchestrator/user_memory.py:191-210",
+        ),
+        "test_file": "tests/security/test_tur8_turkish_case_audit.py",
+        "test_name": "test_finding_user_memory_turkish_case_corrupts_names_prefs_norm_and_echo",
+        "summary": "user_memory .upper()/.lower() ismail->Ismail, izmir->Izmir, İncir->i+U+0307ncir bozar ve soru yankısını kesmez",
+    },
+    {
+        "id": "SEC-38",
+        "severity": "P2",
+        "owner": "mimari",
+        "targets": (
+            "src/nyxzos/orchestrator/social.py:58-85",
+            "src/nyxzos/orchestrator/social.py:121-132",
+        ),
+        "test_file": "tests/security/test_tur8_turkish_case_audit.py",
+        "test_name": "test_finding_social_turkish_case_breaks_greeting_name_and_reply_quality",
+        "summary": "social.py 'iyi günler/akşamlar'->Merhaba!, 'ismail'->Ismail ve reply_quality('İstanbul', 'istanbul ...') alakasiz hatası",
+    },
+    {
+        "id": "SEC-39",
+        "severity": "P2",
+        "owner": "mimari",
+        "targets": (
+            "src/nyxzos/orchestrator/uncertainty.py:59-83",
+            "src/nyxzos/orchestrator/uncertainty.py:121-134",
+        ),
+        "test_file": "tests/security/test_tur8_turkish_case_audit.py",
+        "test_name": "test_finding_uncertainty_turkish_i_misses_context_proper_and_initial_names",
+        "summary": "uncertainty.question_flags Türkçe İ->i+U+0307 yüzünden bağlamdaki 'istanbul'u tanımayıp ozel_adlar/bas_ad alarmı veriyor",
+    },
+    {
+        "id": "SEC-40",
+        "severity": "P2",
+        "owner": "mimari",
+        "targets": (
+            "src/nyxzos/orchestrator/knowledge.py:92-93",
+            "src/nyxzos/orchestrator/pandora.py:69-76",
+        ),
+        "test_file": "tests/security/test_tur8_turkish_case_audit.py",
+        "test_name": "test_finding_knowledge_and_pandora_turkish_i_drops_matching_evidence",
+        "summary": "knowledge._supports ve pandora.best_sentence Türkçe İ->i+U+0307 yüzünden eşleşen kanıt cümlesini reddediyor",
+    },
+    {
+        "id": "SEC-41",
+        "severity": "P2",
+        "owner": "veri",
+        "targets": (
+            "src/nyxzos/data/sft_synth.py:24-34",
+            "src/nyxzos/data/sft_synth.py:64-87",
+            "src/nyxzos/data/sft_synth.py:376",
+        ),
+        "test_file": "tests/security/test_tur8_turkish_case_audit.py",
+        "test_name": "test_finding_sft_synth_turkish_case_corrupts_vocative_and_vowel_harmony",
+        "summary": "sft_synth._vocative İşlerimi->i+U+0307şlerimi ve locative/dative/with_li('IŞIK') I->i yüzünden yanlış ince ünlü eki üretiyor",
     },
 )
 

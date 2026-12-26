@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 __all__ = [
+    "DEFAULT_SEAM_WARN_THRESHOLD",
     "OWNER_PILOT_EXCEPTION_BATCHES",
     "OWNER_PILOT_EXCEPTION_FILE_SHA256",
     "OWNER_PILOT_EXCEPTION_LABEL",
@@ -15,6 +16,7 @@ __all__ = [
     "audit_provenance",
     "audit_records",
     "audit_repo",
+    "audit_seams",
     "audit_sft_paths",
     "build_category_sample_report",
     "check_content_safety_record",
