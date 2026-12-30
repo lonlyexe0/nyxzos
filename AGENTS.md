@@ -13,3 +13,11 @@
 10. Codex: sandbox `.git`'e yazamazsa commit etmeden bırak, lider commit edecek; geçici klon açıp push etme.
 
 - Codex sandbox'ında torch YÜKLENMEZ (sandbox hw.cachelinesize sysctl'ini engelliyor; eskiden Python SIGABRT ile çöküyordu). Testler torch'lu modülleri otomatik atlar (tests/conftest.py, tests/_torch_guard/). torch gerektiren komutları (python -m nyxzos train/evaluate/chat, deneyler) sandbox içinde çalıştırma; lider sandbox dışında doğrular. Korumayı kaldırma veya testleri buna göre bozma.
+
+## Commit kuralı (sahip, 30.12.2026 — bütün ajanlar için geçerli)
+1. Bütün commit'ler sahibin adıyla atılır: `Sertuğ Arda <205076339+lonlyexe0@users.noreply.github.com>`. Genel Git ayarı zaten böyle; değiştirme, `--author` veya `GIT_AUTHOR_*` / `GIT_COMMITTER_*` ile ezme.
+2. İlk commit'ten önce `git config user.name` ve `git config user.email` ile kontrol et. Farklıysa commit atma, lidere/sahibe söyle.
+3. Commit ve PR metnine `Co-Authored-By`, "Generated with" veya başka yapay zekâ imzası ekleme.
+4. Push yalnızca sahip sohbette açıkça onaylayınca. Zorla push yok.
+5. 30.12.2026'da gönderilmemiş 179 commit'in yazarı düzeltildi ve main GitHub'a gönderildi (5de61e5). O commit'lerin kimlikleri değişti; LIDER.md ve TASKS.md'deki bazı eski kimlikler artık geçmişte yok (içerik aynı). Eski hali `refs/yedek-yazar/` altında — silme.
+6. veri dalındaki kaydedilmemiş `src/nyxzos/data/sft_package.py` değişikliği duruyor — silme.
